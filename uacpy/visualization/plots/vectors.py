@@ -15,12 +15,16 @@ import numpy as np
 
 from uacpy.core._validate import (canonical_choice, require_finite,
                                   require_real_array)
+from uacpy.core.acoustics.velocity import _vector_magnitude
 from uacpy.core.environment import Environment
 from uacpy.core.exceptions import ConfigurationError
 from uacpy.core.results import VectorField
+from uacpy.core.results.quantities import (_FLOW_FAMILIES,
+                                           _INTENSITY_FAMILIES)
 from uacpy.core.results.quantities import label as quantity_label
 from uacpy.core.results.quantities import quantity
-from uacpy.core.results.vector import _quantity_words
+from uacpy.core.results.vector import (_NORTH_EAST_DOWN_WORDS,
+                                       _is_north_east_down, _quantity_words)
 from uacpy.core.units import m_to_km
 from uacpy.visualization.plots._credits import _draw_result_credit
 from uacpy.visualization.plots._figure import (_grid_colorbar, _grid_figure,
@@ -175,8 +179,9 @@ def _section(vf: VectorField, who: str, view: str) -> VectorField:
     if why == 'sensor_frame':
         raise ConfigurationError(
             f"{refused}.",
-            remediation="Draw the vector before to_sensor_axes(), or its "
-                        "parts with plot_vector_field(style='levels').",
+            remediation="Draw the vector before to_sensor_axes() or "
+                        "to_north_east_down(), or its parts with "
+                        "plot_vector_field(style='levels').",
             code='plot.sensor_frame', parameter='vf')
     if why == 'not_linear':
         raise ConfigurationError(
@@ -201,11 +206,6 @@ def _section(vf: VectorField, who: str, view: str) -> VectorField:
         code='plot.not_a_section', parameter='vf')
 
 
-def _magnitude(*components) -> np.ndarray:
-    """The size of the vectors whose components are ``components``."""
-    return np.sqrt(sum(np.abs(np.asarray(c)) ** 2 for c in components))
-
-
 def _level_caption(vector_quantity: str, component) -> str:
     """The colorbar label of the level of a vector's size, ``'Velocity
     level (dB re 1 nm/s)'``, ``'Reactive intensity level (dB re 1
@@ -228,9 +228,10 @@ def _arrow_caption(component, arrow_scale: str, dynamic_range_dB: float,
     if arrow_scale == 'dB':
         law = f"arrows linear in level over {dynamic_range_dB:g} dB"
     else:
-        letter = _value_symbol(component).strip('$').split('_')[0]
-        law = (rf"arrows $\propto |{letter}|"
-               rf"{_ARROW_POWERS[arrow_scale][1]}$")
+        # The quantity's own symbol with no axis: |I| of every component.
+        power = _ARROW_POWERS[arrow_scale][1]
+        law = (rf"arrows $\propto$ |{_value_symbol(component, subscript=False)}|"
+               + (f"${power}$" if power else ""))
     return f"{law}, longest {longest:.2g} {component.unit}"
 
 
@@ -606,10 +607,13 @@ def _default_style(vf) -> Tuple[str, str]:
     section, why = vf._vector_section()
     if section is None:
         return 'levels', _NOT_A_SECTION[why]
-    if vf.quantity != 'velocity':
+    if vf.quantity in _INTENSITY_FAMILIES:
         # A section plot_intensity draws, by the same rule.
         return 'levels', (f"this vector is {_quantity_words(vf.quantity)}, "
                           f"whose vectors plot_intensity draws")
+    if vf.quantity != 'velocity':
+        return 'levels', (f"this vector is {_quantity_words(vf.quantity)}, "
+                          f"which has no arrows to draw")
     return 'arrows', ''
 
 
@@ -628,26 +632,54 @@ def _panel_axes(ax, count: int, who: str, what: str, layout: str):
     return axes
 
 
+def _north_east_down_caption(caption: str, name: str) -> str:
+    """``caption``, a component's long name led by its sensor axis
+    (``'x particle velocity'``, ``'z (down) intensity'``), led by the
+    north, east or down of ``name``'s axis instead."""
+    lead = {'x': 'x ', 'y': 'y ', 'z': 'z (down) '}.get(name)
+    if lead is None or not caption.startswith(lead):
+        return caption
+    return f"{_NORTH_EAST_DOWN_WORDS[name]} {caption[len(lead):]}"
+
+
+def _rename_colorbar(panel, name: str) -> None:
+    """The colourbar of ``panel``'s map, its label led by the sensor axis
+    of component ``name`` (``'x velocity level (dB re 1 nm/s)'``), led by
+    North, East or Down instead."""
+    for artist in (*panel.collections, *panel.images):
+        bar = getattr(artist, 'colorbar', None)
+        if bar is None:
+            continue
+        label = bar.ax.get_ylabel() or bar.ax.get_xlabel()
+        renamed = _north_east_down_caption(label, name)
+        bar.set_label(renamed[:1].upper() + renamed[1:])
+
+
 def _draw_levels(vf, ax, *, who, env, title, figsize):
     """One :func:`plot_field` panel per part of ``vf``."""
     parts = list(vf.parts.items())
+    rows, columns = 1, len(parts)
     owns = ax is None
     if owns:
-        size = (_panels_figsize(1, len(parts)) if figsize is None
+        size = (_panels_figsize(rows, columns) if figsize is None
                 else figsize)
-        fig, grid, _ = _grid_figure(None, 1, len(parts), size, size,
+        fig, grid, _ = _grid_figure(None, rows, columns, size, size,
                                     who=who,
                                     **_shared_axes(parts[0][1], env))
         axes = grid.ravel()
     else:
         axes = _panel_axes(ax, len(parts), who,
                            f"part ({[n for n, _ in parts]})",
-                           f"plt.subplots(1, {len(parts)})[1]")
+                           f"plt.subplots({rows}, {columns})[1]")
         fig = axes[0].figure
     for panel, (name, part) in zip(axes, parts):
         caption = quantity(part.kind).long_names.get(part.unit, name)
-        _draw_field(part, panel, who=who, env=env,
-                    title=caption[:1].upper() + caption[1:])
+        if _is_north_east_down(vf.orientation):
+            caption = _north_east_down_caption(caption, name)
+        caption = caption[:1].upper() + caption[1:]
+        _draw_field(part, panel, who=who, env=env, title=caption)
+        if _is_north_east_down(vf.orientation):
+            _rename_colorbar(panel, name)
     heading = _title_or(title, _pinned_subtitle(parts[0][1]) if owns else '')
     if heading:
         fig.suptitle(heading, fontweight='bold')
@@ -692,7 +724,8 @@ def _draw_velocity_arrows(vf, ax, *, who, phases, arrow_scale,
         axes = _panel_axes(ax, count, who, 'phase',
                            f"plt.subplots(1, {count})[1]")
         fig = axes[0].figure
-    level = radial.replace(data=_magnitude(radial.data, vertical.data))
+    level = radial.replace(
+        data=_vector_magnitude(radial.data, vertical.data))
     label = _level_caption(vf.quantity, radial)
 
     def snapshot(cells, phase):
@@ -700,9 +733,9 @@ def _draw_velocity_arrows(vf, ax, *, who, phases, arrow_scale,
 
     # The caption as drawn, its longest arrow read off the whole section
     # until the lattice is known, so the layout below leaves it its room.
-    whole = max((_largest(_magnitude(snapshot(radial.data, phase),
-                                     snapshot(vertical.data, phase)))
-                 for phase in phases), default=0.0)
+    whole = max((_largest(_vector_magnitude(
+        snapshot(radial.data, phase), snapshot(vertical.data, phase)))
+        for phase in phases), default=0.0)
     meshes = []
     for panel, phase in zip(axes, phases):
         _, _, mesh = _draw_level(
@@ -730,7 +763,7 @@ def _draw_velocity_arrows(vf, ax, *, who, phases, arrow_scale,
                                   range_every)
     snapshots =[(snapshot(radial.data[i, j], phase),
                   snapshot(vertical.data[i, j], phase)) for phase in phases]
-    sizes = [_magnitude(r, z) for r, z in snapshots]
+    sizes = [_vector_magnitude(r, z) for r, z in snapshots]
     peak = max((_largest(s) for s in sizes), default=0.0)
     factor = _level_factor(radial)
     for panel, (along_r, along_z), size in zip(axes, snapshots, sizes):
@@ -851,6 +884,13 @@ def _plot_intensity(iv, ax=None, *, who: str, style: str = 'arrows',
     """:func:`plot_intensity`, its refusals naming ``who``, the call the
     user made (``VectorField.plot``, ``plot_result``)."""
     _check_vector(iv, who)
+    if iv.quantity not in _FLOW_FAMILIES:
+        raise ConfigurationError(
+            f"{who}: draws an intensity, or a velocity's; this vector is "
+            f"{_quantity_words(iv.quantity)}.",
+            remediation="Draw its levels with plot_vector_field(vf, "
+                        "style='levels').",
+            code='plot.not_an_intensity', parameter='iv')
     style = canonical_choice(style, _INTENSITY_STYLES, who, 'style')
     arrow_scale = canonical_choice(arrow_scale, _ARROW_SCALES, who,
                                    'arrow_scale')
@@ -909,7 +949,8 @@ def _plot_intensity(iv, ax=None, *, who: str, style: str = 'arrows',
         _draw_result_credit(fig, radial, env=env)
         mesh = None
     elif background == 'level':
-        level = radial.replace(data=_magnitude(radial.data, vertical.data))
+        level = radial.replace(
+            data=_vector_magnitude(radial.data, vertical.data))
         fig, ax, mesh = _draw_level(level, ax, who=who, env=env,
                                     figsize=figsize, show_colorbar=True,
                                     title=heading)
@@ -927,7 +968,7 @@ def _plot_intensity(iv, ax=None, *, who: str, style: str = 'arrows',
     i, j, *lattice = _arrow_cells(section, env, ax, depth_every,
                                   range_every)
     along_r, along_z = radial.data[i, j], vertical.data[i, j]
-    size = _magnitude(along_r, along_z)
+    size = _vector_magnitude(along_r, along_z)
     peak = _largest(size)
     lengths = _arrow_lengths(size, peak, arrow_scale, dynamic_range_dB,
                              _level_factor(radial))

@@ -8,13 +8,12 @@ from typing import Optional, Tuple
 
 import numpy as np
 
-from uacpy.core.acoustics.levels import no_energy_mask
 from uacpy.core.constants import REFERENCE_PRESSURE_WATER
-from uacpy.core.exceptions import ConfigurationError
+from uacpy.core.exceptions import ConfigurationError, UnavailableViewError
 from uacpy.core.results import Field
 from uacpy.core.results.quantities import (
-    INTENSITY_KINDS, REACTIVE_INTENSITY_KINDS, VELOCITY_KINDS, is_loss,
-    label as quantity_label, quantity)
+    is_loss, label as quantity_label, quantity)
+from uacpy.core.results.vector import _is_north_east_down
 from uacpy.core.units import m_to_km
 from uacpy.visualization.plots._inputs import _checked_dynamic_range_dB
 
@@ -55,10 +54,10 @@ _LINEAR_VIEW_LABELS = {'magnitude': '|{}|', 'real': 'Re({})', 'imag': 'Im({})'}
 
 
 # Axis / colorbar label per ``value`` view, for the views whose label is fixed,
-# the linear views a pressure's (:func:`_value_label` names the symbol of
-# any other quantity). ``'dB'`` is missing on purpose: its label comes from the
-# field (see :func:`_value_label`), because the dB view of a signal-excess grid
-# is not TL.
+# the linear views and the level a pressure's (:func:`_value_label` names the
+# symbol, and the level, of any other quantity). ``'dB'`` is missing on
+# purpose: its label comes from the field (see :func:`_value_label`), because
+# the dB view of a signal-excess grid is not TL.
 _VALUE_LABELS = {
     'level': '|H| (dB)',
     'phase': 'Phase (rad)',
@@ -66,22 +65,35 @@ _VALUE_LABELS = {
 }
 
 
-def _value_symbol(field) -> str:
+#: The axes of a north-east-down vector (:attr:`VectorField.orientation`),
+#: each sensor axis by the subscript and the word that name it there.
+_NED_SUBSCRIPTS = {'x': 'N', 'y': 'E', 'z': 'D'}
+
+
+def _value_symbol(field, orientation=None, *,
+                  subscript: bool = True) -> str:
     """The symbol a label names what ``field`` holds by: ``'p'`` for a
-    pressure and every other kind, and for a component of a vector quantity
-    the letter of that quantity subscripted by the component's axis, as
-    mathtext: ``'$v_r$'`` (radial particle velocity), ``'$v_z$'`` (vertical,
-    positive down, or a sensor's z), ``'$I_x$'`` (active intensity),
-    ``'$J_y$'`` (reactive intensity; Fahy, *Sound Intensity*, §4.5, names
-    the imaginary part of the complex intensity ``J``)."""
-    kind = getattr(field, 'kind', 'pressure')
-    letter = ('v' if kind in VELOCITY_KINDS
-              else 'I' if kind in INTENSITY_KINDS
-              else 'J' if kind in REACTIVE_INTENSITY_KINDS else None)
-    if letter is None:
+    pressure and every kind that is no vector component, and for a
+    component the registry's symbol of its kind
+    (:attr:`~uacpy.core.results.quantities.Quantity.symbol`) subscripted by
+    the component's axis, as mathtext: ``'$v_r$'`` (radial particle
+    velocity), ``'$v_z$'`` (vertical, positive down, or a sensor's z),
+    ``'$I_x$'`` (active intensity), ``'$J_y$'`` (reactive intensity),
+    ``'ρc·$v_x$'`` (a velocity in pressure units). A component of a vector
+    with ``orientation='north_east_down'`` is subscripted by its axis's
+    initial instead: ``'$v_N$'``, ``'$v_E$'``, ``'$v_D$'``.
+    ``subscript=False`` gives the symbol of the vector itself, its
+    components' without the axis: ``'$v$'``, ``'$I$'``, ``'ρc·$v$'``."""
+    spec = quantity(getattr(field, 'kind', 'pressure'))
+    if spec.component is None or spec.symbol is None:
         return 'p'
-    axis = kind.rsplit('_', 1)[1]
-    return f"${letter}_{'z' if axis == 'vertical' else axis[0]}$"
+    if not subscript:
+        # The template's one subscript, ``_{}``, left out.
+        return spec.symbol.replace('_{}', '')
+    axis = 'z' if spec.component == 'vertical' else spec.component[0]
+    if _is_north_east_down(orientation):
+        axis = _NED_SUBSCRIPTS.get(axis, axis)
+    return spec.symbol.format(axis)
 
 
 def _has_level(field) -> bool:
@@ -195,20 +207,33 @@ def _floored_dB(x, *, power=False, dynamic_range_dB=None, who='plot'):
 def _default_value(field: Field) -> str:
     """The ``value`` view rendered when the caller names none.
 
-    A time trace holds the samples of its signal, not a level, so it
-    defaults to the raw samples; so does every other real-valued field
-    whose stored ``unit`` is not dB (a pressure snapshot in Pa, a detection
-    probability in '1'), since
-    real data has a dB view only when it already is one. Complex data and a
-    real dB grid default to the dB view. The unit is read from the field,
-    never inferred here. Shared so a panel drawn inside a composite figure
-    labels itself with the same view ``plot_field`` would have picked on its
+    Which fields have a dB view is the Field's one rule
+    (:meth:`~uacpy.core.results.Field._require_dB_form`). A field that has none
+    defaults to its values: a time trace to its samples, real data in a
+    linear unit (a pressure snapshot in Pa, a detection probability in '1')
+    to its values, and complex data of a kind with no level (a specific
+    impedance) to its magnitude. A field that has one defaults to it,
+    complex data and a real dB grid alike, except real data whose kind
+    declares a level (an active intensity in W/m²): its signed values are
+    drawn, and its level is a view asked for. Shared so a panel drawn
+    inside a composite figure labels itself with the same view
+    ``plot_field`` would have picked on its own."""
+    try:
+        field._require_dB_form('plot')
+    except UnavailableViewError as refusal:
+        return ('magnitude' if field.is_complex and refusal.parameter == 'kind'
+                else 'real')
+    return 'dB' if field.is_complex or field.unit == 'dB' else 'real'
+
+
+def _is_dB_form(field: Field, value: str) -> bool:
+    """Whether the ``value`` view of ``field`` is its dB form as it stands:
+    ``'dB'``, and ``'level'`` of a field whose dB form is already a level (a
+    velocity, an intensity, a signal excess, a received spectrum), which is
+    that form under its other name and is drawn as it. The ``'level'`` view
+    of a loss is the loss turned over (:meth:`Field.view`), a view of its
     own."""
-    if 'time' in field.coords:
-        return 'real'
-    if not field.is_complex and field.unit != 'dB':
-        return 'real'
-    return 'dB'
+    return value == 'dB' or (value == 'level' and not is_loss(field.kind))
 
 
 def _is_multi_source_total(field) -> bool:
@@ -232,20 +257,6 @@ def _time_trace_label(field: Field) -> str:
     return f'p(t) ({unit})' if unit else 'p(t)'
 
 
-#: The unit of the spectrum ``Field.to_transfer_function`` returns for a
-#: received pressure trace: the received spectrum, source spectrum ×
-#: channel transfer function (``quantities.py`` registers it as
-#: 'Received spectrum (Pa·s)').
-_SPECTRUM_PRODUCT_UNIT = 'Pa·s'
-
-
-def _is_source_spectrum_product(field: Field) -> bool:
-    """Whether ``field`` is the received spectrum of a received pressure
-    trace (complex pressure in Pa·s), not a transfer function H."""
-    return (field.kind == 'pressure' and field.is_complex
-            and field.unit == _SPECTRUM_PRODUCT_UNIT)
-
-
 def _value_label(field: Field, value: str, *, who: str = 'plot_field',
                  weightings=None) -> str:
     """Axis / colorbar label for the ``value`` view of ``field``.
@@ -255,7 +266,7 @@ def _value_label(field: Field, value: str, *, who: str = 'plot_field',
     a second time to read its label. ``weightings`` is the list of distinct
     frequency weightings of several exposure fields sharing that axis; when
     they differ, the label names each of them rather than ``field``'s."""
-    if value == 'dB':
+    if _is_dB_form(field, value):
         # ``value`` is the caller's choice of VIEW; ``field.kind`` is what the
         # data IS. They are independent — one complex field renders every
         # view — but the label has to come from the field, or the dB view of
@@ -271,12 +282,6 @@ def _value_label(field: Field, value: str, *, who: str = 'plot_field',
         if (_is_multi_source_total(field)
                 and quantity_label(field.kind, 'dB') == 'TL (dB)'):
             return 'Total propagation loss (dB re 1 source @ 1 m)'
-        if _is_source_spectrum_product(field):
-            # The transform of a received trace is the received spectrum,
-            # source spectrum × channel transfer function, not H: its dB
-            # view is its level (Field.dB), not a transmission loss.
-            return ('Received spectrum level '
-                    f'(dB re 1 {_SPECTRUM_PRODUCT_UNIT})')
         # The reference names a non-default one on the levels that carry it
         # (an SEL or peak map at ref=20 µPa); every other kind ignores it.
         label = quantity_label(field.kind,
@@ -316,63 +321,36 @@ def _value_label(field: Field, value: str, *, who: str = 'plot_field',
             # colorbar and the registry say 'Probability of detection'.
             return quantity_label(field.kind, field.unit,
                                   reference=getattr(field, 'reference', None))
-    if value == 'level' and _is_source_spectrum_product(field):
-        return f'Received spectrum level (dB re 1 {_SPECTRUM_PRODUCT_UNIT})'
-    if value == 'magnitude' and _is_source_spectrum_product(field):
+    if value == 'level' and field.kind != 'pressure':
+        # A loss turned over (:func:`_is_dB_form` took every level): minus
+        # its own caption. A pressure's is |H| in dB, from the table below.
+        return f"−{quantity_label(field.kind, 'dB')}"
+    if value == 'magnitude' and field.kind == 'received_spectrum':
         # Its modulus is the received spectrum's, not a pressure's |p|: the
         # registry's caption.
-        return quantity_label('pressure', _SPECTRUM_PRODUCT_UNIT)
+        return quantity_label(field.kind, field.unit)
     if value in _LINEAR_VIEW_LABELS and field.unit and field.unit != 'dB':
         # A linear view is in the field's own unit, as a time trace's p(t)
         # (Pa) is, and names what the field holds (|p|, Re(v_z)).
         return (f"{_LINEAR_VIEW_LABELS[value].format(_value_symbol(field))} "
                 f"({field.unit})")
-    try:
-        return _VALUE_LABELS[value]
-    except KeyError:
-        raise ConfigurationError(
-            f"{who}: unknown value={value!r}; "
-            "valid: 'dB', 'level', 'magnitude', 'phase', 'real', 'imag'"
-        ) from None
+    if value not in _VALUE_LABELS:
+        # Every view has its label above or in the table, so ``value`` names
+        # no view: Field.view's refusal of it. A view with no label would be
+        # a gap in the table, left as the KeyError below.
+        field._require_view(value, who)
+    return _VALUE_LABELS[value]
 
 
 def _value_array(field: Field, value: str, *,
                  who: str = 'plot_field') -> Tuple[np.ndarray, str]:
     """Return ``(array, axis_label)`` for ``value`` ∈ ``{'dB', 'level',
     'magnitude', 'phase', 'real', 'imag'}``."""
+    # Field.view's own rule, asked here first so the refusal names ``who``,
+    # the call the user made, where Field.view names itself; and before the
+    # label, which has no dB label for a kind with no dB unit.
+    field._require_view(value, who)
     label = _value_label(field, value, who=who)
-    # Each refusal below is one ``Field.view`` also makes; it is made here
-    # first so it names ``who``, the call the user made, where Field.view
-    # names itself, and so it carries the plot-side remedy.
-    if value in ('dB', 'level') and 'time' in field.coords:
-        raise ConfigurationError(
-            f"{who}: value={value!r} has no meaning on a time-domain "
-            f"field — a trace holds the samples of its signal, not a "
-            f"level. Use "
-            f"value='real' (the samples), or .extract_tone(f) for a complex "
-            f"narrowband field with a dB view.")
-    if (value == 'dB' and not field.is_complex and field.unit != 'dB'
-            and not _has_level(field)):
-        # Real data is a level when its stored unit says so, or converts to
-        # one when its kind registers a level (a real intensity in W/m²).
-        raise ConfigurationError(
-            f"{who}: value='dB' has no meaning on this field — its data "
-            f"are real and in {field.unit!r}, not a level. Use value='real' "
-            f"to draw the values themselves.")
-    if value == 'level' and not field.is_complex:
-        # Modulus in dB: 20·log10|H| = −TL (shares the floored dB conversion).
-        # Complex only, for the same reason 'magnitude' is: ``.dB`` negates the
-        # modulus of COMPLEX data, but hands back real data untouched
-        # because it is already a level — so negating that flips a level
-        # rather than converting one. On signal excess, where the sign is
-        # the meaning, -20 dB (undetectable) plotted as +20.
-        raise ConfigurationError(
-            f"{who}: value={value!r} requires complex data; this "
-            f"field is real and already a level, so its dB view is "
-            f"value='dB'.")
-    if value in ('magnitude', 'phase', 'imag') and not field.is_complex:
-        raise ConfigurationError(
-            f"{who}: value={value!r} requires complex data.")
     # The arrays are the Field's own views (``value`` is the view's name);
     # this layer adds the label.
     return field.view(value), label
@@ -405,18 +383,27 @@ def _coord_axis(coord: np.ndarray, name: str,
 
 
 def _no_energy_as_gap(levels_dB) -> np.ndarray:
-    """``levels_dB`` as floats with its no-energy marker samples
-    (:func:`~uacpy.core.acoustics.levels.no_energy_mask`, the ±600 dB of a
+    """``levels_dB`` as floats with its no-energy samples (``±inf``, a
     sample no energy reached) set to NaN, for a line or bar plotter.
 
-    The marker is not a level, so a line breaks there instead of plunging to
-    ±600 dB, and the sample takes no part in the fitted axis — the line
-    plots' counterpart of the grey no-energy cells of a dB heatmap. Display
-    only: the result keeps its value."""
+    Such a sample is not a level, so a line breaks there and the sample
+    takes no part in the fitted axis, and a bar is not drawn to an infinite
+    height — the line plots' counterpart of the grey no-energy cells of a
+    dB heatmap. Display only: the result keeps its value."""
     levels = np.array(np.ma.filled(np.ma.asarray(levels_dB, dtype=float),
                                    np.nan), dtype=float)
-    levels[no_energy_mask(levels)] = np.nan
+    levels[np.isinf(levels)] = np.nan
     return levels
+
+
+def _silent_on_floor(levels_dB, floor_dB) -> np.ndarray:
+    """``levels_dB`` as floats with each no-energy sample (``-inf``) drawn
+    at ``floor_dB``, the bottom of the window, for a level image or a line
+    whose window has a floor: matplotlib leaves an infinite value blank,
+    which reads as no data, where a silent sample lies below every level.
+    A NaN (no data) stays NaN."""
+    levels = np.asarray(levels_dB, dtype=float)
+    return np.where(np.isneginf(levels), float(floor_dB), levels)
 
 
 #: The percentiles of the levels a loss map draws that its colour limits are
@@ -438,8 +425,8 @@ def _loss_limits(datasets) -> Tuple[Optional[float], Optional[float]]:
     """``(lo, hi)``: the colour limits of the loss maps drawing
     ``datasets``, ``(None, None)`` when none of them holds a level.
 
-    Each map's levels — its finite cells, the no-energy marker
-    (:func:`no_energy_mask`) left out as on every dB view — are spanned by
+    Each map's levels — its finite cells, a no-energy cell (``±inf``)
+    left out as on every dB view — are spanned by
     their :data:`_LOSS_LIMIT_PERCENTILES`; the limits are the lowest lower
     end and the highest upper end of those spans, rounded outward to a
     multiple of :data:`_LOSS_LIMIT_STEP_DB`. Several maps drawn to be
@@ -452,7 +439,7 @@ def _loss_limits(datasets) -> Tuple[Optional[float], Optional[float]]:
     for data in datasets:
         levels = np.asarray(np.ma.filled(np.ma.asarray(data, dtype=float),
                                          np.nan), dtype=float)
-        levels = levels[np.isfinite(levels) & ~no_energy_mask(levels)]
+        levels = levels[np.isfinite(levels)]
         if levels.size:
             spans.append(np.percentile(levels, _LOSS_LIMIT_PERCENTILES))
     if not spans:
@@ -500,7 +487,8 @@ def _is_loss_view(field: Field, value: str) -> bool:
     1-D loss cut is drawn with its value axis increasing DOWNWARD, putting the
     loud end at the top. Two quantities read that way: transmission loss (the
     dB view of a ``pressure`` field) and OASS reverberation, whose stored
-    numbers are a loss for the reason ``quantities.LOSS_KINDS`` gives. Every other dB
+    numbers are a loss for the reason the registry gives
+    (:attr:`~uacpy.core.results.quantities.Quantity.loss`). Every other dB
     view is a **level** (signal excess, ``level``) and more of a level is
     more, so it reads upward like any other quantity.
 
@@ -508,11 +496,9 @@ def _is_loss_view(field: Field, value: str) -> bool:
     :meth:`Field.max` documents: the dB view of a loss kind, whether stored as
     a real dB grid or derived from complex pressure. Every entry point that
     draws a value axis asks here, so one field cuts the same way through
-    :func:`plot_field` and :func:`compare` alike. A received spectrum
-    (Pa·s) is a level: its dB view is ``+20·log10|data|``."""
+    :func:`plot_field` and :func:`compare` alike."""
     return (value == 'dB' and is_loss(field.kind)
-            and (field.is_complex or field.unit == 'dB')
-            and not _is_source_spectrum_product(field))
+            and (field.is_complex or field.unit == 'dB'))
 
 
 def _three_figures(value: float) -> str:

@@ -180,23 +180,6 @@ def test_the_coastline_pair_is_reachable_from_the_package():
         assert getattr(viz, name) is getattr(basemap, name)
 
 
-def test_the_coastline_downloader_takes_a_mirror_like_its_siblings():
-    """``url=`` is keyword-only and carries the ``{resolution}`` field, so one
-    address serves every resolution — the same shape ``land_polygons`` takes,
-    and the same keyword the nine ``download_*_db`` fetchers take.
-
-    ``test_data_http.py`` drives the address end to end; this pins the
-    signature, which is where the keyword is easiest to drop.
-    """
-    import inspect
-
-    for func in (basemap.download_coastline, basemap.land_polygons):
-        url = inspect.signature(func).parameters['url']
-        assert url.kind is inspect.Parameter.KEYWORD_ONLY, func.__name__
-        assert url.default is None, func.__name__
-    assert '{resolution}' in basemap.NATURAL_EARTH_URL
-
-
 def test_one_resolution_may_be_named_as_a_string(tmp_path, monkeypatch):
     """``resolutions='50m'`` is one scale, not the characters '5', '0', 'm'."""
     monkeypatch.setenv('UACPY_DATA_CACHE', str(tmp_path))

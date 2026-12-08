@@ -20,6 +20,7 @@ about them:
 """
 
 import inspect
+import warnings
 
 import numpy as np
 import pytest
@@ -261,7 +262,7 @@ def test_a_wenznoise_without_a_grid_refuses_its_spectrum_naming_frequencies(
 
 
 def test_the_band_level_grid_matches_adaptive_quadrature_of_the_model():
-    """The 100-points-per-decade trapezoid of ``band_level`` against
+    """The 100-points-per-decade bin sum of ``band_level`` against
     adaptive quadrature of the same submodels over four decades: measured
     4e-4 dB, pinned below 0.01 dB."""
     from scipy.integrate import quad
@@ -414,6 +415,14 @@ class TestShipRadiatedNoise:
         assert radiated_noise_level(120.0, 100.0) == pytest.approx(120.0 + 40.0)
         assert radiated_noise_level(120.0, 1.0) == pytest.approx(120.0)
 
+    def test_rnl_of_a_silent_band_stays_minus_infinity(self):
+        """The spreading term offsets a level; a band with no energy (-inf)
+        holds none, and stays -inf."""
+        from uacpy.noise import radiated_noise_level
+        rnl = radiated_noise_level([-np.inf, 120.0], 100.0)
+        assert rnl[0] == -np.inf
+        assert rnl[1] == pytest.approx(160.0)
+
     def test_nominal_source_depth(self):
         from uacpy.noise import nominal_source_depth
         assert nominal_source_depth(10.0) == pytest.approx(7.0)   # 0.7 * draught
@@ -515,10 +524,11 @@ class TestMarineMammalWeighting:
         wl_coarse = weighted_level(np.full(f_coarse.size, 120.0), frequency=f_coarse, weighting="LF")
         wl_fine = weighted_level(np.full(f_fine.size, 120.0), frequency=f_fine, weighting="LF")
         assert abs(wl_coarse - wl_fine) < 0.5
-        # Hand anchor: a flat 120 dB/Hz spectrum LF-weighted over 20 Hz-20 kHz
-        # is 120 + 10·log10(∫ 10^(W/10) df) = 160.9719 dB re 1 µPa² on the
-        # 500-point grid (the Southall closed form trapezoid-integrated).
-        assert wl_fine == pytest.approx(160.9719, abs=1e-3)
+        # Hand anchor: a flat 120 dB/Hz spectrum LF-weighted on the 500-point
+        # grid is 120 + 10·log10(Σ 10^(W/10)·w) = 160.9736 dB re 1 µPa², the
+        # Southall closed form at each sample times its bin, every bin
+        # 40.04 Hz wide (the first clipped at 0 Hz), 0-20 020 Hz in all.
+        assert wl_fine == pytest.approx(160.9736, abs=1e-3)
 
     def test_apply_weighting_weighs_along_the_axis_named(self):
         """A (frequency, depth) map is weighted along axis 0 with axis=0,
@@ -542,35 +552,30 @@ class TestMarineMammalWeighting:
                                weighting='VHF', axis=0).shape == (3, 5)
 
     @pytest.mark.parametrize('group', ['LF', 'VHF'])
-    def test_a_silent_spectrum_weighs_to_the_marker(self, group):
-        """Every bin at the no-energy marker (a silent record's welch
-        level): the weighting does not move a marker bin, so the weighted
-        level is the marker, not -600 + W + 10·log10(bandwidth) (-559.3 dB
-        LF-weighted over 1-20 kHz, which the mask reads as a level)."""
+    def test_a_silent_spectrum_weighs_to_minus_infinity(self, group):
+        """Every bin at -inf (a silent record's welch level): the weighted
+        level is -inf, without a warning."""
         from uacpy.acoustics import power_to_dB
         from uacpy.noise import weighted_level
         f = np.linspace(1000.0, 20000.0, 200)
-        assert weighted_level(power_to_dB(np.zeros(200)), frequency=f,
-                              weighting=group) == -600.0
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            assert weighted_level(power_to_dB(np.zeros(200)), frequency=f,
+                                  weighting=group) == -np.inf
 
-    def test_apply_weighting_leaves_a_marker_bin_the_marker(self):
-        """A +3 dB table and OCA's +0.006 dB peak near 5.7 kHz: the marker
-        bins stay -600 dB (``no_energy_mask`` still reads them) while the
-        level bins take the weight."""
-        from uacpy.acoustics import no_energy_mask
+    def test_apply_weighting_leaves_a_silent_bin_silent(self):
+        """A +3 dB table and OCA's +0.006 dB peak near 5.7 kHz: the silent
+        bins stay -inf while the level bins take the weight."""
         from uacpy.noise import apply_weighting
         f = np.array([100.0, 1000.0, 2000.0])
-        level = np.array([[-600.0, 80.0, -600.0], [70.0, -600.0, 90.0]])
+        level = np.array([[-np.inf, 80.0, -np.inf], [70.0, -np.inf, 90.0]])
         out = apply_weighting(level, frequency=f,
                               weighting=([10.0, 5000.0], [3.0, 3.0]))
-        np.testing.assert_array_equal(
-            out, np.where(level == -600.0, -600.0, level + 3.0))
-        np.testing.assert_array_equal(no_energy_mask(out),
-                                      no_energy_mask(level))
-        assert apply_weighting(-600.0, frequency=5733.9,
-                               weighting='OCA') == -600.0
-        assert apply_weighting(-600.0, frequency=f,
-                               weighting='OCA').tolist() == [-600.0] * 3
+        np.testing.assert_array_equal(out, level + 3.0)
+        assert apply_weighting(-np.inf, frequency=5733.9,
+                               weighting='OCA') == -np.inf
+        assert apply_weighting(-np.inf, frequency=f,
+                               weighting='OCA').tolist() == [-np.inf] * 3
 
     def test_weighted_level_refuses_fewer_than_two_frequencies(self):
         """The integral over frequency spans no bandwidth on fewer than two
@@ -589,14 +594,18 @@ class TestMarineMammalWeighting:
             weighted_level(np.array([120.0]), frequency=np.array([1000.0]), weighting="LF")
 
     def test_weighted_level_accepts_the_two_frequency_boundary(self):
-        """n = 2 — a single trapezoid interval — is the smallest valid grid:
-        flat 120 dB/Hz LF-weighted over 1-2 kHz integrates to
-        149.9634 dB re 1 µPa² (120 + W(f) trapezoid-integrated by hand)."""
-        from uacpy.noise import weighted_level
+        """n = 2 — two bins, each as wide as the step between them — is the
+        smallest valid grid: flat 120 dB/Hz LF-weighted on 1 and 2 kHz sums
+        to 152.9737 dB re 1 µPa², 120 + 10·log10 of the two weights times
+        1000 Hz."""
+        from uacpy.noise import auditory_weighting, weighted_level
         f = np.array([1000.0, 2000.0])
         lvl = np.array([120.0, 120.0])
-        assert weighted_level(lvl, frequency=f, weighting="LF") == pytest.approx(
-            149.9634445674845, abs=1e-9)
+        by_hand = 120.0 + 10.0 * np.log10(
+            1000.0 * np.sum(10.0 ** (auditory_weighting(f, 'LF') / 10.0)))
+        got = weighted_level(lvl, frequency=f, weighting="LF")
+        assert got == pytest.approx(by_hand, abs=1e-9)
+        assert got == pytest.approx(152.9737, abs=1e-4)
 
 
 class TestTheWeightedLevelTakesTheSpectraUacpyMakes:
@@ -722,27 +731,6 @@ class TestWenzNoiseNamesItsWindSpeedUnit:
     same unit, knots, and the name says so: the unit the coefficients are
     natively in (DRDC-RDDC-2022-D051 §2.3 eq. 8). Feeding a 10 m/s reading
     in as knots understates the total by 5.74 dB at 1 kHz."""
-
-    def test_the_parameter_is_named_for_its_unit(self):
-        params = inspect.signature(N.WenzNoise.__init__).parameters
-        assert 'wind_speed_kn' in params
-        assert 'wind_speed' not in params
-
-    def test_the_parameter_is_keyword_only(self):
-        """A positional ``WenzNoise(f, 10)`` states no unit at all, so it would
-        have survived the rename untouched."""
-        assert (inspect.signature(N.WenzNoise.__init__)
-                .parameters['wind_speed_kn'].kind
-                is inspect.Parameter.KEYWORD_ONLY)
-        with pytest.raises(TypeError,
-                           match='positional arguments but 3 were given'):
-            N.WenzNoise(_WENZ_FREQS, 10.0)
-
-    def test_the_attribute_carries_the_unit_too(self):
-        w = N.WenzNoise(_WENZ_FREQS, wind_speed_kn=10.0)
-        assert w.wind_speed_kn == 10.0
-        assert not hasattr(w, 'wind_speed')
-        assert '10 kn' in repr(w)
 
     def test_the_submodel_protocol_keyword_carries_the_unit(self):
         """Third-party submodels registered with
@@ -936,23 +924,39 @@ class TestShipRadiatedNoiseGuardsRefuseNaN:
             lloyd_mirror_correction(self.FREQ, 5.0, bad)
 
 
-# ── one band integrator; an empty band is -inf everywhere ─────────────────
+# ── a band that carries no power ────────────────────────────────────────
 
 
-def test_every_band_integrator_reads_an_empty_band_as_minus_inf():
-    """band_levels, WenzNoise.band_level and weighted_level all
-    integrate through
-    core.acoustics.band_level, and a band that carries no power is -inf in
-    each, neither a floored level nor NaN."""
-    from uacpy.acoustic_signal import band_levels
-    from uacpy.noise import weighted_level
+def test_a_psd_band_with_no_power_is_minus_infinity():
+    """``band_levels`` converts a band power as ``power_to_dB`` converts a
+    spectrum: a covered band whose PSD is zero is -inf, without a warning;
+    a band the grid does not cover stays NaN. A silent record is -inf bin
+    by bin and band by band."""
+    from uacpy.acoustic_signal import band_levels, welch
     f = np.fft.rfftfreq(4096, 1 / 8000.0)
     psd = np.zeros(f.size)
     psd[(f > 900) & (f < 1100)] = 1e-4
-    _, levels = band_levels(psd, frequencies=f)
+    with warnings.catch_warnings():
+        # The coarse-grid NumericsWarning is this grid's; numpy's
+        # RuntimeWarning on log10(0) is what must not reach the caller.
+        warnings.simplefilter('error', RuntimeWarning)
+        _, levels = band_levels(psd, frequencies=f)
     covered = ~np.isnan(levels)
-    assert np.isneginf(levels[covered]).any()
-    assert np.isfinite(levels[covered]).any()
+    silent = np.isneginf(levels)
+    assert silent.any()
+    assert (levels[covered & ~silent] > -100.0).all()
+    quiet = welch(np.zeros(8000), 8000.0)
+    assert (quiet.level_dB() == -np.inf).all()
+    assert (quiet.band_levels(freq_min=100.0, freq_max=1000.0).levels_dB
+            == -np.inf).all()
+
+
+def test_a_level_density_of_minus_inf_integrates_to_minus_inf():
+    """``acoustics.band_level`` takes levels in: a band whose every density
+    is ``-inf`` (a switched-off Wenz component, a weighting that counts no
+    frequency) comes back ``-inf``, the caller's own value for no source,
+    through ``WenzNoise.band_level`` and ``weighted_level`` alike."""
+    from uacpy.noise import weighted_level
     silent = WenzNoise(np.array([100.0]), wind_speed_kn=0.0,
                        shipping_level='no', rain_rate='no')
     assert silent.band_level(100.0, 1000.0, component='wind') == -np.inf

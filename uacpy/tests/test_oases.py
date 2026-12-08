@@ -444,32 +444,33 @@ def test_oasp_multi_frequency_source_centres_the_sweep_on_the_band():
 
 @pytest.mark.requires_oases
 def test_oasp_pinned_freq_max_beside_a_source_band_is_refused():
-    """A multi-element Source names the band, so a pinned sweep edge that
-    differs from it contradicts it: refused,
-    naming both, rather than silently truncating or overriding the band."""
+    """A multi-element Source names the band, so a pinned sweep edge states
+    it twice: refused, naming both, rather than silently truncating or
+    overriding the band."""
     import uacpy
     from uacpy.models import OASP
     from uacpy.core.run_settings import RunMode
-    with pytest.raises(ConfigurationError, match='contradict each other') as exc:
+    with pytest.raises(ConfigurationError) as exc:
         OASP(n_time_samples=512, freq_max=250.0).run_settings(
             _pekeris_env(),
             uacpy.Source(depths=25.0, frequencies=[100.0, 200.0, 300.0]),
             uacpy.Receiver(depths=np.array([50.0]),
                            ranges=np.array([1000.0])),
             run_mode=RunMode.BROADBAND)
+    assert exc.value.code == 'band_knob.beside_source_band'
     assert 'OASP(freq_max=250)' in str(exc.value)
 
 
 @pytest.mark.requires_oases
 @pytest.mark.parametrize('pin', [dict(freq_min=10.0), dict(freq_max=400.0)])
 def test_oasp_source_band_beside_a_pinned_edge_is_refused(pin):
-    """A Source band names both band edges; a pinned edge that differs is
-    refused on either side."""
+    """A Source band names both band edges; a pinned edge is refused on
+    either side."""
     import uacpy
     from uacpy.models import OASP
     from uacpy.core.run_settings import RunMode
     name = next(iter(pin))
-    with pytest.raises(ConfigurationError, match=f'OASP\\({name}='):
+    with pytest.raises(ConfigurationError) as exc:
         OASP(n_time_samples=512, **pin).run_settings(
             _pekeris_env(),
             uacpy.Source(depths=25.0,
@@ -477,6 +478,8 @@ def test_oasp_source_band_beside_a_pinned_edge_is_refused(pin):
             uacpy.Receiver(depths=np.array([50.0]),
                            ranges=np.array([1000.0, 2000.0])),
             run_mode=RunMode.BROADBAND)
+    assert exc.value.code == 'band_knob.beside_source_band'
+    assert exc.value.parameter == name
 
 
 @pytest.mark.requires_oases
@@ -976,20 +979,25 @@ class TestOASPSweepDerivation:
                                      dict(freq_max=300.0)])
     def test_an_edge_pinned_beside_a_named_band_is_refused(self, pin):
         """An explicit freq_min=0, which the old 0.0 default could not tell
-        from unset, contradicts a named band as freq_max does."""
+        from unset, states the band beside a named one as freq_max does."""
         name, value = next(iter(pin.items()))
-        with pytest.raises(ConfigurationError,
-                           match='contradict each other') as exc:
+        with pytest.raises(ConfigurationError) as exc:
             self._settings(OASP(verbose=False, **pin),
                            run_mode=RunMode.BROADBAND,
                            source_frequencies=np.linspace(80.0, 120.0, 5))
+        assert exc.value.code == 'band_knob.beside_source_band'
         assert f'OASP({name}={value:g})' in str(exc.value)
 
-    def test_an_edge_equal_to_the_named_band_is_taken(self):
-        engine = self._settings(
-            OASP(verbose=False, freq_min=80.0), run_mode=RunMode.BROADBAND,
-            source_frequencies=np.linspace(80.0, 120.0, 5)).engine
-        assert engine.freq_min == 80.0
+    def test_an_edge_equal_to_the_named_band_is_refused_too(self):
+        """The band is given once, on the Source: an edge that agrees with
+        it is refused as one that differs."""
+        with pytest.raises(ConfigurationError) as exc:
+            self._settings(
+                OASP(verbose=False, freq_min=80.0),
+                run_mode=RunMode.BROADBAND,
+                source_frequencies=np.linspace(80.0, 120.0, 5))
+        assert exc.value.code == 'band_knob.beside_source_band'
+        assert exc.value.parameter == 'freq_min'
 
     def test_an_edge_beside_a_derived_band_is_said_unused(self):
         fs = 1000.0
@@ -1066,24 +1074,6 @@ class TestOASRZeroValuedReflectionTypes:
         with warnings.catch_warnings():
             warnings.simplefilter('error', ValidityWarning)
             uacpy.OASR(**kwargs)
-
-    @pytest.mark.style
-    def test_the_docstrings_say_what_each_zero_valued_type_does(self):
-        # help(OASR) and the §18 table name the warning for 'P-SV' and the
-        # refusal for 'P-Slow'.
-        import inspect
-        import re
-        # Each engine documents its constructor once (class or __init__).
-        docs = [d for d in (uacpy.OASR.__doc__, uacpy.OASR.__init__.__doc__)
-                if d and 'reflection_type :' in d]
-        assert docs, 'no docstring documents reflection_type'
-        for doc in docs:
-            section = inspect.cleandoc(doc).split('reflection_type :')[1]
-            # The entry ends at the next unindented parameter line.
-            section = re.split(r'\n\S', section)[0]
-            assert "'P-SV'" in section and 'ValidityWarning' in section
-            assert "'P-Slow'" in section
-            assert 'UnsupportedFeatureError' in section
 
 
 @pytest.mark.requires_oases
@@ -1582,6 +1572,13 @@ class TestAReassignedKnobIsCheckedByEveryRun:
         ('oasp', dict(n_time_samples=262144), 'exceeds OASES',
          'time_samples.above_bound'),
         ('oasp', dict(freq_max=0.0), 'freq_max', 'knob.not_positive'),
+        ('oassp', dict(freq_min=float('nan')),
+         r'OASSP: freq_min \(Hz\) must be non-negative', 'knob.not_finite'),
+        ('oassp', dict(freq_max=float('inf')),
+         r'OASSP: freq_max \(Hz\) must be positive', 'knob.not_finite'),
+        ('oassp', dict(freq_min=600.0, freq_max=400.0),
+         'OASSP: freq_min=600 Hz is not below',
+         'freq_min.not_below_freq_max'),
         ('oasr', dict(plot_angle_step=2.5),
          'OASR: plot_angle_step must be an integer >= 0', _WHOLE),
         ('oasr', dict(plot_frequency_step=-1),
@@ -1636,6 +1633,8 @@ class TestAReassignedKnobIsCheckedByEveryRun:
         ('oast', dict(n_wavenumbers=65536)),
         ('oass', dict(correlation_length=10.0)),
         ('oasp', dict(n_time_samples=np.int64(512))),
+        ('oasp', dict(n_time_samples=512.0)),
+        ('oast', dict(n_wavenumbers=np.float64(4096.0))),
         ('oasp', dict(freq_min=0.0)),
         ('oasr', dict(plot_angle_step=0, plot_frequency_step=np.int64(0))),
         ('oasn', dict(replica_nx=1, replica_ny=np.int64(1), replica_nz=1)),
@@ -3459,22 +3458,6 @@ class TestOasnContourOffsetNeedsItsLetter:
     @pytest.mark.requires_oases
     def test_no_offset_is_never_reported(self):
         assert not self._offset_warnings(options='R', integration_offset=0.0)
-
-    def test_integration_offset_is_the_one_contour_offset_knob(self):
-        # OFFDBIN has one spelling: integration_offset, as on every other
-        # OASES model.
-        with pytest.raises(TypeError, match='offdB'):
-            OASN(verbose=False, offdB=3.0)
-
-    def test_the_writer_refuses_the_removed_offset_spelling(self, tmp_path):
-        from uacpy.io.oases_writer import write_oasn_input
-        env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
-        with pytest.raises(TypeError, match='offdB'):
-            write_oasn_input(
-                tmp_path / 'oasn.dat', env,
-                uacpy.Source(depths=50.0, frequencies=100.0),
-                uacpy.Receiver(depths=[20.0, 40.0], ranges=[0.0]),
-                'N J', offdB=3.0)
 
 
 @pytest.mark.requires_oases

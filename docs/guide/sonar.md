@@ -156,7 +156,8 @@ through the functions above: `.signal_excess(tl_dB)` is `passive_signal_excess`
 or `active_signal_excess` with its terms (a per-range `RL` runs along
 `range_axis`, the last axis by default), `.figure_of_merit()` is the loss at
 which `SE = 0` (one-way `TL` for a passive budget, two-way `2·TL` for an active
-one), and `.signal_excess_field(tl_field)` is the §2 map. It has every
+one), and `.signal_excess_field(tl_field)` is the §2 map at the budget's own
+`source_level_dB`, whatever level the TL field carries. It has every
 record's exports: `.to_dict()` / `SonarBudget.from_dict()`, `.to_xarray()` /
 `from_xarray()` and `.to_netcdf(path)` / `from_netcdf(path)` round-trip it;
 `.summary()` is one line.
@@ -181,17 +182,19 @@ evaluate the sonar equation at every `(depth, range)` sample of it:
 
 | Call | Takes | Gives |
 |---|---|---|
-| `passive_signal_excess_field(tl_field, *, source_level_dB=None, noise_level_dB, detection_threshold_dB, directivity_index_dB=None, array_gain_dB=None, processing_loss_dB=0.0)` | a TL `Field` | `SE` `Field` |
-| `active_signal_excess_field(tl_field, *, source_level_dB=None, target_strength_dB, detection_threshold_dB, noise_level_dB=None, reverberation_level_dB=None, directivity_index_dB=None, array_gain_dB=None, processing_loss_dB=0.0)` | a TL `Field` | `SE` `Field` |
+| `passive_signal_excess_field(tl_field, *, noise_level_dB, detection_threshold_dB, directivity_index_dB=None, array_gain_dB=None, processing_loss_dB=0.0)` | a TL `Field` | `SE` `Field` |
+| `active_signal_excess_field(tl_field, *, target_strength_dB, detection_threshold_dB, noise_level_dB=None, reverberation_level_dB=None, directivity_index_dB=None, array_gain_dB=None, processing_loss_dB=0.0)` | a TL `Field` | `SE` `Field` |
 | `transition_probability_field(se_field, *, sigma_dB)` | an `SE` `Field` | `P_D` `Field` |
 | `detection_ranges_field(se_field, *, crossing='outermost')` | an `SE` `Field` with a range axis: a cut `se.at(depth=z)` or the `(depth, range)` map | detection range (m): a float for a cut, one per depth (on `se.coords['depth']`) for a map |
 
-The two map functions build a `SonarBudget` from their keywords and evaluate
-it (`budget.signal_excess_field(tl_field)` is the same map).
-`source_level_dB=None` takes the TL field's own `source_level_dB` (set by
-`Source(source_level_dB=...)` on the run) and is refused when the field has
-none; the map's `source_level_dB` is the level the budget used, and the
-`P_D` map inherits it.
+The two map functions take no source level: `SL` is the `source_level_dB` the
+TL field carries, set by `Source(source_level_dB=...)` on the run, and a field
+that carries none is refused (`field.no_source_level`). They build a
+`SonarBudget` from that level and their keywords and evaluate it. For a level
+other than the run's, restamp the field (`tl_field.replace(source_level_dB=...)`)
+or state the level on a budget: `SonarBudget(mode, source_level_dB=...,
+...).signal_excess_field(tl_field)` uses its own. The map's `source_level_dB`
+is the level the budget used, and the `P_D` map inherits it.
 `transition_probability_field` and `detection_ranges_field` are the Field
 forms of two array functions: `transition_probability(signal_excess_dB, *,
 sigma_dB)` and `detection_ranges(ranges, *, signal_excess_dB, axis=-1,
@@ -217,8 +220,8 @@ result into the sonar equation sample by sample:
 ```python
 best = (np.abs(weights.conj() @ p) ** 2).max(axis=0)   # p: (n_elements, ...)
 ag = 10.0 * np.log10(best / np.mean(np.abs(p) ** 2, axis=0))
-se = sonar.passive_signal_excess_field(tl, source_level_dB=120.0,
-                                       noise_level_dB=75.0, array_gain_dB=ag,
+se = sonar.passive_signal_excess_field(tl, noise_level_dB=75.0,
+                                       array_gain_dB=ag,
                                        detection_threshold_dB=dt)
 ```
 
@@ -256,12 +259,12 @@ from uacpy.plot import plot_detection_probability, plot_signal_excess
 from figure_scripts._common import deep_water, shallow_water
 
 env, source, receiver = deep_water()     # 5000 m Munk channel, source at 1000 m, 50 Hz
+source.source_level_dB = 125.0           # the target's radiated level; the TL field carries it
 
 DT_PASSIVE = sonar.detection_threshold_energy(
     0.5, 1e-4, bandwidth=50.0, integration_time=10.0)     # −7.55 dB
 
-PASSIVE_DEEP = dict(source_level_dB=125.0, noise_level_dB=65.0,
-                    directivity_index_dB=15.0,
+PASSIVE_DEEP = dict(noise_level_dB=65.0, directivity_index_dB=15.0,
                     detection_threshold_dB=DT_PASSIVE)
 
 tl = Bellhop(beam_type='G', n_beams=0, backend='fortran').run(
@@ -320,15 +323,15 @@ not supplied, an array term as an array; the map's NetCDF keeps it.
 ## 3. Figure of merit and detection range
 
 ```python
-PASSIVE_SHELF = dict(source_level_dB=110.0, noise_level_dB=75.0,
-                     directivity_index_dB=15.0,
+PASSIVE_SHELF = dict(noise_level_dB=75.0, directivity_index_dB=15.0,
                      detection_threshold_dB=DT_PASSIVE)
 
 env, source, receiver = shallow_water()  # 100 m over sand, source at 25 m, 200 Hz
+source.source_level_dB = 110.0
 tl = Kraken().run(env, source, receiver, run_mode=RunMode.INCOHERENT_TL)
 se = sonar.passive_signal_excess_field(tl, **PASSIVE_SHELF)
 
-fom = sonar.figure_of_merit(**PASSIVE_SHELF)              # 57.55 dB
+fom = sonar.figure_of_merit(110.0, **PASSIVE_SHELF)       # 57.55 dB
 cut = se.at(depth=60.0)
 r_det = sonar.detection_ranges_field(cut)                          # 3013.3 m
 ranges = sonar.detection_ranges_field(se)          # one per se.coords['depth']
@@ -554,9 +557,12 @@ the tails. For fluctuation statistics beyond Gaussian-in-dB the standard tool
 is Abraham's **gamma fluctuating-intensity** model, parametrised by SNR and a
 scintillation index — `SI = 0` deterministic, `SI = 1` Gaussian-fluctuating,
 higher means more fluctuation, and `SI ≈ 2.5` reproduces the `σ_dB = 10` case.
-`uacpy` does not implement it, and neither of the detector functions in
-[§5](#5-detection-theory--where-dt-comes-from) is a fluctuating-signal `P_D`
-model.
+`sonar.square_law_detection_probability(snr_dB, pf, fluctuation='gamma',
+scintillation_index=...)` implements it for one pulse, with the other signal
+models of [§5](#signal-fluctuation-and-the-square-law-detector); neither
+`albersheim_snr` nor `detection_threshold_energy` models a gamma-fluctuating
+signal (`albersheim_snr` assumes a steady one, `detection_threshold_energy` a
+Gaussian one).
 
 ---
 
@@ -575,6 +581,14 @@ that turns that promise into decibels.
 | `roc_curve(deflection, n_points=200)` | a `RocCurve` `(pfa, pd)` (it unpacks as two arrays), `P_F` log-spaced over `[1e-6, ~1]`; `.plot()` draws it |
 | `albersheim_snr(pd, pf, n_pulses=1)` | required per-sample SNR (dB), envelope detector |
 | `detection_threshold_energy(pd, pf, bandwidth, integration_time, *, exact=True)` | `DT` (dB), energy detector: the exact Gamma-statistic threshold; `exact=False` gives Abraham's large-`M` form `5·log10(d/(w·t))`, optimistic at small `w·t` and warned outside 1 dB |
+| `square_law_detection_probability(snr_dB, pf, *, fluctuation, n_pulses=1, rice_ratio_dB=None, scintillation_index=None)` | `P_D` of a square-law detector for a deterministic, Gaussian, Rician or gamma-fluctuating signal — [below](#signal-fluctuation-and-the-square-law-detector) |
+| `square_law_snr(pd, pf, *, fluctuation, n_pulses=1, rice_ratio_dB=None, scintillation_index=None)` | the per-sample SNR (dB) that reaches `pd`, the inverse of the above in `snr_dB` |
+| `k_distribution_false_alarm(threshold_dB, *, shape)` | `P_F` of the squared envelope in K-distributed clutter, threshold in dB re the mean intensity — [below](#clutter-tails) |
+| `k_distribution_threshold_dB(pf, *, shape)` | the threshold (dB re the mean) that holds `pf` in K clutter, the inverse of the above |
+| `lognormal_false_alarm(threshold_dB, *, sigma_dB)` | `P_F` in log-normal clutter of `sigma_dB` standard deviation |
+| `lognormal_threshold_dB(pf, *, sigma_dB)` | the threshold (dB re the mean) that holds `pf` in log-normal clutter |
+| `rayleigh_mixture_false_alarm(threshold_dB, *, weights, powers_dB)` | `P_F` in a mixture of Rayleigh components, threshold re the mixture's mean |
+| `rayleigh_mixture_threshold_dB(pf, *, weights, powers_dB)` | the threshold (dB re the mixture's mean) that holds `pf` in the mixture |
 | `per_look_false_alarm(pf_scan, n_looks)` | per-look `P_F` holding a scan at `pf_scan` |
 | `scan_false_alarm(pf_look, n_looks)` | rate a max-over-looks detector achieves |
 
@@ -724,6 +738,160 @@ fluctuating signal. They are different receivers and give different numbers:
 at `(0.5, 10⁻⁴)` for a 0.1 s, 100 Hz pulse, 9.40 − 10.00 = −0.60 dB against
 the energy detector's 2.33 dB. The budget of §8 uses the energy detector; say
 which one a budget assumes.
+
+### Signal fluctuation and the square-law detector
+
+`albersheim_snr` assumes a steady signal and `detection_threshold_energy` a
+Gaussian-fluctuating one. `square_law_detection_probability` and
+`square_law_snr` take the signal model as an argument.
+
+Notation (Abraham §2.3.5 and §7.5). `snr_dB` is `10·log10(S)`, `S` the SNR **per
+sample at the squared-envelope detector**: the quantity `albersheim_snr` and
+`detection_threshold_energy` return. `M = n_pulses` samples are summed
+incoherently, in unit noise power, so a noise-only threshold is
+`h = Γ⁻¹(1 − P_F; M)` (Abraham p.463). `n_pulses` is the samples integrated into
+one decision; `n_looks` of `per_look_false_alarm` is the number of independent
+decisions in a scan. They are different quantities and are not interchangeable.
+
+`fluctuation` has no default, as `sigma_dB` has none: it is a claim about the
+signal.
+
+| `fluctuation` | Signal | `P_D` | Source |
+|---|---|---|---|
+| `'deterministic'` | steady | non-central χ², `2M` degrees of freedom; Marcum `Q₁` at `M = 1` | Abraham Eqs. 7.206–7.210, p.462–463; Ainslie Eq. 7.92, p.360 |
+| `'gaussian'` | Gaussian (Rayleigh envelope), fluctuating independently pulse to pulse | `Γ̄(M, h/(1 + S))` | Abraham Eqs. 7.215–7.216, §7.5.2.2, p.464; Ainslie Eq. 7.127, p.370 |
+| `'rician'` | steady plus Gaussian, `rice_ratio_dB` the steady over the fluctuating power | non-central χ², rescaled | Abraham Eq. 7.221, p.466; §7.5.3.2, p.467 |
+| `'gamma'` | gamma-distributed intensity of scintillation index `scintillation_index` | negative-binomial mixture of incomplete gammas | Abraham Eq. 7.231, p.468–469 |
+
+The scintillation index is 0 for a deterministic signal, 1 for a Gaussian one and
+`1/α` for a gamma intensity of shape `α`; the Rician model runs between the first
+two as `rice_ratio_dB` falls. `'gamma'` is one pulse only: `n_pulses > 1` is
+refused (`fluctuation.single_pulse_only`), because Abraham prints no
+multi-pulse formula for it (p.470). The other three treat the `M` samples as
+independent from pulse to pulse; slowly fluctuating, correlated pulses are not
+modelled.
+
+```python
+import numpy as np
+from uacpy import sonar
+
+pf = np.logspace(-8, -1, 200)
+pd = sonar.square_law_detection_probability(
+    10.0, pf, fluctuation='gamma', scintillation_index=2.5)
+sonar.RocCurve(pf, pd).plot()                       # the ROC at 10 dB SNR
+
+dt = sonar.square_law_snr(0.9, 1e-6, fluctuation='rician',
+                          rice_ratio_dB=3.0, n_pulses=4)    # 9.62 dB
+```
+
+The SNR each model asks for at `P_F = 10⁻⁶`, `n_pulses = 1`:
+
+| `fluctuation` | `P_D = 0.5` | `P_D = 0.9` |
+|---|--:|--:|
+| `'deterministic'` | 11.24 dB | 13.18 dB |
+| `'rician'`, 3 dB | 11.98 dB | 18.49 dB |
+| `'gaussian'` | 12.77 dB | 21.14 dB |
+| `'gamma'`, SI 2.5 | 15.56 dB | 33.52 dB |
+
+The more the signal fluctuates, the further the 0.9 point moves out: its tail
+of deep fades has to be paid for in SNR. Against Albersheim's fit,
+`square_law_snr(0.5, 1e-4, fluctuation='deterministic')` is 9.398 dB where
+`albersheim_snr(0.5, 1e-4)` is 9.396 dB, and
+`detection_threshold_energy` equals the `'gaussian'` model at `n_pulses = w·t`
+when `w·t` is whole.
+
+### CFAR: normalising by the background
+
+A fixed threshold holds `P_F` only while the noise power is known. A CFAR
+(constant false-alarm rate) detector estimates it from the cells around the test
+cell and thresholds `T = Y/λ̂`, the intensity over that estimate. The window
+(Hodges §13.1.3.4) has `n_training` training cells in all, half on each side of
+the test cell, outside `n_guard` guard cells **per side** that keep the target's
+own energy out of the estimate; Hodges' "4-3-4" window is `n_training=8,
+n_guard=1`. `'cell_averaging'` divides by the mean of the training cells and
+`'order_statistic'` by the `k`-th smallest, with `k = ⌈0.75·L⌉` unless `rank=`
+says otherwise. The first and last `n_training/2 + n_guard` cells have no full
+window and are NaN.
+
+```python
+from uacpy.acoustic_signal import (analytic_signal, cfar_loss_dB,
+                                   cfar_normalize, cfar_threshold,
+                                   matched_filter)
+
+y = np.abs(analytic_signal(matched_filter(rx, replica))) ** 2   # squared envelope
+t = cfar_normalize(y, n_training=32, n_guard=2)
+l_eq = 2 * (16 / fs) * bandwidth + 2     # independent cells of 16 a side at bandwidth
+hits = t > cfar_threshold(1e-6, n_independent=l_eq)
+dt += cfar_loss_dB(0.9, 1e-6, n_independent=l_eq)
+```
+
+The noise cells of the squared envelope are exponential, those of the square of
+the real output are not. `cfar_normalize` averages its window of `n_training`
+samples; the threshold and the loss take `n_independent`, the window's
+independent cells, `L_eq` below, not its 32 samples. Example 28 does the same.
+
+`cfar_threshold` is the exponential-background threshold on `T`, linear: cell
+averaging is `h = L·(P_F^(−1/L) − 1)` (Abraham Eq. 8.336, p.596; Barkat §11.3,
+Eqs. 11.17–11.19), tending to the known-noise `−ln P_F` as `L` grows; the order
+statistic is Abraham Eq. 8.372, p.606. `cfar_loss_dB` is what the estimate costs in
+SNR for a Gaussian-fluctuating signal, one pulse (Abraham Eq. 8.356 for cell
+averaging, p.601; Eq. 8.376 for the order statistic, p.607); the deterministic
+signal is not computed.
+
+What is assumed and not checked: training cells that are independent, exponential
+(a squared envelope of Gaussian noise) and share the test cell's mean. Data
+sampled finer than the bandwidth hold fewer independent cells than the window:
+pass the equivalent count `L_eq = 2·T_half·W + 2` (Abraham Eq. 8.339, p.597) as
+`n_independent` to `cfar_threshold` and `cfar_loss_dB`, which take a non-integer
+one for cell averaging; `cfar_normalize` takes the cell count of the data. Interferers in the
+training cells mask a target, and a background that changes across the window
+raises the false-alarm rate (Abraham §8.6.2, p.602–603).
+
+As a rule of thumb the loss falls under 1 dB from 32 training cells at
+`P_F = 10⁻⁶` and `P_D = 0.9` (Abraham p.601): cell averaging at `L = 32` costs
+0.97 dB there, the order statistic of rank 24 costs 1.45 dB.
+
+### Clutter tails
+
+Reverberation and sea-floor returns have tails heavier than the exponential of
+Gaussian noise, so a threshold set for Rayleigh clutter false-alarms far more
+often than designed. Three models give `P_F` of the squared envelope, each with
+a threshold inverse. All take the intensity at **unit mean**, and a threshold in
+dB re that mean, `h = 10^(threshold_dB/10)` (Abraham Fig. 7.9, p.436), so the
+three share one axis with the exponential `P_F = exp(−h)`.
+
+- **K-distribution** (`shape` α): a Gamma-distributed local mean under
+  exponential speckle (Abraham Eq. 7.146, p.440). The scintillation index is
+  `1 + 2/α` (Eq. 7.151, p.441); `α → ∞` is the exponential and `α = 0.5` the
+  Weibull `exp(−√(2h))` (p.446).
+- **Log-normal** (`sigma_dB`): the intensity in dB is normal with that standard
+  deviation, shifted so that the mean intensity is 1 (Abraham p.447).
+- **Rayleigh mixture** (`weights`, `powers_dB`): `P_F = Σ wᵢ·exp(−h/λᵢ)`
+  (Abraham Eq. 7.179, p.452–453). `powers_dB` matter only relative to one
+  another, and the threshold is referenced to the mixture's mean, not to a
+  component.
+
+```python
+import uacpy.sonar as sonar
+
+t_k = sonar.k_distribution_threshold_dB(1e-6, shape=1.0)       # 17.75 dB
+pf = sonar.lognormal_false_alarm(t_k, sigma_dB=5.57)           # P_F at that threshold
+t_mix = sonar.rayleigh_mixture_threshold_dB(
+    1e-6, weights=[0.9, 0.1], powers_dB=[0, 10])               # 17.82 dB
+```
+
+At `P_F = 10⁻⁶` the thresholds re the mean intensity are 11.40 dB for the
+exponential; 13.09, 17.75 and 19.80 dB for K shapes 10, 1 and 0.5; 22.90 dB for
+log-normal clutter of 5.57 dB; and 17.82 dB for the mixture `[0.9, 0.1]` of
+powers `[0, 10]` dB. The K-distribution is computed from its Bessel form, and
+from the uniform large-order expansion of the Bessel function (NIST DLMF
+10.41.4) where the Bessel value is not finite (large shape at small
+thresholds); `P_F` that underflows to 0 deep in the tail still has a threshold.
+The clutter inverses return dB, `cfar_threshold` a linear threshold on `T`.
+
+Not computed: the detection probability of a target in heavy-tailed clutter
+(Abraham §7.5.5) and a CFAR threshold for these backgrounds (Abraham Eq. 8.377);
+`cfar_threshold` is the exponential background's.
 
 ---
 
@@ -1089,6 +1257,7 @@ ACTIVE_SL, ACTIVE_NL, DIRECTIVITY = 170.0, 60.0, 15.0
 PULSE_LENGTH, BEAMWIDTH, SONAR_HEIGHT = 0.5, 0.3, 75.0
 
 env, source, _ = shallow_water()
+source.source_level_dB = ACTIVE_SL       # the projector's level, carried by tl_field
 receiver = uacpy.Receiver(depths=np.linspace(1.0, 99.0, 60),
                           ranges=np.linspace(200.0, 30_000.0, 300))
 tl_field = Kraken().run(env, source, receiver, run_mode=RunMode.INCOHERENT_TL)
@@ -1106,8 +1275,8 @@ rl = sonar.boundary_reverberation(
     pulse_length=PULSE_LENGTH, horizontal_beamwidth=BEAMWIDTH,
     tl_dB=tl_bottom)
 
-budget = dict(source_level_dB=ACTIVE_SL, target_strength_dB=ts,
-              noise_level_dB=ACTIVE_NL, directivity_index_dB=DIRECTIVITY,
+budget = dict(target_strength_dB=ts, noise_level_dB=ACTIVE_NL,
+              directivity_index_dB=DIRECTIVITY,
               detection_threshold_dB=DT_ACTIVE)
 se_noise = sonar.active_signal_excess_field(tl_field, **budget)
 se_both = sonar.active_signal_excess_field(tl_field, reverberation_level_dB=rl,
@@ -1469,8 +1638,9 @@ intend.
 **The `*_field` budgets read `Field.kind`.** The TL argument must be a
 propagation loss (a model run, or `Field.broadband_loss()`): a received
 `'level'` field (already SL − TL), a `'signal_excess'` field (the budget's own
-output) or a `'reverberation'` loss is refused by name, since each is a dB grid
-that would otherwise pass for TL. `transition_probability_field`, and the two
+output), a `'reverberation'` loss or any other kind but `'pressure'` is refused
+by name (`field.not_pressure`), since each is a dB grid that would otherwise
+pass for TL. `transition_probability_field`, and the two
 plotters `plot_signal_excess` / `plot_detection_probability`, likewise take only
 the kind their builder tags.
 
@@ -1526,6 +1696,14 @@ to make the mismatch behaviour visible.
   and their `ka` bounds, §3.5.3-§3.5.4 for the single-angle boundary
   reverberation form (Eq. 3.237) and the signal-to-reverberation ratio in a
   waveguide (after Zhou and Harrison), §9.2 for the incoherent energy detector.
+- Abraham (continued) — §7.5 for the signal models of the square-law detector
+  (Eqs. 7.206–7.231), Eqs. 7.144–7.151 and 7.179 (pp.438–453) for the clutter
+  tails, §8.6 for CFAR normalisers (Eqs. 8.336–8.376), and §2.3.5.2
+  for Hmam's closed-form inverse of the deterministic detection curve, as Abraham
+  prints it, the oracle `square_law_snr` is checked against. Barkat, M., *Signal
+  Detection and Estimation* — §11.3, the cell-averaging CFAR (Eqs. 11.17–11.19).
+  Hodges, R. P., *Underwater Acoustics: Analysis, Design and Performance of
+  Sonar* — §13.1.3.4, the split-window normaliser.
 - Etter, P. C., *Underwater Acoustic Modeling and Simulation* — Tables 11.1 and
   11.2 for the sonar parameters and their combinations, Ch. 9 and §10.3 for scattering and
   reverberation, §11.5.7.1 for matched-field processing.

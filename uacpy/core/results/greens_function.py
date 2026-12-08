@@ -13,10 +13,10 @@ from uacpy.core.acoustics.wavenumber import (
 )
 from uacpy.core.exceptions import (ConfigurationError, FallbackWarning,
                                    ProvenanceWarning)
+from uacpy.core._grid import axis_match_tolerance, edge_sample_past_axis
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 
-from uacpy.core.results._base import (Result, axis_match_tolerance,
-                                      coordinate_axis)
+from uacpy.core.results._base import Result, coordinate_axis
 from uacpy.core.results.quantities import coordinate_unit
 from uacpy.core.results.field import Field
 from uacpy.core.results._superposition import _stack_fields
@@ -267,13 +267,10 @@ class GreensFunction(Result):
                     FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
             return 0
         ifreq = int(np.argmin(np.abs(freqs - asked)))
-        ordered = np.sort(freqs)
-        low = ordered[0] - 0.5 * (ordered[1] - ordered[0])
-        high = ordered[-1] + 0.5 * (ordered[-1] - ordered[-2])
-        if not low <= asked <= high:
+        if edge_sample_past_axis(freqs, asked) is not None:
             warnings.warn(
                 f"GreensFunction.to_field: frequency={asked:g} Hz lies "
-                f"outside the stored band [{ordered[0]:g}, {ordered[-1]:g}] "
+                f"outside the stored band [{freqs.min():g}, {freqs.max():g}] "
                 f"Hz by more than half a frequency step; the edge slice at "
                 f"{freqs[ifreq]:g} Hz is transformed instead.",
                 FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)

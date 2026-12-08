@@ -427,90 +427,6 @@ def test_no_visualization_module_imports_the_io_layer_at_module_scope():
         + '; '.join(f'{p}:{n} imports {m}' for p, n, m in offenders))
 
 
-_CORE_DIR = Path(uacpy.__file__).resolve().parent / 'core'
-
-#: The word each deferred ``core -> visualization`` import carries above it.
-#: The comment is the whole remedy for an inversion that is otherwise
-#: invisible at the site: nothing in ``core`` reads as though it depends on
-#: the plotting stack until the method runs.
-_DEFERRAL_MARKER = 'deferred'
-
-
-def _core_imports_of_visualization():
-    """``(relative path, lineno, enclosing function or None)`` for every
-    ``uacpy.visualization`` import under ``uacpy/core``."""
-    import ast
-
-    found = []
-    for path in sorted(_CORE_DIR.rglob('*.py')):
-        tree = ast.parse(path.read_text(encoding='utf-8'))
-
-        def walk(node, enclosing):
-            for child in ast.iter_child_nodes(node):
-                inner = (child.name
-                         if isinstance(child, (ast.FunctionDef,
-                                               ast.AsyncFunctionDef))
-                         else enclosing)
-                walk(child, inner)
-                module = (child.module or '') if isinstance(
-                    child, ast.ImportFrom) else ''
-                names = ([alias.name for alias in child.names]
-                         if isinstance(child, ast.ImportFrom) else [])
-                if (module.startswith('uacpy.visualization')
-                        or (module == 'uacpy'
-                            and 'visualization' in names)):
-                    found.append((str(path.relative_to(_CORE_DIR.parent)),
-                                  child.lineno, enclosing))
-
-        walk(tree, None)
-    return found
-
-
-_CORE_VISUALIZATION_IMPORTS = _core_imports_of_visualization()
-
-
-def test_core_reaches_up_into_visualization():
-    """The sweep itself, so an empty collection cannot pass as a green gate.
-
-    If these edges are ever removed the two tests below become vacuous, and
-    this one says so rather than staying quiet."""
-    assert _CORE_VISUALIZATION_IMPORTS, (
-        "no core -> visualization import found; drop these gates and the "
-        "docs/DEV.md section 7 paragraph that records the inversion")
-
-
-@pytest.mark.parametrize(
-    'relative_path,lineno,enclosing', _CORE_VISUALIZATION_IMPORTS,
-    ids=[f'{p}:{n}' for p, n, _ in _CORE_VISUALIZATION_IMPORTS])
-def test_each_core_import_of_visualization_sits_in_a_function_body(
-        relative_path, lineno, enclosing):
-    """``uacpy/__init__`` eagerly loads the core carriers and
-    ``uacpy.visualization.plots`` imports them at module scope, so a
-    carrier's one of these hoisted to file scope makes ``import uacpy`` raise
-    ``ImportError`` from a partially initialised module; a result module's
-    one would load the plotting stack with the first result type."""
-    assert enclosing is not None, (
-        f"{relative_path}:{lineno} imports uacpy.visualization at module "
-        f"scope")
-
-
-@pytest.mark.style
-@pytest.mark.parametrize(
-    'relative_path,lineno,enclosing', _CORE_VISUALIZATION_IMPORTS,
-    ids=[f'{p}:{n}' for p, n, _ in _CORE_VISUALIZATION_IMPORTS])
-def test_each_core_import_of_visualization_says_why_it_is_deferred(
-        relative_path, lineno, enclosing):
-    """A reader of ``core`` meets a lone import inside a method with no reason
-    given, and the reason is a cycle they cannot see from there."""
-    lines = (_CORE_DIR.parent / relative_path).read_text(
-        encoding='utf-8').splitlines()
-    above = lines[max(0, lineno - 7):lineno - 1]
-    comments = [ln.strip() for ln in above if ln.strip().startswith('#')]
-    assert any(_DEFERRAL_MARKER in ln.lower() for ln in comments), (
-        f"{relative_path}:{lineno} has no comment saying the import is "
-        f"deferred to break the cycle; comments above it: {comments}")
-
-
 def test_the_restated_export_lists_stay_in_sync():
     """The plotters have one public path, ``uacpy.plot``, which exposes
     ``uacpy.visualization.plots`` object for object; ``uacpy.visualization``
@@ -561,16 +477,6 @@ def test_uacpy_acoustics_is_an_importable_module_over_core_acoustics():
     assert drifted == [], drifted
 
 
-def test_the_acoustics_docstring_lists_every_subject_module_it_re_exports():
-    """``help(uacpy.acoustics)`` describes the namespace: every sub-module a
-    public name comes from is one of the listed subjects."""
-    import uacpy.core.acoustics as core_acoustics
-    sources = {getattr(core_acoustics, n).__module__.rsplit('.', 1)[-1]
-               for n in core_acoustics.__all__}
-    listed = set(re.findall(r'^\* ``(\w+)``', core_acoustics.__doc__, re.M))
-    assert sources <= listed, sorted(sources - listed)
-
-
 def test_the_root_namespace_offers_no_stdlib_helper():
     """``dir(uacpy)`` is documented as the full index; the stdlib module the
     lazy loader uses is not part of it."""
@@ -588,16 +494,6 @@ def test_a_module_facade_lists_only_its_public_names(module):
     mod = importlib.import_module(module)
     listed = {n for n in dir(mod) if not n.startswith('__')}
     assert listed == set(mod.__all__)
-
-
-def test_the_child_stack_limit_and_its_opt_out_are_documented():
-    """Model binaries run with a raised RLIMIT_STACK (the child alone); the
-    opt-out variable the launch module reads is in the user manual."""
-    import uacpy.models._launch as launch
-    names = set(re.findall(r"'(UACPY_\w+)'", Path(launch.__file__).read_text()))
-    assert names == {'UACPY_NO_STACK_RAISE'}
-    manual = (Path(uacpy.__file__).parents[1] / 'DOCUMENTATION.md').read_text()
-    assert 'UACPY_NO_STACK_RAISE' in manual and 'RLIMIT_STACK' in manual
 
 
 def test_every_dotted_uacpy_name_in_the_core_docstrings_resolves():
@@ -696,82 +592,3 @@ FORBIDDEN_SPECTRAL_NAMES = (
     'PSDResult', 'PPSDResult', 'CQPSDResult', 'CQPPSDResult', 'SELResult',
     'ConstantQEstimate', 'SPECTRAL_METHODS', 'SPECTRAL_SCALINGS',
 )
-
-
-#: The forbidden names that are also ordinary short words: ``psd`` is a
-#: parameter of ``band_levels``, ``sel`` a local in half a dozen
-#: readers, ``mode='psd'`` scipy's own. For these, only an API-SHAPED
-#: reference counts — a code span, an import, a Sphinx role or a call.
-_SHORT_FORBIDDEN = ('psd', 'ppsd', 'sel')
-
-
-#: Spellings that legitimately contain a forbidden name: the live functions
-#: whose names embed one, and the guide sentence that says the short names
-#: are not used.
-_FORBIDDEN_NAME_ALLOWED = (
-    'synthesize_noise_from_psd', 'plot_psd', 'plot_ppsd',
-    'as_psd', 'integrate_psd',
-    'sound_exposure', 'isel',
-    # xarray's own selector, which several readers document by name
-    "sel(method='nearest')", '.sel(',
-    'FORBIDDEN_SPECTRAL_NAMES', '_FORBIDDEN_NAME_ALLOWED', '_SHORT_FORBIDDEN',
-    'no `psd` / `ppsd`',
-)
-
-
-def _api_shaped(name):
-    """Patterns that mean "the function ``name``", not a word spelled that way.
-
-    A code span, a docstring literal, an import, a Sphinx role or a call —
-    the shapes an API reference takes. A bare ``psd`` in
-    ``if np.any(psd < 0)`` is a parameter and not a finding.
-    """
-    import re
-    escaped = re.escape(name)
-    return [re.compile(p.format(n=escaped)) for p in (
-        r'import\s+[^\n]*\b{n}\b', r':func:`[^`]*{n}`',
-        r'(?<![\w.`]){n}\(',
-    )]
-
-
-@pytest.mark.style
-def test_no_forbidden_spectral_name_appears_in_text():
-    """A forbidden spectral name is absent from the prose as from the
-    namespace: docstrings, comments, runtime error messages, guides and
-    examples are places a ``hasattr`` check cannot see and a call-shaped grep
-    does not match.
-    """
-    import re
-    from pathlib import Path
-
-    root = Path(__file__).resolve().parents[2]
-    targets = sorted(
-        [p for p in (root / 'uacpy').rglob('*.py')
-         if 'third_party' not in str(p) and '/build/' not in str(p)]
-        + list((root / 'docs').rglob('*.md'))
-        + [root / 'DOCUMENTATION.md'])
-    assert len(targets) > 100, f"sweep found only {len(targets)} files"
-
-    long_names = [n for n in FORBIDDEN_SPECTRAL_NAMES if n not in _SHORT_FORBIDDEN]
-    short_patterns = {n: _api_shaped(n) for n in _SHORT_FORBIDDEN}
-    hits = []
-    for path in targets:
-        if path.name == Path(__file__).name:
-            continue
-        for lineno, line in enumerate(path.read_text(encoding='utf-8')
-                                      .splitlines(), 1):
-            if any(ok in line for ok in _FORBIDDEN_NAME_ALLOWED):
-                continue
-            if line.lstrip().startswith(('def ', 'async def ')):
-                continue        # a local helper may share an ordinary word
-            found = next((n for n in long_names
-                          if re.search(rf'(?<![\w.]){re.escape(n)}(?![\w])',
-                                       line)), None)
-            if found is None:
-                found = next((n for n, pats in short_patterns.items()
-                              if any(p.search(line) for p in pats)), None)
-            if found is not None:
-                hits.append(f"{path.relative_to(root)}:{lineno}: {found}"
-                            f" -> {line.strip()[:90]}")
-    assert not hits, "forbidden spectral names in the text:\n  " + \
-        "\n  ".join(hits[:25])

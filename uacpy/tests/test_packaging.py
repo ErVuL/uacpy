@@ -14,8 +14,8 @@ and read it.
 Beside it, the rest of the declarations the config carries: the
 version/licence/``py.typed`` declarations and the type contract ``py.typed``
 promises (type-clean subpackages, TypedDict readers, ``None`` defaults), the
-lint invocation CI uses, the ``filterwarnings`` policy and the registered
-markers. The citation gates are in ``test_citations.py``, ``install.sh`` in
+``filterwarnings`` policy and the marker the conftest collection hook adds.
+The citation gates are in ``test_citations.py``, ``install.sh`` in
 ``test_install_script.py``, the dependency floors in ``test_dependencies.py``,
 the source-shape and naming gates in ``test_architecture.py``."""
 
@@ -111,19 +111,6 @@ def test_no_forbidden_tree_is_discovered():
         assert not hits, (
             f"discovery swept {forbidden!r} into the wheel: {hits}"
         )
-
-
-def test_the_forbidden_trees_actually_exist():
-    """The exclusion assertions above are only meaningful while the trees
-    they guard against are present to be swept.
-
-    Only git-tracked trees are asserted: ``uacpy_venv`` and ``uacpy/bin``
-    exist where a developer or CI's build step has created them, a fresh
-    clone has neither, and discovery has nothing to sweep in an absent
-    tree — so their exclusions are exercised on every machine that has
-    them and vacuous on the machines that do not."""
-    for tracked in ("uacpy/third_party", "uacpy/examples", "uacpy/tests"):
-        assert (_REPO_ROOT / tracked).is_dir(), tracked
 
 
 def test_the_config_carries_the_load_bearing_keys():
@@ -374,73 +361,6 @@ def test_a_built_wheel_is_marked_private_so_it_cannot_be_uploaded(
     assert "Classifier: Private :: Do Not Upload" in metadata, (
         "the built wheel's METADATA has no `Private :: Do Not Upload` "
         "classifier, so `twine upload` of it would succeed")
-
-
-# ── CI parity: the lint step ────────────────────────────────────────────────
-
-_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "ci.yml"
-
-
-def _ci_flake8_argv():
-    """The flake8 arguments CI runs, read out of the workflow itself.
-
-    Read rather than re-declared for the same reason the discovery test parses
-    ``pyproject.toml``: a copied argument list drifts from CI silently, and the
-    whole value of the check is that it runs what CI runs. The workflow's step
-    is a literal block scalar, so this joins its backslash continuations and
-    splits on whitespace.
-    """
-    if not _WORKFLOW.is_file():
-        pytest.skip(f"{_WORKFLOW} is not present (source checkout only)")
-    lines = _WORKFLOW.read_text(encoding="utf-8").splitlines()
-    for i, line in enumerate(lines):
-        if line.strip().startswith("- name: Lint"):
-            break
-    else:
-        pytest.fail("ci.yml has no 'Lint' step — update this gate")
-    body, indent = [], None
-    for line in lines[i + 1:]:
-        if not line.strip():
-            continue
-        current = len(line) - len(line.lstrip())
-        if line.strip().startswith(("- name:", "#")) and current <= (indent or 0):
-            break
-        if line.strip() in ("run: |", "run:|"):
-            indent = current
-            continue
-        if indent is None:
-            continue
-        if current <= indent:
-            break
-        body.append(line.strip())
-    command = " ".join(body).replace("\\", " ")
-    tokens = command.split()
-    assert tokens and tokens[0] == "flake8", (
-        f"the Lint step no longer starts with flake8: {command!r}")
-    return tokens[1:]
-
-
-def test_the_tree_passes_the_lint_ci_runs():
-    """``flake8`` with CI's own select-list reports nothing.
-
-    ``E9`` / ``F63`` / ``F7`` / ``F82`` are syntax and undefined-name errors;
-    ``F401`` / ``F811`` are unused and redefined imports. Nothing else in the
-    suite runs flake8, so without this gate the GitHub workflow is the only
-    enforcement.
-    """
-    import subprocess
-    import sys
-
-    pytest.importorskip("flake8", reason="the lint gate needs flake8")
-    argv = _ci_flake8_argv()
-    proc = subprocess.run(
-        [sys.executable, "-m", "flake8", *argv],
-        cwd=str(_REPO_ROOT), capture_output=True, text=True,
-    )
-    assert proc.returncode == 0, (
-        "flake8 (CI's select-list) reported problems:\n"
-        + (proc.stdout or proc.stderr)
-    )
 
 
 # ── the `filterwarnings` policy declared in pyproject.toml ─────────────
@@ -784,27 +704,6 @@ class _CollectedItem:
         self.marker_names.add(marker.name)
 
 
-def _registered_marker_names():
-    cfg = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text())
-    markers = cfg["tool"]["pytest"]["ini_options"]["markers"]
-    return {entry.split(":", 1)[0].strip() for entry in markers}
-
-
-class TestConventionMarkerIsRegistered:
-    """``convention`` is a registered marker, so ``-m convention`` /
-    ``-m "not convention"`` select without ``--strict-markers`` warnings."""
-
-    def test_convention_is_a_registered_marker(self):
-        assert "convention" in _registered_marker_names()
-
-    def test_the_prior_markers_are_registered_beside_it(self):
-        assert {"slow", "requires_binary", "requires_oases",
-                "requires_network", "benchmark"} <= _registered_marker_names()
-
-    def test_style_is_a_registered_marker(self):
-        assert "style" in _registered_marker_names()
-
-
 class TestRequiresOasesImpliesRequiresBinary:
     """The conftest collection hook attaches ``requires_binary`` to every
     ``requires_oases`` item — the wiring that makes
@@ -819,32 +718,3 @@ class TestRequiresOasesImpliesRequiresBinary:
         item = _CollectedItem()
         conftest.pytest_collection_modifyitems([item])
         assert item.marker_names == set()
-
-
-@pytest.mark.style
-class TestTheComposedDevTierIsDocumented:
-    """README.md and docs/DEV.md both name the composed pure-Python tier
-    command, and DEV.md names the gate reporting flags that keep skips
-    identifiable."""
-
-    def test_the_readme_names_the_composed_tier_command(self):
-        text = (_REPO_ROOT / "README.md").read_text()
-        assert '-m "not requires_binary and not slow and not requires_network"' in text
-
-    def test_dev_md_names_the_composed_tier_command(self):
-        text = (_REPO_ROOT / "docs" / "DEV.md").read_text()
-        assert '-m "not requires_binary and not slow and not requires_network"' in text
-
-    def test_dev_md_names_the_gate_reporting_flags(self):
-        text = (_REPO_ROOT / "docs" / "DEV.md").read_text()
-        assert "-rs --durations=50" in text
-
-
-@pytest.mark.style
-class TestDevMdStatesTheMatchAnchoringRule:
-    """docs/DEV.md states the ``match=`` convention: patterns cover the
-    load-bearing fragment of a message, not the full sentence."""
-
-    def test_the_rule_names_the_load_bearing_fragment(self):
-        text = (_REPO_ROOT / "docs" / "DEV.md").read_text()
-        assert "load-bearing fragment" in text

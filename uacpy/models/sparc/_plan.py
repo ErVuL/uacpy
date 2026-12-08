@@ -14,11 +14,13 @@ from uacpy.core.exceptions import (
     ConfigurationError, FallbackWarning, NumericsWarning,
     UnsupportedFeatureError,
 )
-from uacpy.io.oalib_writer import at_env_media
+from uacpy.io.oalib_writer import at_env_media, at_mesh_count
 from uacpy.models._budget import memory_budget
 from uacpy.core.run_settings import Notice
 from uacpy.core.engine_defaults import SPARC_IMPLICITNESS
-from uacpy.models._knobs import is_real_number, positive_finite, whole_count
+from uacpy.core._validate import whole_count
+from uacpy.models._knobs import (
+    band_edges, is_real_number, positive_finite, whole_counts)
 from uacpy.models._window import check_pinned_window
 from uacpy.models.sparc._pulse import _validate_pulse_type
 
@@ -143,18 +145,23 @@ def check_knobs(*, c_low, c_high, output_mode, pulse_type, march_start,
                 freq_min, freq_max, courant_factor, max_launches, n_mesh,
                 rmax_factor, window_sound_speed, carrier_frequency=None,
                 consistent_mass=None,
-                implicitness=None, convection_velocity=None) -> None:
+                implicitness=None, convection_velocity=None,
+                n_time_samples=None) -> None:
     """Refuse a constructor knob no run could use: a pinned phase-speed
     bound that is not a positive finite speed or two with
     ``c_low >= c_high``, an unknown ``output_mode`` or
-    ``pulse_type``, a positive ``march_start``, a negative ``freq_min``, a
-    non-positive ``freq_max`` or a pinned band with ``freq_min >= freq_max``,
+    ``pulse_type``, a positive ``march_start``, a pulse-band edge no deck
+    can carry (:func:`~uacpy.models._knobs.band_edges`: a negative
+    ``freq_min``, a non-positive ``freq_max``, a value that is not finite,
+    a ``freq_min`` not below ``freq_max``),
     a non-positive ``courant_factor``, one past 1 under an ``implicitness``
     below :data:`SPARC_UNCONDITIONAL_IMPLICITNESS`, a pinned
     ``consistent_mass``, ``implicitness`` or ``convection_velocity`` that is
     not a finite number, a pinned ``max_launches`` below 1,
-    a pinned ``n_mesh`` count (one, or one per medium) that is not a whole
-    number of at least 0, an
+    a pinned ``n_mesh`` count (one, or one per medium) or ``n_time_samples``
+    that is not a whole number of at least 0 (``int()`` would truncate 2.5
+    in silence; fewer than two samples is refused once the run resolves
+    the grid, :func:`resolve_n_time_samples`), an
     ``rmax_factor`` below 1, and a non-positive or non-finite
     ``window_sound_speed`` or ``carrier_frequency``.
 
@@ -192,11 +199,8 @@ def check_knobs(*, c_low, c_high, output_mode, pulse_type, march_start,
             f"{SPARC_UNCONDITIONAL_IMPLICITNESS:g}.")
     if max_launches is not None:
         whole_count('SPARC: max_launches', max_launches, 1)
-    if isinstance(n_mesh, (list, tuple, np.ndarray)):
-        for count in n_mesh:
-            whole_count('SPARC: each n_mesh count', count, 0)
-    elif n_mesh is not None:
-        whole_count('SPARC: n_mesh', n_mesh, 0)
+    whole_counts('SPARC', 'n_mesh', n_mesh, 0)
+    whole_counts('SPARC', 'n_time_samples', n_time_samples, 0)
     # sparc.f90:152-155 stops the run when the farthest receiver lies past
     # RMax = rmax_factor × that range.
     positive_finite('SPARC: rmax_factor', rmax_factor, optional=True)
@@ -234,25 +238,16 @@ def check_knobs(*, c_low, c_high, output_mode, pulse_type, march_start,
             f"the first step. Use march_start <= 0 (the default -0.1 s "
             f"pre-rolls the march before the pulse)."
         )
-    # An inverted or negative band feeds sparc.f90:116 a negative
-    # kMax-kMin, i.e. Nk < 0 — the same silent all-zero field the
-    # run() Nk guard refuses — so fail here with the cause named. freq_min =
-    # 0 is legal and stays: sparc.f90:114 clamps kMin to 1e-20 for exactly
-    # that case, and doc/sparc.htm's own example deck reads "0.0 15.0".
-    if freq_min is not None and freq_min < 0.0:
-        raise ConfigurationError(
-            f"SPARC pulse band requires freq_min >= 0 Hz; got {freq_min}."
-        )
-    if freq_max is not None and freq_max <= 0.0:
-        raise ConfigurationError(
-            f"SPARC pulse band requires freq_max > 0 Hz; got {freq_max}."
-        )
-    if (freq_min is not None and freq_max is not None
-            and freq_min >= freq_max):
-        raise ConfigurationError(
-            f"SPARC pulse band requires freq_min < freq_max; got "
-            f"freq_min={freq_min} Hz, freq_max={freq_max} Hz."
-        )
+    # The pulse band, by the rule every engine's band edges are read
+    # (band_edges). freq_min = 0 is a band's low edge and stays:
+    # sparc.f90:114 clamps kMin to 1e-20 for exactly that case, and
+    # doc/sparc.htm's own example deck reads "0.0 15.0".
+    band_edges(
+        'SPARC', freq_min, freq_max,
+        why=("The deck's pulse-band line carries the two as fMin fMax "
+             "(sparc.f90:107), and the wavenumber grid is sized from them: "
+             "kMin = 2 pi fMin / cHigh up to kMax = 2 pi fMax / cLow "
+             "(sparc.f90:111-116)"))
 
 
 def reject_halfspace_bottom(env: Environment) -> None:
@@ -779,6 +774,7 @@ def resolve_n_mesh(env, freq_max: float, *, n_mesh) -> Union[int, List[int]]:
     # One count per MEDIUM, not one scalar: AT sizes each medium from its
     # OWN thickness and speed (ReadEnvironmentMod.f90:101-106), so the
     # water column's count broadcast to a 10 m sediment layer over-resolves
-    # that layer by the thickness ratio and the march fails outright.
-    return [max(int(_AT_POINTS_PER_WAVELENGTH * thickness * f / c), 10)
+    # that layer by the thickness ratio and the march fails outright. Each
+    # count is AT's own (at_mesh_count), at the band top.
+    return [at_mesh_count(thickness, c, f)
             for thickness, c in at_env_media(env)]

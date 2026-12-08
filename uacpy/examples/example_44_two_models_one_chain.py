@@ -83,18 +83,17 @@ dt = detection_threshold_energy(pd=PD, pf=per_look_false_alarm(PF, n_looks),
 se, pd_map, r_by_z = {}, {}, {}
 for label, p_map in pressure.items():
     # Bellhop's blank cells give a notice here
-    scan = beamform_field(p_map, elements, angles, FREQ, sound_speed=C_REF,
-                          weights=taper)
+    scan = beamform_field(p_map, angles, positions=elements, frequency=FREQ,
+                          sound_speed=C_REF, weights=taper)
     gain = mask_below_seafloor(scan.array_gain(), plane_depths, ranges,
                                env.bathymetry)
     tl_map = mask_below_seafloor(-power_to_dB(scan.element_power, ref=1.0),
                                  plane_depths, ranges, env.bathymetry)
     tl = uacpy.Field(data=tl_map,
                      coords={'depth': plane_depths, 'range': ranges},
-                     model=label)
+                     model=label, source_level_dB=SL)
     se[label] = passive_signal_excess_field(
-        tl, source_level_dB=SL, noise_level_dB=NL, array_gain_dB=gain,
-        detection_threshold_dB=dt)
+        tl, noise_level_dB=NL, array_gain_dB=gain, detection_threshold_dB=dt)
     pd_map[label] = transition_probability_field(se[label], sigma_dB=SIGMA_DB)
     r_by_z[label] = detection_ranges_field(se[label])
     covered = 100.0 * np.mean(np.asarray(se[label].data)[in_water] > 0.0)
@@ -118,8 +117,8 @@ band = np.linspace(FREQ - 60.0, FREQ + 60.0, 97)
 H = bellhop.run(env, uacpy.Source(depths=TARGET_DEPTH, frequencies=band),
                 uacpy.Receiver(depths=elements, ranges=[R_SHOT]),
                 run_mode=uacpy.RunMode.BROADBAND)
-beams = beamform_field(H.at(range=R_SHOT), elements, angles, band,
-                       sound_speed=C_REF, weights=taper)
+beams = beamform_field(H.at(range=R_SHOT), angles, sound_speed=C_REF,
+                       weights=taper)
 _, pulse = tone_burst(FREQ, 10, sample_rate=FS)
 t_start = R_SHOT / float(np.max(env.ssp.sound_speed))   # fastest water path
 look = float(angles[int(np.argmax(beams.power.mean(axis=1)))])

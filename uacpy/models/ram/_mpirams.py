@@ -46,7 +46,6 @@ from uacpy.models.ram._domain import (
 from uacpy.models.ram._band import (
     broadband_frequencies,
     report_band_grid_cost,
-    requested_broadband_bins,
     resolve_broadband_grid,
 )
 from uacpy.models.ram._stability import (
@@ -678,10 +677,7 @@ def resolve_mpirams_tl(env, source, receiver, *,
                         notices=None, knobs, log) -> dict:
     """Stage 3 of an mpiramS COHERENT_TL run: the grid at the source
     frequency, the deck's ``(fc, Q, T)`` sweep collapsed to the one bin
-    at fc (Q→∞, T=1) whatever ``q_factor`` / ``record_duration`` hold — the
-    TL field keeps only the centre bin, so a wider band pinned for broadband
-    runs would be marched and thrown away (a pinned value gives the notice of
-    :func:`_band.warn_if_band_pins_unused_on_tl`)."""
+    at fc (Q→∞, T=1), the only bin the TL field keeps."""
     freq = float(source.frequencies[0])
     zsrc = float(np.min(source.depths))
     ranges = receiver.ranges
@@ -720,9 +716,11 @@ def resolve_mpirams_band(env, source, receiver, *,
                           notices=None, knobs, log) -> dict:
     """Stage 3 of an mpiramS BROADBAND / TIME_SERIES run.
 
-    The band the result carries is the caller's own bins when they
-    define the grid, otherwise the ``(fc, Q, T)`` sweep itself. mpiramS
-    marches every bin of it on ONE grid (deltaz/deltar are read once,
+    The band (``source.frequencies``) is marched as the ``(fc, Q, T)``
+    sweep derived from it (:func:`_band.resolve_broadband_grid`), a
+    superset of its bins, and the result carries exactly the band's bins
+    (``requested_frequencies``). mpiramS marches every bin of the sweep on
+    ONE grid (deltaz/deltar are read once,
     peramx.f90:78-79, and the depth grid is sized at :391 before the
     frequency loop opens at :414-417), so the grid is sized at the band
     EDGES, not at fc: both steps at freq_max, where the wavelength is
@@ -735,16 +733,35 @@ def resolve_mpirams_band(env, source, receiver, *,
     6x coarser and its Lytaev error at 350 Hz is ~19x the freq_max value,
     while the freq_max grid costs only ~15% more range steps than a grid
     sized at fc.
+
+    A band that is not uniform is refused: no ``(fc, Q, T)`` sweep marches
+    it (the Collins backends march it bin by bin).
     """
-    freq, Q_bb, T_bb = resolve_broadband_grid(source,
-                                              notices=notices, knobs=knobs,
-                                              log=log)
+    freq, Q_bb, T_bb = resolve_broadband_grid(source, log=log)
+    if Q_bb is None:
+        # mpiramS's own rule: its loop marches the (fc, Q, T) sweep, bins
+        # at fc + m/T (peramx.f90:353-379). A TIME_SERIES band off one
+        # ladder was refused for its synthesis before this
+        # (models._band.refuse_a_band_not_uniform_ascending), so the run
+        # here is BROADBAND.
+        spacings = np.diff(np.atleast_1d(
+            np.asarray(source.frequencies, dtype=float)))
+        raise ConfigurationError(
+            f"RAM.run(run_mode=BROADBAND): the band is not uniformly spaced "
+            f"(spacing runs from {spacings.min():.6g} Hz to "
+            f"{spacings.max():.6g} Hz), and the mpiramS backend "
+            f"(backend='mpirams') marches an (fc, Q, T) sweep, whose bins "
+            f"sit at fc + m/T.",
+            remediation=("Pass a Source listing equispaced frequencies, or "
+                         "a Collins backend (backend='ramgeo' / 'rams' / "
+                         "'ramsurf'), which marches any list of frequencies "
+                         "on BROADBAND, one launch per bin."),
+            code='frequencies.not_equispaced', parameter='frequencies')
     rmax = float(np.max(receiver.ranges))
-    target = requested_broadband_bins(source, knobs=knobs)
+    target = np.atleast_1d(np.asarray(source.frequencies, dtype=float))
     marched = broadband_frequencies(freq, Q_bb, T_bb)
-    band = target if target is not None else marched
-    freq_min = float(np.min(band))
-    freq_max = float(np.max(band))
+    freq_min = float(np.min(target))
+    freq_max = float(np.max(target))
 
     searches = []
     dr, dz = resolve_mpirams_grid(
@@ -1012,7 +1029,7 @@ def check_mpirams_memory(zmax_pe, dz, freq, q_factor, record_duration,
 
     The binary has no estimate of its own (``allocate(psif(nzo,nf,nr))``
     at ``peramx.f90:399`` is the first thing that fails), so a many-range
-    broadband run at high ``q_factor`` would die of a MemoryError or an OOM
+    broadband run over many bins would die of a MemoryError or an OOM
     kill after the march. The march arrays grow with the depth rows alone,
     which a pinned ``accuracy`` marches with no depth-point cap
     (:func:`_grid.grid_for_pinned_accuracy`).
@@ -1065,8 +1082,8 @@ def check_mpirams_memory(zmax_pe, dz, freq, q_factor, record_duration,
             f"depths, faithful while they stay under a quarter wavelength "
             f"apart at the band's top, {top:g} Hz: depth_decimation <= "
             f"{faithful} here), "
-            "fewer receiver ranges, or fewer frequency bins (a larger "
-            "q_factor or a smaller record_duration); shrink the march with "
+            "fewer receiver ranges, or fewer frequency bins (a Source "
+            "listing a narrower or coarser band); shrink the march with "
             "a coarser dz (a looser accuracy, or accuracy unset), a "
             "shallower zmax, or fewer threads (OMP_NUM_THREADS)."))
     if notice is not None:
@@ -1306,8 +1323,9 @@ def assemble_tl_field(result, env, source, receiver, work_dir,
                                               model_name=knobs.model_name)
     # An exactly-zero sample is the pressure-release surface node (z = 0,
     # where mpiramS's field is identically zero). It is left at zero: the
-    # shared ``transmission_loss_dB`` floors it to the one no-energy level every
-    # model reports, rather than this wrapper writing a level of its own.
+    # shared ``transmission_loss_dB`` reports it as the one no-energy loss
+    # (+inf) every model reports, rather than this wrapper writing a level
+    # of its own.
 
     field = Field(
         data=pressure_field,
@@ -1453,7 +1471,7 @@ def assemble_broadband_field(result, env, source, receiver,
     )
     # An exactly-zero sample is the pressure-release surface node
     # (z = 0, where mpiramS's field is identically zero). It is left at
-    # zero for the shared ``transmission_loss_dB`` floor to report, so no
+    # zero for the shared ``transmission_loss_dB`` to report (+inf), so no
     # wrapper writes a no-energy level of its own.
 
     # Trim the marched (fc, Q, T) superset onto the caller's exact

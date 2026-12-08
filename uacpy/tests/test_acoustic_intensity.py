@@ -12,7 +12,6 @@ reads ``sin(kh)/(kh)`` of a wave's gradient, ``(kh)²/6`` low, and the
 intensity, linear in ``v``, carries that error times ``½·|p|``.
 """
 
-import inspect
 from unittest import mock
 
 import numpy as np
@@ -299,7 +298,7 @@ def test_time_average_of_tone_traces_equals_half_re_p_conj_v():
     assert repr(averaged) == (
         'VectorField(analytic, intensity radial/vertical W/m², band '
         '80–120 Hz, depths [30, 55] m × ranges [900, 1000, 1100] m, time '
-        'average)')
+        'average, ρc 1.54e+06 Pa·s/m)')
 
 
 def test_band_average_is_the_mean_of_the_bins():
@@ -332,7 +331,7 @@ def test_band_average_is_the_mean_of_the_bins():
             f"VectorField(analytic, {call.replace('_', ' ')} "
             f"radial/vertical W/m², band 80–120 Hz, depths [30, 55] m × "
             f"ranges [900, 1000, 1100] m, at frequency=100 Hz (band "
-            f"centroid), band average)")
+            f"centroid), band average, ρc 1.54e+06 Pa·s/m)")
 
 
 def test_a_band_average_takes_a_no_mode_bin_as_zero():
@@ -386,14 +385,6 @@ def test_the_methods_take_their_values_from_the_array_level_functions():
             instantaneous.parts[name].data,
             instantaneous_intensity(traces.pressure.data,
                                     traces.parts[name].data))
-
-
-@pytest.mark.style
-def test_the_methods_carry_no_intensity_arithmetic_of_their_own():
-    body = inspect.getsource(VectorField._intensity).split('"""')[2]
-    assert 'np.conj' not in body and '0.5' not in body
-    assert 'complex_intensity(' in body
-    assert 'instantaneous_intensity(' in body
 
 
 def test_the_sensor_axes_and_extractions_keep_the_average():

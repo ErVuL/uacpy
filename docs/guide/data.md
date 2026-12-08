@@ -260,6 +260,10 @@ grid   = uacpy.data.fetch_bathy_grid(lat_range, lon_range, n_lat=420, n_lon=420)
 length = uacpy.data.transect_length(A, B)                   # m
 ```
 
+A fetched environment keeps its transect as `env.transect`; `VectorField.to_north_east_down()` reads the transect the run recorded
+to turn a model's particle velocity or intensity into north, east and down, rotating each range by the
+great circle's bearing there (the waypoints of `transect_waypoints` lie on the same great circle).
+
 | Source | Coverage | Resolution | Licence | Offline |
 |---|---|---|---|---|
 | `gebco` | global | 15″ ≈ 450 m | public domain (attribution requested) | ✅ `--data gebco` (~7.5 GB) |
@@ -812,7 +816,7 @@ env = uacpy.data.fetch_environment(
 ```
 
 `'waverys'` (Copernicus WAVERYS) and `'ww3'` (NOAA WaveWatch III) invert an
-observed significant wave height to the effective PM wind with `hs_to_pm_wind(hs)` (`U = √(Hs/0.0214)`, U in m/s, returned in knots at the
+observed significant wave height to the effective PM wind with `hs_to_pm_wind(hs)` (`U = √(Hs/0.02134)`, U in m/s, returned in knots at the
 19.5 m PM height so it goes straight into
 `generate_sea_surface(rmax, wind_speed_19_5m_kn)`), which is public so you can apply
 the same inversion to a wave height of your own, so the realisation reproduces

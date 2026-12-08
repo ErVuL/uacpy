@@ -24,9 +24,10 @@ non-isotropic noise.
 :class:`SonarBudget` holds the terms of one budget (everything but the TL)
 and evaluates them through the array functions above; the ``*_field``
 variants (:func:`passive_signal_excess_field`,
-:func:`active_signal_excess_field`) build one and evaluate it over a model TL
-:class:`~uacpy.core.results.Field`, so performance maps over
-``(depth, range)`` come straight from a propagation run.
+:func:`active_signal_excess_field`) build one at the source level a model TL
+:class:`~uacpy.core.results.Field` carries and evaluate it over that field,
+so performance maps over ``(depth, range)`` come straight from a propagation
+run.
 :func:`transition_probability_field` and :func:`detection_ranges_field`
 are the Field forms of :func:`transition_probability` and
 :func:`detection_ranges`.
@@ -40,16 +41,15 @@ from typing import Optional, Union
 
 import numpy as np
 
-from uacpy.core.acoustics.levels import no_energy_mask, sum_levels_dB
-from uacpy.core.constants import NO_ENERGY_DB
+from uacpy.core.acoustics.levels import sum_levels_dB
 from uacpy.core._export import ExportRecord
 from uacpy.core.exceptions import (
     ConfigurationError, NumericsWarning, ValidityWarning,
 )
-from uacpy.core._validate import require_positive_finite_scalar
+from uacpy.core._validate import (
+    normalize_axis, require_positive_finite_scalar)
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.results import Field
-from uacpy.core.results.quantities import is_loss
 
 
 def echo_level(source_level_dB, tl_dB, target_strength_dB):
@@ -64,9 +64,9 @@ def echo_level(source_level_dB, tl_dB, target_strength_dB):
     target_strength_dB : float or array_like
         Target strength (dB).
     """
-    el = np.asarray(source_level_dB, float) - 2.0 * np.asarray(tl_dB, float) \
-        + np.asarray(target_strength_dB, float)
-    return _keep_no_energy_marker(el, tl_dB)
+    return (np.asarray(source_level_dB, float)
+            - 2.0 * np.asarray(tl_dB, float)
+            + np.asarray(target_strength_dB, float))[()]
 
 
 def noise_background(noise_level_dB, directivity_index_dB=None, *, array_gain_dB=None):
@@ -163,15 +163,14 @@ def passive_signal_excess(
     """
     _reject_field(tl_dB, 'passive_signal_excess', 'tl_dB',
                   'passive_signal_excess_field')
-    se = (
-        np.asarray(source_level_dB, float)
-        - np.asarray(tl_dB, float)
-        - noise_background(noise_level_dB, directivity_index_dB,
-                           array_gain_dB=array_gain_dB)
-        - np.asarray(detection_threshold_dB, float)
-        - np.asarray(processing_loss_dB, float)
-    )
-    return _keep_no_energy_marker(se, tl_dB)
+    received = np.asarray(source_level_dB, float) - np.asarray(tl_dB, float)
+    background = noise_background(noise_level_dB, directivity_index_dB,
+                                  array_gain_dB=array_gain_dB)
+    with np.errstate(invalid='ignore'):
+        se = (received - background
+              - np.asarray(detection_threshold_dB, float)
+              - np.asarray(processing_loss_dB, float))
+    return _undetectable_without_signal(se, received)
 
 
 def active_signal_excess(
@@ -253,9 +252,10 @@ def active_signal_excess(
     # The backgrounds add incoherently; an empty budget (no noise and no
     # reverberation) is refused above.
     background = sum_levels_dB(*backgrounds)
-    se = (el - background - np.asarray(detection_threshold_dB, float)
-          - np.asarray(processing_loss_dB, float))
-    return _keep_no_energy_marker(se, tl_dB)
+    with np.errstate(invalid='ignore'):
+        se = (el - background - np.asarray(detection_threshold_dB, float)
+              - np.asarray(processing_loss_dB, float))
+    return _undetectable_without_signal(se, el)
 
 
 def figure_of_merit(
@@ -324,15 +324,15 @@ def _tl_array_from_field(tl_field, who: str) -> np.ndarray:
             "loss; pass a TL / pressure Field (e.g. from "
             f"run_mode=COHERENT_TL). Got axes {list(tl_field.coords)}."
         )
-    kind = tl_field.kind
-    if not is_loss(kind) or kind == 'reverberation':
-        raise ConfigurationError(
-            f"{who}: tl_field is a {kind!r} field, not transmission loss "
-            f"— its dB values would be read as one-way TL.",
-            remediation=("Pass the propagation result itself (a model run, "
-                         "or Field.broadband_loss()). A 'level' field is "
-                         "SL - TL already; a 'signal_excess' field is what "
-                         "this function returns."))
+    tl_field._require_family(
+        who, "the one-way transmission loss the budget reads",
+        remediation=("Pass the propagation result itself (a model run, or "
+                     "Field.broadband_loss()). A 'level' field is SL - TL "
+                     "already; a 'signal_excess' field is what this "
+                     "function returns."))
+    # Checked before coherence: a field that holds no transmission loss is
+    # refused outright, without the coherent-TL advice first.
+    tl_field._require_dB_form(who)
     if tl_field.coherent:
         warnings.warn(
             f"{who}: tl_field is coherent TL, so it carries the "
@@ -425,17 +425,13 @@ def _require_per_range(values: np.ndarray, tl_field, who: str) -> None:
         )
 
 
-def _keep_no_energy_marker(se, tl_dB):
-    """``se`` with every cell whose one-way loss is the no-energy marker
-    (:func:`~uacpy.core.acoustics.levels.no_energy_mask`) set to the level
-    view of that marker, ``-NO_ENERGY_DB``. ``SL - TL - …`` would put such a
-    cell at a finite excess hundreds of dB down that the mask no longer
-    recognises (the rule :func:`~uacpy.core.acoustics.levels.received_level_dB`
-    applies to ``SL - TL``). The mask reads the one-way TL, so a two-way
-    budget does not turn a genuine deep null past 300 dB into the marker.
-    Every array function of the budget applies it, so scalar in gives a
-    scalar out."""
-    return np.where(no_energy_mask(tl_dB), -NO_ENERGY_DB, se)[()]
+def _undetectable_without_signal(se, signal):
+    """``se`` set to ``-inf`` wherever ``signal``, the level the receiver
+    gets from the target (``SL - TL`` passive, the echo level active), is
+    ``-inf``: a signal that carries no energy is undetectable whatever the
+    background, a background of ``-inf`` included, where the difference
+    alone would be ``-inf - -inf``, NaN, the package's no-data value."""
+    return np.where(np.isneginf(signal), -np.inf, se)[()]
 
 
 def _spawn_se_field(tl_field, se: np.ndarray, budget: dict) -> Field:
@@ -736,14 +732,12 @@ class SonarBudget(ExportRecord):
 
     def signal_excess_field(self, tl_field) -> Field:
         """This budget over a model TL :class:`~uacpy.core.results.Field`:
-        :func:`passive_signal_excess_field` or
-        :func:`active_signal_excess_field` with its terms."""
-        terms = self._terms()
-        mode = terms.pop('mode')
-        if mode == 'passive':
-            del terms['target_strength_dB'], terms['reverberation_level_dB']
-            return passive_signal_excess_field(tl_field, **terms)
-        return active_signal_excess_field(tl_field, **terms)
+        the map :func:`passive_signal_excess_field` or
+        :func:`active_signal_excess_field` gives, at this budget's own
+        ``source_level_dB`` whatever level ``tl_field`` carries."""
+        who = 'SonarBudget.signal_excess_field'
+        return _signal_excess_map(
+            tl_field, _tl_array_from_field(tl_field, who), self, who)
 
     def summary(self) -> str:
         """One line naming each supplied term; an array term by its span."""
@@ -783,19 +777,21 @@ class SonarBudget(ExportRecord):
             for name, value in self._terms().items()))
 
 
-def _budget_source_level(source_level_dB, tl_field, who: str):
-    """``source_level_dB``, or ``tl_field``'s own
-    :attr:`~uacpy.core.results.Field.source_level_dB` when it is ``None``;
-    refused when neither states one."""
-    if source_level_dB is None:
-        source_level_dB = tl_field.source_level_dB
+def _field_source_level(tl_field, who: str) -> float:
+    """The source level ``tl_field`` carries
+    (:attr:`~uacpy.core.results.Field.source_level_dB`, the
+    ``Source(source_level_dB=...)`` of its run), refused when it carries
+    none: the level the ``*_field`` functions evaluate their budget at."""
+    source_level_dB = tl_field.source_level_dB
     if source_level_dB is None:
         raise ConfigurationError(
-            f"{who}: no source level to evaluate the budget at, and "
-            f"tl_field carries none.",
-            remediation="Pass source_level_dB=, or set Source("
-                        "source_level_dB=...) on the run so its results "
-                        "carry it.")
+            f"{who}: tl_field carries no source level to evaluate the "
+            f"budget at.",
+            remediation="Set Source(source_level_dB=...) on the run so its "
+                        "results carry it, or state the level on a budget: "
+                        "SonarBudget(mode, source_level_dB=...)"
+                        ".signal_excess_field(tl_field).",
+            code='field.no_source_level', parameter='source_level_dB')
     return source_level_dB
 
 
@@ -810,14 +806,12 @@ def _signal_excess_map(tl_field, tl_dB, budget: SonarBudget,
     axes = list(tl_field.coords)
     se = budget.signal_excess(
         tl_dB, range_axis=axes.index('range') if 'range' in axes else -1)
-    se = _keep_no_energy_marker(se, tl_dB)
     return _spawn_se_field(tl_field, se, budget.to_dict())
 
 
 def passive_signal_excess_field(
     tl_field,
     *,
-    source_level_dB=None,
     noise_level_dB,
     detection_threshold_dB,
     directivity_index_dB=None,
@@ -831,21 +825,23 @@ def passive_signal_excess_field(
     (real dB TL, or complex pressure — converted via ``Field.dB``) and
     evaluates the sonar equation at every ``(depth, range)`` sample.
 
+    The target's radiated level SL (at 1 m) is not an argument: it is the
+    :attr:`~uacpy.core.results.Field.source_level_dB` that ``tl_field``
+    carries, the ``Source(source_level_dB=...)`` of the run. A field that
+    carries none is refused (``code='field.no_source_level'``). For a level
+    other than the run's, build a :class:`SonarBudget` with it and call
+    :meth:`SonarBudget.signal_excess_field`.
+
     Parameters
     ----------
     tl_field : Field
-        One-way TL field from any model run; a budget wants
-        ``run_mode=RunMode.INCOHERENT_TL`` or ``Field.broadband_loss()``
-        (a coherent field is accepted with a warning, since its fringes
-        move the detection range).
-    source_level_dB : float, optional
-        Target radiated level SL, at 1 m. ``None`` (default) is
-        ``tl_field``'s own :attr:`~uacpy.core.results.Field.source_level_dB`
-        (``Source(source_level_dB=...)`` on the run); refused when neither
-        states one.
+        One-way TL field from any model run, carrying its source level; a
+        budget wants ``run_mode=RunMode.INCOHERENT_TL`` or
+        ``Field.broadband_loss()`` (a coherent field is accepted with a
+        warning, since its fringes move the detection range).
     noise_level_dB : float
         Ambient noise level NL at the array, in the same band reference as
-        ``source_level_dB`` — see :func:`noise_background`.
+        the source level — see :func:`noise_background`.
     directivity_index_dB : float, optional
         Receiving directivity index DI (dB); ``None`` (default) is 0 dB.
     detection_threshold_dB : float
@@ -877,7 +873,7 @@ def passive_signal_excess_field(
     tl_dB = _tl_array_from_field(tl_field, who)
     budget = SonarBudget._checked(
         who, mode='passive',
-        source_level_dB=_budget_source_level(source_level_dB, tl_field, who),
+        source_level_dB=_field_source_level(tl_field, who),
         noise_level_dB=noise_level_dB,
         detection_threshold_dB=detection_threshold_dB,
         directivity_index_dB=directivity_index_dB,
@@ -888,7 +884,6 @@ def passive_signal_excess_field(
 def active_signal_excess_field(
     tl_field,
     *,
-    source_level_dB=None,
     target_strength_dB,
     detection_threshold_dB,
     noise_level_dB=None,
@@ -906,21 +901,20 @@ def active_signal_excess_field(
         reverb-limited: ``SE = SL - 2*TL + TS - RL - DT``
 
     ``tl_field`` carries the one-way TL; the two-way path assumes a
-    monostatic geometry (same TL out and back).
+    monostatic geometry (same TL out and back). It also carries the
+    projector's source level SL (at 1 m), its
+    :attr:`~uacpy.core.results.Field.source_level_dB` — see
+    :func:`passive_signal_excess_field`.
 
     Parameters
     ----------
     tl_field : Field
-        One-way TL field from any model run.
-    source_level_dB : float, optional
-        Projector source level SL, at 1 m. ``None`` (default) is
-        ``tl_field``'s own :attr:`~uacpy.core.results.Field.source_level_dB`;
-        refused when neither states one.
+        One-way TL field from any model run, carrying its source level.
     target_strength_dB : float
         Target strength TS (dB).
     noise_level_dB : float, optional
         Ambient noise level NL, in the same band reference as
-        ``source_level_dB`` and ``reverberation_level_dB`` (see
+        the source level and ``reverberation_level_dB`` (see
         :func:`noise_background`). Provide this and/or
         ``reverberation_level_dB``.
     reverberation_level_dB : float or array, optional
@@ -953,7 +947,7 @@ def active_signal_excess_field(
     tl_dB = _tl_array_from_field(tl_field, who)
     budget = SonarBudget._checked(
         who, mode='active',
-        source_level_dB=_budget_source_level(source_level_dB, tl_field, who),
+        source_level_dB=_field_source_level(tl_field, who),
         target_strength_dB=target_strength_dB,
         detection_threshold_dB=detection_threshold_dB,
         noise_level_dB=noise_level_dB,
@@ -971,7 +965,10 @@ def transition_probability(signal_excess_dB, *, sigma_dB):
     log-normal under signal-plus-noise, Gaussian in dB with mean ``DT + SE``
     and standard deviation ``sigma_dB`` (Urick Fig. 12.10; Abraham §2.3.7.1).
     ``P_D = 0.5`` on ``SE = 0``. What that curve does and does not model is
-    set out at :func:`transition_probability_field`, its Field form.
+    set out at :func:`transition_probability_field`, its Field form. For one
+    pulse in noise, a fluctuating-signal ``P_D`` from the detector statistics
+    is ``square_law_detection_probability(..., fluctuation='gamma',
+    scintillation_index=...)`` in :mod:`uacpy.sonar.detection`.
 
     Parameters
     ----------
@@ -1058,8 +1055,9 @@ def transition_probability_field(se_field, *, sigma_dB) -> Field:
     optimistic in the tails; as ``sigma_dB → 0`` it degenerates to a
     step at ``SE = 0`` rather than the deterministic-signal ROC
     (Abraham §2.3.7.1). For fluctuation statistics beyond Gaussian-in-dB
-    (e.g. the gamma-fluctuating-intensity model), compute ``P_D`` from
-    the detector statistics directly via :mod:`uacpy.sonar.detection`.
+    (e.g. the gamma-fluctuating-intensity model), one pulse's ``P_D`` is
+    ``square_law_detection_probability(..., fluctuation='gamma',
+    scintillation_index=...)`` in :mod:`uacpy.sonar.detection`.
     """
     if isinstance(se_field, Field) and se_field.is_complex:
         raise ConfigurationError(
@@ -1168,10 +1166,11 @@ def detection_ranges(ranges, *, signal_excess_dB, axis=-1,
     (once per call, with the count of such curves and the first one's
     shadow), since "beyond the grid" is then not "detected everywhere";
     :func:`detection_annuli` and ``crossing='first'`` give that structure.
-    When the outermost positive sample and the next finite sample are
+    When the outermost positive sample and the next sample with data are
     separated by no-data (NaN) cells, the positive sample's range is returned
     as-is — a crossing inside a no-data hole has no modelled location to
-    interpolate.
+    interpolate. A ``-inf`` excess (a cell no energy reached) is data, and
+    undetectable: a crossing beside it lies at the finite sample.
 
     The same call gives the range an exposure criterion is reached at: pass
     the level minus the criterion as the excess, e.g.
@@ -1245,6 +1244,7 @@ def _detection_ranges(ranges, signal_excess_dB, axis, crossing, *, who,
         raise ConfigurationError(
             f"{who}: signal_excess_dB must have a range axis; got a "
             "scalar.")
+    axis = normalize_axis(se, axis, who)
     moved = np.moveaxis(se, axis, -1)
     if moved.shape[-1] != r.size:
         raise ConfigurationError(
@@ -1304,7 +1304,8 @@ def detection_annuli(ranges, *, signal_excess_dB):
     ranges : array_like
         Strictly increasing ranges (m); any other order is refused.
     signal_excess_dB : array_like
-        Signal excess (dB) at each range; NaN is no data.
+        Signal excess (dB) at each range; NaN is no data, ``-inf`` a cell
+        no energy reached (undetectable).
     """
     r = np.asarray(ranges, dtype=float)
     se = np.asarray(signal_excess_dB, dtype=float)
@@ -1313,7 +1314,7 @@ def detection_annuli(ranges, *, signal_excess_dB):
             "detection_annuli: ranges and signal_excess shape mismatch; got "
             f"ranges shape {r.shape} and signal_excess_dB shape {se.shape}.")
     _require_increasing_ranges(r.ravel(), 'detection_annuli')
-    known = np.isfinite(se)
+    known = ~np.isnan(se)
     idx = np.where(known)[0]
     r, se = r[idx], se[idx]
     annuli, start = [], None
@@ -1322,19 +1323,36 @@ def detection_annuli(ranges, *, signal_excess_dB):
             if i == 0 or idx[i] - idx[i - 1] > 1:
                 start = float(r[i])
             else:
-                frac = se[i - 1] / (se[i - 1] - se[i])
-                start = float(r[i - 1] + frac * (r[i] - r[i - 1]))
+                start = _zero_crossing(r[i - 1], r[i], se[i - 1], se[i])
         elif se[i] < 0.0 and start is not None:
             if idx[i] - idx[i - 1] > 1:
                 end = float(r[i - 1])
             else:
-                frac = se[i - 1] / (se[i - 1] - se[i])
-                end = float(r[i - 1] + frac * (r[i] - r[i - 1]))
+                end = _zero_crossing(r[i - 1], r[i], se[i - 1], se[i])
             annuli.append((start, end))
             start = None
     if start is not None:
         annuli.append((start, float(r[-1])))
     return annuli
+
+
+def _zero_crossing(r0, r1, se0, se1) -> float:
+    """The range (m) where the signal excess crosses zero between the
+    samples ``(r0, se0)`` and ``(r1, se1)``, of opposite signs: the linear
+    interpolation's root. Beside an infinite excess (``-inf`` is a cell no
+    energy reached) that root sits at the finite sample, the limit of the
+    line as the other end runs off; between two infinite ones the line has
+    no root to place, and the crossing is the detectable sample's own
+    range, as at a no-data hole."""
+    if np.isfinite(se0) and np.isfinite(se1):
+        frac = se0 / (se0 - se1)
+    elif np.isfinite(se0):
+        frac = 0.0
+    elif np.isfinite(se1):
+        frac = 1.0
+    else:
+        frac = 0.0 if se0 >= 0.0 else 1.0
+    return float(r0 + frac * (r1 - r0))
 
 
 #: What to do about an ``inf`` detection range whose curve dips below zero
@@ -1355,7 +1373,7 @@ def _detection_range(r, se, crossing):
         if not annuli:
             return np.nan, None
         first = annuli[0]
-        known = np.isfinite(se)
+        known = ~np.isnan(se)
         if first[0] > float(r[known][0]):
             # The nearest sampled range is already in shadow: there is no
             # first-loss range from the source outward.
@@ -1365,10 +1383,10 @@ def _detection_range(r, se, crossing):
             return np.inf, None
         return first[1], None
     # NaN marks a cell the propagation model never filled (no data), not a
-    # cell where the target is undetectable, so the crossing is sought
-    # among the sampled ranges only — the same no-data handling as
-    # :meth:`Field.max`.
-    known = np.isfinite(se)
+    # cell where the target is undetectable (-inf, no energy reached it),
+    # so the crossing is sought among the sampled ranges only — the same
+    # no-data handling as :meth:`Field.max`.
+    known = ~np.isnan(se)
     if not known.any():
         return np.nan, None
     idx = np.where(known)[0]
@@ -1400,6 +1418,5 @@ def _detection_range(r, se, crossing):
     # inside it has no modeled location to interpolate.
     if idx[last_pos + 1] - idx[last_pos] > 1:
         return float(r[last_pos]), None
-    se0, se1 = se[last_pos], se[last_pos + 1]
-    frac = se0 / (se0 - se1)
-    return float(r[last_pos] + frac * (r[last_pos + 1] - r[last_pos])), None
+    return _zero_crossing(r[last_pos], r[last_pos + 1], se[last_pos],
+                          se[last_pos + 1]), None

@@ -10,10 +10,11 @@ from typing import Dict, Optional, Tuple, Union
 import numpy as np
 
 from uacpy.models._band import (
-    ARRIVALS_RECORD_FACTOR, ESTIMATED_RECORD_ORIGIN, BandResolution,
-    refuse_a_record_stated_twice,
+    ARRIVALS_RECORD_FACTOR, BAND_EDGE_KNOBS, ESTIMATED_RECORD_ORIGIN,
+    BandResolution, refuse_a_record_stated_twice,
 )
-from uacpy.models._knobs import boolean_knob, whole_count
+from uacpy.core._validate import whole_count
+from uacpy.models._knobs import boolean_knob
 from uacpy.models._spec import ModelSpec
 from uacpy.models._window import c_low_floor_notice, check_pinned_window
 from uacpy.core.run_settings import (
@@ -29,13 +30,13 @@ from uacpy.io.oases_writer import (
     write_oassp_input, oases_wavenumber_bounds, bottom_interface_roughness,
     oassp_bottom_interfaces, refuse_unintegrable_spectral_exponent,
     refuse_unusable_correlation_length, refuse_unusable_integration_window,
-    oases_option_letters,
+    oases_option_letters, check_n_time_samples, check_n_wavenumbers,
 )
 from uacpy.io.oases_reader import OasesRhsHeader
 from uacpy.models.base import DEFAULT_RUN_TIMEOUT, _host_options
 from uacpy.models.oases._programs import (
     C_LOW_MATCH_RTOL, DERIVED_C_HIGH_ORIGIN,
-    _check_n_wavenumbers_knob, _OASES_TRAITS, _OASS_MIN_MEAN_FIELD_ROUGHNESS, _OASS_SPECTRA,
+    _OASES_TRAITS, _OASS_MIN_MEAN_FIELD_ROUGHNESS, _OASS_SPECTRA,
     _pinned_count_note,
     _geometry_options, _oases_binary,
     _reject_plane_geometry_letter_on_a_point_source,
@@ -47,11 +48,12 @@ from uacpy.models.oases._programs import (
 from uacpy.models.oases._sampling import (
     _OASSP_MAX_WAVENUMBERS, _oasp_fft_grid, _oassp_fitting_c_low,
     _autsam_option_flags, _autsam_taper_start, _oassp_wavenumber_count,
-    _oassp_wavenumber_sampling, check_power_of_two_time_samples,
+    _oassp_wavenumber_sampling,
 )
 from uacpy.io._parsers import oasp_trf_pressure
 from uacpy.models.oases.oasp import (
-    OASP, _OASP_DEFAULT_OPTIONS, _read_trf_on_requested_ranges,
+    OASP, _OASP_DEFAULT_OPTIONS, _check_band_edges,
+    _read_trf_on_requested_ranges,
 )
 from uacpy.models.oases._mean_field import _ScatteringPostProcessor
 from uacpy.models._notices import message_notice
@@ -1024,6 +1026,10 @@ class OASSP(_ScatteringPostProcessor):
     #: Named so the mutual-exclusion message can list them.
     _MEAN_FIELD_KNOBS = ('n_time_samples', 'freq_min', 'freq_max', 'fc')
 
+    #: The mean field's sweep edges: a Source listing several frequencies
+    #: is the sweep itself.
+    _BAND_KNOBS = BAND_EDGE_KNOBS
+
     _UNPINNED_FIELDS = SCATTERING_UNPINNED_FIELDS
 
     def __init__(
@@ -1078,11 +1084,9 @@ class OASSP(_ScatteringPostProcessor):
         if interface is not None:
             whole_count('OASSP: interface', interface, 1)
         whole_count('OASSP: realization', realization, 0)
-        if n_time_samples is not None:
-            check_power_of_two_time_samples('OASSP: n_time_samples',
-                                            n_time_samples)
-        self.interface = int(interface) if interface is not None else None
-        self.realization = int(realization)
+        check_n_time_samples('OASSP', n_time_samples)
+        self.interface = interface
+        self.realization = realization
         self.scattered_only = boolean_knob('OASSP: scattered_only',
                                            scattered_only)
         # OASSP takes no multiple_scattering (OASS does): the vendor disabled
@@ -1170,15 +1174,19 @@ class OASSP(_ScatteringPostProcessor):
 
     def _check_knobs(self) -> None:
         """Refuse a constructor knob no run could use
-        (:func:`_check_oassp_knobs`, and a pinned phase-speed window that is not
+        (:func:`_check_oassp_knobs`, a pinned phase-speed window that is not
         positive or not ordered,
-        :func:`~uacpy.models._window.check_pinned_window`). Run at
+        :func:`~uacpy.models._window.check_pinned_window`, and an edge of
+        the band handed to the mean field that no OASP deck can carry,
+        :func:`~uacpy.models.oases.oasp._check_band_edges`). Run at
         construction and again by every
         run (:meth:`_validate_engine`), since the attributes can be
         reassigned in between."""
         boolean_knob('OASSP: scattered_only', self.scattered_only)
-        _check_n_wavenumbers_knob(self.n_wavenumbers)
+        check_n_wavenumbers('OASSP', self.n_wavenumbers,
+                            power_of_two=False)
         check_pinned_window('OASSP', c_low=self.c_low, c_high=self.c_high)
+        _check_band_edges('OASSP', self.freq_min, self.freq_max)
         refuse_unusable_integration_window('OASSP', self.integration_window,
                                            self.n_wavenumbers)
         _check_oassp_knobs(
@@ -1192,7 +1200,10 @@ class OASSP(_ScatteringPostProcessor):
 
     def _validate_engine(self, env, source, receiver, run_mode, *,
                          request=None) -> None:
-        """Stage 2: the family's boundary refusals
+        """Stage 2 (after a pinned ``freq_min`` / ``freq_max`` beside a
+        Source listing several frequencies, which are the mean field's
+        sweep, is refused: :attr:`_BAND_KNOBS`): the family's boundary
+        refusals
         (:meth:`OASES._validate_engine`), then an option line whose ``.trf``
         uacpy cannot read back
         (:func:`~uacpy.models.oases._programs._reject_unreadable_trf_options`),
@@ -1283,18 +1294,8 @@ class OASSP(_ScatteringPostProcessor):
                   for name in ('freq_min', 'freq_max')
                   if getattr(self, name) is not None]
         if band_from_call and pinned:
-            if np.atleast_1d(source.frequencies).size > 1:
-                raise ConfigurationError(
-                    f"OASSP({', '.join(pinned)}) pins the mean field's "
-                    f"sweep and the call names the band too "
-                    f"(the Source's frequencies); the "
-                    f"mean field runs one sweep (FR1 FR2, unoasp22.f:176), "
-                    f"so the two contradict each other.",
-                    remediation=(
-                        "Leave OASSP(freq_min=, freq_max=) unset to sweep "
-                        "the call's band, or drop the band from the call (a "
-                        "one-frequency Source) to sweep the "
-                        "pinned edges."))
+            # The band is the one the pulse implies: beside a band the
+            # Source names, stage 2 has refused the pinned edges.
             own_notices.append(message_notice(
                 f"OASSP({', '.join(pinned)}) is not used: the mean field "
                 f"sweeps the band this {settings.run_mode.name} run derives "

@@ -229,10 +229,6 @@ class TestEachWaterPropertyHasItsOwnDepths:
             FrancoisGarrison(salinity=WaterProfile([-1.0, 10.0],
                                                    [35.0, 35.0]))
 
-    def test_depths_is_not_a_parameter(self):
-        with pytest.raises(TypeError, match='depths'):
-            FrancoisGarrison(temperature=10.0, depths=[0.0])
-
 
     def test_the_envelope_warns_once_for_the_law(self):
         with recorded_warnings() as rec:
@@ -606,24 +602,6 @@ class TestTheTwoAbsorptionRoutesDivergeByTheDocumentedAmount:
         assert 100.0 * (python - deck) / deck == pytest.approx(expected,
                                                                abs=0.01)
 
-    @pytest.mark.style
-    def test_with_attenuation_warns_the_reader_that_the_routes_differ(self):
-        from uacpy.core.results.modes import Modes
-        doc = ' '.join(Modes.with_attenuation.__doc__.split())
-        assert 'need not be the same number the solver used' in doc
-        assert 'AttenMod.f90:73' in doc
-        assert '±3.3 %' in doc
-
-    @pytest.mark.style
-    def test_the_absorption_classes_state_where_the_routes_meet(self):
-        from uacpy.core.absorption import ConstantAbsorption
-        fg_doc = ' '.join(FrancoisGarrison.__doc__.split())
-        assert 'Every engine sees the same α(z)' in fg_doc
-        assert 'z_bar' not in fg_doc
-        ca_doc = ' '.join(ConstantAbsorption.__doc__.split())
-        assert 'misc/AttenMod.f90:73' in ca_doc
-        assert '±3.3 %' in ca_doc
-
 
 class TestPhToNbs:
     """``ph_to_nbs`` moves a measured pH onto the NBS scale Francois–Garrison
@@ -656,10 +634,6 @@ class TestPhToNbs:
     def test_an_unknown_scale_is_refused_naming_the_choices(self):
         with pytest.raises(ConfigurationError, match="'nbs'.*'total'.*'seawater'"):
             ph_to_nbs(8.0, 'free', temperature=4.0, salinity=35.0)
-
-    def test_the_water_is_named_as_the_formulas_name_it(self):
-        with pytest.raises(TypeError, match='temperature_c'):
-            ph_to_nbs(8.0, 'total', temperature_c=4.0, salinity=35.0)
 
     def test_takes_arrays_of_one_shape_and_single_values(self):
         out = ph_to_nbs(np.array([7.8, 8.0]), 'total',

@@ -722,7 +722,7 @@ underwater spectrum.
 | Function | Takes | Returns |
 |---|---|---|
 | `auditory_weighting(frequency, group)` | frequency in **Hz** | `W(f)` in dB, peak 0 |
-| `apply_weighting(level_dB, *, frequency, weighting, axis=-1)` | a level **spectrum** | `L(f) + W(f)`, still a spectrum; a no-energy (-600 dB) bin stays the marker |
+| `apply_weighting(level_dB, *, frequency, weighting, axis=-1)` | a level **spectrum** | `L(f) + W(f)`, still a spectrum; a no-energy (`-inf`) bin stays `-inf` |
 | `weighted_level(psd_dB, *, frequency, weighting, axis=-1)` | a level **density** (one spectrum, or one per cell along `axis`) | one broadband number per spectrum |
 
 `weighting=` takes what it takes on every SEL: a hearing group name, your own
@@ -730,7 +730,10 @@ underwater spectrum.
 (`uacpy.acoustics.frequency_weighting`); a DC bin (`f ≤ 0`, the first bin of
 `welch`) carries no weight, so a `welch` spectrum goes in as it comes.
 
-`weighted_level` integrates: `10·log₁₀(∫ 10^((L+W)/10) df)`. It takes a
+`weighted_level` integrates: `10·log₁₀(∫ 10^((L+W)/10) df)`, the bin sum of
+`uacpy.acoustics.band_level` over the whole spectrum (each sample one density
+over its bin, the end bins as wide past the grid as toward their
+neighbours). It takes a
 **density** (dB re ref²/Hz) precisely so that the answer does not depend on how
 finely you sampled the frequency axis — a bare sum over samples would scale
 with the number of bins. Hand it decidecade band levels and the result is

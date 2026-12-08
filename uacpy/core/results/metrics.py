@@ -22,10 +22,9 @@ code) or two :class:`~uacpy.Field` instances on the same ``depth`` and/or
 grid, reads TL via ``field.dB`` (complex pressure or real dB alike) and
 hands the two arrays to the same computation the array form runs.
 
-A cell either field reports as carrying **no energy** (the 600 dB marker,
-:func:`~uacpy.core.acoustics.no_energy_mask`) is no data, not a 600 dB loss,
-and is left out of every metric the way a NaN is; a ``FallbackWarning`` counts
-the cells dropped. A receiver row at the pressure-release surface still
+A cell either field reports as carrying **no energy** (a loss of ``+inf``)
+holds no level to compare, and is left out of every metric the way a NaN
+is; a ``FallbackWarning`` counts the cells dropped. A receiver row at the pressure-release surface still
 compares genuine nulls — a model's 76 dB against another's 325 dB of
 round-off — so window it out (``depth_window``) when the models' null
 depths are not the question.
@@ -40,9 +39,8 @@ import warnings
 
 import numpy as np
 
-from uacpy.core.acoustics.levels import no_energy_mask
 from uacpy.core.results.field import Field
-from uacpy.core.results._base import (_window_pair,
+from uacpy.core.results._base import (_POSITION_AXES, _window_pair,
                                      joint_environment_identity,
                                      joint_model_source,
                                      model_source_id_attr, saved_model_source,
@@ -50,6 +48,7 @@ from uacpy.core.results._base import (_window_pair,
 from uacpy.core.exceptions import (ConfigurationError, FallbackWarning,
                                    ValidityWarning)
 from uacpy.core._export import ExportRecord
+from uacpy.core._grid import edge_sample_past_axis
 from uacpy.core._provenance import coerce_data_sources, dedupe_records
 from uacpy.core._plotting import plotter
 from uacpy.core._warn_frames import USER_FRAME_SKIP
@@ -60,8 +59,8 @@ def _warn_no_energy_cells(n: int, fname: str) -> None:
     never silently computed over fewer cells than the caller thinks."""
     if n:
         warnings.warn(
-            f"{fname}: {n} cell(s) where a field reports no energy (the "
-            f"600 dB marker) are left out, as NaN cells are; the metric is "
+            f"{fname}: {n} cell(s) where a field reports no energy (an "
+            f"infinite loss) are left out, as NaN cells are; the metric is "
             f"over the remaining cells.",
             FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
@@ -142,7 +141,7 @@ def same_grid(field, reference) -> bool:
 
 # The coordinate axes a TL metric compares over. A Field on any other axis
 # (frequency, time, receiver) is not one TL value per cell of a grid.
-_TL_AXES = ('depth', 'range')
+_TL_AXES = _POSITION_AXES
 
 
 def _refuse_axes_beyond_tl(f, label: str, fname: str) -> None:
@@ -169,8 +168,9 @@ def _refuse_axes_beyond_tl(f, label: str, fname: str) -> None:
 
 def _refuse_unlike_tl_fields(field, reference, fname: str) -> None:
     """Refuse two Fields that are not one TL quantity: an axis besides depth
-    and range, two different ``kind``s, or a real field not in dB. The one
-    check every Field form of the metrics makes, in one order."""
+    and range, two different ``kind``s, or a field with no dB form
+    (:meth:`Field._require_dB_form`). The one check every Field form of the
+    metrics makes, in one order."""
     for label, f in (('field', field), ('reference', reference)):
         _refuse_axes_beyond_tl(f, label, fname)
     # Compare the QUANTITY, not the representation: complex pressure and real
@@ -186,18 +186,12 @@ def _refuse_unlike_tl_fields(field, reference, fname: str) -> None:
             remediation="Compare like with like (two TL fields, or two "
                         "reverberation fields).",
         )
-    # ``Field.dB`` refuses a real field whose unit is not dB, and raises
-    # AttributeError doing it. Matching the kind above is not enough to make
-    # the pair a TL pair — a probability-of-detection field passes it — so the
-    # unit is checked here, before ``Field.dB`` is read.
+    # Matching the kind above is not enough to make the pair a dB pair — a
+    # probability-of-detection field passes it. Whether a field has a dB
+    # form is the Field's own rule, asked here before ``Field.dB`` is read
+    # so that the refusal names this function and the argument.
     for label, f in (('field', field), ('reference', reference)):
-        if not f.is_complex and f.unit != 'dB':
-            raise ConfigurationError(
-                f"{fname}: {label} is in {f.unit!r}, not dB, so its values "
-                f"are not a level and their difference is not a TL error.",
-                remediation="Compare two TL (or complex pressure) fields; "
-                            "read the raw values via field.data.",
-            )
+        f._require_dB_form(f"{fname}, {label}")
 
 
 def _tl_difference(
@@ -208,13 +202,16 @@ def _tl_difference(
     window_note: str = "",
 ) -> Tuple[np.ndarray, np.ndarray]:
     """``(diff, kept)``: the signed difference ``tl_field - tl_reference``
-    and the mask of cells inside ``region`` where both are finite and
-    neither is the no-energy marker. The one computation both the array
-    and the Field forms of the metrics run."""
-    diff = tl_field - tl_reference
-    marker = no_energy_mask(tl_field) | no_energy_mask(tl_reference)
-    _warn_no_energy_cells(int(np.count_nonzero(marker & region)), fname)
-    kept = np.isfinite(diff) & ~marker & region
+    and the mask of cells inside ``region`` where both are finite (neither
+    a NaN no-data cell nor an infinite no-energy one). The one computation
+    both the array and the Field forms of the metrics run."""
+    # Two no-energy cells difference to inf - inf, NaN: those cells are
+    # left out below, and numpy's warning about them is not the caller's.
+    with np.errstate(invalid='ignore'):
+        diff = tl_field - tl_reference
+    silent = np.isinf(tl_field) | np.isinf(tl_reference)
+    _warn_no_energy_cells(int(np.count_nonzero(silent & region)), fname)
+    kept = np.isfinite(diff) & ~silent & region
     if not np.any(kept):
         raise ConfigurationError(
             f"{fname}: the comparison contains no finite cells{window_note}."
@@ -438,20 +435,20 @@ def _rmse_on_coarser_shared_axis(r_a, tl_a, r_b, tl_b, fname: str) -> float:
     common = common[(common >= max(r_a[0], r_b[0]))
                     & (common <= min(r_a[-1], r_b[-1]))]
 
-    def _markers_read(r, tl):
+    def _silent_read(r, tl):
         # np.interp returns a sample a point falls on as it is, and reads
         # the next sample only for a point strictly between two.
         j = np.clip(np.searchsorted(r, common, side='right') - 1,
                     0, r.size - 1)
         between = (common > r[j]) & (j + 1 < r.size)
         read = np.unique(np.concatenate([j, j[between] + 1]))
-        return int(np.count_nonzero(no_energy_mask(tl[read])))
-    _warn_no_energy_cells(_markers_read(r_a, tl_a) + _markers_read(r_b, tl_b),
+        return int(np.count_nonzero(np.isinf(tl[read])))
+    _warn_no_energy_cells(_silent_read(r_a, tl_a) + _silent_read(r_b, tl_b),
                           fname)
     if common.size == 0:
         return float('nan')
-    tl_a = np.where(no_energy_mask(tl_a), np.nan, tl_a)
-    tl_b = np.where(no_energy_mask(tl_b), np.nan, tl_b)
+    tl_a = np.where(np.isinf(tl_a), np.nan, tl_a)
+    tl_b = np.where(np.isinf(tl_b), np.nan, tl_b)
     residual = np.interp(common, r_a, tl_a) - np.interp(common, r_b, tl_b)
     finite = np.isfinite(residual)
     return (float(np.sqrt(np.mean(residual[finite] ** 2)))
@@ -582,8 +579,7 @@ def tl_rmse_on_shared_ranges(field, reference, *,
         z = np.asarray(f.coords.get('depth', ()), dtype=float)
         if z.size < 2:
             continue
-        half_step = 0.5 * float(np.median(np.abs(np.diff(z))))
-        if not (z.min() - half_step <= depth <= z.max() + half_step):
+        if edge_sample_past_axis(z, depth) is not None:
             raise ConfigurationError(
                 f"{fname}: depth={depth:g} m is outside {label}'s depth axis "
                 f"[{z.min():g}, {z.max():g}] m, so its nearest sample would "
@@ -619,8 +615,8 @@ def tl_difference(field, reference) -> Field:
     Same inputs and cell rules as :func:`tl_rmse`: two Fields of one quantity
     (``kind``) on one grid (:func:`same_grid`), on ``depth`` and/or ``range``
     axes, read through their ``dB`` view. A cell either field reports as
-    carrying no energy (the 600 dB marker) holds no level, so its difference
-    is NaN, as the metrics leave it out; a NaN cell of either field is NaN.
+    carrying no energy (a loss of ``+inf``) holds no level, so its
+    difference is NaN, as the metrics leave it out; a NaN cell of either field is NaN.
     The map shows those cells blank, so no warning counts them (the scalar
     metrics warn because their one number hides the cells it left out).
 
@@ -656,10 +652,12 @@ def tl_difference(field, reference) -> Field:
                             "tl_field - tl_reference.")
     tl_field, tl_reference, _region = _tl_fields(field, reference, None,
                                                  None, fname)
-    marker = no_energy_mask(tl_field) | no_energy_mask(tl_reference)
+    silent = np.isinf(tl_field) | np.isinf(tl_reference)
+    with np.errstate(invalid='ignore'):        # inf - inf at silent cells
+        diff = tl_field - tl_reference
     # The two share one grid (``_tl_fields``), its auxiliary coordinates
     # (each receiver's depth along a paired grid's range axis) included.
-    return Field(data=np.where(marker, np.nan, tl_field - tl_reference),
+    return Field(data=np.where(silent, np.nan, diff),
                  coords=dict(field.coords), pinned=dict(field.pinned or {}),
                  aux_coords=dict(field.aux_coords) or None,
                  kind='difference', unit='dB',
@@ -790,8 +788,8 @@ def field_statistics(fields, labels=None, *, depth: float) -> FieldStatistics:
     Each field is cut at ``depth`` (``field.at(depth=depth)``); a field
     with no depth axis (a range cut) is used as it is, with a
     ``FallbackWarning`` when the depth it was read at is not ``depth``. The
-    mean and standard deviation are over the cut's finite cells that carry
-    energy (a no-energy cell, the 600 dB marker, is no level). Each
+    mean and standard deviation are over the cut's finite cells (a
+    no-energy cell, a loss of ``+inf``, is no level). Each
     off-diagonal entry is :func:`tl_rmse_on_shared_ranges` — over the ranges
     both fields computed, on the coarser range axis — and is NaN for a pair
     sharing no range. A pair of two different quantities (``kind``) has no
@@ -871,7 +869,7 @@ def field_statistics(fields, labels=None, *, depth: float) -> FieldStatistics:
                 remediation=f"Select one value of each first, e.g. "
                             f"field.at({spread[0]}=...).")
         level = np.asarray(cut.dB, dtype=float)
-        level = level[np.isfinite(level) & ~no_energy_mask(level)]
+        level = level[np.isfinite(level)]
         means.append(float(np.mean(level)) if level.size else float('nan'))
         stds.append(float(np.std(level)) if level.size else float('nan'))
     n = len(kept)

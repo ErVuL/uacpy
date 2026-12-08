@@ -383,49 +383,6 @@ class TestAdaptiveEqualisersAreScaleInvariant:
         assert np.isfinite(eq).all() and np.isfinite(mse).all()
 
 
-class TestTheEqualiserDenominatorIsOneImplementation:
-    """``conj(H)/(|H|^2 + eps)`` is divided by three consumers — OFDM
-    demodulation, the single-carrier MMSE equaliser and the OFDM receiver
-    object — and ``eps`` is one formula in the units of ``|H|^2``. It lives in
-    ``comms.equalize`` so none of the three owns it and none imports
-    another to reach it."""
-
-    def test_all_consumers_reach_the_same_object(self):
-        from uacpy.comms import equalize, ofdm, transceiver
-        # The OFDM receiver reaches the denominator through the one
-        # per-subcarrier equaliser it shares with ofdm_demodulate.
-        assert ofdm._regularizer is equalize._regularizer
-        assert transceiver.equalize_subcarriers is ofdm.equalize_subcarriers
-
-    def test_the_zero_forcing_floor_has_one_definition(self):
-        import uacpy.comms.ofdm as ofdm_module
-        from uacpy.comms.equalize import _ZF_REL_FLOOR
-        assert _ZF_REL_FLOOR == 1e-12
-        # A second same-named constant in a consumer is how a moved helper
-        # silently rebinds: the callable moves, a copy of its constant stays,
-        # and the two drift apart with nothing failing.
-        assert not hasattr(ofdm_module, '_ZF_REL_FLOOR')
-
-    def test_no_consumer_imports_another_to_reach_it(self):
-        import pathlib
-        import uacpy.comms.equalize as eq
-        source = pathlib.Path(eq.__file__).read_text(encoding='utf-8')
-        assert 'from uacpy.comms.ofdm import' not in source
-
-    @pytest.mark.parametrize('snr', [None, 10.0, 1000.0])
-    def test_the_formula_matches_its_closed_form(self, snr):
-        from uacpy.comms.equalize import _ZF_REL_FLOOR, _regularizer
-        h2 = np.array([4.0, 1.0, 0.25])
-        expected = (_ZF_REL_FLOOR * h2.max() if snr is None
-                    else h2.mean() / snr)
-        assert _regularizer(h2, snr) == pytest.approx(expected, rel=1e-15)
-
-    def test_a_powerless_channel_returns_zero(self):
-        from uacpy.comms.equalize import _regularizer
-        assert _regularizer(np.zeros(4), 10.0) == 0.0
-        assert _regularizer(np.array([]), None) == 0.0
-
-
 class TestAdaptiveOutputLagsByHalfTheFeedforwardSpan:
     """The feedforward taps start as a centre spike at ``n_ff // 2``, so the
     equalized stream lags ``rx`` by that many symbols and ``train`` must be

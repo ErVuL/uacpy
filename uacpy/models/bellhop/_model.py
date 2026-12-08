@@ -1375,6 +1375,6 @@ class Bellhop(PropagationModel):
             env, source, receiver, run_mode,
             source_waveform=source_waveform, sample_rate=sample_rate,
             output_duration=output_duration, t_start=t_start)
-        return self._run_call(env, source, receiver, dataclasses.replace(
+        return self._run_call(env, receiver, dataclasses.replace(
             call, engine_request=_BounceKnobs(
                 c_low=c_low, c_high=c_high, rmax=rmax)))

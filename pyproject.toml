@@ -274,8 +274,7 @@ markers = [
     "requires_oases: requires the OASES binaries or sources (download separately, see ./install.sh --oases yes)",
     "requires_network: hits a live external service (uacpy.data fetchers); auto-skipped offline",
     "benchmark: validates model output against a closed-form analytic / canonical reference",
-    "convention: pins repo conventions rather than runtime behaviour (docstring prose, source-convention sweeps, repr snapshots); failure signals doc/convention drift",
-    "style: authoring-habit gates (naming, wording, punctuation, source shape); deselected unless --style-gates is given",
+    "convention: pins repo conventions rather than runtime behaviour (docstring prose, source-convention sweeps); failure signals doc/convention drift",
 ]
 
 

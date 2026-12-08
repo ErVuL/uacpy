@@ -13,6 +13,7 @@ from typing import Optional, Tuple
 from uacpy.core.constants import DEFAULT_SOUND_SPEED
 from uacpy.core.absorption import Absorption, AbsorptionCoefficient
 from uacpy.core.environment import Environment
+from uacpy.core.acoustics.ducts import SSPDiagnostics
 from uacpy.core.ssp import SoundSpeedProfile
 from uacpy.visualization.style import (
     BOTTOM_FILL_STYLE, BOTTOM_CMAP, BOTTOM_HALFSPACE_COLOR, BOTTOM_LINE_STYLE,
@@ -867,6 +868,104 @@ def plot_ssp(env_or_ssp, ax=None, *, depths=None, ranges=None,
                         and ax.get_legend_handles_labels()[1]):
         ax.legend()
     _draw_credit(fig, _credit_attributions(True, carrier=ssp))
+    return fig, ax
+
+
+@typed_plot_error
+def plot_ssp_diagnostics(diagnostics, ax=None, *, title=None, figsize=(5, 6),
+                         show_legend: Optional[bool] = None):
+    """Mark what a sound-speed profile traps: the
+    :class:`~uacpy.acoustics.SSPDiagnostics` record that
+    ``ssp.diagnostics(...)`` returns (``diagnostics.plot()`` is this call).
+
+    Depth increases downward and sound speed runs across, as on
+    :func:`plot_ssp`, so the marks lay over the profile. The seafloor is the
+    one under the column read, at its range ``r`` (``env.depth`` is the
+    deepest point of the environment, the seafloor everywhere only when it
+    is flat)::
+
+        fig, ax = env.ssp.plot()
+        env.ssp.diagnostics(
+            range=r, seafloor_depth=env.bathymetry.eval(range=r)).plot(ax=ax)
+
+    Each mark carries its value in its legend label: the channel axis and the
+    sonic layer depth (a marker each); when there is a critical depth, a
+    dotted line at the layer speed from the layer depth down to it and a
+    marker there; when there is a seafloor, a horizontal line at it, and the
+    depth excess as a bracket between the critical depth and the seafloor.
+    The duct cutoff (Hz) and the convergence-zone range (km) have no place on
+    a depth-speed axis and are legend entries only. A field that is ``None``
+    draws nothing.
+
+    Parameters
+    ----------
+    diagnostics : SSPDiagnostics
+        What ``ssp.diagnostics(...)`` or
+        :func:`uacpy.acoustics.ssp_diagnostics` returned.
+    ax : matplotlib.axes.Axes, optional
+        Existing axes, typically the one :func:`plot_ssp` drew the profile
+        on; a new figure is made when omitted.
+    title : str, optional
+        Axes title. ``None`` draws the default caption on a new figure and
+        leaves an existing axes' title as it is; ``''`` draws none.
+    figsize : tuple, optional
+        Size (inches) of the new figure, ``(5, 6)`` by default; unused when
+        ``ax`` is given.
+    show_legend : bool, optional
+        Force the legend on or off; ``None`` draws one when an artist is
+        labelled.
+    """
+    if not isinstance(diagnostics, SSPDiagnostics):
+        raise ConfigurationError(
+            f"plot_ssp_diagnostics: expected an SSPDiagnostics, got "
+            f"{type(diagnostics).__name__}.",
+            remediation="Compute it first: d = ssp.diagnostics("
+                        "seafloor_depth=...); then d.plot().",
+            code='plot.not_ssp_diagnostics', parameter='diagnostics')
+    d = diagnostics
+    _owns_fig = ax is None
+    fig, ax = fig_ax(ax, figsize)
+    mark = {'linestyle': 'none', 'markeredgecolor': 'black',
+            'markeredgewidth': 0.5, 'markersize': 8}
+    ax.plot(d.axis_sound_speed, d.axis_depth, marker='D', color='C3',
+            label=f'channel axis {d.axis_depth:.0f} m', **mark)
+    ax.plot(d.layer_sound_speed, d.sonic_layer_depth, marker='s', color='C1',
+            label=f'sonic layer {d.sonic_layer_depth:.0f} m', **mark)
+    if d.critical_depth is not None:
+        ax.plot([d.layer_sound_speed] * 2,
+                [d.sonic_layer_depth, d.critical_depth],
+                color='C1', linestyle=':', linewidth=1.2)
+        ax.plot(d.layer_sound_speed, d.critical_depth, marker='v', color='C2',
+                label=f'critical depth {d.critical_depth:.0f} m', **mark)
+    if d.seafloor_depth is not None:
+        ax.axhline(d.seafloor_depth, color=BOTTOM_HALFSPACE_COLOR,
+                   linestyle='--', linewidth=1.2,
+                   label=f'seafloor {d.seafloor_depth:.0f} m')
+    if d.depth_excess is not None:
+        # Beside the critical-depth marker, not under it.
+        x_lo, x_hi = ax.get_xlim()
+        ax.plot([d.layer_sound_speed - 0.03 * abs(x_hi - x_lo)] * 2,
+                [d.critical_depth, d.seafloor_depth], color='C4',
+                linewidth=1.5, marker='_', markersize=10,
+                label=f'depth excess {d.depth_excess:.0f} m')
+    # Legend-only: neither has a place on a depth-speed axis.
+    if d.surface_duct_cutoff is not None:
+        ax.plot([], [], ' ',
+                label=f'duct cutoff {d.surface_duct_cutoff:.0f} Hz')
+    if d.convergence_zone_range is not None:
+        ax.plot([], [], ' ', label='convergence zone '
+                f'{m_to_km(d.convergence_zone_range):.1f} km')
+
+    ax.set_xlabel('Sound speed (m/s)')
+    ax.xaxis.set_major_locator(MaxNLocator(nbins=5))
+    ax.set_ylabel('Depth (m)')
+    invert_yaxis_once(ax)
+    ax.grid(True, alpha=0.3)
+    if _owns_fig or title is not None:
+        ax.set_title(_title_or(title, "Sound-speed profile diagnostics"))
+    if show_legend or (show_legend is None
+                       and ax.get_legend_handles_labels()[1]):
+        ax.legend()
     return fig, ax
 
 

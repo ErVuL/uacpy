@@ -1,27 +1,38 @@
-"""Finding a known signal in a record: matched filtering and ambiguity.
+"""Finding a known signal in a record: matched filtering, ambiguity and CFAR.
 
 One question — *is my transmission in there, and where* — answered by
 :func:`matched_filter` and :func:`pulse_compression`, with
 :func:`processing_gain_dB` for what the compression buys and
 :func:`ambiguity_function` for how delay and Doppler trade against each other.
+:func:`cfar_normalize` divides an intensity record by a background estimate
+from a split window around each cell, :func:`cfar_threshold` is the
+constant that holds the false-alarm probability fixed for it, and
+:func:`cfar_loss_dB` the SNR the estimate costs.
 """
 
 from __future__ import annotations
 
+import math
 from collections import namedtuple
 from typing import Optional
 import warnings
 import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
+from scipy.optimize import brentq
 from scipy.signal import fftconvolve
 from uacpy.core.exceptions import ConfigurationError, FallbackWarning
 from uacpy.core._warn_frames import USER_FRAME_SKIP
-from uacpy.core._validate import require_positive_finite_scalar
+from uacpy.core._validate import (
+    canonical_choice, require_non_negative, require_operating_point,
+    require_positive_finite_scalar, require_probability, require_real_scalar,
+    require_real_signal, require_whole_count, whole_number_or_none,
+)
 from uacpy.acoustic_signal._results import PlottedResult
 from uacpy.acoustic_signal.spectral import _time_axis_last
 
 
 # ──────────────────────────────────────────────────────────────────────
-# Matched filtering and ambiguity
+# Matched filtering, ambiguity and CFAR
 #
 # Finding a known transmission in a
 # record, and what the compression buys.
@@ -88,7 +99,8 @@ def matched_filter(received, replica, *, mode: str = "full", normalize: bool = T
         raise ConfigurationError(
             f"matched_filter: replica must be 1-D; got replica shape "
             f"{h.shape}.")
-    r = np.asarray(_time_axis_last(received, axis, "matched_filter"))
+    r = np.asarray(_time_axis_last(received, axis, "matched_filter",
+                                   name="received", verb="filtered"))
     if r.ndim == 0:
         raise ConfigurationError(
             "matched_filter: received has no time axis; got a scalar.")
@@ -256,3 +268,296 @@ def ambiguity_function(waveform, sample_rate: float, *, doppler_shifts=None,
     amp /= energy
     lags = (np.arange(2 * n - 1) - (n - 1)) / fs
     return AmbiguityResult(lags, doppler_shifts, amp)
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Constant false alarm rate (CFAR) normalisation
+#
+# A threshold on the matched-filter intensity set from the cells around
+# the test cell, not from a known noise level.
+# ──────────────────────────────────────────────────────────────────────
+
+_CFAR_METHODS = ('cell_averaging', 'order_statistic')
+
+#: Training values an order-statistic block holds at once; the whole record
+#: would hold ``n_training`` copies of it.
+_CFAR_BLOCK_VALUES = 1 << 22
+
+
+def _cfar_rank(n_cells, method, rank, who, name):
+    """``(method, L, k)`` for one CFAR call: the canonical method, the
+    training-cell count ``n_cells`` passed as argument ``name`` (a float
+    for ``'cell_averaging'``, which accepts the non-integer equivalent count
+    of an oversampled window; an int for ``'order_statistic'``) and the
+    rank (``None`` for cell averaging). A ``rank`` given with cell averaging
+    is not used and gets a ``FallbackWarning``; unset, the order-statistic
+    rank is ``ceil(3L/4)`` (Abraham, *Underwater Acoustic Signal
+    Processing*, p.610, after his ref. [66])."""
+    method = canonical_choice(method, _CFAR_METHODS, who, 'method')
+    if method == 'cell_averaging':
+        length = require_positive_finite_scalar(n_cells, who, name, ' cells')
+        if rank is not None:
+            warnings.warn(
+                f"{who}: rank={rank!r} is the order-statistic rank, so "
+                f"method='cell_averaging', which averages every training "
+                f"cell, does not use it.",
+                FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
+        return method, length, None
+    length = require_whole_count(n_cells, who, name, 'cells')
+    if rank is None:
+        return method, length, math.ceil(0.75 * length)
+    k = require_whole_count(rank, who, 'rank', 'cells')
+    if k > length:
+        raise ConfigurationError(
+            f"{who}: rank must not exceed {name}={length}; got {k}.",
+            code='rank.out_of_range', parameter='rank')
+    return method, length, k
+
+
+def _cfar_threshold(pf, n_independent, *, method, rank, who):
+    """Labelled twin of :func:`cfar_threshold`: ``who`` names the call in a
+    refusal or warning, and ``pf`` is one probability or a sequence of them
+    (one array out), so a caller needing two thresholds validates and warns
+    once."""
+    method, length, k = _cfar_rank(n_independent, method, rank, who,
+                                   'n_independent')
+    probs = np.atleast_1d(require_probability(pf, who, 'pf'))
+    neg_log = -np.log(probs)
+    if method == 'cell_averaging':
+        with np.errstate(over='ignore'):
+            return length * np.expm1(neg_log / length)
+    if k == 1:
+        with np.errstate(over='ignore'):
+            return length * np.expm1(neg_log)
+    cells = length - np.arange(k)            # L - l + 1 for l = 1..k
+    out = np.empty(probs.size)
+    for i, nl in enumerate(neg_log):
+        def g(h):
+            return np.sum(np.log1p(h / cells)) - nl
+        lo = (length - k + 1) * math.expm1(nl / k)
+        hi = length * math.expm1(nl / k)
+        out[i] = brentq(g, 0.5 * lo, 2.0 * hi, xtol=1e-14 * hi,
+                        rtol=4 * np.finfo(float).eps)
+    return out
+
+
+def cfar_threshold(pf, *, n_independent, method='cell_averaging',
+                   rank=None) -> float:
+    """Threshold ``h`` on the CFAR statistic ``T = Y / lambda_hat`` for a
+    false-alarm probability ``pf``, in noise whose training cells are
+    independent and exponentially distributed (a squared envelope of
+    Gaussian noise).
+
+    ``T`` is what :func:`cfar_normalize` returns: the test cell's intensity
+    over the background estimate. ``'cell_averaging'`` divides by the mean of
+    the ``L`` training cells, and ``P_f = (1 + h/L)**(-L)`` (Abraham,
+    *Underwater Acoustic Signal Processing*, Eq. 8.336, p.596; Barkat,
+    *Signal Detection and Estimation*, Eqs. 11.17-11.18, p.658, who
+    thresholds the sum, hence ``h = L*T`` there), solved as
+    ``h = L*expm1(-ln(pf)/L)``. It tends to ``-ln(pf)``, the threshold on a
+    known noise power, as ``L`` grows (p.596). ``'order_statistic'`` divides
+    by the ``k``-th smallest training cell, and
+    ``P_f = prod_{l=1..k} [1 + h/(L - l + 1)]**(-1)`` (Eq. 8.372, p.606),
+    solved by root finding on its logarithm; ``k = 1`` is the closed form
+    ``h = L*expm1(-ln(pf))``.
+
+    ``L`` is ``n_independent``, the number of independent training cells,
+    not the window :func:`cfar_normalize` averages (its ``n_training``). An
+    oversampled window holds fewer: pass the equivalent count
+    ``L_eq = 2*T_half*W + 2`` for a split window of ``T_half`` seconds a
+    side at bandwidth ``W`` (Eq. 8.339, p.597), which cell averaging accepts
+    non-integer. The thresholds hold for a background that is stationary
+    over the window and free of interferers; neither is checked.
+
+    Parameters
+    ----------
+    pf : float
+        Probability of false alarm, in (0, 1).
+    n_independent : float or int
+        Independent training cells ``L``, above 0; a whole number for
+        ``'order_statistic'``.
+    method : {'cell_averaging', 'order_statistic'}, optional
+        Background estimate, matched in any case; default cell averaging.
+    rank : int, optional
+        Order-statistic rank ``k``, 1 to ``n_independent``; unset,
+        ``ceil(3L/4)`` (Abraham p.610). Given with cell averaging it is not
+        used and gets a ``FallbackWarning``.
+
+    Returns
+    -------
+    float
+        The threshold ``h`` on ``T``, linear (not dB). It is ``inf`` where
+        its closed form passes the largest float ``DBL_MAX`` (about
+        1.8e308): under cell averaging for ``pf < (L/DBL_MAX)**L``, which a
+        float ``pf`` reaches only for ``n_independent`` below about 1.05
+        (``pf=1e-200`` at ``n_independent=0.5``); under the order statistic
+        with ``rank=1`` for ``pf < L/DBL_MAX``.
+    """
+    pf = require_real_scalar(pf, 'cfar_threshold: pf', parameter='pf')
+    return float(_cfar_threshold(pf, n_independent, method=method,
+                                 rank=rank, who='cfar_threshold')[0])
+
+
+def cfar_loss_dB(pd, pf, *, n_independent, method='cell_averaging',
+                 rank=None) -> float:
+    """SNR (dB) a CFAR detector needs beyond a detector that knows the
+    noise power, for the same ``pd`` at ``pf``: the cost of estimating the
+    background from ``n_independent`` independent cells.
+
+    The signal is Gaussian-fluctuating and one pulse; the deterministic
+    signal is close to it (Abraham, *Underwater Acoustic Signal
+    Processing*, p.601) but is not computed. With either normaliser, ``P_D``
+    at signal-to-noise ratio ``S`` is the false-alarm probability at the
+    threshold ``h/(1 + S)`` (Eq. 8.354 for cell averaging, Eq. 8.376 for the
+    order statistic, p.600 and p.607), so the SNR needed is
+    ``S = h_f/h_d - 1`` with ``h_f`` and ``h_d`` the thresholds of
+    :func:`cfar_threshold` at ``pf`` and ``pd``. A known background needs
+    ``S_inf = ln(pf)/ln(pd) - 1`` (Eq. 2.75, p.110), and
+
+    ``loss = 10*log10((h_f/h_d - 1) / (ln(pf)/ln(pd) - 1))``.
+
+    For cell averaging this is Eq. 8.356 (p.601), bounded by Eq. 8.357. The
+    loss falls under 1 dB from ``n_independent = 11`` at ``pf = 1e-2`` and
+    from 32 at ``pf = 1e-6`` (p.601, ``pd = 0.9``). Cell averaging takes a
+    non-integer equivalent count for an oversampled window (Abraham
+    Eq. 8.339, p.597), as :func:`cfar_threshold` does.
+
+    Parameters
+    ----------
+    pd : float
+        Probability of detection, in (0, 1) and above ``pf``.
+    pf : float
+        Probability of false alarm, in (0, 1).
+    n_independent : float or int
+        Independent training cells, as for :func:`cfar_threshold`.
+    method : {'cell_averaging', 'order_statistic'}, optional
+        Background estimate; default cell averaging.
+    rank : int, optional
+        Order-statistic rank; unset, ``ceil(3L/4)``. Given with cell
+        averaging it is not used and gets a ``FallbackWarning``.
+
+    Returns
+    -------
+    float
+        CFAR loss, dB; ``inf`` where the threshold at ``pf`` overflows and
+        the one at ``pd`` does not, NaN where both do (where a threshold
+        overflows: :func:`cfar_threshold`).
+    """
+    who = 'cfar_loss_dB'
+    pd, pf = require_operating_point(pd, pf, who)
+    h_f, h_d = _cfar_threshold([pf, pd], n_independent, method=method,
+                               rank=rank, who=who)
+    snr = h_f / h_d - 1.0
+    snr_known = np.log(pf) / np.log(pd) - 1.0
+    return float(10.0 * np.log10(snr / snr_known))
+
+
+def cfar_normalize(intensity, *, n_training, n_guard=0, method='cell_averaging',
+                   rank=None, axis=None) -> np.ndarray:
+    """Intensity over the background estimated from the cells around each
+    one: ``Y / lambda_hat``, the statistic a CFAR detector compares with
+    :func:`cfar_threshold` (Hodges, *Underwater Acoustics: Analysis, Design
+    and Performance of Sonar*, §13.1.3.4, p.231).
+
+    The training cells are the ``n_training/2`` cells on each side of the
+    test cell, outside ``n_guard`` guard cells a side that keep the target's
+    own energy out of the estimate (Hodges' "4-3-4" window is
+    ``n_training=8, n_guard=1``). ``'cell_averaging'`` takes the mean of the
+    training cells; ``'order_statistic'`` takes the ``k``-th smallest, not
+    rescaled (its scale is in the order-statistic threshold of
+    :func:`cfar_threshold`, Abraham, *Underwater Acoustic Signal Processing*,
+    p.604).
+
+    The first and last ``n_training/2 + n_guard`` cells have no full window
+    and are NaN, rather than one-sided or wrapped (Hodges p.231 names both).
+    A window of zero training power gives ``inf`` for a test cell above zero
+    and NaN for a zero one, without a warning; under ``'order_statistic'``
+    the same holds whenever the ``k``-th smallest training cell is zero,
+    i.e. ``k`` or more training cells are zero.
+
+    The thresholds assume training cells that are independent, exponential
+    and share the test cell's mean. Oversampled data hold fewer independent
+    cells than ``n_training``: pass the equivalent count to
+    :func:`cfar_threshold` as its ``n_independent``, not here. Interferers in the training cells mask
+    a target, and a background that varies across the window raises the
+    false-alarm rate (Abraham §8.6.2, p.602-603). None of this is checked.
+
+    Parameters
+    ----------
+    intensity : array
+        Real, non-negative ``|matched-filter output|**2``; pass
+        ``np.abs(z)**2`` for a complex output.
+    n_training : int
+        Total training cells ``L``, an even whole number.
+    n_guard : int, optional
+        Guard cells per side, 0 or more; default 0.
+    method : {'cell_averaging', 'order_statistic'}, optional
+        Background estimate, matched in any case; default cell averaging.
+    rank : int, optional
+        Order-statistic rank ``k``, 1 to ``n_training``; unset,
+        ``ceil(3L/4)``. Given with cell averaging it is not used and gets a
+        ``FallbackWarning``.
+    axis : int, optional
+        Axis of the cells; unset, the last. A 2-D array shaped like
+        ``(n_samples, n_channels)`` is refused without ``axis=0``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Float64, the shape of ``intensity``.
+    """
+    who = 'cfar_normalize'
+    length = require_whole_count(n_training, who, 'n_training', 'cells')
+    if length % 2:
+        raise ConfigurationError(
+            f"{who}: n_training must be even (half the training cells lie "
+            f"each side of the test cell); got {length}.",
+            code='count.not_even', parameter='n_training')
+    guard = whole_number_or_none(n_guard)
+    if guard is None:
+        raise ConfigurationError(
+            f"{who}: n_guard must be a whole number of cells; got "
+            f"{n_guard!r}.", code='count.not_whole', parameter='n_guard')
+    if guard < 0:
+        raise ConfigurationError(
+            f"{who}: n_guard must be non-negative, >= 0; got {guard}.",
+            code='value.negative', parameter='n_guard')
+    method, _, k = _cfar_rank(length, method, rank, who, 'n_training')
+    x = _time_axis_last(intensity, axis, who, name='intensity',
+                        verb='normalised')
+    x = require_real_signal(
+        x, who, ndim=np.ndim(x), name='intensity',
+        why=' — pass np.abs(z)**2 of a complex matched-filter output.')
+    require_non_negative(x, f'{who}: intensity', parameter='intensity')
+    half = length // 2
+    width = length + 2 * guard + 1
+    if x.ndim == 0 or x.shape[-1] < width:
+        raise ConfigurationError(
+            f"{who}: intensity needs at least n_training + 2*n_guard + 1 = "
+            f"{width} cells along its axis; got shape {x.shape}.",
+            code='signal.too_short', parameter='intensity')
+    n = x.shape[-1]
+    edge = half + guard
+    windows = sliding_window_view(x, width, axis=-1)
+    if method == 'cell_averaging':
+        # Direct window sums: cumulative-sum differences would lose the
+        # cells next to a very strong echo to rounding.
+        lam = (windows[..., :half].sum(-1)
+               + windows[..., width - half:].sum(-1)) / length
+    else:
+        lam = np.empty(windows.shape[:-1])
+        n_windows = windows.shape[-2]
+        batch = max(1, int(np.prod(windows.shape[:-2])))
+        step = max(1, _CFAR_BLOCK_VALUES // (length * batch))
+        for start in range(0, n_windows, step):
+            block = windows[..., start:start + step, :]
+            training = np.concatenate(
+                (block[..., :half], block[..., width - half:]), axis=-1)
+            lam[..., start:start + step] = np.partition(
+                training, k - 1, axis=-1)[..., k - 1]
+    out = np.full(x.shape, np.nan)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        out[..., edge:n - edge] = x[..., edge:n - edge] / lam
+    if axis is not None:
+        out = np.moveaxis(out, -1, int(axis))
+    return out

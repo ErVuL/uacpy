@@ -47,6 +47,7 @@ import re
 import shutil
 import subprocess
 import sys
+import typing
 import warnings
 from fractions import Fraction
 from pathlib import Path
@@ -119,17 +120,20 @@ def test_a_numeric_knob_refusal_says_the_engine_the_knob_and_the_kind(value,
 
 
 @pytest.mark.parametrize('value, whole, real', [
-    (6, True, True), (np.int64(6), True, True), (np.array(6), True, True),
-    (6.5, False, True), (np.array(6.5), False, True),
-    (Fraction(13, 2), False, True), (np.nan, False, False),
-    (True, False, False), (np.array(True), False, False),
-    ('6', False, False), (np.complex128(6.0), False, False)])
+    (6, 6, True), (np.int64(6), 6, True), (np.array(6), 6, True),
+    (6.0, 6, True), (np.float64(6.0), 6, True),
+    (6.5, None, True), (np.array(6.5), None, True),
+    (Fraction(13, 2), None, True), (np.nan, None, False),
+    (np.inf, None, True), (True, None, False), (np.array(True), None, False),
+    ('6', None, False), (np.complex128(6.0), None, False)])
 def test_the_knob_checks_read_numbers_by_the_one_rule(value, whole, real):
     """The checks a run makes again on reassigned knobs read a number as
-    the constructor does: a 0-d array of an integer is a whole number, a
-    bool, text or a complex value no number at all."""
-    from uacpy.models._knobs import is_real_number, is_whole_number
-    assert is_whole_number(value) is whole
+    the constructor does: a whole number of any numeric type is a count
+    (6.0 is 6), a fraction or inf is not, and a bool, text or a complex
+    value is no number at all."""
+    from uacpy.core._validate import whole_number_or_none
+    from uacpy.models._knobs import is_real_number
+    assert whole_number_or_none(value) == whole
     assert is_real_number(value) is real
 
 
@@ -172,6 +176,87 @@ def test_a_numpy_number_or_a_0d_array_is_a_knob_value(key, knob):
             pytest.skip(f"{cls.__name__} binary not available")
         assert getattr(model, knob) == default
         assert type(getattr(model, knob)) is type(default)
+
+
+def _count_knobs():
+    """``(key, knob, per_medium)`` for every count knob of every registered
+    engine: a constructor knob annotated ``int`` (optional or not, and
+    ``per_medium`` when a sequence of them is one per medium)."""
+    knobs = []
+    for key in _KEYS:
+        init = ENGINES[key].load().__init__
+        for name, hint in typing.get_type_hints(init).items():
+            kinds = (set(typing.get_args(hint))
+                     if typing.get_origin(hint) is typing.Union else {hint})
+            if int in kinds and float not in kinds:
+                knobs.append((key, name, any(
+                    typing.get_origin(k) is not None for k in kinds)))
+    return knobs
+
+
+_COUNT_KNOBS = _count_knobs()
+
+
+@pytest.mark.parametrize('key, knob, per_medium', _COUNT_KNOBS,
+                         ids=[f'{k}-{n}' for k, n, _ in _COUNT_KNOBS])
+def test_a_count_given_as_a_whole_float_is_stored_as_the_int(key, knob,
+                                                              per_medium):
+    """A count given as 4.0 is the count given as 4: the engine stores the
+    ``int``, one per medium as a tuple, at construction and when the knob
+    is assigned later, so its attribute and its copy (and the knobs a run
+    records from them) read one value however the count was written."""
+    entry = ENGINES[key]
+
+    def given(value):
+        try:
+            return entry.load()(**{**dict(entry.example_kwargs),
+                                   knob: value})
+        except ExecutableNotFoundError:
+            pytest.skip(f"{entry.class_name} binary not available")
+
+    model = given(4.0)
+    assert type(getattr(model, knob)) is int and getattr(model, knob) == 4
+    assert type(getattr(model.copy(), knob)) is int
+    setattr(model, knob, np.float64(8.0))
+    assert type(getattr(model, knob)) is int and getattr(model, knob) == 8
+    if per_medium:
+        assert getattr(given([4.0, np.int64(5)]), knob) == (4, 5)
+
+
+@pytest.mark.parametrize('key, knob, per_medium', _COUNT_KNOBS,
+                         ids=[f'{k}-{n}' for k, n, _ in _COUNT_KNOBS])
+def test_a_count_knob_reads_numbers_by_the_one_rule(key, knob, per_medium):
+    """A bool or text is no number to a count knob, as to every numeric
+    knob (``value.not_a_number``), each count of a per-medium sequence
+    too; a number that is not a whole count is ``knob.not_a_whole_count``.
+    Each refusal names the knob, for one count of a sequence too."""
+    entry = ENGINES[key]
+    cases = [(True, 'value.not_a_number'), ('x', 'value.not_a_number'),
+             (3.7, 'knob.not_a_whole_count')]
+    if per_medium:
+        cases += [([4, True], 'value.not_a_number'),
+                  ([4, 3.7], 'knob.not_a_whole_count')]
+    for value, code in cases:
+        with pytest.raises(uacpy.ConfigurationError) as excinfo:
+            try:
+                entry.load()(**{**dict(entry.example_kwargs), knob: value})
+            except ExecutableNotFoundError:
+                pytest.skip(f"{entry.class_name} binary not available")
+        assert excinfo.value.code == code, value
+        assert excinfo.value.parameter == knob, value
+
+
+@pytest.mark.requires_binary
+def test_a_count_assigned_after_construction_is_recorded_as_the_int():
+    """The run record carries the count a reassigned knob holds, as the
+    constructor would have stored it."""
+    model = _engine('kraken')
+    model.n_mesh = 400.0
+    env, src, rcv = _carriers('kraken')
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        knobs = model.run_settings(env, src, rcv).engine.knobs
+    assert type(knobs['n_mesh']) is int and knobs['n_mesh'] == 400
 
 
 def _engine(key, **kw):

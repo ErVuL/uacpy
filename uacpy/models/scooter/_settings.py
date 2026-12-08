@@ -60,9 +60,10 @@ class ScooterSettings(EngineSettings):
         ``None`` ``'linear'``, the single-profile decks' rule
         (:func:`~uacpy.io.oalib_writer.single_profile_ssp_interp`).
     mesh_reference_frequency : float
-        The deck's header frequency ``freq0`` (Hz): AT checks the mesh
-        floor at it, and ``scooter.f90:106-111`` scales the mesh of every
-        swept frequency from it, with a 100-point floor per medium.
+        The deck's header frequency ``freq0`` (Hz), the lowest bin of a band
+        deck (:func:`~uacpy.io.oalib_writer.at_deck_frequency`): AT checks
+        the mesh floor at it, and ``scooter.f90:106-111`` scales the mesh of
+        every swept frequency from it, with a 100-point floor per medium.
     deck_max_frequency : float
         ``freqVec(Nfreq)`` (Hz), the frequency ``scooter.f90:67-69`` sizes
         the wavenumber grid at.

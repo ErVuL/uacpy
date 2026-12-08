@@ -25,13 +25,14 @@ from uacpy.core.acoustics.boundaries import critical_angle_deg
 from uacpy.core.boundary import BoundaryType
 from uacpy.core.results import PhaseReference, ReflectionCoefficient
 from uacpy.models._defaults import DEFAULT_C_MIN
+from uacpy.models._knobs import whole_counts
 from uacpy.core.exceptions import (
     ConfigurationError,
     FallbackWarning,
     ModelExecutionError,
     UnsupportedFeatureError,
 )
-from uacpy.models._knobs import whole_count
+from uacpy.models._window import refuse_inverted_window
 from uacpy.io.refl_io import (
     read_reflection_coefficient, dedupe_reflection_file, _scale_irc_impedance,
 )
@@ -39,7 +40,7 @@ from uacpy.io.oalib_writer import (
     single_profile_ssp_interp, write_bounce_input_file,
 )
 from uacpy.models.bounce._plan import (
-    check_knobs, check_phase_speed_window, refuse_precalc_seabed,
+    check_knobs, refuse_precalc_seabed,
     refuse_too_few_angles, refuse_unsized_table,
     c_low_above_the_water_notice, resolve_c_high, resolve_c_low,
     resolve_n_mesh,
@@ -377,11 +378,7 @@ class Bounce(PropagationModel):
                     rmax=self.rmax, n_angles=self.n_angles)
         # The deck's NPTS is a point count per medium, 0 handing the mesh to
         # the reader (doc/bounce.htm).
-        if isinstance(self.n_mesh, (list, tuple, np.ndarray)):
-            for count in self.n_mesh:
-                whole_count('Bounce: each n_mesh count', count, 0)
-        elif self.n_mesh is not None:
-            whole_count('Bounce: n_mesh', self.n_mesh, 0)
+        whole_counts('Bounce', 'n_mesh', self.n_mesh, 0)
 
     def _validate_engine(self, env, source, receiver, run_mode, *,
                          request=None) -> None:
@@ -413,7 +410,9 @@ class Bounce(PropagationModel):
         """
         c_low = resolve_c_low(given_env, c_low=self.c_low)
         c_high, c_high_origin = resolve_c_high(self.c_high)
-        check_phase_speed_window(c_low, c_high=c_high)
+        refuse_inverted_window('Bounce', c_low, c_high,
+                               c_low=self.c_low, c_high=self.c_high,
+                               c_high_origin=c_high_origin)
         frequency = float(np.atleast_1d(source.frequencies)[0])
         rmax, rmax_origin = resolve_rmax(
             receiver, frequency, c_low, n_angles=self.n_angles,

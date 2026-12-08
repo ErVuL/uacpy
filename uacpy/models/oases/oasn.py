@@ -10,7 +10,7 @@ from typing import Dict, Optional, Tuple, Union
 import numpy as np
 
 from uacpy.core.constants import REFERENCE_PRESSURE_WATER
-from uacpy.models._knobs import whole_count
+from uacpy.core._validate import whole_count
 from uacpy.models._spec import ModelSpec
 from uacpy.models._window import (
     c_low_floor_notice, check_pinned_window, scholte_wave_notice,
@@ -25,15 +25,16 @@ from uacpy.io.oases_writer import (
     OASN_LEVEL_DEAD_BAND_DB, OasnNoise, OasnReplicaGrid,
     oasn_deep_source_depth, oasn_replica_ends,
     refuse_unusable_integration_window, write_oasn_input,
-    _check_oasn_discrete_sources,
+    check_n_wavenumbers, _check_oasn_discrete_sources,
     _check_oasn_noise_level, _check_oasn_replica_counts, oases_frequency_sweep,
-    water_ac_anchor_frequency, check_oasn_deck_inputs, oases_option_letters,
+    check_oasn_deck_inputs, oases_option_letters,
 )
+from uacpy.io.oalib_writer import water_ac_anchor_frequency
 from uacpy.io.oases_reader import read_oasn_covariance, read_oasn_replicas
 from uacpy.models.base import DEFAULT_RUN_TIMEOUT, _host_options
 from uacpy.models.oases._programs import (
     _OASES_TRAITS, _oases_binary,
-    _check_n_wavenumbers_knob, _warn_if_water_ac_extrapolates, _offset_ignored_notice,
+    _warn_if_water_ac_extrapolates, _offset_ignored_notice,
     resolve_integration_window, resolve_phase_speed_window,
 )
 from uacpy.models.oases._base import OASES
@@ -953,13 +954,13 @@ class OASN(OASES):
                 whole_count(f'OASN: replica_n{axis}', count, 1)
         self.replica_xmin = replica_xmin
         self.replica_xmax = replica_xmax
-        self.replica_nx = None if replica_nx is None else int(replica_nx)
+        self.replica_nx = replica_nx
         self.replica_ymin = replica_ymin
         self.replica_ymax = replica_ymax
-        self.replica_ny = None if replica_ny is None else int(replica_ny)
+        self.replica_ny = replica_ny
         self.replica_zmin = replica_zmin
         self.replica_zmax = replica_zmax
-        self.replica_nz = None if replica_nz is None else int(replica_nz)
+        self.replica_nz = replica_nz
         self.c_low = float(c_low) if c_low is not None else None
         self.c_high = float(c_high) if c_high is not None else None
         self.integration_offset = float(integration_offset)
@@ -1029,7 +1030,7 @@ class OASN(OASES):
         (:meth:`_validate_engine`), since the attributes can be reassigned
         in between."""
         _reject_doppler_letter(self.options)
-        _check_n_wavenumbers_knob(self.n_wavenumbers)
+        check_n_wavenumbers('OASN', self.n_wavenumbers, power_of_two=False)
         check_pinned_window('OASN', c_low=self.c_low, c_high=self.c_high)
         refuse_unusable_integration_window('OASN', self.integration_window,
                                            self.n_wavenumbers)

@@ -572,7 +572,8 @@ def bearing_time():
             rng=rng, powers_dB=[0.0, 20.0])
         # The SNR is dB per snapshot; averaging in power over the block is
         # exactly bartlett of the block's covariance.
-        snr = beamform_field(block, positions, scan, FREQ).snr_dB(0.0, 0.0)
+        snr = beamform_field(block, scan, positions=positions,
+                             frequency=FREQ).snr_dB(0.0, source_level_dB=0.0)
         conventional[:, t] = 10.0 * np.log10(np.mean(10.0 ** (snr / 10.0), axis=1))
         adaptive[:, t] = 10.0 * np.log10(
             mvdr(csdm(block), steering))

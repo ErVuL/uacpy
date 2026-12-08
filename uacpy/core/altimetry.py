@@ -21,14 +21,14 @@ from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core._grid import _RangeProfile
 from uacpy.core._validate import (
     real_array_or_none, refuse_two_columns, require_finite,
-    require_generator)
+    require_generator, require_whole_count)
 from uacpy.core.constants import STANDARD_GRAVITY
 from uacpy.core._provenance import coerce_data_sources
 
 __all__ = [
     'Altimetry', 'SEA_SURFACE_SAMPLES_PER_PEAK', 'SEA_SURFACE_MIN_POINTS',
     'SEA_SURFACE_MAX_POINTS', 'SEA_SURFACE_CALM_WIND',
-    'DEFAULT_SEA_SURFACE_WIND_KN',
+    'DEFAULT_SEA_SURFACE_WIND_KN', 'PM_WAVE_HEIGHT_COEFFICIENT',
     'sea_surface_n_points', 'generate_sea_surface',
 ]
 
@@ -145,12 +145,22 @@ _PM_ALPHA = 8.1e-3
 _PM_BETA = 0.74
 
 
+#: Fully developed significant wave height of the Pierson-Moskowitz sea per
+#: squared wind speed (s²/m): ``Hs = PM_WAVE_HEIGHT_COEFFICIENT · U²``, ``U``
+#: in m/s at 19.5 m. It is ``4 sqrt(alpha/beta) / (2g)``, four times the RMS
+#: height of the spectrum above, 0.0213. :func:`generate_sea_surface` draws
+#: at this height and :func:`uacpy.data.hs_to_pm_wind` inverts it. Etter,
+#: *Underwater Acoustic Modeling and Simulation*, gives the relation as
+#: H(1/3) = 0.566e-2·V² for V in knots, which is 0.0214 in m/s.
+PM_WAVE_HEIGHT_COEFFICIENT = (4.0 * np.sqrt(_PM_ALPHA / _PM_BETA)
+                              / (2.0 * STANDARD_GRAVITY))
+
+
 def _pm_significant_wave_height(wind_ms):
     """Fully developed significant wave height (m) of the Pierson-Moskowitz
-    sea at wind ``wind_ms`` (m/s, 19.5 m up): ``4 sqrt(alpha/beta) U^2/(2g)``,
-    four times the RMS height of the spectrum above (0.0213 U^2)."""
-    return (4.0 * np.sqrt(_PM_ALPHA / _PM_BETA) * wind_ms ** 2
-            / (2.0 * STANDARD_GRAVITY))
+    sea at wind ``wind_ms`` (m/s, 19.5 m up):
+    :data:`PM_WAVE_HEIGHT_COEFFICIENT` times its square."""
+    return PM_WAVE_HEIGHT_COEFFICIENT * wind_ms ** 2
 
 
 #: Range samples per Pierson-Moskowitz nominal peak wavelength
@@ -276,12 +286,8 @@ def generate_sea_surface(
     auto_n_points, needed = sea_surface_n_points(rmax, wind_speed_19_5m_kn)
     if n_points is not None:
         # A count is used as given: 600.9 is refused, not truncated to 600.
-        if (isinstance(n_points, bool) or np.ndim(n_points) != 0
-                or not float(n_points).is_integer()):
-            raise ConfigurationError(
-                f"generate_sea_surface: n_points must be a whole number of "
-                f"points; got {n_points!r}.")
-        n_points = int(n_points)
+        n_points = require_whole_count(n_points, "generate_sea_surface",
+                                       "n_points", "points")
     else:
         n_points = auto_n_points
     if n_points < 2:

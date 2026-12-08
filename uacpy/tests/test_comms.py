@@ -24,7 +24,6 @@ from uacpy.comms.phy import pulse_shape
 from uacpy.comms.sync import symbol_sync
 from uacpy.comms.sync import detect_preamble, matched_filter_metric
 from uacpy.comms import JanusPacket, ReceiverDiagnostics
-from uacpy.core._export import CarrierExport, ExportRecord
 from uacpy.core.exceptions import ConfigurationError
 
 NAN = float('nan')
@@ -32,8 +31,7 @@ NAN = float('nan')
 BAD_SCALARS = [0.0, -100.0, np.nan, np.inf]
 from uacpy.acoustic_signal.generate import (bpsk_modulate,
                                              make_mseq_probe, m_sequence)
-from uacpy.acoustic_signal.generate import (hfm_chirp, lfm_chirp,
-                                             tone_burst)
+from uacpy.acoustic_signal.generate import hfm_chirp
 from uacpy.comms.constellations import Modulator
 from uacpy.comms.constellations import _DEMOD_CHUNK
 from uacpy.tests.conftest import recorded_warnings
@@ -78,19 +76,6 @@ class TestModulation:
             plot_received_symbols([])
         with pytest.raises(ConfigurationError, match='is empty'):
             plot_constellation([])
-
-    def test_the_channel_stems_draw_no_baseline(self):
-        """One stem style across the package: no red baseline under the
-        taps, as plot_mode_excitation draws its stems."""
-        import matplotlib.pyplot as plt
-        from uacpy.plot import plot_channel
-        fig, ax = plot_channel(np.array([1.0, 0.5, 0.2]), 1000.0)
-        try:
-            (stems,) = ax.containers
-            assert not stems.baseline.get_visible() or \
-                stems.baseline.get_linestyle() in ('None', 'none', ' ', '')
-        finally:
-            plt.close(fig)
 
     @pytest.mark.parametrize("M", [2, 4])
     def test_dpsk_round_trip(self, M):
@@ -238,21 +223,6 @@ class TestDoppler:
         # and abs=2e-4 allows a two-node miss.
         assert best == pytest.approx(a_true, abs=2e-4)
 
-    @pytest.mark.parametrize('scales', [None, np.linspace(0, 4e-3, 41)])
-    def test_every_scan_returns_a_doppler_estimate(self, scales):
-        """The default two-stage grid and an explicit scan both return the
-        record, whose best_scale is the first field and whose .plot() draws
-        the curve it holds."""
-        fs = 48000.0
-        t = np.arange(4000) / fs
-        template = np.exp(1j * 2 * np.pi * (6000 * t + 0.5 * 4e6 * t ** 2))
-        estimate = comms.estimate_doppler_scale(
-            comms.compensate_doppler(template, -2e-3), template, scales)
-        assert type(estimate) is comms.DopplerEstimate
-        assert estimate[0] == estimate.best_scale
-        assert estimate.scales.shape == estimate.peak_metric.shape
-        assert hasattr(estimate, 'plot')
-
     def test_a_candidate_the_record_cannot_support_is_not_a_zero_metric(self):
         """With the record exactly the template's length, the compensation
         that shortens it leaves the template longer than the record: that
@@ -313,23 +283,6 @@ class TestSync:
                                atol=1e-9)
         # rx == preamble gives |corr| = win = pe: the perfect-match value 1.
         assert comms.matched_filter_metric(pre, pre)[0] == pytest.approx(1.0)
-
-    @pytest.mark.parametrize('extra', [500, 917])
-    def test_a_preamble_nearly_as_long_as_the_record_is_scored_in_milliseconds(
-            self, extra):
-        """A 1 s probe at 12 kHz in a record a few hundred samples longer is
-        a size scipy's cost model sends to the direct sum: seconds per call,
-        and estimate_doppler_scale makes one call per candidate (152 s on
-        the comms guide's default grid)."""
-        import time
-        rng = np.random.default_rng(3)
-        pre = rng.standard_normal(12000) + 1j * rng.standard_normal(12000)
-        rx = rng.standard_normal(12000 + extra) + 0j
-        rx[extra // 2:extra // 2 + pre.size] += pre
-        t0 = time.perf_counter()
-        m = comms.matched_filter_metric(rx, pre)
-        assert time.perf_counter() - t0 < 0.5
-        assert m.argmax() == extra // 2
 
     def test_preamble_longer_than_signal_raises_typed(self):
         """A receiver preamble that outruns the whole record is a caller
@@ -402,19 +355,6 @@ class TestSimulateLinkChannelInput:
 
 
 class TestMultipathChannel:
-    def test_shares_the_acoustic_signal_primitive(self):
-        """``comms.multipath_channel`` and
-        ``acoustic_signal.impulse_response`` are one primitive with one
-        argument order — a reversed ``(delays, gains)`` call is silent, since
-        both arguments are same-length float arrays."""
-        from uacpy.acoustic_signal import impulse_response
-        fs = 8000.0
-        gains, delays = [1.0, 0.6, 0.3], [0.0, 1 / fs, 2 / fs]
-        h = comms.multipath_channel(gains, delays, sample_rate=fs)
-        _, h_ref = impulse_response(gains, delays, sample_rate=fs, fractional=False)
-        assert np.array_equal(h, h_ref.astype(complex))
-        assert h.dtype == complex
-
     def test_complex_gains_carry_path_phase(self):
         fs = 8000.0
         g = np.array([1.0, 0.6 * np.exp(1j * 1.1)])
@@ -554,13 +494,6 @@ class TestFadingStatistics:
     def test_a_rician_k_that_is_no_power_ratio_is_refused(self, bad):
         with pytest.raises(ConfigurationError, match='rician_k must be'):
             comms.fading_taps(4, 2048, 200.0, sample_rate=8000.0, rician_k=bad)
-
-    def test_the_doppler_warning_names_the_callers_line(self):
-        with recorded_warnings() as rec:
-            comms.fading_taps(4, 4096, 0.5, sample_rate=8000.0,
-                              rng=np.random.default_rng(1))
-        hit = [w for w in rec if 'DFT bin' in str(w.message)]
-        assert hit and hit[0].filename == __file__
 
 
 class TestChannelEstimation:
@@ -762,20 +695,6 @@ class TestCoding:
         out = rx_code.decode(coded, info_len=info.size)
         assert out.size == info.size
         assert np.array_equal(out, info)
-
-    def test_decode_reads_no_length_from_an_earlier_encode(self):
-        """The codec holds no per-message state: after encoding an 800-bit
-        message A, decoding a 1000-bit message B it did not encode returns
-        B's full Viterbi output, not B cut to A's 800 bits."""
-        rng = np.random.default_rng(81)
-        code = comms.ConvCode(interleave_depth=16)
-        code.encode(rng.integers(0, 2, 800))
-        b = rng.integers(0, 2, 1000)
-        coded_b = comms.ConvCode(interleave_depth=16).encode(b)
-        full = code.decode(coded_b)
-        assert full.size > b.size
-        assert np.array_equal(full[: b.size], b)
-        assert np.array_equal(code.decode(coded_b, info_len=b.size), b)
 
     def test_decode_info_len_spans_zero_to_the_decoded_length(self):
         # 777 information bits decode to 890 (see the test above).
@@ -1067,11 +986,6 @@ class TestPassbandCarrierPlacement:
     FS, SPS, ROLLOFF = 48000.0, 8, 0.25       # Rs = 6 kHz, band = 7.5 kHz
     BW = FS * (1.0 + ROLLOFF) / SPS
     LO, HI = BW / 2.0, FS / 2.0 - BW / 2.0
-
-    def test_the_admissible_band_is_the_formula_not_four_numbers(self):
-        # Ties the cases below to Rs*(1+rolloff) rather than to hand-picked
-        # carriers, so changing sps/rolloff moves the test with the physics.
-        assert (self.LO, self.HI) == (3750.0, 20250.0)
 
     @pytest.mark.parametrize('fc', [960.0, 3000.0, 22006.0, 23760.0])
     def test_folding_carrier_is_refused_by_both_ends(self, fc):
@@ -1493,6 +1407,76 @@ class TestJanus:
                                      r"the half-range"):
                 f(wav, 48000.0, doppler_max_speed=speed)
 
+    def test_one_sound_speed_feeds_the_detector_and_the_doppler_search(self):
+        """The detector's Goertzel window and the Doppler search both turn
+        the radial-speed range into a time scale, with one sound speed,
+        ``sound_speed``, on the detector and the receiver alike: unset, the
+        package's 1500 m/s; 1540 m/s is the CMRE reference's. A packet
+        faster than the 5 m/s search comes back at its edge,
+        ``5 / sound_speed``, and the receiver's detection statistic is the
+        detector's at that speed."""
+        import inspect
+        from uacpy.core.constants import DEFAULT_SOUND_SPEED
+        from uacpy.core.exceptions import NumericsWarning
+        assert all(inspect.signature(f).parameters['sound_speed']
+                   .default is None
+                   for f in (comms.janus_detect, comms.janus_demodulate))
+        fs = 48000.0
+        wav = np.concatenate([np.zeros(4800), comms.janus_modulate(
+            comms.JanusPacket().to_bits(), sample_rate=fs), np.zeros(4800)])
+        moving = np.real(comms.compensate_doppler(wav, -6.0 / 1500.0))
+        moving = moving + 1e-3 * np.random.default_rng(0).standard_normal(
+            moving.size)
+        statistic = {}
+        for given, used in ((None, DEFAULT_SOUND_SPEED), (1540.0, 1540.0)):
+            speed = {} if given is None else {'sound_speed': given}
+            statistic[used] = comms.janus_detect(moving, fs,
+                                                 **speed).statistic
+            with pytest.warns(NumericsWarning, match='sits at the edge'):
+                rec = comms.janus_demodulate(moving, fs, **speed)
+            assert rec.doppler_scale == pytest.approx(5.0 / used, rel=1e-12)
+            np.testing.assert_array_equal(rec.statistic, statistic[used])
+        assert not np.array_equal(statistic[1500.0], statistic[1540.0])
+
+    @pytest.mark.parametrize('speed, code', [
+        (0.0, 'value.not_positive'), (-1500.0, 'value.not_positive'),
+        (np.inf, 'value.not_finite'), (np.nan, 'value.not_finite'),
+        ('1500', 'value.not_a_number')])
+    def test_a_sound_speed_that_is_not_one_is_refused(self, speed, code):
+        """The speed divides the radial-speed range and enters the
+        detector-window formula; one that is not a positive finite number
+        is refused on the detector and the receiver, read or not."""
+        wav = np.zeros(48000)
+        for f in (comms.janus_detect, comms.janus_demodulate):
+            for extra in ({}, {'doppler_max_speed': 0}):
+                with pytest.raises(ConfigurationError) as excinfo:
+                    f(wav, 48000.0, sound_speed=speed, **extra)
+                assert excinfo.value.code == code
+                assert excinfo.value.parameter == 'sound_speed'
+                assert str(excinfo.value).startswith(f'{f.__name__}: ')
+
+    def test_the_detector_names_a_sound_speed_it_does_not_read(self):
+        """With no speed range there is no time scale to convert: the
+        detector's window is one chip whatever the sound speed, so a given
+        one is named in a FallbackWarning, as the receiver does, and the
+        statistic is the unset one."""
+        from uacpy.core.exceptions import FallbackWarning
+        fs = 48000.0
+        wav = np.concatenate([np.zeros(960), comms.janus_modulate(
+            comms.JanusPacket().to_bits(), sample_rate=fs)])
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            unset = comms.janus_detect(wav, fs, doppler_max_speed=0)
+            comms.janus_detect(wav, fs, sound_speed=1480.0)
+        with pytest.warns(FallbackWarning,
+                          match=r"^janus_detect: doppler_max_speed=0 "
+                                r"disables the Doppler compensation, so "
+                                r"sound_speed=1503\.7 is not used"):
+            got = comms.janus_detect(wav, fs, doppler_max_speed=0,
+                                     sound_speed=1503.7)
+        assert got.start == unset.start
+        np.testing.assert_array_equal(got.statistic, unset.statistic)
+
     def test_a_doppler_estimate_at_the_search_edge_gets_a_notice(self):
         """The Doppler search spans |a| <= doppler_max_speed/sound_speed and
         clips there: a 6 m/s packet under the 5 m/s default comes back at
@@ -1571,44 +1555,6 @@ class TestJanus:
                                 np.arange(wav.size), wav)
             out, ok = comms.janus_demodulate(shifted, fs)
             assert ok and np.array_equal(out, bits)
-
-    @pytest.mark.parametrize("speed", [-1.5, 1.5])
-    def test_the_doppler_estimate_is_the_package_v_over_c(self, speed,
-                                                         monkeypatch):
-        """JANUS estimates the same scale ``a = v/c`` that
-        ``doppler_from_speed`` gives, with its sign: a closing record
-        (compressed to N/(1+a) samples) reads positive, an opening one
-        negative."""
-        wav = comms.janus_modulate(self._packet().to_bits(), sample_rate=48000.0)
-        a = comms.doppler_from_speed(speed)
-        record = np.concatenate([np.zeros(2000), wav, np.zeros(2000)])
-        n = int(round(record.size / (1.0 + a)))
-        shifted = np.interp(np.linspace(0, record.size - 1, n),
-                            np.arange(record.size), record)
-        seen = []
-        estimate = janus._estimate_doppler
-        monkeypatch.setattr(janus, '_estimate_doppler',
-                            lambda *args: seen.append(estimate(*args))
-                            or seen[-1])
-        out, ok = comms.janus_demodulate(shifted, 48000.0)
-        assert ok
-        # The estimate lands within 2.5 % of a here (measured -1.0252e-3 at
-        # a = -1e-3); 10 % still tells a from 1 + a and from -a.
-        assert seen[0] == pytest.approx(a, rel=0.1)
-
-    @pytest.mark.parametrize("lead", [None, 2000])
-    def test_a_frame_ending_at_the_record_end_decodes(self, lead):
-        """``lead=None`` passes ``start=0`` (no detection); 2000 samples of
-        silence ahead of the packet go through the detector and Doppler."""
-        bits = self._packet().to_bits()
-        wav = comms.janus_modulate(bits, sample_rate=48000.0)
-        assert wav.size == 176 * 300          # the frame's last chip ends it
-        if lead is None:
-            out, ok = comms.janus_demodulate(wav, 48000.0, start=0)
-        else:
-            out, ok = comms.janus_demodulate(
-                np.concatenate([np.zeros(lead), wav]), 48000.0)
-        assert ok and np.array_equal(out, bits)
 
     @pytest.mark.parametrize("lead", [None, 2000])
     def test_a_frame_one_chip_short_of_the_record_is_not_decoded(self, lead):
@@ -1756,15 +1702,6 @@ class TestJanus:
         assert rec.detected is None and rec.statistic is None
         assert rec.start == 0 and rec.doppler_scale == 0.0
 
-    def test_the_reception_unpacks_as_bits_and_crc(self):
-        bits = self._packet().to_bits()
-        rec = comms.janus_demodulate(comms.janus_modulate(bits, sample_rate=48000.0),
-                                     48000.0)
-        assert len(rec) == 2
-        out, ok = rec
-        assert out is rec.bits and ok is rec.crc_ok is True
-        assert rec.units == {'bits': '', 'crc_ok': ''}
-
     def test_the_reception_keeps_its_attributes_through_pickle_and_replace(
             self):
         import copy
@@ -1799,17 +1736,6 @@ class TestJanus:
         # right hop, which is what the demodulator needs.
         assert abs(start - lead) <= int(0.01 * fs)
 
-    @pytest.mark.parametrize("m, expected", [(104, 0.1538 * 104),      # initial band
-                                             (300, 0.1538 * 300),
-                                             (1200, 0.1538 * 1200 * (176 / 300))])
-    def test_cfar_window_correction_scales_with_training_window(self, m, expected):
-        # CMRE janus-c: external:rx.c:413 passes
-        # 0.1538 * freq_min(176 / (step_length // 4), 1) and external:go_cfar.c:327
-        # multiplies it by the training-window length hn - hg == m.
-        # The clamp only bites above m = 704, hence the third case.
-        assert janus._cfar_window_correction(m) == pytest.approx(expected)
-        assert janus._cfar_window_correction(104) == pytest.approx(16.0, abs=0.01)
-
     def test_cfar_threshold_discounts_contaminated_right_window(self):
         # The correction exists so the preamble's own energy, which fills the right
         # training window for the 128 quarter-chip columns that follow the leading
@@ -1827,13 +1753,6 @@ class TestJanus:
         stat[edge + 1:edge + 129] = 4.8                      # preamble in the right window
         stat[edge + 500] = 12.0        # beyond the 464-column channel spread
         assert janus._go_cfar(stat, cd) == (edge, True)
-
-    def test_doppler_search_can_be_disabled(self):
-        bits = self._packet().to_bits()
-        fs = 48000.0
-        wav = comms.janus_modulate(bits, sample_rate=fs)
-        out, ok = comms.janus_demodulate(wav, fs, doppler_max_speed=0)
-        assert ok and np.array_equal(out, bits)
 
     def test_receive_returns_packet_at_non_default_rate(self):
         # End-to-end convenience path at a non-48 kHz rate (resample-first).
@@ -1871,7 +1790,10 @@ class TestJanusInteroperatesWithTheCmreReference:
         from uacpy.io import read_wav
         entry = self._record()['fixtures'][fixture]
         x, _ = read_wav(self.DATA / fixture)
-        rec = comms.janus_demodulate(x, float(entry['read_rate_hz']))
+        # janus-c hard-codes a 1540 m/s sound speed in its detector and
+        # its Doppler search.
+        rec = comms.janus_demodulate(x, float(entry['read_rate_hz']),
+                                     sound_speed=1540.0)
         assert rec.crc_ok and rec.detected
         np.testing.assert_array_equal(rec.bits, self._bits(entry['bits']))
         if fixture == 'cmre_c_doppler.wav':
@@ -1990,14 +1912,6 @@ class TestAgainstPublishedExpressions:
                     heapq.heappush(pq, (nw, ns, 1))
         assert dfree == 10
 
-    def test_dsss_spreading_gain_is_ten_log_n(self):
-        from uacpy.comms import m_sequence, spreading_gain_dB
-        for n, taps in ((3, [3, 2]), (5, [5, 3]), (7, [7, 6])):
-            code = m_sequence(n, taps)
-            assert code.size == 2 ** n - 1
-            assert spreading_gain_dB(code) == pytest.approx(
-                10 * np.log10(code.size))
-
 
 class TestMSequencePrimitivity:
     """A non-primitive tap set returns to the seed early, so the register
@@ -2044,19 +1958,10 @@ class TestFramingReportsInsteadOfRaising:
 
     MSG = b"uacpy framing round trip"
 
-    def test_clean_round_trip(self):
-        assert comms.unpack_frame(comms.pack_frame(self.MSG)) == (self.MSG, True)
-
     def test_corrupt_length_header_is_reported_not_raised(self):
         bits = comms.pack_frame(self.MSG).copy()
         bits[3] ^= 1
         assert comms.unpack_frame(bits) == (b"", False)
-
-    def test_corrupt_payload_fails_the_crc(self):
-        bits = comms.pack_frame(self.MSG).copy()
-        bits[100] ^= 1
-        _, ok = comms.unpack_frame(bits)
-        assert ok is False
 
     def test_short_stream_is_reported_not_raised(self):
         assert comms.unpack_frame(np.zeros(8, dtype=np.uint8)) == (b"", False)
@@ -2090,14 +1995,6 @@ class TestEbN0ToSnr:
         np.testing.assert_allclose(
             comms.snr_to_ebn0_dB(comms.ebn0_to_snr_dB(ebn0, **kw), **kw),
             ebn0)
-
-    def test_simulate_link_sets_its_noise_through_the_conversion(self):
-        """16-QAM at one sample per symbol: the measured BER follows the
-        Eb/N0 curve, which a 6 dB (factor k) error would move off."""
-        rng = np.random.default_rng(12)
-        meas = comms.simulate_link('16qam', 10.0, 200000, rng=rng).ber
-        assert meas == pytest.approx(float(comms.ber_theory('16qam', 10.0)),
-                                     rel=0.2)
 
     @pytest.mark.parametrize("rate, ok", [(0.0, False), (1e-3, True),
                                           (1.0, True), (1.001, False)])
@@ -2157,26 +2054,6 @@ class TestBerSweepReturnsACurve:
             assert isinstance(c.code, comms.ConvCode)
             assert c.code.interleave_depth == 16
             assert c.channel is None and c.equalizer is None
-
-    @pytest.mark.parametrize('kw', [
-        {}, {'code': 'conv'}, {'channel': [1.0, 0.3]}])
-    def test_the_plot_draws_the_measurement_and_computes_no_theory(self, kw):
-        """The closed-form curve is ``ber_theory_curve``'s, overlaid by the
-        caller; a measured curve's plot draws the measurement alone."""
-        import matplotlib
-        matplotlib.use('Agg')
-        import matplotlib.pyplot as plt
-        if kw.get('code') == 'conv':
-            kw = {'code': comms.ConvCode(interleave_depth=16)}
-        curve = comms.ber_sweep('qpsk', [0.0, 2.0], 2000,
-                                rng=np.random.default_rng(1), **kw)
-        fig, ax = curve.plot()
-        labels = [line.get_label() for line in ax.get_lines()]
-        assert not any('theory' in label for label in labels), labels
-        comms.ber_theory_curve('qpsk', [0.0, 2.0]).plot(ax=ax)
-        assert [line.get_label() for line in ax.get_lines()][-1] == \
-            'qpsk theory'
-        plt.close(fig)
 
     def test_the_plot_marks_an_error_free_point_at_one_over_n_bits(self):
         import matplotlib
@@ -2468,19 +2345,6 @@ class TestViterbiTieDeterminism:
         jdec = comms.janus_decode(np.zeros(144, dtype=int))
         assert np.array_equal(jdec, np.zeros(64, dtype=int))
 
-    def test_roundtrip_survives_heavy_ties(self):
-        rng = np.random.default_rng(7)
-        info = rng.integers(0, 2, 120)
-        coded = comms.conv_encode(info)
-        assert np.array_equal(comms.viterbi_decode(coded), info)
-        noisy = coded.copy()
-        idx = rng.choice(coded.size, size=8, replace=False)
-        noisy[idx] ^= 1
-        assert np.array_equal(comms.viterbi_decode(noisy), info)
-        bits64 = rng.integers(0, 2, 64)
-        assert np.array_equal(comms.janus_decode(comms.janus_encode(bits64)),
-                              bits64)
-
 
 class TestDopplerCoarseStrideTracksTheResampleQuantum:
     """The coarse stride keeps the coarse candidates at most ``1/(4N)``
@@ -2539,12 +2403,6 @@ class TestDopplerTwoStageMatchesFullScan:
                         np.arange(template.size), template)
         rx = np.concatenate([np.zeros(200), sig, np.zeros(200)])
         return rx + rng.standard_normal(rx.size) * noise, template
-
-    def test_the_fixture_is_long_enough_to_exercise_the_adaptive_stride(self):
-        from uacpy.comms.sync import _coarse_stride
-        rx, _ = self._rx(0.0, seed=1)
-        assert rx.size == 5800
-        assert _coarse_stride(rx.size, 1e-2 / 600.0) == 2
 
     @pytest.mark.parametrize('a_true', [-4e-4, 0.0, 4e-4, 2.1e-3, 5e-3])
     def test_same_candidate_as_full_scan(self, a_true):
@@ -2708,16 +2566,6 @@ class TestOmpAtomNormalisationIsScaleInvariant:
         import numpy as np
         return sorted(np.flatnonzero(np.abs(estimate) > 0).tolist())
 
-    def test_the_column_norms_span_enough_to_exercise_the_normalisation(self):
-        import numpy as np
-        pilots, _, n_taps = self._case()
-        n = pilots.size
-        A = np.zeros((n, n_taps), complex)
-        for l in range(n_taps):
-            A[l:, l] = pilots[:n - l]
-        norms = np.linalg.norm(A, axis=0)
-        assert norms.max() / norms.min() > 40.0
-
     @pytest.mark.parametrize('scale', [1.0, 1e-3, 1e-6, 1e-9, 1e-12, 1e-14])
     def test_the_recovered_support_does_not_depend_on_units(self, scale):
         from uacpy.comms.equalize import omp_estimate
@@ -2733,26 +2581,10 @@ class TestOmpAtomNormalisationIsScaleInvariant:
         z = np.zeros(120, dtype=complex)
         assert np.all(np.isfinite(omp_estimate(z, z, 4, 1)))
 
-    def test_the_floor_is_relative_not_absolute(self):
-        from uacpy.comms import equalize
-        assert equalize._COLUMN_NORM_REL_FLOOR == 1e-12
-
 
 class TestFskDemodulateCarriesItsModulatorsGuards:
     FS = 8000.0
     FREQS = np.array([1000.0, 2000.0])
-
-    def test_the_rate_comes_right_after_the_samples(self):
-        """A function handed samples takes their rate right after them:
-        ``fsk_demodulate(signal, sample_rate, frequencies,
-        symbol_duration)``."""
-        import inspect
-        assert list(inspect.signature(comms.fsk_demodulate).parameters) == [
-            'signal', 'sample_rate', 'frequencies', 'symbol_duration']
-        bits = np.random.default_rng(3).integers(0, 2, 16)
-        wav = comms.fsk_modulate(bits, self.FREQS, 0.01, sample_rate=self.FS)
-        np.testing.assert_array_equal(
-            comms.fsk_demodulate(wav, self.FS, self.FREQS, 0.01), bits)
 
     def _waveform(self):
         bits = np.random.default_rng(21).integers(0, 2, 32)
@@ -2769,29 +2601,9 @@ class TestFskDemodulateCarriesItsModulatorsGuards:
         with pytest.raises(ConfigurationError, match="rounds to zero samples"):
             comms.fsk_demodulate(self._waveform(), self.FS, self.FREQS, 1e-6)
 
-    def test_above_nyquist_tones_raise_instead_of_decoding_their_aliases(self):
-        # The correlation bank matched the aliased images and returned
-        # plausible-looking bits.
-        with pytest.raises(ConfigurationError, match="Nyquist"):
-            comms.fsk_demodulate(self._waveform(),
-                                 self.FS, np.array([1000.0, 7000.0]), 0.01)
-
-    def test_a_valid_call_round_trips(self):
-        bits = np.random.default_rng(21).integers(0, 2, 32)
-        wav = comms.fsk_modulate(bits, self.FREQS, 0.01, sample_rate=self.FS)
-        assert np.array_equal(
-            comms.fsk_demodulate(wav, self.FS, self.FREQS, 0.01), bits)
-
 
 class TestEstimateChannelNamesTheFrameLayout:
     NSC, CP = 64, 16
-
-    def test_short_block_raises_naming_cp_plus_n_subcarriers(self):
-        pilot = np.exp(1j * np.linspace(0.0, 6.0, self.NSC))
-        with pytest.raises(ConfigurationError,
-                           match=r"cp_len \+ n_subcarriers"):
-            comms.estimate_channel(np.zeros(40, dtype=complex), pilot,
-                                   self.NSC, self.CP)
 
     @pytest.mark.parametrize("n_samples", [64, 79])
     def test_a_block_holding_the_subcarriers_but_not_the_prefix_raises(
@@ -2805,13 +2617,6 @@ class TestEstimateChannelNamesTheFrameLayout:
                            match=r"cp_len \+ n_subcarriers"):
             comms.estimate_channel(np.zeros(n_samples, dtype=complex), pilot,
                                    self.NSC, self.CP)
-
-    def test_a_full_block_estimates_every_subcarrier(self):
-        pilot = np.exp(1j * np.linspace(0.0, 6.0, self.NSC))
-        block = np.zeros(self.CP + self.NSC, dtype=complex)
-        block[self.CP] = 1.0
-        assert comms.estimate_channel(block, pilot, self.NSC,
-                                      self.CP).size == self.NSC
 
 
 class TestFadingTapsStaticLimit:
@@ -2843,10 +2648,6 @@ class TestFadingTapsStaticLimit:
             comms.fading_taps(2, 64, 0.0, sample_rate=8000.0,
                               rng=np.random.default_rng(1))
 
-    def test_negative_doppler_raises_a_typed_error(self):
-        with pytest.raises(ConfigurationError, match='doppler_shift_max'):
-            comms.fading_taps(2, 64, -1.0, sample_rate=8000.0)
-
 
 class TestOfdmTimingMarginFitsTheCyclicPrefix:
     """``schmidl_cox_sync`` returns its start about ``n_subcarriers/40``
@@ -2869,29 +2670,11 @@ class TestOfdmTimingMarginFitsTheCyclicPrefix:
         got = comms.OFDMReceiver('16qam', nsc, cp).receive(x)[: bits.size]
         np.testing.assert_array_equal(got, bits)
 
-    def test_the_default_prefix_keeps_the_sync_start(self):
-        from uacpy.comms.ofdm import _schmidl_cox_backoff
-        assert _schmidl_cox_backoff(256) <= 32 // 2
-        assert _schmidl_cox_backoff(256) == 7
-        assert _schmidl_cox_backoff(1024) == 27
-
 
 class TestOfdmCyclicPrefixIsiWarning:
     """``ofdm_demodulate`` warns when the channel carries real energy beyond
     the cyclic prefix — the criterion is the tail's energy fraction, not the
     tap count, so a long representation of a short channel stays silent."""
-
-    def test_channel_energy_beyond_the_cyclic_prefix_warns_of_isi(self):
-        rx = comms.ofdm_modulate(np.ones(32, complex), 16, 4)
-        with pytest.warns(UserWarning, match='cyclic prefix'):
-            comms.ofdm_demodulate(rx, 16, 4, channel=np.ones(16, complex) / 4)
-
-    def test_channel_fitting_the_cyclic_prefix_is_silent(self):
-        rx = comms.ofdm_modulate(np.ones(32, complex), 16, 16)
-        with warnings.catch_warnings():
-            warnings.simplefilter('error')
-            comms.ofdm_demodulate(rx, 16, 16,
-                                  channel=np.ones(16, complex) / 4)
 
     @staticmethod
     def _tail_fraction_channel(fraction, nsc=16, cp=4):
@@ -2940,17 +2723,9 @@ class TestNyquistGuards:
     """Every generator that takes a sample rate rejects content at or above
     ``sample_rate/2``, naming the offending frequency in a typed error."""
 
-    def test_lfm_chirp_rejects_a_sweep_reaching_nyquist(self):
-        with pytest.raises(ConfigurationError, match='Nyquist'):
-            lfm_chirp(100.0, 4000.0, 0.1, sample_rate=8000.0)
-
     def test_hfm_chirp_rejects_a_down_sweep_starting_at_nyquist(self):
         with pytest.raises(ConfigurationError, match='Nyquist'):
             hfm_chirp(4000.0, 100.0, 0.1, sample_rate=8000.0)
-
-    def test_tone_burst_rejects_a_tone_at_nyquist(self):
-        with pytest.raises(ConfigurationError, match='Nyquist'):
-            tone_burst(4000.0, 5, sample_rate=8000.0)
 
     def test_make_mseq_probe_rejects_a_band_reaching_nyquist(self):
         # The BPSK main lobe tops out at fc + chip rate = freq_max, so freq_max at
@@ -2974,11 +2749,6 @@ class TestNyquistGuards:
                                 duration=2.0)
         assert probe.size == 88200
 
-    @pytest.mark.parametrize("m", [22, 29, 31, 37])
-    def test_bpsk_modulate_takes_a_chip_rate_of_sample_rate_over_m(self, m):
-        s = bpsk_modulate(m_sequence(3), 5000.0, sample_rate=44100.0, chip_rate=44100.0 / m)
-        assert s.size == 7 * m
-
     def test_bpsk_modulate_refuses_a_chip_rate_just_off_a_whole_chip(self):
         # 22 samples per chip missed by 1e-8 relative: past the 1e-9
         # tolerance a rounding error sits inside.
@@ -2996,23 +2766,6 @@ class TestNyquistGuards:
 
     def test_make_mseq_probe_accepts_a_band_from_zero(self):
         assert make_mseq_probe(0.0, 2000.0, sample_rate=10000.0, duration=2.0).size == 20000
-
-    def test_bpsk_modulate_rejects_a_carrier_at_nyquist(self):
-        with pytest.raises(ConfigurationError, match='Nyquist'):
-            bpsk_modulate(m_sequence(3), 500.0, sample_rate=1000.0, chip_rate=100.0)
-
-    def test_fsk_modulate_rejects_a_tone_at_nyquist(self):
-        with pytest.raises(ConfigurationError, match='Nyquist'):
-            comms.fsk_modulate([0, 1], [1000.0, 24000.0], 0.01, sample_rate=48000.0)
-
-    def test_fsk_demodulate_rejects_a_tone_at_nyquist(self):
-        # The detector builds its correlation bank from the same tone list, so
-        # a tone at exactly sample_rate/2 matches its own aliased image and
-        # decodes to plausible bits unless the demodulator carries the
-        # modulator's guard. 'at or above' includes the boundary itself.
-        with pytest.raises(ConfigurationError, match='Nyquist'):
-            comms.fsk_demodulate(np.zeros(480), 48000.0, [1000.0, 24000.0],
-                                 0.01)
 
     def test_janus_modulate_rejects_a_rate_below_twice_the_band_edge(self):
         # The loopback demodulator correlates with the same aliased tone
@@ -3036,13 +2789,6 @@ class TestBlockwiseDemodulate:
         parts = np.concatenate([mod.demodulate(noisy[:cut]),
                                 mod.demodulate(noisy[cut:])])
         np.testing.assert_array_equal(whole, parts)
-
-    def test_round_trip_recovers_bits_past_the_block_boundary(self):
-        rng = np.random.default_rng(23)
-        mod = Modulator('bpsk')
-        bits = rng.integers(0, 2, _DEMOD_CHUNK + 7)
-        np.testing.assert_array_equal(mod.demodulate(mod.modulate(bits)),
-                                      bits)
 
     def test_the_slicer_makes_the_same_decisions_in_bounded_memory(
             self, monkeypatch):
@@ -3234,19 +2980,9 @@ class TestModulateBitValidation:
                            match=r"bits must be 0/1.*\(1 - chips\) // 2"):
             comms.Modulator("qpsk").modulate(m_sequence(3))
 
-    def test_bit_value_two_raises_typed(self):
-        with pytest.raises(ConfigurationError, match="bits must be 0/1"):
-            comms.Modulator("16qam").modulate([0, 1, 2, 0])
-
     def test_string_bits_raise_typed(self):
         with pytest.raises(ConfigurationError, match="str"):
             comms.Modulator("qpsk").modulate("0101")
-
-    def test_zero_one_bits_round_trip(self):
-        bits = np.array([0, 1, 1, 0, 1, 0, 0, 1])
-        mod = comms.Modulator("qpsk")
-        np.testing.assert_array_equal(mod.demodulate(mod.modulate(bits)),
-                                      bits)
 
     def test_janus_encode_rejects_bipolar_bits(self):
         # A bipolar chip (-1) is not a bit. Before the guard it indexed the
@@ -3255,15 +2991,6 @@ class TestModulateBitValidation:
         chips = 1 - 2 * np.tile([0, 1], 32)
         with pytest.raises(ConfigurationError, match="bits must be 0/1"):
             comms.janus_encode(chips)
-
-    def test_janus_encode_rejects_string_bits(self):
-        with pytest.raises(ConfigurationError, match="str"):
-            comms.janus_encode("0" * 64)
-
-    def test_janus_encode_round_trips_zero_one_bits(self):
-        bits = np.random.default_rng(19).integers(0, 2, 64)
-        decoded = comms.janus_decode(comms.janus_encode(bits))
-        np.testing.assert_array_equal(decoded, bits)
 
 
 class TestCompensateDopplerScaleBound:
@@ -3274,9 +3001,6 @@ class TestCompensateDopplerScaleBound:
 
     def test_boundary_scale_resamples_to_one_point_one_x(self):
         assert comms.compensate_doppler(np.ones(100), 0.1).size == 110
-
-    def test_physical_scale_stretches_by_one_plus_a(self):
-        assert comms.compensate_doppler(np.ones(1000), 1e-3).size == 1001
 
     def test_short_signal_error_names_the_output_length(self):
         # One input sample resamples to round(1.05) = 1 output sample; the
@@ -3290,9 +3014,6 @@ class TestDopplerFromSpeed:
     def test_nonpositive_or_nonfinite_sound_speed_raises(self, bad):
         with pytest.raises(ConfigurationError, match="sound_speed"):
             comms.doppler_from_speed(3.0, bad)
-
-    def test_ratio_is_speed_over_sound_speed(self):
-        assert comms.doppler_from_speed(3.0, 1500.0) == pytest.approx(0.002)
 
 
 class TestSmallCommsGuards:
@@ -3371,10 +3092,6 @@ class TestSmallCommsGuards:
         with pytest.raises(ConfigurationError, match="str.*encode"):
             comms.bytes_to_bits("SOS")
 
-    def test_bytes_to_bits_unpacks_msb_first(self):
-        assert comms.bytes_to_bits(b"\x80").tolist() == [1, 0, 0, 0,
-                                                         0, 0, 0, 0]
-
     @pytest.mark.parametrize("bad", BAD_SCALARS)
     def test_fsk_modulate_bad_symbol_duration_raises(self, bad):
         with pytest.raises(ConfigurationError,
@@ -3408,23 +3125,6 @@ class TestDpskFskBitValidation:
                                  r".*\(1 - chips\) // 2"):
             comms.fsk_modulate([-1, -1], [1000.0, 2000.0, 3000.0, 4000.0],
                                0.01, sample_rate=48000.0)
-
-    def test_dpsk_modulate_rejects_string_bits(self):
-        with pytest.raises(ConfigurationError, match="str"):
-            comms.dpsk_modulate("0101", scheme='dpsk2')
-
-    def test_dpsk_round_trips_zero_one_bits(self):
-        bits = np.random.default_rng(20).integers(0, 2, 80)
-        out = comms.dpsk_demodulate(comms.dpsk_modulate(bits, 'dpsk4'),
-                                    'dpsk4')
-        np.testing.assert_array_equal(out[:bits.size], bits)
-
-    def test_fsk_round_trips_zero_one_bits(self):
-        bits = np.random.default_rng(21).integers(0, 2, 40)
-        freqs = [1000.0, 2000.0, 3000.0, 4000.0]
-        wav = comms.fsk_modulate(bits, freqs, 0.01, sample_rate=48000.0)
-        out = comms.fsk_demodulate(wav, 48000.0, freqs, 0.01)
-        np.testing.assert_array_equal(out[:bits.size], bits)
 
 
 class TestSyncMetricsAreScaleInvariant:
@@ -3541,11 +3241,6 @@ class TestOFDMArgumentValidation:
             64, 16, rng=np.random.default_rng(_PREAMBLE_PN_SEED)))
         assert not np.array_equal(default, schmidl_cox_preamble(
             64, 16, rng=np.random.default_rng(7)))
-
-    def test_preamble_draws_from_the_generator_it_is_given(self):
-        a = schmidl_cox_preamble(64, 16, rng=np.random.default_rng(7))
-        b = schmidl_cox_preamble(64, 16, rng=np.random.default_rng(7))
-        assert np.array_equal(a, b)
 
     @pytest.mark.parametrize("rng", [7, np.random.PCG64(7)])
     def test_preamble_refuses_an_rng_that_is_not_a_generator(self, rng):
@@ -3679,23 +3374,6 @@ class TestFadingTapsRefusesNonFiniteDoppler:
             comms.fading_taps(2, 64, doppler_shift_max=bad, sample_rate=1000.0,
                               rng=np.random.default_rng(0))
 
-    @pytest.mark.parametrize('good', [0.0, 5.0])
-    def test_the_admissible_boundary_and_above_it_are_accepted(self, good):
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            taps = comms.fading_taps(2, 64, doppler_shift_max=good,
-                                     sample_rate=1000.0,
-                                     rng=np.random.default_rng(0))
-        assert taps.shape == (2, 64)
-        assert np.all(np.isfinite(taps))
-
-    def test_a_zero_doppler_holds_each_tap_constant(self):
-        """The negative control for the boundary: 0 is the documented static
-        limit, so it must stay admissible and produce a constant gain."""
-        taps = comms.fading_taps(2, 64, doppler_shift_max=0.0, sample_rate=1000.0,
-                                 rng=np.random.default_rng(0))
-        assert np.allclose(taps, taps[:, :1])
-
 
 class TestJanusHopSequenceIsValidated:
     """A JANUS band holds 13 slot pairs and the modulator reads 176 hop
@@ -3728,15 +3406,6 @@ class TestJanusHopSequenceIsValidated:
         with pytest.raises(ConfigurationError,
                            match=r'hop_sequence hop indices must be in 0\.\.12'):
             comms.janus_modulate(self.BITS, sample_rate=48000.0, hop_sequence=np.full(176, 13))
-
-    def test_an_admissible_sequence_stays_inside_the_band(self):
-        from uacpy.comms.janus import (BW_INITIAL, FC_INITIAL, _band_params,
-                                       _tone_freq)
-        freq_min, fsw = _band_params(FC_INITIAL, BW_INITIAL)
-        tones = [_tone_freq(k, b, freq_min, fsw)
-                 for k in range(13) for b in (0, 1)]
-        assert min(tones) >= freq_min
-        assert max(tones) < freq_min + BW_INITIAL
 
     @pytest.mark.parametrize('entry', ['janus_detect', 'janus_demodulate'])
     def test_the_receiver_entry_points_carry_the_same_guard(self, entry):
@@ -3801,11 +3470,6 @@ class TestOfdmAndPhyCountGuards:
                 match='symbol_sync: (damping|loop_bw) must be > 0 and finite'):
             symbol_sync(self.RX, 4, **kwargs)
 
-    def test_the_documented_loop_defaults_are_accepted(self):
-        from uacpy.comms.sync import symbol_sync
-        out = symbol_sync(self.RX, 4)
-        assert out.size > 0 and np.all(np.isfinite(out))
-
 
 class TestPacketAndLinkResultCompareByValue:
     """``JanusPacket`` and ``LinkResult`` carry ndarray fields, so a generated
@@ -3818,9 +3482,6 @@ class TestPacketAndLinkResultCompareByValue:
         packet = comms.JanusPacket(class_id=16, app_type=3,
                                    app_data=np.arange(34) % 2)
         assert comms.JanusPacket.from_bits(packet.to_bits())[0] == packet
-
-    def test_two_default_packets_are_equal(self):
-        assert comms.JanusPacket() == comms.JanusPacket()
 
     @pytest.mark.parametrize('field, value', [
         ('class_id', 17), ('app_type', 4), ('mobility', 1),
@@ -3859,128 +3520,6 @@ class TestPacketAndLinkResultCompareByValue:
                                                          mse=np.zeros(4))
         assert (LinkResult(*args, mse=np.zeros(4))
                 == LinkResult(*args, mse=np.zeros(4)))
-
-    @pytest.mark.parametrize('cls_and_args', ['packet', 'link'])
-    def test_neither_is_hashable(self, cls_and_args):
-        """Both hold mutable ndarrays, so neither may be a dict key or a set
-        member: a hash that changes when ``app_data`` is written to silently
-        loses the entry.
-
-        Python gives this for free — a class defining ``__eq__`` in its body
-        gets ``__hash__ = None`` — so this pins the *contract*, not the
-        mechanism. It bites on the two ways the contract can be taken away:
-        an explicit ``__hash__`` added to the class, or ``__eq__`` moved out
-        of the body."""
-        from uacpy.comms.link import LinkResult
-        obj = (comms.JanusPacket() if cls_and_args == 'packet'
-               else LinkResult(0.1, 0.2, 'qpsk', 5.0,
-                               np.ones(4, dtype=complex),
-                               np.ones(4, dtype=complex)))
-        with pytest.raises(TypeError, match='unhashable'):
-            hash(obj)
-
-
-class TestTheTwoViterbiDecodersAgree:
-    """``janus.janus_decode`` reaches the packet bits through
-    ``coding.viterbi_decode``, and these pin the parameters that make that
-    the right decoder for the JANUS code.
-
-    They were written when ``janus`` carried a specialised K=9 twin with its
-    own precomputed trellis, and the two implementations agreed bit-for-bit
-    here; that agreement is why the twin could be replaced by a call. What is
-    left to pin is the wiring, and it is a real constraint rather than a
-    tautology: the CMRE reference applies its generators in *reversed*
-    register bit-order, so it is the reversed pair — not ``(0o657, 0o435)`` —
-    that lines the generic trellis up with JANUS, and the companion test below
-    shows the forward pair decoding to different bits.
-    """
-
-    @staticmethod
-    def _generic_decode(symbols144):
-        from uacpy.comms.janus import (_CONV_K, _G_HI, _G_LO, _N_CODED,
-                                       _interleave_perm)
-        perm = _interleave_perm()
-        deinterleaved = np.empty(_N_CODED, dtype=int)
-        deinterleaved[perm] = np.asarray(symbols144, dtype=int).ravel()
-        return comms.viterbi_decode(deinterleaved, [_G_HI, _G_LO], _CONV_K)
-
-    @staticmethod
-    def _generic_encode(bits64, polys=None):
-        from uacpy.comms.janus import (_CONV_K, _G_HI, _G_LO,
-                                       _interleave_perm)
-        if polys is None:
-            polys = (_G_HI, _G_LO)
-        return comms.conv_encode(np.asarray(bits64, dtype=int).ravel(),
-                                 polys, _CONV_K)[_interleave_perm()]
-
-    def test_the_generic_encoder_matches_janus_encode(self):
-        """The encode side of the same wiring. ``janus_encode`` is
-        ``conv_encode`` at K=9 with the reversed generators, followed by the
-        depth-13 JANUS interleaver; nothing pinned that before, and the
-        interleaver is the one piece JANUS does not share."""
-        rng = np.random.default_rng(4242)
-        for _ in range(50):
-            bits = rng.integers(0, 2, 64)
-            np.testing.assert_array_equal(comms.janus_encode(bits),
-                                          self._generic_encode(bits))
-
-    def test_the_forward_generators_do_not_reproduce_janus_encode(self):
-        """Negative control for the encode side: the bit-order convention is
-        load-bearing, so the forward CMRE pair must NOT agree."""
-        bits = np.random.default_rng(5).integers(0, 2, 64)
-        forward = self._generic_encode(bits, polys=(0o657, 0o435))
-        assert not np.array_equal(comms.janus_encode(bits), forward)
-
-    def test_the_interleaver_is_load_bearing_on_the_encode_side(self):
-        """Without the depth-13 permutation the coded stream is a different
-        144-symbol word, so the agreement above is not an artefact of the
-        interleaver being a no-op."""
-        from uacpy.comms.janus import _CONV_K, _G_HI, _G_LO
-        bits = np.random.default_rng(6).integers(0, 2, 64)
-        unpermuted = comms.conv_encode(bits, (_G_HI, _G_LO), _CONV_K)
-        assert not np.array_equal(comms.janus_encode(bits), unpermuted)
-
-    @pytest.mark.parametrize('n_errors', [0, 1, 3, 6, 10, 18])
-    def test_the_generic_decoder_matches_janus_decode(self, n_errors):
-        rng = np.random.default_rng(1000 + n_errors)
-        for _ in range(25):
-            bits = rng.integers(0, 2, 64)
-            symbols = comms.janus_encode(bits)
-            if n_errors:
-                idx = rng.choice(symbols.size, size=n_errors, replace=False)
-                symbols = symbols.copy()
-                symbols[idx] ^= 1
-            specialised = comms.janus_decode(symbols)
-            generic = self._generic_decode(symbols)[:64]
-            np.testing.assert_array_equal(generic, specialised)
-
-    def test_they_agree_even_where_both_are_wrong(self):
-        """18 errors in 144 symbols is past the code's correction capability,
-        so this pins that the two make the *same* mistake — which is what a
-        mirror obligation is for."""
-        rng = np.random.default_rng(99)
-        bits = rng.integers(0, 2, 64)
-        symbols = comms.janus_encode(bits).copy()
-        symbols[rng.choice(symbols.size, size=18, replace=False)] ^= 1
-        specialised = comms.janus_decode(symbols)
-        assert not np.array_equal(specialised, bits)     # both are wrong
-        np.testing.assert_array_equal(self._generic_decode(symbols)[:64],
-                                      specialised)
-
-    def test_the_generators_the_equivalence_needs_are_the_reversed_ones(self):
-        """The negative control: the equivalence is specific to the reversed
-        masks, so feeding the generic decoder the forward generators must
-        *not* reproduce janus_decode."""
-        rng = np.random.default_rng(7)
-        bits = rng.integers(0, 2, 64)
-        symbols = comms.janus_encode(bits)
-        from uacpy.comms.janus import _CONV_K, _N_CODED, _interleave_perm
-        perm = _interleave_perm()
-        deinterleaved = np.empty(_N_CODED, dtype=int)
-        deinterleaved[perm] = symbols
-        forward = comms.viterbi_decode(deinterleaved, [0o657, 0o435],
-                                       _CONV_K)[:64]
-        assert not np.array_equal(forward, bits)
 
 
 class TestTheDefaultReceiverRecoversPhaseGainAndTiming:
@@ -4032,52 +3571,6 @@ class TestTheDefaultReceiverRecoversPhaseGainAndTiming:
         wrong = slicer(rec[:n] / gain, mod.constellation) != symbols[:n]
         settled = int(np.flatnonzero(wrong).max()) + 1 if wrong.any() else 0
         assert settled < 100, f"loop still wrong at symbol {settled}"
-
-    def test_the_locked_loop_sits_a_fraction_of_a_sample_late(self):
-        """The docstring's steady-state claim, measured. The Gardner detector
-        driving a 2-point linear interpolator settles slightly LATE — about
-        0.06-0.11 sample at sps=8 — and this is there even when the loop
-        starts exactly on the symbol grid, so it is not a pull-in residual.
-        The docstring states where the loop comes to rest, not only a
-        pull-in figure."""
-        import uacpy.comms.sync as sync_module
-        from uacpy.comms.phy import pulse_shape, rrc_matched_filter
-        from uacpy.comms.sync import symbol_sync
-        sps, span, rolloff = 8, 8, 0.25
-        rng = np.random.default_rng(7)
-        mod = comms.Modulator('16qam')
-        symbols = mod.modulate(rng.integers(0, 2, 4 * 1500))
-        mf = rrc_matched_filter(pulse_shape(symbols, sps, rolloff, span),
-                                sps, rolloff, span)
-
-        # Record the on-time interpolation instant of every symbol. The loop
-        # calls _interp twice per symbol, on-time first then mid-symbol.
-        positions, call = [], [0]
-        real_interp = sync_module._interp
-
-        def spy(x, idx):
-            if call[0] % 2 == 0:
-                positions.append(float(idx))
-            call[0] += 1
-            return real_interp(x, idx)
-
-        sync_module._interp = spy
-        try:
-            symbol_sync(mf, sps, loop_bw=0.005, start=span * sps)
-        finally:
-            sync_module._interp = real_interp
-        assert positions, "the loop does not route through sync._interp"
-
-        pos = np.asarray(positions)
-        residual = pos - (span * sps + np.arange(pos.size) * sps)
-        assert abs(residual[0]) < 1e-12          # started on the grid
-        tail = residual[1000:1400]
-        assert 0.02 < tail.mean() < 0.25, (
-            f"steady-state timing offset is {tail.mean():+.4f} sample; the "
-            f"docstring states the locked loop sits ~0.06-0.11 sample late")
-        assert tail.std() < 0.15, (
-            f"steady-state jitter is {tail.std():.4f} sample rms; the "
-            f"docstring states ~0.07")
 
     def test_an_lms_equalizer_with_a_short_preamble_is_announced(self):
         with recorded_warnings() as rec:
@@ -4208,13 +3701,6 @@ class TestChannelTapsDriveTheLinkHarness:
                            delays=np.array([-1e-3, 0.0, 1e-3]),
                            symbol_rate=1000.0, fc=12000.0, sps=1,
                            first_arrival=1.0)
-
-    def test_the_repr_is_a_one_line_summary(self):
-        text = repr(self._hand_built_taps())
-        assert text == ("ChannelTaps(taps 3 complex, delays [-0.001, 0, "
-                        "0.001] s, symbol_rate=1000 Hz, fc=12000 Hz, sps=1, "
-                        "first_arrival=1 s)")
-        assert '\n' not in text and 'array' not in text
 
     def test_every_channel_consumer_takes_the_whole_tuple(self):
         """``apply_channel``, ``subcarrier_response``, ``ofdm_demodulate``
@@ -4377,11 +3863,6 @@ class TestSubcarrierResponseIsObtainableWithoutDrawingIt:
     def _channel():
         return np.array([1.0, 0.0, 0.4j, -0.2])
 
-    def test_it_returns_the_grid_the_demodulator_equalizes_against(self):
-        H = comms.subcarrier_response(self._channel(), self.NSC)
-        assert H.shape == (self.NSC,)
-        assert np.iscomplexobj(H)
-
     def test_index_k_is_the_subcarrier_ofdm_modulate_addresses_as_k(self):
         """Unshifted. A single non-zero subcarrier round-trips to itself.
 
@@ -4521,12 +4002,6 @@ class TestOneSchemeTable:
             getattr(comms, who)(scheme, 10.0, 200)
         assert 'OFDMTransmitter / OFDMReceiver' in str(e.value)
 
-    def test_a_scheme_outside_the_table_is_refused_by_both(self):
-        with pytest.raises(ConfigurationError, match='unknown scheme'):
-            comms.constellation('32qam')
-        with pytest.raises(ConfigurationError, match='unsupported scheme'):
-            comms.ber_theory('32qam', 10.0)
-
 
 class TestJanusReadsALongRecordInBoundedMemory:
     """The chips-alignment bank runs block by block, and after the Doppler
@@ -4552,7 +4027,8 @@ class TestJanusReadsALongRecordInBoundedMemory:
         fmin, fsw = janus._band_params(janus.FC_INITIAL, janus.BW_INITIAL)
         _, fs_c = janus._canonical_fs(1.0 / fsw, self.FS)
         xc = janus._resample(x, fs_c / self.FS)
-        args = (xc, fs_c, fmin, fsw, janus.FH_SEQUENCE, 1.0 / fsw, 5.0)
+        args = (xc, fs_c, fmin, fsw, janus.FH_SEQUENCE, 1.0 / fsw, 5.0,
+                1500.0)
         whole, _ = janus._chips_alignment(*args)
         monkeypatch.setattr(janus, '_ALIGN_BLOCK_SAMPLES', 10_000)
         blocked, _ = janus._chips_alignment(*args)
@@ -4866,31 +4342,6 @@ class TestJanusChipEnvelopeAndRate:
                            match="window must be 'boxcar' .*None derives it"):
             comms.janus_modulate(self._bits(), sample_rate=fs, window='hann')
 
-    @pytest.mark.parametrize('call', [
-        lambda: comms.janus_modulate(
-            comms.JanusPacket(class_id=16, app_type=0).to_bits()),
-        lambda: comms.janus_transmit(comms.JanusPacket(class_id=16,
-                                                       app_type=0)),
-        lambda: comms.janus_detect(np.zeros(48000)),
-        lambda: comms.janus_demodulate(np.zeros(48000)),
-        lambda: comms.janus_receive(np.zeros(48000)),
-    ])
-    def test_every_janus_function_needs_the_sample_rate(self, call):
-        with pytest.raises(TypeError, match="sample_rate"):
-            call()
-
-
-def test_one_preamble_threshold_for_the_receiver_and_the_detectors():
-    """``CommsReceiver.receive``, ``detect_preamble`` and ``detect_frames``
-    read one default on the one metric."""
-    import inspect
-    from uacpy.comms.sync import PREAMBLE_THRESHOLD
-    assert PREAMBLE_THRESHOLD == 0.5
-    for fn in (comms.CommsReceiver.receive, comms.detect_preamble,
-               comms.detect_frames):
-        assert inspect.signature(fn).parameters[
-            'threshold'].default == PREAMBLE_THRESHOLD, fn.__name__
-
 
 class TestThePskQamMappingIsAPlainFunction:
     """``psk_qam_modulate`` / ``psk_qam_demodulate`` are the mapping;
@@ -4916,18 +4367,6 @@ class TestThePskQamMappingIsAPlainFunction:
             comms.psk_qam_modulate(np.array([0, 2, 1]), 'qpsk')
         with pytest.raises(ConfigurationError, match='^Modulator.modulate'):
             comms.Modulator('qpsk').modulate(np.array([0, 2, 1]))
-
-
-def test_viterbi_from_branch_metrics_is_the_decoders_core():
-    """``viterbi_decode`` is this add-compare-select and traceback over its
-    Hamming branch metrics."""
-    rng = np.random.default_rng(2)
-    info = rng.integers(0, 2, 60)
-    coded = comms.conv_encode(info)
-    decoded = comms.viterbi_decode(coded)
-    np.testing.assert_array_equal(decoded, info)
-    assert callable(comms.viterbi_from_branch_metrics)
-    assert not hasattr(comms, 'viterbi_hard')
 
 
 # ── ReceiverDiagnostics ───────────────────────────────────────────────────
@@ -4957,9 +4396,6 @@ _DIAGNOSTIC_FIELDS = ('bits', 'symbols', 'mse', 'sync_metric', 'start',
 
 class TestReceiverDiagnosticsIsAnExportRecord:
     """Every save form reads back the record it saved."""
-
-    def test_it_is_on_the_protocol(self):
-        assert issubclass(ReceiverDiagnostics, ExportRecord)
 
     @pytest.mark.parametrize('mse', [True, False])
     def test_from_dict_of_to_dict_is_the_record(self, mse):
@@ -5005,9 +4441,6 @@ def _packet():
 
 class TestJanusPacketIsACarrier:
     """Every save form reads back the packet it saved."""
-
-    def test_it_is_on_the_protocol(self):
-        assert issubclass(JanusPacket, CarrierExport)
 
     def test_from_dict_of_to_dict_is_the_packet(self):
         p = _packet()

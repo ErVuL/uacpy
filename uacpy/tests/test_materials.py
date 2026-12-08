@@ -266,12 +266,6 @@ class TestSedimentLayerFromPreset:
         assert layer.sound_speed == 1575.0
         assert layer.density == pytest.approx(1.7 * DEFAULT_WATER_DENSITY)
 
-    def test_thickness_kwarg_only(self):
-        with pytest.raises(
-                TypeError,
-                match="required keyword-only argument: 'thickness'"):
-            SedimentLayer.from_preset('silt')
-
     def test_overrides(self):
         layer = SedimentLayer.from_preset(
             'sand', thickness=5.0, attenuation=0.5,

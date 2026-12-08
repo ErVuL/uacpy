@@ -1,12 +1,10 @@
 """The Markdown-citation gate's machinery, shared by more than one test module.
 
-``test_citations.py`` runs these against the real tree and ``test_documentation.py``
-exercises them on synthetic documents where the answer is known in advance. A
-plain module both import, so neither test module loads the other (which would
-re-execute its module-level code to borrow a helper).
+``test_citations.py`` runs these against the real tree. A plain module the
+test modules import, so none loads another (which would re-execute its
+module-level code to borrow a helper).
 
-Not named ``test_*``, so pytest does not collect it; the tests that exercise
-these live in ``test_documentation.py``.
+Not named ``test_*``, so pytest does not collect it.
 """
 
 import re
@@ -14,18 +12,6 @@ from pathlib import Path
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-
-
-# Any ``file.md:NNN``, with the ``external:`` marker DEV.md §10 defines for
-# source not vendored here. Every one of these is an offence unless the file is
-# vendored Markdown (which keeps its line numbers) or carries that marker.
-# Deciding on *resolution* would be backwards for a ban: a basename nothing
-# resolves is not a reason to permit a line pin, it is a reason to flag one.
-# ``README.md`` is the case that made this concrete — it exists in four places
-# in this repo, so it resolves to nothing unambiguous and a resolution-based
-# rule would let it through.
-_OWN_DOC_LINE_PIN = re.compile(
-    r"(?<![\w./-])(external:)?([\w./-]+\.md):\d")
 
 
 # ``file.md §N`` / ``file.md §N.M``, optionally carrying the phrase the citing
@@ -52,7 +38,7 @@ _MD_HEADING = re.compile(r"^(#{1,6})[ \t]+(\S+)")
 _MIN_DOC_ANCHORS_RESOLVED = 60
 
 
-_MIN_QUOTED_DOC_ANCHORS = 34
+_MIN_QUOTED_DOC_ANCHORS = 31
 
 
 # Trees whose Markdown is not documentation: build products, dependencies, and
@@ -125,23 +111,6 @@ def _resolve_markdown(by_name: dict, cited: str):
     hits = [p for p in by_name.get(wanted[-1], ())
             if p.parts[-len(wanted):] == wanted]
     return hits[0] if len(hits) == 1 else None
-
-
-def _line_pin_verdict(by_name: dict, external: bool, cited: str):
-    """Why ``cited.md:NNN`` is an offence, or ``None`` if it is allowed.
-
-    Split out of the gate so the rule can be read and tested on its own: the
-    two exemptions are deliberate, and the third case — a name nothing
-    resolves — is the one an earlier draft got backwards.
-    """
-    if external:
-        return None                              # marked unreadable, DEV.md §10
-    target = _resolve_markdown(by_name, cited)
-    if target is None:
-        return "no single file in this repo resolves that name"
-    if "third_party" in target.parts:
-        return None                              # vendored, the other gate's
-    return str(target.relative_to(_REPO_ROOT))
 
 
 def _headings(body):

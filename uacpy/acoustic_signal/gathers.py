@@ -19,8 +19,8 @@ from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.acoustic_signal._results import PlottedResult
 from uacpy.core._validate import (
     _MAX_CHANNELS_GUESSED, require_finite_signal,
-    require_positive_finite_scalar, require_real_signal, require_whole_count,
-    whole_number_or_none,
+    normalize_axis, require_positive_finite_scalar, require_real_signal,
+    require_whole_count, whole_number_or_none,
 )
 from uacpy.acoustic_signal._windows import (_default_noverlap, _fk_tapers,
                                            _spectral_window)
@@ -313,17 +313,12 @@ def _require_radon_kind(kind, who):
 def _gather_time_first(d, axis, who):
     """The 2-D gather ``d`` as ``(nt, nx)``. ``axis`` is its time axis:
     ``None`` reads axis 0 and warns when the shape looks like ``(nx, nt)``
-    (:func:`_warn_if_gather_reads_transposed`); an integer is taken as
-    given."""
+    (:func:`_warn_if_gather_reads_transposed`); a whole number is taken as
+    given (:func:`~uacpy.core._validate.normalize_axis`)."""
     if axis is None:
         _warn_if_gather_reads_transposed(*d.shape, who)
         return d
-    try:
-        return np.moveaxis(d, int(axis), 0)
-    except (np.exceptions.AxisError, TypeError, ValueError) as exc:
-        raise ConfigurationError(
-            f"{who}: axis={axis!r} is not an axis of the 2-D gather shaped "
-            f"{d.shape}; pass 0 for (nt, nx) or 1 for (nx, nt).") from exc
+    return np.moveaxis(d, normalize_axis(d, axis, who), 0)
 
 
 def _warn_if_gather_reads_transposed(nt, nx, who):

@@ -96,7 +96,8 @@ class ReflectionCoefficient(Result):
                 f"are attributes of the table, not metadata.",
                 remediation="Pass them as keywords: ReflectionCoefficient("
                             "..., " + ", ".join(f"{k}=..." for k in carried)
-                            + ").")
+                            + ").",
+                code='metadata.restates_field', parameter='metadata')
         kwargs.setdefault('phase_reference', PhaseReference.TRAVELLING_WAVE)
         super().__init__(**kwargs)
         self._reflection_type = (None if reflection_type is None
@@ -333,8 +334,8 @@ class ReflectionCoefficient(Result):
         :attr:`magnitude`.
 
         The conversion is :func:`~uacpy.core.acoustics.transmission_loss_dB`'s,
-        so a zero magnitude caps at the package's no-energy 600 dB rather than
-        ``+inf``, as a Field's dB view does. A transmission table
+        so a zero magnitude (no energy reflected) is ``+inf``, as a Field's
+        dB view gives a zero pressure. A transmission table
         (:attr:`reflection_type` ``== 'transmission'``) can have
         ``|R| > 1``, and its dB view is then negative.
         """

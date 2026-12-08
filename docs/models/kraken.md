@@ -376,7 +376,7 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 | `leaky_modes` | `False` | Raise `c_high` to `10 ×` the fastest speed in each profile so the solver attempts leaky modes (§6.5). Forces `backend='krakenc'`. The `10 ×` is uacpy guidance, measured: an unbounded `1e9` made KRAKENC's secant search fail (`kraken/_window.py`); the toolbox's own leaky test deck runs 20000 m/s over a 1600 m/s seabed (`tests/MunkLeaky/MunkKleaky.env`). |
 | `n_modes` | `None` | Cap on the modes `field.exe` sums (`MLimit` in the `.flp`); a `MODES` run's `Modes` is cut to the same first `N`. `None` sums every mode the solver kept (§7, *`n_modes` truncates*), as `doc/field.htm` does with a large count: "If the number of modes specified exceeds the number computed then the program uses all the computed modes." |
 | `range_offsets` | `None` | Receiver range offsets (m), one per receiver depth, shallowest first (`Rro` in the `.flp`, `field.f90:147-152`). `doc/field.htm`: "The field is computed by stepping through the ranges, Rr(1:NR), and adding in the range displacements, Rro() before computing the field on the array. Nonzero values are used to tilt or distort the receiving array, thereby simulating the distortion which occurs on an array deployed in the ocean." The receiver at depth `z_i` and range `r` reads the field at `r + ro_i` (`EvaluateMod.f90:47`, `:72-73`). `None` writes zeros, a vertical array. `field.exe` sorts the offsets ascending as it sorts the depths (`misc/SourceReceiverPositions.f90:224`, `:267-268`), so offsets that decrease with depth — an array leaning toward the source as it deepens — are refused: the binary would pair them with other receivers. Only the range-independent sum reads them (`Evaluate`, `field.f90:214-215`); a range-dependent run and `compute_modes` give a notice that they are not used. |
-| `n_mesh` | `None` | Finite-difference points **per medium** — a total count, not a per-wavelength density, and the *initial* mesh that `rmax` then doubles. `0` lets Kraken size it: 20 points per wavelength, taken from the medium's **shear** speed wherever one is set (`ReadEnvironmentMod.f90:101-104`), which is far finer than the compressional wavelength would ask for. A value below half of what it would have chosen is not silently accepted — it aborts with *Mesh is too coarse*. `0` is the manual's automatic mesh (`doc/EnvironmentalFile.htm`: "If you type 0 for the number of mesh points, the code will calculate NMESH automatically"). A count is the mesh at the deck's frequency line, `source.frequencies[0]`; a band deck (`TopOpt(6)='B'`) solves each frequency f on that count × f / freq0 (`kraken.f90:75`, `krakenc.f90:77`). The binary re-sizes the mesh at every swept frequency, so the line taken from the band's first entry only sets the count it scales from. With `0`, a band-deck medium whose own count would leave fewer than AT's 10 points at the band's lowest frequency is written with the least count that leaves 10 there, and every other medium is left to the binary (§7, *A band deck's mesh at its lowest frequency*; `run_settings(...).engine.launches[0].n_mesh` shows the counts). `None` is that rule: `0`, with the band-deck counts. A set value is written as given — one count for every medium, or one per medium, water first, on a range-independent run (a track's deck takes one count for every medium) — and a set `0` on a band deck that leaves a medium under 10 points at its lowest frequency gives a `NumericsWarning`. On krakenc a mesh can lose modes without a word from the binary: the run warns (§7, *krakenc can lose modes*), and another count recovers them only where the loss depends on the mesh. |
+| `n_mesh` | `None` | Finite-difference points **per medium** — a total count, not a per-wavelength density, and the *initial* mesh that `rmax` then doubles. `0` lets Kraken size it: 20 points per wavelength, taken from the medium's **shear** speed wherever one is set (`ReadEnvironmentMod.f90:101-104`), which is far finer than the compressional wavelength would ask for. A value below half of what it would have chosen is not silently accepted — it aborts with *Mesh is too coarse*. `0` is the manual's automatic mesh (`doc/EnvironmentalFile.htm`: "If you type 0 for the number of mesh points, the code will calculate NMESH automatically"). A count is the mesh at the deck's frequency line, the lowest bin of the band the deck carries, listed or derived (§7, *A band deck's frequency line is its lowest bin*); a band deck (`TopOpt(6)='B'`) solves each frequency f on that count × f / freq0 (`kraken.f90:75`, `krakenc.f90:77`), so the count is the least any bin gets. `None` is `0`. A set value is written as given — one count for every medium, or one per medium, water first, on a range-independent run (a track's deck takes one count for every medium; `run_settings(...).engine.launches[0].n_mesh` shows it). On krakenc a mesh can lose modes without a word from the binary: the run warns (§7, *krakenc can lose modes*), and another count recovers them only where the loss depends on the mesh. |
 | `interp_ssp` | `None` | SSP connection scheme: `'linear'` (the default), `'n2linear'`, `'pchip'`, `'spline'` (cubic spline). `'quad'` (Bellhop-only) is refused with `UnsupportedFeatureError` — a capability limit, not a bad argument — and `'analytic'` (the Acoustics-Toolbox hard-coded Munk curve, which would ignore `env.ssp`) and any other name with `ConfigurationError`, when the run writes its deck. `'linear'` (AT `'C'`) is the manual's choice when unsure (`doc/EnvironmentalFile.htm`: "If your not sure which option to take, I'd suggest you use 'C'."). |
 | `rmax` | `None` | `RMax` written into the deck (m, converted to km) — the range at which the eigenvalues must be accurate. Kraken solves on successively doubled meshes (multipliers 1, 2, 4, 8, 16), Richardson-extrapolates, and stops once `Error × 1000 × RMax[km] < 1`, i.e. `Error × RMax[m] < 1` (`kraken.f90:80`). `None` → the farthest receiver range, narrowband or band, the manual's value: "the largest range for which a field calculation will be desired" (`doc/kraken.htm` (8)); 100 km when no receiver range is positive (`compute_modes`), uacpy guidance, measured: the manual's 0 ("If you set it to zero, then no mesh doublings will be performed") gave 0.27 dB median and 3.7 dB max \|ΔTL\| to 10 km on a 100 m Pekeris guide at 100 Hz, and a 1.09 rad mode phase error at 10 km, against a converged run. A set value is written as given; 0 runs with a `NumericsWarning` that no mesh doubling follows, and a negative value is refused. |
 
@@ -929,33 +929,31 @@ up to 130 dB quieter at 26 Hz.
   field needs a model that holds the continuous spectrum,
   [Scooter](scooter.md), or [RAM](ram.md) on a track — and, for a pinned
   `c_low` / `c_high`, the window derived from the environment.
-- *A band deck's mesh at its lowest frequency.* AT sizes each medium's mesh
-  once, at the deck's frequency line (the Source's first frequency) — 20 points per wavelength, 10 at least
-  (`ReadEnvironmentMod.f90:101-108`) — and solves every frequency of a band on
-  that count × f / freq0 (`kraken.f90:75`, `krakenc.f90:77`), so a frequency
-  far below the line falls under the reader's floor: a 5 m sediment layer on a
-  53 Hz line keeps 0 points at 5 Hz. With `n_mesh` unset, a medium that would
-  is written with the least count that keeps 10 points at the band's lowest
-  frequency, and the others keep `0`, the binary's own mesh.
-  *Illustration (measured, not a rule):* 100 m of water over
-  1800 m/s, source frequency at the band's centre. A 5 m layer at 1600 m/s,
-  5-100 Hz: both binaries ran past a 300 s timeout on the binary's own mesh
-  and finish in 0.06 s (kraken.exe) and 0.13 s (krakenc) on the written one,
-  0.07 and 0.06 dB from Scooter (median over the bins). 2-40 Hz: krakenc ran
-  past 300 s and finishes in 0.16 s; below the first cut-off (6.8 Hz) it keeps
-  no mode at some bins and leaky modes summing to effectively nothing (600 dB)
-  at others, where Scooter holds the continuous spectrum. kraken.exe runs both
-  bands on its own mesh too; on the 2-40 and 6.5-40 Hz bands the written mesh
-  moves its bins by at most 0.63 dB (at 6.5 Hz, next to the cut-off), with the
-  same distance from Scooter (0.07 dB median). krakenc's answer on the
-  6.5-40 Hz band moves at three bins by 4-19 dB, one closer to Scooter and two
-  further: its roots follow the mesh, as the `n_mesh` ladder in §5 shows. A
-  50-200 Hz band, whose bins all keep the floor, writes the binary's own mesh.
+- *A band deck's frequency line is its lowest bin.* AT sizes each medium's
+  mesh once, at the deck's frequency line — 20 points per wavelength, 10 at
+  least (`ReadEnvironmentMod.f90:101-108`) — and solves every frequency of a
+  band on that count × f / freq0 (`kraken.f90:75`, `krakenc.f90:77`). The
+  line is the lowest bin of the band, the one a `Source` lists or the one a
+  run derives around a one-frequency `Source` (the default `BROADBAND` band,
+  a pulse's band), written in the same text as the band vector's first entry,
+  so every bin is solved on the count or more and `n_mesh` is the least count
+  any bin gets. Nothing else the deck states reads the line: the attenuations
+  are in dB/λ, and the water absorption the SSP rows carry is evaluated at
+  its own frequency (*A band deck's water absorption*, below).
+- *A band deck's water absorption.* A law the SSP rows carry
+  (Francois-Garrison as a profile, a measured table) is written into each
+  row's `alphaI` in dB/λ, which the solver re-applies at every bin
+  (`misc/AttenMod.f90:73`), so across the band the absorption is a line in
+  frequency. The rows hold the law at the band's minimax anchor, the
+  frequency whose line departs least, at its worst over the band and the
+  water column, from the law — the anchor the OASES decks use for their water
+  `AC` — for a band the `Source` lists and for one the run derives; a line
+  that still departs by 0.05 dB/km or more warns.
 - *A band's bins with no mode.* A multi-frequency `.mod` holding a zero-mode
   record cannot be read by `field.exe`, so the band deck runs again without
   each bin the binary stopped on (one extra solve per such bin) and without
   the bins whose table it printed empty. A bin `field.exe` summed to zero at
-  every receiver keeps that answer — no energy, the 600 dB floor in dB
+  every receiver keeps that answer — no energy, a loss of `+inf` in dB
   views — and one `NumericsWarning` names those frequencies: krakenc kept
   only a 579 m/s root at 35 Hz on a 31-1999 Hz deck over sand and zeroed its
   eigenvector when inverse iteration failed (`krakenc.f90:708-711`, named in
@@ -983,8 +981,8 @@ up to 130 dB quieter at 26 Hz.
   `krakenc.f90:708-711`); its
   `.prt` warning is passed on as an `IOWarning`, with the mode number the
   binary writes beside it and a note that the mode adds nothing. `field.exe`'s sum of such a
-  mode is zero, which the field holds as written; a sum with no level above
-  the no-energy floor at any receiver is warned of.
+  mode is zero, which the field holds as written; a sum that is zero at
+  every receiver is warned of.
 - *A track the binary stops on.* A later profile in which the binary finds
   no mode stops the solve on both binaries, leaving every later profile out
   of the `.mod` (krakenc also overwrites the first profile's header,
@@ -1222,8 +1220,13 @@ sum at N modes. Dropping the high-order ones removes the steep energy, which
 matters most near the source; it is a speed knob for long-range work, not an
 accuracy knob.
 
-**One combination is rejected outright.** Coupled modes have no incoherent
-path in `field.exe`, so `mode_coupling='coupled'` with `INCOHERENT_TL` raises.
+**One combination is rejected on a range-dependent environment.** Coupled
+modes have no incoherent path in `field.exe`, which stops on a multi-profile
+deck asking for both, so `mode_coupling='coupled'` with `INCOHERENT_TL`
+raises when the environment is range dependent. On a range-independent one
+the deck holds one profile, which `field.exe` evaluates the same way whatever
+the coupling: the run warns that `mode_coupling` is not used
+(`FallbackWarning`) and returns the incoherent sum.
 
 **A range-dependent `BROADBAND` run loops.** The multi-profile deck carries
 one frequency, but that is the deck's limit and not the physics': KRAKEN
@@ -1270,10 +1273,12 @@ than that runs as the fewest decks of at most 1000 contiguous frequencies,
 their sizes within one of each other, each solved by the modes binary and
 summed by field.exe; the fields are joined in frequency order into one result,
 and one notice states the number of field.exe passes. Every deck carries the
-band's own settings (`n_mesh`, window, tabulation depths), and the modes
-binary solves each frequency of a deck on its own (`Kraken/kraken.f90:56-118`),
-so the values are those of one deck: measured bit for bit on a 41-bin band cut
-into three decks, on kraken and krakenc. `run_settings.engine.launches` lists
+band's own settings (`n_mesh`, window, tabulation depths, the frequency line
+at the band's lowest bin and the water absorption at the band's anchor), and
+the modes binary solves each frequency of a deck on its own
+(`Kraken/kraken.f90:56-118`), so the values are those of one deck: measured
+bit for bit on a 41-bin band cut into three decks, with a Francois-Garrison
+profile in the water, on kraken and krakenc. `run_settings.engine.launches` lists
 one launch per deck. A `TIME_SERIES` record the run estimates
 ([results guide](../guide/results.md)) goes past 1000 bins the same way.
 
@@ -1331,7 +1336,7 @@ target for any centred stencil, and the run at that count is silent. Each
 band bin is checked on its own mesh, the deck's count scaled by `f/freq0`
 (`Kraken/kraken.f90:75`). A stencil sized at the top bin is finer than λ/50
 at the lower bins, and the default mesh warns below about 0.8·f_max: for
-150–250 Hz with `h` = 0.12 m and the deck at the band's first frequency,
+150–250 Hz with `h` = 0.12 m and the deck at the band's lowest frequency,
 150 Hz, 0.74 dB at 150 Hz. The
 warning names each warned medium's count to pass, already scaled to the
 deck's frequency line (`n_mesh=563` there, silent when passed), so a single

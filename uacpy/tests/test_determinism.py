@@ -18,17 +18,14 @@ of them is a bug:
   gate below fails on it.
 * **Float arithmetic that is not associative.** Backend choice, GPU reduction
   order and BLAS thread count all move the last bits. Nothing can be gated into
-  agreement, so what is gated is that the pages *say so*.
+  agreement, so the pages say so.
 
 The prose gates read normalised text (whitespace collapsed) so re-wrapping a
 paragraph cannot fire them; they check that a measured statement is present and
 that a measured-false one is absent, not how either is worded.
 
-The page gates that belong to a *specific* document — what the Bellhop page
-says about backends, what the arrays page says about BLAS threads — live in
-``test_documentation.py`` beside the rest of that tree's gates. What is here is
-the seed story itself: the source scan, the comms docstrings, and the pages
-that introduce the link call.
+What is here is the seed story itself: the source scan, the comms docstrings,
+and the pages that introduce the link call.
 """
 
 from __future__ import annotations

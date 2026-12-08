@@ -15,12 +15,12 @@ from uacpy.models._launch import (
 )
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.models._band import (
-    BAND_MODES, BandResolution, broadband_band, refuse_a_record_stated_twice)
+    BAND_MODES, BandResolution, broadband_band)
 from uacpy.models._notices import give_notice
 from uacpy.models._projection import ssp_from_the_surface
+from uacpy.core._validate import whole_count
 from uacpy.models._knobs import (
-    boolean_knob, is_real_number, is_whole_number, positive_finite,
-    whole_count,
+    boolean_knob, is_real_number, positive_finite,
 )
 from uacpy.models._spec import EngineTraits, ModelSpec
 from uacpy.core.run_settings import OutputSpec, RunMode
@@ -34,9 +34,6 @@ from uacpy.core.exceptions import (
 )
 from uacpy.io.mpirams_reader import read_psif
 from uacpy.models.ram._settings import RamKnobs, RamSettings
-from uacpy.models.ram._band import (
-    sweep_on_the_pins, warn_if_band_pins_unused_on_tl,
-)
 from uacpy.models.ram._stability import DEFAULT_RAMS_ROTATION
 from uacpy.models.pe_grid import DEFAULT_N_PADE, DEFAULT_RAM_ACCURACY
 from uacpy.models.ram._domain import (
@@ -183,11 +180,12 @@ class RAM(PropagationModel):
     - ``zmax=None`` → ``_domain.compute_zmax`` (water, sediment stack, a
       pad of real seabed and the absorbing layer).
     - ``c0=None`` → Lytaev Eq. (15) from speed spectrum.
-    - ``q_factor`` / ``record_duration`` → narrowband ``(1e6, 1.0)`` for
-      ``COHERENT_TL``, which marches the source frequency alone (a pinned
-      value is not used there, and the run says so); on ``BROADBAND`` /
-      ``TIME_SERIES`` resolved from the source (their entries in
-      ``__init__``).
+    - The ``(fc, Q, T)`` sweep a band is marched as
+      (:func:`_band.resolve_broadband_grid`): on ``BROADBAND`` /
+      ``TIME_SERIES`` derived from the band (a Source listing it, the
+      default band around a lone ``fc``, or the grid a TIME_SERIES pulse
+      implies), its bins trimmed back to the band's; ``(fc, 1e6, 1)`` on
+      ``COHERENT_TL``, which marches the source frequency alone.
     - Backend (mpiramS / ramgeo / rams0.5 / ramsurf1.5) picked by
       :meth:`select_backend` from ``env`` shape.
 
@@ -258,11 +256,8 @@ class RAM(PropagationModel):
             phase_reference=PhaseReference.TIME_DOMAIN_NATIVE.value),
     })
 
-    # The stability range defaults to the farthest receiver: the call's. The
-    # (Q, T) sweep is derived from the call's frequencies, and a pinned pair
-    # replaces the call's band with the full sweep.
-    _UNPINNED_FIELDS = frozenset({'stability_range', 'q_factor',
-                                  'record_duration'})
+    # The stability range defaults to the farthest receiver: the call's.
+    _UNPINNED_FIELDS = frozenset({'stability_range'})
 
     @classmethod
     def _per_launch_knob_values(cls, engine):
@@ -297,8 +292,6 @@ class RAM(PropagationModel):
         n_pade: int = DEFAULT_N_PADE,
         n_stability: Optional[int] = None,
         stability_range: Optional[float] = None,
-        q_factor: Optional[float] = None,
-        record_duration: Optional[float] = None,
         depth_decimation: int = 1,
         max_output_ranges: int = DEFAULT_MAX_OUTPUT_RANGES,
         earth_curvature: bool = False,
@@ -420,52 +413,6 @@ class RAM(PropagationModel):
             names only when the receiver carries a single range; on a multi-range
             grid the switch-off point is set by the range spacing and the value
             is largely inert, which :meth:`RAM.run` warns about.
-        q_factor : float, optional
-            Q value for broadband mode (half-bandwidth = fc/q_factor, so the band
-            spans 2·fc/q_factor). ``1/q_factor`` is the HALF fractional width:
-            the default band of every other engine, full fractional width
-            ``b = DEFAULT_BROADBAND_BANDWIDTH_FACTOR`` (0.5), is
-            ``q_factor = 2/b``. Default: ``None``, resolved by
-            :func:`_band.resolve_broadband_grid` from what the source carries:
-
-            * a multi-frequency source — the
-              array's own half-width, ``fc / ((n//2 + ½)·Δf)``; a pinned
-              ``q_factor`` or ``record_duration`` beside it is refused
-              (``code='band_knob.beside_source_band'``): the Source names
-              the band, and the knobs describe the sweep around a lone
-              ``fc``;
-            * a TIME_SERIES grid derived from the pulse — the grid's own
-              half-width, which a pinned ``q_factor`` replaces;
-            * a single frequency with ``record_duration`` pinned —
-              ``2/DEFAULT_BROADBAND_BANDWIDTH_FACTOR`` (4), the half-width of the
-              default band every engine shares, ``fc·(1 ± 1/4)``;
-            * a single-frequency Source on BROADBAND / TIME_SERIES with neither
-              pinned — ``run()`` first expands it to the default band shared by
-              every engine (``DEFAULT_BROADBAND_N_FREQUENCIES`` bins over
-              ``fc·(1 ± DEFAULT_BROADBAND_BANDWIDTH_FACTOR/2)``), then derives
-              ``q_factor`` from that array as above;
-            * every COHERENT_TL
-              run — ``1e6``, which collapses the band to one bin so mpiramS
-              doesn't sweep ~500 frequencies per call: a band narrower than one
-              bin (``fc/q_factor < 1/record_duration``) marches ``fc`` alone (``peramx.f90:362-370``,
-              a UACPY patch; :func:`_band.broadband_frequencies` applies the same
-              rule to the Collins loop). A COHERENT_TL run marches the source
-              frequency alone, so a pinned ``q_factor`` / ``record_duration``
-              is not used there and the run gives a notice naming it.
-
-            Used by every backend's broadband mode to derive the frequency
-            vector — mpiramS internally, Collins backends as the Python-side
-            frequency-loop grid.
-        record_duration : float, optional
-            Time window width in seconds (broadband resolution df = 1/record_duration).
-            Default: ``None``, resolved alongside ``q_factor`` above: ``1/Δf`` for a
-            frequency array (beside which a pinned ``record_duration`` is
-            refused) and for a pulse-derived
-            TIME_SERIES grid (which a pinned value replaces), for a single
-            frequency with ``q_factor`` pinned
-            the default band's own bin spacing,
-            ``(DEFAULT_BROADBAND_N_FREQUENCIES - 1) / (fc·DEFAULT_BROADBAND_BANDWIDTH_FACTOR)``,
-            and ``1.0`` for every COHERENT_TL run.
         depth_decimation : int, optional
             Output depth decimation factor. Default: 1 (no decimation), as
             Collins' sample deck (``ram.pdf`` p.12-13: "ndz depth decimation
@@ -678,8 +625,6 @@ class RAM(PropagationModel):
         self.n_pade = n_pade
         self.n_stability = n_stability
         self.stability_range = stability_range
-        self.q_factor = q_factor
-        self.record_duration = record_duration
         self.depth_decimation = depth_decimation
         self.max_output_ranges = max_output_ranges
         self.earth_curvature = earth_curvature
@@ -708,13 +653,6 @@ class RAM(PropagationModel):
             self.rams_rotation_angle_deg = float(rams_rotation_angle_deg)
         if rams_dr_factor is not None:
             self.rams_dr_factor = float(rams_dr_factor)
-        # A NumPy integer passes the checks; the decks and the run record
-        # carry the Python int.
-        for name in ('n_pade', 'n_stability', 'depth_decimation',
-                     'n_sediment_points', 'max_output_ranges'):
-            if getattr(self, name) is not None:
-                setattr(self, name, int(getattr(self, name)))
-
         # The backend name is checked (:meth:`_check_knobs`) before any
         # binary is looked up, and the lookup follows it: a forced Collins
         # backend never executes s_mpiram, so demanding it on disk would
@@ -759,14 +697,14 @@ class RAM(PropagationModel):
         # (``ramgeo1.5.f:142-145``). The bound below is the binaries' own, so
         # n_pade=9 and 10 — legal, and the widest-angle operators available —
         # are accepted rather than refused by a margin inside it.
-        n_pade = self.n_pade
-        if not is_whole_number(n_pade) or not (2 <= n_pade <= 10):
+        n_pade = whole_count('RAM: n_pade', self.n_pade, 2)
+        if n_pade > 10:
             raise ConfigurationError(
-                f"n_pade must be an integer in [2, 10] (Collins mp=10, "
-                f"ramgeo1.5.f:142-145); got {n_pade!r}."
-            )
-        for name in ('dr', 'dz', 'zmax', 'stability_range', 'c0', 'q_factor',
-                     'record_duration', 'accuracy'):
+                f"RAM: n_pade must be an integer in [2, 10] (Collins mp=10, "
+                f"ramgeo1.5.f:142-145); got {n_pade!r}.",
+                code='pade.above_bound', parameter='n_pade')
+        for name in ('dr', 'dz', 'zmax', 'stability_range', 'c0',
+                     'accuracy'):
             positive_finite(name, getattr(self, name), optional=True)
         # The source aperture θ bounds the Padé spectrum at ξ = -sin²θ: the
         # bracket is undefined at 90° (``_domain.resolve_angle_max`` caps the
@@ -841,8 +779,6 @@ class RAM(PropagationModel):
         return RamKnobs(
             model_name=self.model_name,
             backend=self.backend,
-            q_factor=self.q_factor,
-            record_duration=self.record_duration,
             accuracy=self._accuracy,
             accuracy_pinned=self._accuracy_explicit,
             absorber_attenuation=self.absorber_attenuation,
@@ -870,85 +806,18 @@ class RAM(PropagationModel):
 
     # ── stages 1-2: the environment ─────────────────────────────────────
 
-    def _check_time_series_request(self, call) -> None:
-        """Stage 2: the pulse pair (the base rule), and ``output_duration=``
-        refused beside a pinned ``record_duration``, the T of the (fc, Q,
-        T) sweep, which fixes the band's spacing ``Δf = 1/T`` and so the
-        record its inverse FFT synthesises: the two would state one record
-        (:func:`~uacpy.models._band.refuse_a_record_stated_twice`)."""
-        super()._check_time_series_request(call)
-        output_duration = call.kwargs['output_duration']
-        if self.record_duration is not None and output_duration is not None:
-            refuse_a_record_stated_twice(
-                self.model_name, output_duration,
-                f"record_duration={self.record_duration:g}",
-                record=self.record_duration)
-
-    def _record_knob(self) -> Optional[str]:
-        """``'record_duration'`` when it is pinned: the T of the (fc, Q, T)
-        sweep is the record of a band run (``Δf = 1/T``), so the run does
-        not size the record to the arrivals; else ``None``."""
-        return ('record_duration' if self.record_duration is not None
-                else None)
-
     def _requested_frequencies(self, mode, source, time):
         """The frequencies a RAM band run is asked for (Hz): the shared rule
         (a multi-frequency Source, the grid a TIME_SERIES pulse implies, a
-        lone ``fc`` expanded to the default band every engine shares), except
-        that a lone ``fc`` with ``q_factor`` or ``record_duration`` pinned
-        stays ``[fc]`` — the centre of the ``(fc, q_factor,
-        record_duration)`` sweep those knobs describe
-        (:func:`_band.resolve_broadband_grid`), whose bins
-        ``settings.engine.marched_frequencies`` lists and
-        :meth:`_marched_frequencies` records as the run's grid, and that the
-        grid a
-        TIME_SERIES pulse implies — a default — is rebuilt on those pins
-        (:func:`_band.sweep_on_the_pins`: a pinned knob replaces what it
-        names, the pulse's grid supplies the other). The shared rule's
-        notice is kept
-        whichever grid is returned, except the pulse grid's, which
-        describes a grid the pins replaced."""
+        lone ``fc`` expanded to the default band every engine shares), and
+        on a TIME_SERIES run whose pulse is too short to imply a grid, the
+        band BROADBAND runs (:func:`~uacpy.models._band.broadband_band`).
+        RAM marches it as an ``(fc, Q, T)`` sweep derived from it
+        (:func:`_band.resolve_broadband_grid`), trimmed back to its bins."""
         band = super()._requested_frequencies(mode, source, time)
-        if mode not in BAND_MODES:
+        if mode != RunMode.TIME_SERIES or band.frequencies is not None:
             return band
-        src = np.atleast_1d(np.asarray(source.frequencies, dtype=float))
-        pinned = (self.q_factor is not None
-                  or self.record_duration is not None)
-        if mode == RunMode.TIME_SERIES and band.frequencies is not None:
-            if src.size == 1 and pinned:
-                # The grid the pulse implies is a default: the pins
-                # replace what they name, the pulse's grid the rest.
-                return BandResolution(sweep_on_the_pins(
-                    band.frequencies, knobs=self._knob_record()))
-            # The synthesis reads H(f) on an ascending grid and returns
-            # p(t), so the source's bins are marched in increasing order.
-            return BandResolution(np.sort(band.frequencies), band.notice)
-        if src.size == 1 and pinned:
-            return BandResolution(src, band.notice)
-        if mode == RunMode.TIME_SERIES:
-            # A pulse too short to imply a grid runs on the source's own
-            # frequencies, a lone one expanded like BROADBAND's.
-            if src.size > 1:
-                return BandResolution(src, band.notice)
-            return BandResolution(
-                broadband_band(source).frequencies,
-                band.notice)
-        return band
-
-    def _marched_frequencies(self, settings):
-        """What a band run's result carries: the requested bins
-        (``settings.engine.requested_frequencies``, mpiramS's trim of its
-        sweep) or, when none are requested, every bin the engine marches
-        (``settings.engine.marched_frequencies``) — the whole ``(fc,
-        q_factor, record_duration)`` sweep of a lone ``fc`` with a pinned
-        ``q_factor`` / ``record_duration``. A single-frequency run carries
-        the requested grid."""
-        engine = settings.engine
-        if engine is None or settings.run_mode not in BAND_MODES:
-            return settings.frequencies
-        if engine.requested_frequencies is not None:
-            return np.asarray(engine.requested_frequencies, dtype=float)
-        return np.asarray(engine.marched_frequencies, dtype=float)
+        return BandResolution(broadband_band(source).frequencies, band.notice)
 
     def _project_environment(self, env: Environment, *,
                              request=None) -> Environment:
@@ -1004,9 +873,8 @@ class RAM(PropagationModel):
 
     def _validate_engine(self, env, source, receiver, run_mode, *,
                          request=None) -> None:
-        """The RAM-specific bottom-type guard, the mpiramS output-range
-        spacing check, and a pinned ``q_factor`` / ``record_duration``
-        refused beside a Source listing several frequencies on a band run.
+        """The RAM-specific bottom-type guard and the mpiramS output-range
+        spacing check.
 
         Every RAM-family deck expresses the seabed as fluid geoacoustic
         values — a half-space or sediment layers (plus shear on rams0.5) —
@@ -1032,26 +900,6 @@ class RAM(PropagationModel):
 
         if self.select_backend(env, run_mode) == 'mpirams':
             check_mpirams_output_range_spacing(receiver)
-
-        pinned = [name for name in ('q_factor', 'record_duration')
-                  if getattr(self, name) is not None]
-        if (run_mode in BAND_MODES and pinned
-                and np.atleast_1d(source.frequencies).size > 1):
-            # The knobs describe the (fc, Q, T) sweep around a lone fc; a
-            # Source listing several frequencies is the band itself.
-            pins = ', '.join(f"{name}={getattr(self, name):g}"
-                             for name in pinned)
-            raise ConfigurationError(
-                f"RAM.run(run_mode={run_mode.name}): RAM({pins}) "
-                f"describe{'s' if len(pinned) == 1 else ''} the (fc, Q, T) "
-                f"sweep around a single source frequency, and the Source "
-                f"lists {np.size(source.frequencies)} frequencies, which "
-                f"are the band itself.",
-                remediation=("Leave q_factor and record_duration unset to "
-                             "march the Source's frequencies, or pass a "
-                             "single-frequency Source to march the (fc, "
-                             "q_factor, record_duration) sweep around it."),
-                code='band_knob.beside_source_band', parameter=pinned[0])
 
     # ── stage 3: the settings of the run ─────────────────────────────────
 
@@ -1115,14 +963,10 @@ class RAM(PropagationModel):
             env, notices=notices, knobs=knobs)
         warn_if_pinned_absorber_is_below_the_seabed(
             env, backend, notices=notices, knobs=knobs)
-        band = mode in BAND_MODES
-        if band:
+        if mode in BAND_MODES:
             source = dataclasses.replace(
                 source, frequencies=np.array(settings.frequencies, dtype=float))
-        else:
-            warn_if_band_pins_unused_on_tl(notices=notices,
-                                           knobs=knobs)
-        resolve = (self._resolve_mpirams_grids if backend == 'mpirams'
+        resolve =(self._resolve_mpirams_grids if backend == 'mpirams'
                    else self._resolve_collins_grids)
         parts = resolve(env, source, receiver, mode, backend, notices=notices)
         warn_if_receivers_see_paths_steeper_than_the_band(
@@ -1348,13 +1192,11 @@ class RAM(PropagationModel):
     def _resolve_collins_grids(self, env, source, receiver, mode, backend, *,
                                notices):
         """Collins step: one grid per bin of a band, each launched on its
-        own (:func:`_collins.resolve_collins_band`; a ``TIME_SERIES`` band
-        must be uniform), or the one grid of a TL run
-        (:func:`_collins.resolve_collins_tl`)."""
+        own (:func:`_collins.resolve_collins_band`), or the one grid of a
+        TL run (:func:`_collins.resolve_collins_tl`)."""
         if mode in BAND_MODES:
             return resolve_collins_band(
-                env, source, receiver, backend,
-                require_uniform=mode == RunMode.TIME_SERIES, notices=notices,
+                env, source, receiver, backend, notices=notices,
                 knobs=self._knob_record(), log=self._log)
         return resolve_collins_tl(env, source, receiver, backend,
                                   notices=notices, knobs=self._knob_record(),

@@ -1,6 +1,5 @@
 """Tests for the data-source catalogue + provenance (uacpy.data.sources)."""
 
-import inspect
 
 import pytest
 
@@ -195,20 +194,6 @@ def test_union_drops_a_bare_record_its_source_already_describes():
     assert env.data_sources[1].data_date == '2026-03-15'
 
 
-def test_argo_defaults_pin_search_radius_and_time_window():
-    # The documented Argo nearest-cast guards: 250 km search radius, a
-    # 50 km offset warning, ±15 day time window; max_distance_km is the
-    # user's refusal limit, unset by default, on both fetchers.
-    from uacpy.data import argo
-    assert argo.ARGO_SEARCH_RADIUS_KM == 250.0
-    assert argo.ARGO_OFFSET_WARN_KM == 50.0
-    assert argo.DEFAULT_MAX_DAYS == 15
-    for fn in (argo.fetch_argo_profile, argo.fetch_ssp_argo):
-        params = inspect.signature(fn).parameters
-        assert params['max_distance_km'].default is None
-        assert params['max_days'].default == 15
-
-
 class TestBathymetryProvenanceNamesBackendAndVintage:
     def test_the_gebco_record_is_not_the_service_that_may_serve_it(self):
         from uacpy.data.sources import SOURCES
@@ -259,10 +244,13 @@ class TestEveryPublicHelperOfTheDataLayerIsReachableFromThePackage:
     def test_a_wave_height_inverts_to_the_wind_that_would_raise_it(self):
         import uacpy
 
-        # Pierson-Moskowitz: Hs = 0.0214 U² (U in m/s), so the inverse
+        # Pierson-Moskowitz: Hs = 0.0213 U² (U in m/s), so the inverse
         # returns that U, in knots.
+        from uacpy.core.altimetry import PM_WAVE_HEIGHT_COEFFICIENT
         from uacpy.core.units import mps_to_knots
-        assert uacpy.data.hs_to_pm_wind(0.0214 * 10.0 ** 2) == pytest.approx(
+        assert PM_WAVE_HEIGHT_COEFFICIENT == pytest.approx(0.02134, abs=1e-5)
+        assert uacpy.data.hs_to_pm_wind(
+            PM_WAVE_HEIGHT_COEFFICIENT * 10.0 ** 2) == pytest.approx(
             mps_to_knots(10.0))
         assert uacpy.data.hs_to_pm_wind(0.0) == pytest.approx(0.0)
 

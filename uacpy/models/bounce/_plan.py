@@ -17,8 +17,10 @@ from uacpy.core.deck_limits import NO_RECEIVER_RANGE_FALLBACK
 from uacpy.core.units import m_to_km
 from uacpy.io.oalib_writer import at_mesh_floor, writable_layers
 from uacpy.models._defaults import DEFAULT_C_MIN
-from uacpy.models._window import DEFAULT_C_MAX_UNBOUNDED
-from uacpy.models._knobs import is_real_number
+from uacpy.models._window import (
+    DEFAULT_C_MAX_UNBOUNDED, check_pinned_window,
+)
+from uacpy.models._knobs import positive_finite, whole_counts
 
 # bounce.f90 zeroes kMin (drops the 1/cHigh term in NkTab) once cHigh > 1e6.
 _KMIN_CUTOFF_CHIGH = 1.0e6
@@ -48,49 +50,30 @@ _MIN_MESH_POINTS = 100
 
 
 def check_knobs(*, c_low, c_high, rmax, n_angles) -> None:
-    """Refuse a constructor knob no run could use: a value that is not a
-    number, a non-positive phase velocity or range, a pinned ``c_low`` at
-    or above ``c_high``, fewer than two angles, and ``n_angles`` pinned
-    beside ``rmax`` (each sets the other).
+    """Refuse a constructor knob no run could use: a pinned phase velocity
+    that is not a positive finite speed or two with ``c_low`` at or above
+    ``c_high`` (:func:`~uacpy.models._window.check_pinned_window`; no
+    environment can make a non-positive phase velocity admissible, and 0
+    would give an infinite wavenumber), a range that is not a positive
+    finite number (:func:`~uacpy.models._knobs.positive_finite`), fewer
+    than two angles, and ``n_angles`` pinned beside ``rmax`` (each sets
+    the other).
 
     Run on the knobs at construction and again by every run (the attributes
-    can be reassigned in between). A ``c_low`` left ``None`` is held to
-    ``c_high`` once a run resolves it (:func:`check_phase_speed_window`).
+    can be reassigned in between). A bound left ``None`` is held to the
+    other once a run resolves it
+    (:func:`~uacpy.models._window.refuse_inverted_window`).
     """
-    for name, value, unit in (('c_low', c_low, 'm/s'),
-                              ('c_high', c_high, 'm/s'),
-                              ('rmax', rmax, 'm')):
-        if value is None:
-            continue
-        if not is_real_number(value):
-            raise ConfigurationError(
-                f"Bounce({name}={value!r}): {name} must be a number "
-                f"({unit}), or None "
-                + ("for the default." if name == 'c_high' else
-                   "to derive it at run time."))
-    check_phase_speed_window(c_low, c_high=resolve_c_high(c_high)[0])
-    if rmax is not None and float(rmax) <= 0:
-        raise ConfigurationError(
-            f"Bounce requires rmax > 0 (got {rmax}). RMax sets the "
-            f"angular sampling density — bounce.f90:49 makes the number of "
-            f"tabulated angles proportional to it, and "
-            f"misc/ReadEnvironmentMod.f90:140 stops outright on a negative "
-            f"value."
-        )
+    check_pinned_window('Bounce', c_low=c_low, c_high=c_high)
+    # RMax sets the angular sampling density: bounce.f90:49 makes the number
+    # of tabulated angles proportional to it, and
+    # misc/ReadEnvironmentMod.f90:140 stops outright on a negative value.
+    positive_finite('Bounce: rmax (m)', rmax, optional=True)
     if n_angles is not None:
-        if not (is_real_number(n_angles)
-                and float(n_angles).is_integer()):
-            raise ConfigurationError(
-                f"Bounce(n_angles={n_angles!r}): n_angles is a count "
-                f"of tabulated angles, a whole number >= 2.")
-        if n_angles < 2:
-            raise ConfigurationError(
-                f"n_angles must be >= 2 (got {n_angles}). "
-                f"bounce.f90:172 spaces the wavenumber grid as "
-                f"Deltak = (kMax - kMin) / (NkTab - 1), so a single "
-                f"tabulated angle divides by zero and the binary spins "
-                f"until the model timeout."
-            )
+        # bounce.f90:172 spaces the wavenumber grid as Deltak = (kMax -
+        # kMin) / (NkTab - 1), so a single tabulated angle divides by zero
+        # and the binary spins until the model timeout.
+        whole_counts('Bounce', 'n_angles', n_angles, 2)
         if rmax is not None:
             raise ConfigurationError(
                 f"Bounce(n_angles={n_angles}, rmax={rmax:g}) pins the "
@@ -112,31 +95,6 @@ def resolve_c_high(c_high) -> Tuple[float, str]:
         return c_high, 'Bounce(c_high=…)'
     return (DEFAULT_C_MAX_UNBOUNDED,
             'DEFAULT_C_MAX_UNBOUNDED: the full 0–90° grazing span')
-
-
-def check_phase_speed_window(c_low: Optional[float], *, c_high) -> None:
-    """The phase-velocity window ``[c_low, c_high]`` BOUNCE can tabulate:
-    ``c_high > 0`` always, and ``0 < c_low < c_high`` once ``c_low`` is
-    known — the pinned value at construction, the resolved one in a run.
-    No environment can make a non-positive phase velocity admissible.
-    """
-    if c_high <= 0:
-        raise ConfigurationError(
-            f"Bounce requires c_high > 0 strictly (got {c_high}). "
-            "c_high is the largest phase velocity on the tabulated grid."
-        )
-    if c_low is not None:
-        if c_low <= 0:
-            raise ConfigurationError(
-                f"Bounce requires c_low > 0 strictly (got {c_low}). "
-                "c_low is the smallest phase velocity on the tabulated "
-                "grid; 0 would give an infinite wavenumber."
-            )
-        if c_high <= c_low:
-            raise ConfigurationError(
-                f"c_high ({c_high}) must be strictly greater than "
-                f"c_low ({c_low})."
-            )
 
 
 def refuse_unsized_table(receiver, *, rmax, n_angles) -> None:

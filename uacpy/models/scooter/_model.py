@@ -36,7 +36,7 @@ from uacpy.core.results._superposition import (restack_source_depths,
 from uacpy.io.at_codes import boundary_code
 from uacpy.io.grn_reader import read_grn_file
 from uacpy.io.oalib_writer import (
-    write_scooter_env_file, reject_coarse_at_mesh,
+    at_deck_frequency, write_scooter_env_file, reject_coarse_at_mesh,
     reject_unsupported_ssp_interp,
     reject_biological_edges_under_neighbour_interp, single_profile_ssp_interp,
 )
@@ -47,7 +47,7 @@ from uacpy.models._window import (
 )
 from uacpy.models.scooter._plan import (
     _deck_nk,
-    _nk_consequence, check_knobs, deck_frequency, deck_max_frequency,
+    _nk_consequence, check_knobs, deck_max_frequency,
     green_cube_axes, launch_cost_line, mesh_floor_notice,
     refuse_nonpositive_range, solve_work_notice,
     refuse_taper_on_too_few_wavenumbers, refuse_too_few_wavenumbers,
@@ -247,10 +247,14 @@ class Scooter(PropagationModel):
             Note: this is NOT a "points per wavelength" density — it is a total
             point count per medium. Default ``None``: 0, the automatic mesh
             (``SCOOTER_N_MESH``); a set value, 0 included, is written as
-            given. A count under AT's floor for its medium at the deck's
-            frequency (``misc/ReadEnvironmentMod.f90:110-112``, "Mesh is
-            too coarse") is refused, as is a list whose length is not the
-            deck's number of media.
+            given. A count is the mesh at the deck's frequency line
+            ``freq0``, the lowest bin of the band a deck carries, listed or
+            derived (:func:`~uacpy.io.oalib_writer.at_deck_frequency`), so
+            the least any bin gets before the binary's 100-point floor. A
+            count under AT's floor for its medium at the deck's frequency
+            (``misc/ReadEnvironmentMod.f90:110-112``, "Mesh is too coarse")
+            is refused, as is a list whose length is not the deck's number
+            of media.
         rmax_factor : float, optional
             Multiplier on ``receiver.ranges.max()`` to set Scooter's spectral
             ``RMax``, which fixes the wavenumber sampling:
@@ -463,14 +467,15 @@ class Scooter(PropagationModel):
                       f"{np.min(deck_frequencies):.1f}-"
                       f"{np.max(deck_frequencies):.1f} Hz")
 
-        # A pinned n_mesh is checked at the deck's freq0 — the frequency AT
-        # applies its own floor at. misc/ReadEnvironmentMod.f90:103-112 sizes
-        # Nneeded from freq0 during the environment read, and scooter.f90:106
-        # then scales N with freq/freq0 for every swept frequency, so a mesh
-        # that clears the floor at freq0 stays proportionally as fine across
-        # the whole sweep. Testing max(freq) instead rejected meshes the
-        # binary would have run.
-        freq0 = deck_frequency(source, deck_frequencies)
+        # A pinned n_mesh is checked at the deck's freq0, the band's lowest
+        # bin — the frequency AT applies its own floor at.
+        # misc/ReadEnvironmentMod.f90:103-112 sizes Nneeded from freq0
+        # during the environment read, and scooter.f90:106 then scales N
+        # with freq/freq0 for every swept frequency, so a mesh that clears
+        # the floor at freq0 stays proportionally as fine across the whole
+        # sweep. Testing max(freq) instead rejected meshes the binary would
+        # have run.
+        freq0 = at_deck_frequency(source, deck_frequencies)
         n_mesh = SCOOTER_N_MESH if self.n_mesh is None else self.n_mesh
         reject_coarse_at_mesh('Scooter', n_mesh, env, freq0)
 
@@ -584,10 +589,10 @@ class Scooter(PropagationModel):
         write_scooter_env_file(
             deck, inputs.env, inputs.source, inputs.receiver,
             interp_ssp=self.interp_ssp,
-            # The band ascending: scooter.f90:67-69 sizes the wavenumber
-            # grid at the deck's last frequency, which must be its highest;
-            # _to_result puts the bins back in the order of the run.
-            frequencies=(np.sort(settings.frequencies)
+            # The band, which a run lists ascending: scooter.f90:67-69
+            # sizes the wavenumber grid at the deck's last frequency, which
+            # must be its highest.
+            frequencies=(settings.frequencies
                          if settings.run_mode in BAND_MODES else None),
             # TopOpt position 7: '0' zeroes out Scooter's stabilising
             # attenuation (scooter.f90:81,129-130). Left blank otherwise —
@@ -667,8 +672,8 @@ class Scooter(PropagationModel):
             spectrum=self.wavenumber_spectrum, model_name=self.model_name,
             log=self._log)
         if broadband:
-            # The deck carries the band ascending (_write_input); the field
-            # indexes it in the order the run was given.
+            # The field's frequency axis takes the run's own values, in
+            # place of the deck's read back from the .grn.
             result = result.reindex(frequency=settings.frequencies)
         # Each source depth of the deck on its own (a one-depth field is its
         # own one), joined on the source_depth axis again below.

@@ -377,8 +377,8 @@ results written to NetCDF, xarray and pandas.
 frequency it holds being `pressure_frequency`. The pressure is the file's
 values as written, exact zeros included: a zero is usually the writer's own
 answer (an empty beam sum in a ray shadow zone, an empty modal sum, a receiver on
-a pressure-release boundary), which uacpy's dB views report at the 600 dB
-no-energy marker. Where a zero is not a field value — Bellhop's `r = 0` column,
+a pressure-release boundary), which uacpy's dB views report as a loss of
+`+inf` (no energy). Where a zero is not a field value — Bellhop's `r = 0` column,
 which the engine never evaluates (`Bellhop/influence.f90:786-787`) — the model
 wrapper returns NaN there; the reader cannot tell which engine wrote the file,
 so it does not.

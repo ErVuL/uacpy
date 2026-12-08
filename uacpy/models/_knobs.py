@@ -14,17 +14,10 @@ from typing import Optional
 import numpy as np
 
 from uacpy.core.exceptions import ConfigurationError
-from uacpy.core._validate import real_scalar_or_none, require_real_scalar
-
-
-def _knob(name: str) -> Optional[str]:
-    """The knob a label such as ``'SPARC: rmax_factor'`` or
-    ``'OASP: freq_max (Hz)'`` names — what stands between the
-    ``'<engine>: '`` prefix and the ``' (<unit>)'`` suffix when that is one
-    identifier — else ``None`` (``'Kraken: each n_mesh count'``): the
-    ``parameter`` of a knob refusal."""
-    knob = name.rsplit(': ', 1)[-1].split(' (', 1)[0]
-    return knob if knob.isidentifier() else None
+from uacpy.core._validate import (
+    knob_in_label, real_scalar_or_none, require_real_scalar, whole_count,
+    whole_number_or_none,
+)
 
 
 def is_real_number(value) -> bool:
@@ -93,13 +86,13 @@ def positive_finite(name: str, value, *, optional: bool = False) -> None:
     number = real_scalar_or_none(value)
     if number is None:
         raise ConfigurationError(refusal, code='knob.not_a_number',
-                                 parameter=_knob(name))
+                                 parameter=knob_in_label(name))
     if not np.isfinite(number):
         raise ConfigurationError(refusal, code='knob.not_finite',
-                                 parameter=_knob(name))
+                                 parameter=knob_in_label(name))
     if number <= 0:
         raise ConfigurationError(refusal, code='knob.not_positive',
-                                 parameter=_knob(name))
+                                 parameter=knob_in_label(name))
 
 
 def non_negative_finite(name: str, value, *, optional: bool = False) -> None:
@@ -115,13 +108,37 @@ def non_negative_finite(name: str, value, *, optional: bool = False) -> None:
     number = real_scalar_or_none(value)
     if number is None:
         raise ConfigurationError(refusal, code='knob.not_a_number',
-                                 parameter=_knob(name))
+                                 parameter=knob_in_label(name))
     if not np.isfinite(number):
         raise ConfigurationError(refusal, code='knob.not_finite',
-                                 parameter=_knob(name))
+                                 parameter=knob_in_label(name))
     if number < 0:
         raise ConfigurationError(refusal, code='knob.negative',
-                                 parameter=_knob(name))
+                                 parameter=knob_in_label(name))
+
+
+def band_edges(model_name: str, freq_min, freq_max, *, why: str,
+               unset_freq_min: Optional[float] = None) -> None:
+    """Refuse the pinned edges (Hz) of a band engine ``model_name`` writes
+    into its deck: a ``freq_min`` that is not a finite frequency of at least
+    0 (:func:`non_negative_finite`; 0 is a band's low edge), a ``freq_max``
+    that is not positive and finite (:func:`positive_finite`), and a
+    ``freq_min`` that is not below ``freq_max``. ``None`` passes: the edge
+    is unset. ``unset_freq_min`` is the low edge the deck carries when
+    ``freq_min`` is unset, held to a pinned ``freq_max`` too; ``why`` is the
+    engine's sentence on where its deck carries the pair, given without its
+    final stop."""
+    non_negative_finite(f'{model_name}: freq_min (Hz)', freq_min,
+                        optional=True)
+    positive_finite(f'{model_name}: freq_max (Hz)', freq_max, optional=True)
+    low = unset_freq_min if freq_min is None else freq_min
+    if low is not None and freq_max is not None and low >= freq_max:
+        raise ConfigurationError(
+            f"{model_name}: freq_min={low:g} Hz is not below "
+            f"freq_max={freq_max:g} Hz. {why}.",
+            remediation="Pass the low edge as freq_min and the high edge "
+                        "as freq_max.",
+            code='freq_min.not_below_freq_max', parameter='freq_min')
 
 
 def read_numeric_knobs(cls, args, kwargs):
@@ -143,6 +160,62 @@ def read_numeric_knobs(cls, args, kwargs):
     return bound.args[1:], bound.kwargs
 
 
+@functools.lru_cache(maxsize=None)
+def count_knob_names(cls) -> frozenset:
+    """The constructor knobs of engine ``cls``, along its MRO, that take a
+    count: annotated ``int``, optional or not, or one per medium
+    (``Union[int, Sequence[int]]``), and not ``float``."""
+    names = set()
+    for klass in cls.__mro__:
+        init = vars(klass).get('__init__')
+        try:
+            hints = typing.get_type_hints(init) if init else {}
+        except (NameError, TypeError):
+            hints = {}
+        for name, hint in hints.items():
+            kinds = (set(typing.get_args(hint))
+                     if typing.get_origin(hint) is typing.Union else {hint})
+            if int in kinds and float not in kinds:
+                names.add(name)
+    return frozenset(names)
+
+
+def stored_count(value):
+    """A count knob's ``value`` as an engine stores it: the ``int`` a whole
+    number is (:func:`~uacpy.core._validate.whole_number_or_none`: ``4.0``
+    is 4), a tuple of them for a sequence of whole numbers (one per
+    medium), anything else as given for the knob's check to refuse
+    (:func:`whole_counts`). Every assignment of a count knob passes it
+    (``PropagationModel.__setattr__``), so the attribute and the run record
+    read one value however and whenever the count was written."""
+    if isinstance(value, (list, tuple, np.ndarray)):
+        counts = [whole_number_or_none(v) for v in value]
+        return tuple(counts) if counts and None not in counts else value
+    whole = whole_number_or_none(value)
+    return value if whole is None else whole
+
+
+def whole_counts(model_name: str, knob: str, value, minimum: int):
+    """Refuse the count knob ``knob`` of engine ``model_name`` unless it is
+    unset (``None``, returned as it is) or a whole number of at least
+    ``minimum``, or one per medium for a sequence (``n_mesh``): each is read
+    as a number by the rule of every numeric knob first
+    (:func:`read_numeric_knob`, ``value.not_a_number`` for a bool or text),
+    then held to the shared count check
+    (:func:`~uacpy.core._validate.whole_count`, ``knob.not_a_whole_count``;
+    ``4.0`` is 4). Returns the ``int`` (a tuple of them). A refusal names
+    ``knob`` as its ``parameter``, for one count of a sequence too: the
+    argument the caller fixes."""
+    if value is None:
+        return None
+    if isinstance(value, (list, tuple, np.ndarray)):
+        return tuple(whole_count(f'{model_name}: {knob} (each count)',
+                                 read_numeric_knob(model_name, knob, count),
+                                 minimum) for count in value)
+    return whole_count(f'{model_name}: {knob}',
+                       read_numeric_knob(model_name, knob, value), minimum)
+
+
 def boolean_knob(name: str, value, *, optional: bool = False):
     """``value`` as a Python ``bool`` when it is one (a ``bool`` or a NumPy
     bool), ``None`` left as ``None`` when ``optional`` (the knob is unset);
@@ -160,25 +233,7 @@ def boolean_knob(name: str, value, *, optional: bool = False):
         read = ""
     raise ConfigurationError(
         f"{name} must be {allowed}; got {value!r}{read}.",
-        code='knob.not_boolean', parameter=_knob(name))
-
-
-def is_whole_number(value) -> bool:
-    """Whether ``value`` is an integer: a Python ``int``, a NumPy integer
-    or a 0-d array of one, not a ``bool`` (the package's one rule for a
-    number, :func:`~uacpy.core._validate.real_scalar_or_none`)."""
-    return (real_scalar_or_none(value) is not None
-            and (isinstance(value, numbers.Integral)
-                 or np.asarray(value).dtype.kind in 'iu'))
-
-
-def whole_count(name: str, value, minimum: int) -> None:
-    """Refuse ``value`` unless it is an integer (:func:`is_whole_number`)
-    of at least ``minimum``."""
-    if not is_whole_number(value) or value < minimum:
-        raise ConfigurationError(
-            f"{name} must be an integer >= {minimum}; got {value!r}.",
-            code='knob.not_a_whole_count', parameter=_knob(name))
+        code='knob.not_boolean', parameter=knob_in_label(name))
 
 
 def refuse_unknown_knob(model, name: str) -> None:

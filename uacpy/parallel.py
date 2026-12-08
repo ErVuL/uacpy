@@ -43,7 +43,7 @@ import numpy as np
 from uacpy.core.results import Field, Result, ResultStack
 from uacpy.core.results._superposition import _stack_fields
 from uacpy.core._export import _resolve_class, saved_class_path
-from uacpy.core._validate import real_scalar_or_none
+from uacpy.core._validate import real_scalar_or_none, require_whole_count
 from uacpy.core.exceptions import (
     ConfigurationError, FallbackWarning, IOWarning, ModelExecutionError,
 )
@@ -681,20 +681,9 @@ def _check_pool_args(jobs, n_workers, start_method) -> int:
         n_workers = min(len(jobs), os.cpu_count() or 1)
     # Typed errors for the two knobs the pool would otherwise reject with a
     # bare ValueError/TypeError from concurrent.futures / multiprocessing.
-    try:
-        whole = (not isinstance(n_workers, bool)
-                 and float(n_workers).is_integer())
-    except (TypeError, ValueError):
-        whole = False
-    if not whole:
-        # A count is used as given: 2.7 is refused, not truncated to 2.
-        raise ConfigurationError(
-            f"run_parallel: n_workers must be an integer >= 1, got "
-            f"{n_workers!r}.")
-    n_workers = int(n_workers)
-    if n_workers < 1:
-        raise ConfigurationError(
-            f"run_parallel: n_workers must be >= 1, got {n_workers}.")
+    # A count is used as given: 2.7 is refused, not truncated to 2.
+    n_workers = require_whole_count(n_workers, "run_parallel", "n_workers",
+                                    "workers")
     if start_method not in ('fork', 'spawn', 'forkserver'):
         raise ConfigurationError(
             f"run_parallel: start_method must be 'fork', 'spawn' or "

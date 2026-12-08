@@ -132,11 +132,12 @@ class Source(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     * Single-frequency modes (``COHERENT_TL`` / ``INCOHERENT_TL`` / rays /
       ``ARRIVALS`` / ``MODES``) require a length-1 ``frequencies``.
     * Broadband modes (``BROADBAND`` / ``TIME_SERIES``) use it as the grid:
-      a multi-element array *is* the band (used as-is); a single value
+      a multi-element array *is* the band, listed in any order (a run
+      marches it ascending, so a result's frequency axis ascends); a
+      single value
       expands to the engine's default band — on Bellhop, Kraken, Scooter
-      and RAM 128 bins over ``fc·(1 ± 0.25)`` (RAM's ``q_factor`` sets
-      another width; any other band is a ``Source`` listing it); each
-      model's guide states its own.
+      and RAM 128 bins over ``fc·(1 ± 0.25)`` (any other band is a
+      ``Source`` listing it); each model's guide states its own.
 
     ``source.frequencies`` is the one place a run's frequencies are given:
     ``run()`` takes no frequency keyword, and with ``run_mode=None`` a

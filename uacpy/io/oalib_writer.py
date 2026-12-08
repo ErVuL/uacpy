@@ -63,7 +63,7 @@ from typing import Any, Dict, List, Optional, Sequence, TextIO, Tuple, Union
 from uacpy.core.absorption import (
     _BAND_ABSORPTION_CHECK_DEPTHS, _BAND_ABSORPTION_WARN_DB_PER_KM,
     Biological, ConstantAbsorption, _absorption_law,
-    _warn_if_band_absorption_frozen,
+    _warn_if_band_absorption_frozen, minimax_anchor_frequency,
 )
 from uacpy.core.environment import Environment
 from uacpy.core._warn_frames import USER_FRAME_SKIP
@@ -887,8 +887,10 @@ def ssp_row_attenuations(env: Environment, frequency: Optional[float],
                          depths, sound_speeds, *,
                          multi_frequency: bool = False) -> np.ndarray:
     """The compressional attenuation (dB/wavelength) of each water SSP row at
-    ``depths`` / ``sound_speeds``: ``env.absorption`` at the deck
-    ``frequency`` in dB per local wavelength when the rows carry the law
+    ``depths`` / ``sound_speeds``: ``env.absorption`` at ``frequency``
+    (:func:`row_absorption_frequency`: the deck's one frequency, or on a
+    band deck the band's anchor) in dB per local wavelength when the rows
+    carry the law
     (:func:`~uacpy.io.at_codes.writes_alpha_per_ssp_row` — a
     :class:`ConstantAbsorption`, :class:`FrancoisGarrison`, a tabulated
     α(f, z)), else 0 (a law with a ``TopOpt(4)`` letter is applied by the
@@ -1082,6 +1084,68 @@ def warn_first_frequency_only(who: str, source: Source, *,
         FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
 
+def at_deck_frequency(source: Source, frequencies=None) -> float:
+    """``freq0``, line 2 of a Kraken or Scooter deck (Hz): the lowest bin of
+    the band ``frequencies`` the deck carries, else the one frequency it
+    solves (``source.frequencies[0]``).
+
+    AT sizes each medium's mesh once, at ``freq0``
+    (``misc/ReadEnvironmentMod.f90:99-110``), and solves a bin ``f`` on
+    ``INT(NG·f/freq0)`` points (``Kraken/kraken.f90:75``,
+    ``Kraken/krakenc.f90:77``, ``Scooter/scooter.f90:106``), so at the
+    lowest bin each medium has its whole count ``NG``, the least it has at
+    any bin; :func:`write_header` writes the line in the text the band
+    vector gives that bin (:func:`write_broadband_freqs`), so the ratio
+    there is exactly 1. Nothing else the deck states reads the line: its
+    attenuations are in dB/wavelength (``'W'``; ``misc/AttenMod.f90`` CRCI
+    reads ``freq0`` for ``'m'`` alone), the ``EvaluateSSP`` pass at it
+    (``misc/ReadEnvironmentMod.f90:98``) is redone at each bin
+    (``misc/sspMod.f90:375``, ``UpdateSSPLoss``), the roughness check at it
+    only prints (``misc/ReadEnvironmentMod.f90:93``), and the ``.grn``
+    header that echoes it (``Scooter/scooter.f90:136``) is not read back
+    (:func:`~uacpy.io.grn_reader.read_grn_file`). The absorption the SSP
+    rows carry is evaluated at its own frequency
+    (:func:`row_absorption_frequency`)."""
+    if frequencies is not None:
+        return float(np.min(np.asarray(frequencies, dtype=float)))
+    return float(np.atleast_1d(np.asarray(source.frequencies,
+                                          dtype=float))[0])
+
+
+def water_ac_anchor_frequency(env: Environment, freq_min: float,
+                              freq_max: float) -> float:
+    """The frequency (Hz) a deck carrying a band evaluates a water
+    absorption law at, when it holds one value per layer or row for every
+    frequency: a multi-frequency OASES deck (an OAST or OASN sweep, OASP,
+    OASSP) its water AC, which OASES re-applies at every frequency as
+    ``VI4 = FREQ*VV/(8.68588964*V(I,2))`` (``oaseun31.f:1522``), and a
+    Kraken or Scooter band deck its SSP rows' ``alphaI``
+    (:func:`row_absorption_frequency`). Either is linear in ``f``, so the
+    deck carries ``α(f_a)·f/f_a`` across ``[freq_min, freq_max]``. ``f_a`` is
+    :func:`~uacpy.core.absorption.minimax_anchor_frequency` of
+    ``env.absorption`` over that band and the water column (the depths the
+    band warning scans), the anchor whose line departs least, at its worst,
+    from the law. The band centre when there is no law or the law is already
+    linear in ``f``; a single frequency is its own anchor."""
+    depths = np.linspace(0.0, float(env.depth), _BAND_ABSORPTION_CHECK_DEPTHS)
+    return minimax_anchor_frequency(env.absorption, freq_min, freq_max,
+                                    depths=depths)
+
+
+def row_absorption_frequency(env: Environment, source: Source,
+                             frequencies=None) -> float:
+    """The frequency (Hz) the SSP rows of a Kraken or Scooter deck carry a
+    law at (:func:`ssp_row_attenuations`): on a deck carrying a band,
+    :func:`water_ac_anchor_frequency` over it, since the solver re-applies
+    each row's dB/wavelength at every bin (``misc/AttenMod.f90:73``), linear
+    in ``f``; else the deck's one frequency (:func:`at_deck_frequency`)."""
+    if frequencies is not None and np.size(frequencies) > 1:
+        band = np.asarray(frequencies, dtype=float)
+        return water_ac_anchor_frequency(env, float(band.min()),
+                                         float(band.max()))
+    return at_deck_frequency(source, frequencies)
+
+
 def write_header(
     f: TextIO,
     env: Environment,
@@ -1094,6 +1158,7 @@ def write_header(
     filepath: Optional[Union[str, Path]] = None,
     verbose: Union[bool, str] = False,
     pos5: str = ' ',
+    band: Optional[np.ndarray] = None,
 ) -> None:
     """
     Write the whole top block: title, frequency, NMedia, TopOpt, the
@@ -1110,8 +1175,8 @@ def write_header(
     the SSP rows carry in ``alphaI`` (``ConstantAbsorption``,
     ``FrancoisGarrison`` on a one-frequency deck or as a profile, a table;
     :func:`ssp_row_attenuations`) →
-    ``' '``, and a broadband deck says what freezing a row law at the deck
-    frequency costs (:func:`warn_if_row_absorption_frozen`); the per-formula
+    ``' '``, and a broadband deck says what freezing a row law at its anchor
+    costs (:func:`warn_if_row_absorption_frozen`); the per-formula
     follow-up rows are emitted here, before the half-space row, in the order
     ``ReadEnvironmentMod.f90`` reads them (module docstring). A
     ``TopOpt(2)='F'`` surface has its ``.trc`` table staged beside the
@@ -1131,10 +1196,11 @@ def write_header(
     surface_type : BoundaryType
         Surface boundary condition
     frequencies : ndarray, optional
-        Frequency vector for broadband runs. If provided, TopOpt(6) is set
-        to ``'B'``; this function writes no frequency vector itself — the
-        family writer emits it after the receiver depths, where
-        ``ReadfreqVec`` reads it.
+        Frequency vector for broadband runs. If it holds more than one, or
+        one bin of a wider ``band``, TopOpt(6) is set to ``'B'`` and line 2
+        is the lowest bin of ``band`` (:func:`at_deck_frequency`); this
+        function writes no frequency vector itself — the family writer emits it after the
+        receiver depths, where ``ReadfreqVec`` reads it.
     n_media_override : int, optional
         Override NMedia value. Used by multi-profile writer to ensure
         all profiles have the same NMedia.
@@ -1150,9 +1216,23 @@ def write_header(
     pos5 : str, optional
         ``TopOpt(5:5)``: blank for KRAKEN, KRAKENC, SCOOTER and BOUNCE
         (krakenc tests it for ``'.'``); SPARC's output mode.
+    band : array_like, optional
+        The band whose bins ``frequencies`` are, when the deck carries a
+        block of it: line 2, the SSP rows' absorption anchor and the
+        frozen-law warnings read it. ``None`` is ``frequencies``.
     """
     f.write(f"{quote_fortran_title(env.name)}\n")
-    f.write(f"{source.frequencies[0]:.6f}\n")
+    band = frequencies if band is None else band
+    # A deck carrying a band, or one bin of a band ``band`` names, is a 'B'
+    # deck: ReadfreqVec takes any Nfreq >= 1
+    # (misc/SourceReceiverPositions.f90:48-66).
+    multi = frequencies is not None and np.size(band) > 1
+    broadband_code = 'B' if multi else ' '
+    # A band deck's line 2 is its lowest bin in the vector's own text, so
+    # INT(NG*freq/freq0) is NG at that bin (at_deck_frequency).
+    f.write((format(at_deck_frequency(source, band),
+                    _BAND_FREQUENCY_FORMAT) if multi
+             else f"{source.frequencies[0]:.6f}") + "\n")
 
     if n_media_override is not None:
         n_media = n_media_override
@@ -1164,10 +1244,6 @@ def write_header(
     f.write(f"{int(n_media)}\n")
 
     surface_code = BOUNDARY_CODES[surface_type]
-    broadband_code = (
-        'B' if frequencies is not None and len(np.atleast_1d(frequencies)) > 1
-        else ' '
-    )
 
     # The literal blank default of ``pos5`` holds TopOpt(5:5) — krakenc tests
     # it for '.' (more root-finder restarts, Kraken/krakenc.f90:323), which a
@@ -1176,7 +1252,6 @@ def write_header(
     # ``broadband_code`` lands on TopOpt(6:6) where kraken/krakenc/scooter
     # pick up the broadband flag
     # (Kraken/kraken.f90:52, Kraken/krakenc.f90:52, Scooter/scooter.f90:172).
-    multi = broadband_code == 'B'
     topopt = compose_topopt(ssp_topopt, surface_code, env, pos5=pos5,
                             pos6=broadband_code, extra=topopt_extra,
                             multi_frequency=multi)
@@ -1185,10 +1260,10 @@ def write_header(
     write_absorption_block(f, env, multi_frequency=multi)
     if multi and writes_francois_garrison_letter(
             _absorption_law(env.absorption), multi_frequency=True):
-        warn_if_francois_garrison_depth_frozen(env, frequencies)
+        warn_if_francois_garrison_depth_frozen(env, band)
     elif multi:
-        warn_if_row_absorption_frozen(env, frequencies,
-                                      float(source.frequencies[0]))
+        warn_if_row_absorption_frozen(
+            env, band, row_absorption_frequency(env, source, band))
 
     if surface_code == 'F':
         if filepath is None:
@@ -1230,11 +1305,12 @@ def ssp_row_attenuation_texts(env: Environment, frequency: Optional[float],
 
 
 def warn_if_row_absorption_frozen(env: Environment, frequencies,
-                                  deck_frequency: float) -> None:
+                                  anchor_frequency: float) -> None:
     """Say what a multi-frequency deck costs a law the SSP rows carry
-    (:func:`ssp_row_attenuations`): the rows hold dB/wavelength at the deck
-    frequency, and the solver re-applies that at every frequency of the
-    vector, so the water absorption is linear in frequency
+    (:func:`ssp_row_attenuations`): the rows hold dB/wavelength at
+    ``anchor_frequency`` (:func:`row_absorption_frequency`), and the solver
+    re-applies that at every frequency of the vector, so the water
+    absorption is linear in frequency
     (:func:`~uacpy.core.absorption._warn_if_band_absorption_frozen`). A
     :class:`ConstantAbsorption` is exactly that line and is not checked."""
     absorption = _absorption_law(env.absorption)
@@ -1242,14 +1318,15 @@ def warn_if_row_absorption_frozen(env: Environment, frequencies,
             or isinstance(absorption, ConstantAbsorption)):
         return
     _warn_if_band_absorption_frozen(
-        'AT env writer', absorption, frequencies, float(deck_frequency),
+        'AT env writer', absorption, frequencies, float(anchor_frequency),
         water_depth=float(env.depth),
         mechanism=(
-            f"the SSP rows carry the absorption as dB/wavelength at the "
-            f"deck frequency {float(deck_frequency):.4g} Hz, and the solver "
-            f"re-applies it at every frequency of the broadband vector "
-            f"(misc/AttenMod.f90:73, alphaT = alpha*freq/(8.6858896*c)), so "
-            f"the water absorption is linear in frequency."),
+            f"the SSP rows carry the absorption as dB/wavelength at "
+            f"{float(anchor_frequency):.4g} Hz, the band's minimax anchor, "
+            f"and the solver re-applies it at every frequency of the "
+            f"broadband vector (misc/AttenMod.f90:73, alphaT = "
+            f"alpha*freq/(8.6858896*c)), so the water absorption is linear "
+            f"in frequency."),
         remediation=("Run one deck per frequency, narrow the band, or use "
                      "RAM, which evaluates the law at every frequency."))
 
@@ -1388,6 +1465,12 @@ def write_bio_layers(f: TextIO, bio_layers) -> None:
         f.write(f"{Z1:.4f} {Z2:.4f} {f0:.4f} {Q:.4f} {a0:.6f}\n")
 
 
+#: The text of a band frequency on a Kraken or Scooter deck: each entry of
+#: the vector (:func:`write_broadband_freqs`) and line 2, its lowest bin
+#: (:func:`write_header`), which must read back as the same double.
+_BAND_FREQUENCY_FORMAT = '.12g'
+
+
 def write_broadband_freqs(f: TextIO, frequencies: np.ndarray) -> None:
     """
     Write broadband frequency vector.
@@ -1411,7 +1494,8 @@ def write_broadband_freqs(f: TextIO, frequencies: np.ndarray) -> None:
     # uniformity the time-domain transforms need. Fixed 6-decimal text is what
     # fails: it quantises the spacing and the returned axis is no longer
     # uniform to that tolerance.
-    freq_str = " ".join(f"{freq:.12g}" for freq in frequencies)
+    freq_str = " ".join(format(freq, _BAND_FREQUENCY_FORMAT)
+                        for freq in frequencies)
     f.write(f"{freq_str} /\n")
 
 
@@ -1456,8 +1540,9 @@ def write_ssp_section(
     """Write the SSP section spanning ``z = 0`` to ``bottom_depth``
     (quantised by :func:`deck_depth`).
 
-    ``frequency`` is the deck frequency, at which a law the rows carry is
-    written into each row's ``alphaI`` (:func:`ssp_row_attenuations`);
+    ``frequency`` is the one at which a law the rows carry is written into
+    each row's ``alphaI`` (:func:`ssp_row_attenuations`): the deck's, or a
+    band deck's anchor (:func:`row_absorption_frequency`);
     ``multi_frequency`` as in :func:`compose_topopt`.
 
     ``ssp_topopt`` is the deck's ``TopOpt(1)`` letter
@@ -2523,18 +2608,27 @@ def _write_kraken_family_env_file(
     c_low: float,
     c_high: float,
     topopt_extra: str = '',
+    band: Optional[np.ndarray] = None,
 ) -> None:
     """The KRAKEN ENV deck Kraken and Scooter share: header, SSP, sediment
     layers, bottom, cLow/cHigh/RMax, source and receiver depths, and the
     broadband frequency vector when there is more than one frequency. A
     ``frequencies`` of one entry is written as the deck's frequency line in
-    place of ``source.frequencies[0]``.
+    place of ``source.frequencies[0]``. A band deck's frequency line is its
+    lowest bin (:func:`at_deck_frequency`) and its SSP rows carry a law at
+    the band's anchor (:func:`row_absorption_frequency`), the band being
+    ``band`` when the deck carries a block of it, else ``frequencies``.
     ``topopt_extra`` is the extra TopOpt character only Scooter reads.
     """
-    if frequencies is not None and np.size(frequencies) == 1:
-        # One entry gets no 'B' vector, so it is the deck's frequency line:
-        # under a blank TopOpt(6) ReadfreqVec solves freq0 alone
-        # (misc/SourceReceiverPositions.f90:71), and the source's own
+    if band is None or frequencies is None:
+        band = frequencies
+    # A band, or one bin of the band ``band`` names, is a 'B' deck
+    # (write_header).
+    multi = frequencies is not None and np.size(band) > 1
+    if frequencies is not None and not multi:
+        # One entry of no wider band gets no 'B' vector, so it is the deck's
+        # frequency line: under a blank TopOpt(6) ReadfreqVec solves freq0
+        # alone (misc/SourceReceiverPositions.f90:71), and the source's own
         # frequency is not the one the band asks for.
         source = dataclasses.replace(source, frequencies=np.atleast_1d(
             np.asarray(frequencies, dtype=float)))
@@ -2557,13 +2651,13 @@ def _write_kraken_family_env_file(
             frequencies=frequencies,
             topopt_extra=topopt_extra,
             filepath=Path(filepath),
+            band=band,
         )
         write_ssp_section(f, env, env.depth, n_mesh=water_mesh,
                           ssp_topopt=ssp_topopt,
-                          frequency=float(source.frequencies[0]),
-                          multi_frequency=(
-                              frequencies is not None
-                              and len(np.atleast_1d(frequencies)) > 1))
+                          frequency=row_absorption_frequency(
+                              env, source, band),
+                          multi_frequency=multi)
         write_layer_sections(f, env, env.depth, n_mesh=layer_mesh)
         # Both engines read the 'A' halfspace line as ``zTemp, alphaR, betaR,
         # rhoR, alphaI, betaI`` (misc/ReadEnvironmentMod.f90:285), shear
@@ -2579,8 +2673,9 @@ def _write_kraken_family_env_file(
         )
         write_source_depths(f, source)
         write_receiver_depths(f, receiver)
-        if frequencies is not None and len(np.atleast_1d(frequencies)) > 1:
-            write_broadband_freqs(f, np.asarray(frequencies))
+        if multi:
+            write_broadband_freqs(f, np.atleast_1d(
+                np.asarray(frequencies, dtype=float)))
 
 
 def write_kraken_env_file(
@@ -2590,6 +2685,7 @@ def write_kraken_env_file(
     n_mesh: Optional[Union[int, Sequence[int]]] = None,
     rmax: Optional[float] = None,
     c_low: float, c_high: float,
+    band: Optional[np.ndarray] = None,
 ) -> None:
     """Write a Kraken environment file (.env).
 
@@ -2634,12 +2730,19 @@ def write_kraken_env_file(
         The deck's RMax (m); ``None`` is the farthest receiver range.
     c_low, c_high : float
         The phase-speed window the deck states (m/s).
+    band : array_like, optional
+        The band whose bins ``frequencies`` are, when the deck carries a
+        block of it (Kraken runs a band past field.exe's 1000 bins as
+        blocks, and again without the bins that had no mode); a band deck's
+        line 2 is its lowest bin and its SSP rows carry the water
+        absorption at its minimax anchor, and one bin of a wider band is
+        written as a band deck of one entry. ``None`` is ``frequencies``.
     """
     n_mesh = KRAKEN_N_MESH if n_mesh is None else n_mesh
     _write_kraken_family_env_file(
         filepath, env, source, receiver, who='write_kraken_env_file',
         interp_ssp=interp_ssp, frequencies=frequencies, n_mesh=n_mesh,
-        rmax=rmax, c_low=c_low, c_high=c_high)
+        rmax=rmax, c_low=c_low, c_high=c_high, band=band)
 
 
 def write_scooter_env_file(

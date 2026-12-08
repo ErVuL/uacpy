@@ -216,7 +216,7 @@ Everything is configured on the constructor; `run()` has a fixed signature.
 | `single_beam` | `None` | Trace and sum one beam of the fan, by index (1 = lowest launch angle): `TopOpt(6:6) = 'I'` with the index after `NBeams` (`angleMod.f90:32-33`, `bellhop.f90:265`). Bellhop User Guide §6.2, "Plotting a single beam": "It is sometimes useful to be able to plot an individual beam in the sum." The beam keeps its width in the full fan, which `n_beams=1` does not give. Refused past a pinned `n_beams` (`angleMod.f90:80-83` stops on it). |
 | `launch_angles_deg` | `(-80, 80)` | Launch-angle fan, degrees. Narrow it to isolate paths. uacpy guidance (no value in the manual: the Bellhop User Guide leaves the fan to "what part of the field the user is interested in seeing"); a receiver whose direct path needs a steeper launch is warned about. |
 | `beam_type` | `'G'` | Cross-beam profile. `'G'` geometric hat and `'B'` geometric Gaussian, both Cartesian; `'g'` the ray-centred hat; `'S'` Bucker simple Gaussian; `'C'`/`'R'` Červený beams in Cartesian / ray-centred coordinates. `'G'` is BELLHOP's own default too (`ReadEnvironmentBell.f90:393-395`); pass `'B'` for finite caustics. The Bellhop User Guide finds `'B'` "In general ... more accurate TL plots" and keeps `'G'` the default "since people are usually most familiar with that approach"; uacpy keeps `'G'` for ducts and reciprocity (measured, `Bellhop.beam_type`). |
-| `ray_step` | `None` | Ray step (m), written to the deck as given. `None` → `env.depth / 50` (uacpy guidance: BELLHOP's own `depth/10` under-resolves a near-horizontal refracted ray), or `2 × r_box / MaxN` when that is coarser (the factor 2 is uacpy guidance): each build stores at most `MaxN` steps per ray — 100 000 on bellhopcuda / cxx (`bhc/structs.hpp:66`), 1 000 000 on the Fortran build (`bellhopMod.f90:4`) — and cuts a longer ray short, and the manual ties the step to the "range of receivers" (`doc/bellhop.htm`, STEP). Measured: 50 m of water to 150 km at 125 Hz, depth/50 (1 m) left bellhopcuda reading the 600 dB no-energy marker from 100 km on; the derived 3.6 m reads the Fortran build's 75.7 / 80.5 / 81.8 / 83.4 dB at 50 / 100 / 120 / 150 km. A pinned step whose rays run out of storage gets the engine's `BHC_WARN_ONERAY_OUTOFMEMORY` as an `IOWarning`, followed by the step that fits and `backend='fortran'`. `0` asks BELLHOP for its `depth/10` (`bellhop.f90:170-174`). |
+| `ray_step` | `None` | Ray step (m), written to the deck as given. `None` → `env.depth / 50` (uacpy guidance: BELLHOP's own `depth/10` under-resolves a near-horizontal refracted ray), or `2 × r_box / MaxN` when that is coarser (the factor 2 is uacpy guidance): each build stores at most `MaxN` steps per ray — 100 000 on bellhopcuda / cxx (`bhc/structs.hpp:66`), 1 000 000 on the Fortran build (`bellhopMod.f90:4`) — and cuts a longer ray short, and the manual ties the step to the "range of receivers" (`doc/bellhop.htm`, STEP). Measured: 50 m of water to 150 km at 125 Hz, depth/50 (1 m) left bellhopcuda reading no energy (a loss of `+inf`) from 100 km on; the derived 3.6 m reads the Fortran build's 75.7 / 80.5 / 81.8 / 83.4 dB at 50 / 100 / 120 / 150 km. A pinned step whose rays run out of storage gets the engine's `BHC_WARN_ONERAY_OUTOFMEMORY` as an `IOWarning`, followed by the step that fits and `backend='fortran'`. `0` asks BELLHOP for its `depth/10` (`bellhop.f90:170-174`). |
 | `z_box`, `r_box` | `None` | Ray-trace bounding box (m); BELLHOP drops a ray once it leaves it (`bellhop.f90:571-572`). `None` → `1.2 × env.depth` and `1.2 ×` the farthest receiver range (10 km when that is 0), uacpy guidance, measured: paths that turn back from beyond the farthest receiver need room to turn (on the ASA ideal wedge at 25 Hz, receivers to 3 km, 0.57 dB median from the analytic field against 3.06 dB with the manual's "say 1%" margin). A pinned box that stops short of the seafloor or of the farthest receiver runs as given, with a `ValidityWarning` naming the paths it drops, on every mode but `RAYS`, where the box sets the extent of the trace. |
 | `carrier_frequency` | `None` | Frequency (Hz) the rays of a BROADBAND / TIME_SERIES band are traced at, once, for the whole band: the deck's frequency, which the automatic `n_beams` (`angleMod.f90:38-51`), the traced attenuation `Im(τ)` and a routed seabed's BOUNCE table read. Positive and finite. `None` → the centre of a Source band, `(min + max)/2`, or a one-frequency Source's own frequency. A single-frequency mode traces the source frequency, so a value other than it is not used there, with a `FallbackWarning`. Recorded as `run_settings.engine.fc` and `fc_origin`. |
 
@@ -559,7 +559,7 @@ receiver need room to turn — on the ASA ideal wedge the manual's "say 1%"
 margin kills the up-slope rays before they turn (3.06 dB median from the
 analytic field, against 0.57 dB at 1.2×). Do not "tighten" it: a pinned box
 that stops short of the seafloor or of the farthest receiver runs as given, and a `ValidityWarning` names the paths it
-drops (the receivers past `r_box` get the 600 dB no-energy marker).
+drops (the receivers past `r_box` read no energy, a loss of `+inf`).
 
 **Range-dependent SSP needs `interp_ssp='quad'`.** That is what writes
 BELLHOP's Quad (`'Q'`) SSP interpolation and the multi-profile `.ssp`. The
@@ -574,11 +574,11 @@ volume attenuation from that single c(z) profile at every range
 deck write when the run launches, so `run_settings(...).engine.notices` does
 not list it.
 
-**A cell no beam reached is the 600 dB no-energy marker; `r = 0` is `NaN`.**
+**A cell no beam reached is a loss of `+inf`; `r = 0` is `NaN`.**
 Bellhop zeroes its grid before the beam sum (`bellhop.f90:240-241`), so a cell
-outside every beam keeps an exact zero — the engine's answer, reported at the
-600 dB `PRESSURE_FLOOR` and left out of plots and metrics
-(`uacpy.acoustics.no_energy_mask`). The `r = 0` column comes back `NaN` where
+outside every beam keeps an exact zero — the engine's answer, reported as a
+loss of `+inf` (no energy), left out of metrics and drawn grey on a field
+map. The `r = 0` column comes back `NaN` where
 Bellhop never evaluates it: for a point source, whose `1/√r` factor is set to
 0 there (`influence.f90:786-787`), and for a line source on every beam type
 but `'S'`, whose receiver loops start right of the source; a line source on
@@ -586,7 +586,7 @@ but `'S'`, whose receiver loops start right of the source; a line source on
 `NaN` too, and its ARRIVALS cell is empty (`n_arrivals = 0`) — on a
 range-dependent `.bty` as well, where beam tails reach receivers just under
 the seafloor that BELLHOP does not clamp. Reduce with
-`np.nanmedian(tl[~no_energy_mask(tl)])`, not `np.median(tl)`.
+`np.median(tl[np.isfinite(tl)])`, not `np.median(tl)`.
 
 **Beam count is a convergence parameter.** Too few beams gives a speckled,
 under-sampled field. If the TL image looks grainy, raise `n_beams` and confirm

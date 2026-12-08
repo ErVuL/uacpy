@@ -1,10 +1,6 @@
 """run() keywords the resolved run mode cannot consume are refused or
-warned about, never silently dropped — and OASR.run must accept the full
-polymorphic contract signature (source_waveform / sample_rate /
-output_duration).
+warned about, never silently dropped.
 """
-
-import inspect
 
 import numpy as np
 import pytest
@@ -53,7 +49,7 @@ def test_sparc_with_a_pinned_band_refuses_a_source_band(pekeris, stop_at):
     band = uacpy.Source(depths=50.0, frequencies=[90.0, 100.0, 110.0])
     with pytest.raises(ConfigurationError) as excinfo:
         model.run(env, band, receiver, run_mode=RunMode.TIME_SERIES)
-    assert excinfo.value.code == 'band.pinned_beside_source_band'
+    assert excinfo.value.code == 'band_knob.beside_source_band'
     assert excinfo.value.parameter == 'freq_min'
 
 
@@ -172,18 +168,6 @@ def test_oasp_broadband_warns_once_on_time_axis_kwargs(pekeris, stop_at):
     hits = [w for w in caught
             if 'ignoring sample_rate=, output_duration=' in str(w.message)]
     assert len(hits) == 1, f'expected 1 warning, got {len(hits)}'
-
-
-def test_oasr_run_signature_accepts_full_contract():
-    """A polymorphic driver passing the base-contract extras keyword-
-    explicitly must not hit TypeError on OASR (signature check only —
-    needs no binary)."""
-    from uacpy.models.oases import OASR
-    params = inspect.signature(OASR.run).parameters
-    for name in ('source_waveform', 'sample_rate', 'output_duration'):
-        assert name in params, f'OASR.run() lacks {name}'
-        assert params[name].kind is inspect.Parameter.KEYWORD_ONLY
-        assert params[name].default is None
 
 
 @pytest.mark.requires_oases

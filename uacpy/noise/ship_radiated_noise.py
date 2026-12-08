@@ -54,7 +54,8 @@ def radiated_noise_level(received_spl_dB, distance):
 
     ``L_RN = L_p + 20*log10(r)`` — the received decidecade-band SPL plus spherical
     (``20 log r``) spreading. ``distance`` is the slant range from the ship
-    reference point to the hydrophone. Returns dB re 1 µPa² m².
+    reference point to the hydrophone. Returns dB re 1 µPa² m². A silent
+    band (``-inf``, no energy) stays ``-inf``.
 
     Parameters
     ----------
@@ -74,7 +75,8 @@ def radiated_noise_level(received_spl_dB, distance):
             f"radiated_noise_level: distance must be > 0 m and finite; got "
             f"{int(np.count_nonzero(~(np.isfinite(r) & (r > 0))))} bad "
             f"value(s) of {r.size}, first {float(np.ravel(r)[np.argmax(~(np.isfinite(r) & (r > 0)).ravel())])!r}.")
-    return np.asarray(received_spl_dB, dtype=float) + 20.0 * np.log10(r)
+    spl = np.asarray(received_spl_dB, dtype=float)
+    return (spl + 20.0 * np.log10(r))[()]
 
 
 def nominal_source_depth(draught):

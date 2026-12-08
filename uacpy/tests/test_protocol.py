@@ -56,7 +56,7 @@ from uacpy.models._projection import (
 )
 from uacpy.models._spec import EngineTraits, ModelSpec
 from uacpy.models.base import (
-    DEFAULT_RUN_TIMEOUT, PropagationModel, _RunCall, _host_options,
+    DEFAULT_RUN_TIMEOUT, PropagationModel, _host_options,
 )
 from uacpy.core.run_settings import RunMode
 from uacpy.models import _launch as launch_module
@@ -546,6 +546,161 @@ class TestBroadbandBandExpansion:
         np.testing.assert_allclose(got.frequencies, [90.0, 100.0])
 
 
+class TestABandKnobBesideASourceBandIsRefused:
+    """A Source listing several frequencies is the band of the run, so a
+    knob that states the band too (an engine's ``_BAND_KNOBS``: the
+    ``freq_min`` / ``freq_max`` of SPARC, OASP and OASSP) is refused in
+    stage 2 by the one rule the run
+    protocol applies, ``_band.refuse_band_knobs_beside_a_source_band``,
+    whatever its value."""
+
+    BAND = Source(depths=50.0, frequencies=np.arange(100.0, 501.0, 10.0))
+    RECEIVER = Receiver(depths=[30.0], ranges=[1000.0])
+
+    @pytest.mark.requires_binary
+    def test_the_refusal_opens_with_the_call_and_names_the_knobs_set(self):
+        with pytest.raises(ConfigurationError) as excinfo:
+            SPARC(freq_max=300.0).validate_inputs(make_pekeris(), self.BAND,
+                                                  self.RECEIVER)
+        assert excinfo.value.code == 'band_knob.beside_source_band'
+        assert str(excinfo.value).startswith(
+            'SPARC.run(): SPARC(freq_max=300)')
+
+    @pytest.mark.parametrize('entry', ['validate_inputs', 'run_settings'])
+    @pytest.mark.parametrize('build, knob', [
+        pytest.param(lambda: SPARC(freq_max=300.0), 'freq_max', id='SPARC',
+                     marks=pytest.mark.requires_binary),
+        pytest.param(lambda: SPARC(freq_min=100.0), 'freq_min',
+                     id='SPARC-the-edge-of-the-band',
+                     marks=pytest.mark.requires_binary),
+        pytest.param(lambda: OASP(freq_max=300.0), 'freq_max', id='OASP',
+                     marks=pytest.mark.requires_oases),
+        pytest.param(lambda: OASP(freq_max=500.0), 'freq_max',
+                     id='OASP-the-edge-of-the-band',
+                     marks=pytest.mark.requires_oases),
+        pytest.param(lambda: OASSP(correlation_length=5.0, freq_max=300.0),
+                     'freq_max', id='OASSP',
+                     marks=pytest.mark.requires_oases),
+    ])
+    def test_each_engine_with_a_band_knob_refuses_it(self, entry, build,
+                                                     knob):
+        with pytest.raises(ConfigurationError) as excinfo:
+            getattr(build(), entry)(make_pekeris(), self.BAND, self.RECEIVER)
+        assert excinfo.value.code == 'band_knob.beside_source_band'
+        assert excinfo.value.parameter == knob
+
+
+_BAND_UP = np.arange(100.0, 141.0, 10.0)
+_BAND_PULSE = dict(
+    source_waveform=(np.hanning(100)
+                     * np.sin(2 * np.pi * 120.0 * np.arange(100) / 2000.0)),
+    sample_rate=2000.0)
+
+
+def _band_engine(cls, mode, *, time_series=False, oases=False, **knobs):
+    """One engine and run mode of the band-order tests, named for both."""
+    name = cls.__name__ + ('' if mode is None else f'-{mode.name}')
+    return pytest.param(
+        lambda: cls(verbose=False, **knobs), mode,
+        _BAND_PULSE if time_series else {}, id=name,
+        marks=(pytest.mark.requires_oases if oases
+               else pytest.mark.requires_binary))
+
+
+class TestABandIsMarchedAscendingWhateverItsOrder:
+    """The run protocol sorts the band of a Source once, in its first stage
+    (``_band.source_with_ascending_band``), so every engine marches it
+    ascending and every result's frequency axis ascends, in whatever order
+    the Source lists it. The Source keeps the order it was given."""
+
+    ORDERS = [pytest.param(_BAND_UP[::-1].copy(), id='descending'),
+              pytest.param(_BAND_UP[[2, 0, 4, 1, 3]], id='shuffled')]
+    RECEIVER = Receiver(depths=[30.0, 60.0], ranges=[1000.0, 2000.0])
+
+    @pytest.mark.requires_binary
+    def test_only_the_order_of_the_frequencies_changes(self):
+        """The depths, weights and level the run records are the Source's,
+        and the Source keeps the order it was given."""
+        band = _BAND_UP[[2, 0, 4, 1, 3]]
+        given = Source(depths=[20.0, 50.0], frequencies=band,
+                       weights=[1.0, -1.0], source_level_dB=170.0)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            settings = Kraken(verbose=False).run_settings(
+                make_pekeris(), given, self.RECEIVER)
+        np.testing.assert_array_equal(settings.frequencies, _BAND_UP)
+        np.testing.assert_array_equal(settings.source_depths, [20.0, 50.0])
+        np.testing.assert_array_equal(settings.source_weights, [1.0, -1.0])
+        assert settings.source_level_dB == 170.0
+        np.testing.assert_array_equal(given.frequencies, band)
+
+    @pytest.mark.parametrize('band', ORDERS)
+    @pytest.mark.parametrize('build, mode, call', [
+        _band_engine(Bellhop, RunMode.BROADBAND),
+        _band_engine(Kraken, RunMode.BROADBAND),
+        _band_engine(Scooter, RunMode.BROADBAND),
+        _band_engine(RAM, RunMode.BROADBAND),
+        _band_engine(OASP, RunMode.BROADBAND, oases=True),
+        _band_engine(OASR, None, oases=True),
+        _band_engine(OASN, RunMode.COVARIANCE, oases=True),
+        _band_engine(Bellhop, RunMode.TIME_SERIES, time_series=True),
+        _band_engine(Kraken, RunMode.TIME_SERIES, time_series=True),
+        _band_engine(Scooter, RunMode.TIME_SERIES, time_series=True),
+        _band_engine(RAM, RunMode.TIME_SERIES, time_series=True),
+        _band_engine(OASP, RunMode.TIME_SERIES, time_series=True,
+                     oases=True),
+    ])
+    def test_the_settings_are_those_of_the_ascending_band(
+            self, build, mode, call, band):
+        given = Source(depths=50.0, frequencies=band)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            settings, ascending = (
+                build().run_settings(make_pekeris(), source, self.RECEIVER,
+                                     run_mode=mode, **call)
+                for source in (given,
+                               Source(depths=50.0, frequencies=_BAND_UP)))
+        assert np.all(np.diff(settings.frequencies) > 0)
+        assert settings == ascending
+        np.testing.assert_array_equal(given.frequencies, band)
+
+    @pytest.mark.parametrize('build, mode, call', [
+        _band_engine(Kraken, RunMode.TIME_SERIES, time_series=True),
+        _band_engine(Scooter, RunMode.TIME_SERIES, time_series=True),
+        _band_engine(RAM, RunMode.TIME_SERIES, time_series=True),
+        _band_engine(OASP, RunMode.BROADBAND, oases=True),
+    ])
+    def test_an_uneven_band_is_refused_in_any_order(self, build, mode,
+                                                    call):
+        uneven = Source(depths=50.0, frequencies=[140.0, 100.0, 110.0, 130.0])
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            with pytest.raises(ConfigurationError) as excinfo:
+                build().validate_inputs(make_pekeris(), uneven,
+                                        self.RECEIVER, run_mode=mode, **call)
+        assert excinfo.value.code == 'frequencies.not_equispaced'
+
+    @pytest.mark.parametrize('band', ORDERS)
+    @pytest.mark.parametrize('build, mode, call', [
+        _band_engine(Bellhop, RunMode.BROADBAND),
+        _band_engine(Kraken, RunMode.BROADBAND),
+        _band_engine(Scooter, RunMode.BROADBAND),
+    ])
+    def test_the_result_is_the_ascending_bands(self, build, mode, call,
+                                               band):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            given, ascending = (
+                build().run(make_pekeris(),
+                            Source(depths=50.0, frequencies=frequencies),
+                            self.RECEIVER, run_mode=mode)
+                for frequencies in (band, _BAND_UP))
+        np.testing.assert_array_equal(given.frequencies, _BAND_UP)
+        np.testing.assert_array_equal(given.coords['frequency'], _BAND_UP)
+        np.testing.assert_array_equal(np.asarray(given.data),
+                                      np.asarray(ascending.data))
+
+
 @pytest.mark.requires_binary
 class TestSelectBackendIsPureIntrospection:
     """``Kraken.select_backend`` decides the backend name from the
@@ -702,8 +857,8 @@ def _waveform(n=256, rate=1000.0, freq=100.0):
 
 @pytest.mark.requires_binary
 class TestTimeSeriesRequiresAPositiveFiniteSampleRate:
-    """``_checks.require_timeseries_signal``, reached through the stage-2
-    hook ``_check_time_series_request``, is the one gate every IFFT-based
+    """``_checks.require_timeseries_signal``, reached in stage 2 of a run
+    (through ``validate_inputs`` here), is the one gate every IFFT-based
     TIME_SERIES wrapper passes its ``sample_rate`` through, so the check
     belongs there rather than in six wrappers.
 
@@ -717,12 +872,14 @@ class TestTimeSeriesRequiresAPositiveFiniteSampleRate:
 
     @staticmethod
     def _check(model, waveform, rate):
-        """The stage-2 hook a TIME_SERIES call of ``model`` runs on its
-        pulse pair."""
-        return model._check_time_series_request(_RunCall(
-            mode=RunMode.TIME_SERIES,
-            kwargs=dict(source_waveform=waveform, sample_rate=rate,
-                        output_duration=None, t_start=None)))
+        """A TIME_SERIES call of ``model`` on the pulse pair, checked as
+        ``run`` checks it: stage 2 reads the pair before the carriers."""
+        return model.validate_inputs(
+            Environment(name='flat', bathymetry=100.0, ssp=1500.0),
+            Source(depths=25.0, frequencies=200.0),
+            Receiver(depths=np.array([50.0]), ranges=np.array([1000.0])),
+            run_mode=RunMode.TIME_SERIES,
+            source_waveform=waveform, sample_rate=rate)
 
     @pytest.mark.parametrize('cls', _wrapper_params(TIMESERIES_WRAPPERS))
     @pytest.mark.parametrize('rate', BAD_SAMPLE_RATES)
@@ -738,9 +895,19 @@ class TestTimeSeriesRequiresAPositiveFiniteSampleRate:
 
     def test_a_non_numeric_rate_raises_the_typed_error(self):
         with pytest.raises(ConfigurationError,
-                           match="sample_rate must be a positive finite "
-                                 "number of Hz; got 'fast'"):
+                           match=r"sample_rate must be a number, not text "
+                                 r"\(got 'fast'\)") as excinfo:
             self._check(_model(Bellhop), _waveform(), 'fast')
+        assert excinfo.value.code == 'value.not_a_number'
+
+    @pytest.mark.parametrize('rate', [True, '8000'])
+    def test_a_bool_or_numeric_text_is_not_read_as_a_rate(self, rate):
+        """``float()`` reads ``True`` as 1.0 and ``'8000'`` as 8000.0; the
+        package's one rule for a scalar reads neither as a number."""
+        with pytest.raises(ConfigurationError) as excinfo:
+            self._check(_model(Bellhop), _waveform(), rate)
+        assert excinfo.value.code == 'value.not_a_number'
+        assert excinfo.value.parameter == 'sample_rate'
 
     @pytest.mark.parametrize('rate', BAD_SAMPLE_RATES)
     def test_bellhop_run_refuses_the_rate_before_it_traces_rays(self, rate):
@@ -1846,13 +2013,13 @@ class TestOneRunProtocol:
 
     @pytest.mark.parametrize('frequencies', [[200.0, 150.0, 100.0],
                                              np.array([1e-3, 5e3])])
-    def test_a_source_band_is_the_grid_as_given(self, frequencies):
+    def test_a_source_band_is_the_grid_in_ascending_order(self, frequencies):
         """A Source band takes any order and any positive value, and the
-        BROADBAND grid is that band as given."""
+        BROADBAND grid is that band, ascending."""
         env, src, rcv = _stub_triple(1, frequencies=frequencies)
         s = _FieldStub().run_settings(env, src, rcv, RunMode.BROADBAND)
-        assert s.frequencies.tolist() == np.atleast_1d(
-            np.asarray(frequencies, dtype=float)).tolist()
+        assert s.frequencies.tolist() == sorted(np.atleast_1d(
+            np.asarray(frequencies, dtype=float)).tolist())
 
     def test_validate_inputs_refuses_what_run_refuses_for_a_missing_env(self):
         """The carrier types are part of the one checking

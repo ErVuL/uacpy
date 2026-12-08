@@ -15,6 +15,7 @@ from typing import Optional
 import numpy as np
 
 from uacpy._log import log_message
+from uacpy.core._validate import require_positive_finite_scalar
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.environment import Environment
 from uacpy.core.exceptions import (
@@ -693,32 +694,17 @@ def require_timeseries_signal(model_name: str, run_mode: 'RunMode',
             parameter=('source_waveform' if source_waveform is None
                        else 'sample_rate'))
     if run_mode == RunMode.TIME_SERIES and sample_rate is not None:
-        # Refuse a sample rate that is not a positive finite number. The
-        # test is NaN-closed (``not (sr > 0)`` rather than ``sr <= 0``)
-        # because nan compares False both ways and would slip through:
-        # nothing downstream stops it either — pad_waveform_to_duration
-        # and time_series_band (models/_band.py) no-op on a
-        # non-positive rate — so it surfaces as a ZeroDivisionError in
-        # the delay-and-sum, a raw ValueError from the deep guard in
-        # acoustic_signal/_synthesis.py (``waveform_synthesis_setup``),
-        # or a trace on a descending time axis.
-        # One sentence for the three refusals; the code says which it is.
-        refusal = (f"{model_name}.run(run_mode=TIME_SERIES): "
-                   f"sample_rate must be a positive finite number of Hz; "
-                   f"got {sample_rate!r}.")
-        try:
-            sr = float(sample_rate)
-        except (TypeError, ValueError):
-            sr = None
-        if sr is None:
-            raise ConfigurationError(refusal, code='value.not_a_number',
-                                     parameter='sample_rate')
-        if not np.isfinite(sr):
-            raise ConfigurationError(refusal, code='value.not_finite',
-                                     parameter='sample_rate')
-        if not (sr > 0.0):
-            raise ConfigurationError(refusal, code='value.not_positive',
-                                     parameter='sample_rate')
+        # The package's scalar guard: a rate that is not one positive
+        # finite number is refused here, since nothing downstream stops
+        # it — pad_waveform_to_duration and time_series_band
+        # (models/_band.py) no-op on a non-positive rate — and it would
+        # surface as a ZeroDivisionError in the delay-and-sum, a raw
+        # ValueError from the deep guard in acoustic_signal/_synthesis.py
+        # (``waveform_synthesis_setup``), or a trace on a descending time
+        # axis.
+        require_positive_finite_scalar(
+            sample_rate, f"{model_name}.run(run_mode=TIME_SERIES)",
+            'sample_rate', ' Hz')
     if run_mode == RunMode.TIME_SERIES and source_waveform is not None:
         _, problem = _real_pulse(source_waveform)
         if problem is not None:

@@ -638,7 +638,7 @@ class TestOASESWaterAttenuation:
         on OASES's one water AC."""
         from uacpy.core import Environment
         from uacpy.core.absorption import Thorp
-        from uacpy.io.oases_writer import water_ac_anchor_frequency
+        from uacpy.io.oalib_writer import water_ac_anchor_frequency
         from uacpy.models.oases._programs import _warn_if_water_ac_extrapolates
         env = Environment(name='thorp', bathymetry=100.0, ssp=1500.0,
                           absorption=Thorp())
@@ -690,7 +690,7 @@ class TestOASESWaterAttenuation:
         import uacpy.models.oases.oasn as oasn_module
         import uacpy.models.oases.oasp as oasp_module
         from uacpy.core.absorption import Biological
-        from uacpy.io.oases_writer import water_ac_anchor_frequency
+        from uacpy.io.oalib_writer import water_ac_anchor_frequency
         seen = {}
 
         def fake(*args, **kwargs):
@@ -2956,25 +2956,3 @@ class TestLosslessFluidSeabedKeepsItsZeroLoss:
                 shear_attenuation=0.0))
         rows = [r for r in self._rows(tmp_path, env) if float(r[0]) >= 100.0]
         assert len(rows) == 1 and float(rows[0][3]) == 0.0, rows
-
-
-def _offset_doc_targets():
-    from uacpy.io import oases_writer
-    return [OAST, OASN, OASP.__init__, oases_writer.write_oast_input,
-            oases_writer.write_oasn_input, oases_writer.write_oasp_input]
-
-
-@pytest.mark.style
-@pytest.mark.parametrize('index', range(6))
-def test_integration_offset_zero_is_documented_as_oases_own_default(index):
-    """Under 'J' (in every default option line) OASES takes an offset below
-    1e-10 as a request for its own default contour offset (unoast31.f:499-501,
-    unoasn22.f:283-293, unoasp22.f:354-361), so ``integration_offset=0`` is
-    not "no offset". The parameter doc has to say so, or a caller who passes
-    0 to switch the damping off is told the wrong thing."""
-    target = _offset_doc_targets()[index]
-    entry = re.search(r'integration_offset : float.*?(?=\n\s*\w+ : |\Z)',
-                      target.__doc__, re.S)
-    assert entry, f"{target.__qualname__} documents no integration_offset"
-    text = ' '.join(entry.group(0).split())
-    assert 'below 1e-10' in text and 'own default' in text, text

@@ -18,11 +18,12 @@ from uacpy.core.exceptions import (
     ConfigurationError, FallbackWarning, NumericsWarning, ValidityWarning,
 )
 from uacpy.core.constants import REFERENCE_PRESSURE_WATER
-from uacpy.core.acoustics import no_energy_mask, power_to_dB
+from uacpy.core.acoustics import power_to_dB
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core._validate import (
-    _MAX_CHANNELS_GUESSED, refuse_non_finite_samples, require_finite_signal,
-    require_non_negative, require_positive_finite_scalar,
+    _MAX_CHANNELS_GUESSED, normalize_axis, refuse_non_finite_samples,
+    require_finite_signal, require_non_negative,
+    require_positive_finite_scalar,
 )
 from uacpy.acoustic_signal._windows import (
     _DEFAULT_NPERSEG, _welch_noverlap, _welch_nperseg,
@@ -200,7 +201,7 @@ _BAND_WINDOW = "boxcar"
 # a transform along that last axis is 2-3 "samples" long.
 
 
-def _time_axis_last(data, axis, who):
+def _time_axis_last(data, axis, who, *, name="data", verb="transformed"):
     """``data`` with its time axis moved last, ready for an estimator.
 
     ``axis=None`` means the last axis, as in scipy, but an input shaped like a
@@ -209,14 +210,20 @@ def _time_axis_last(data, axis, who):
     along its channels: a Welch estimate of a (48000, 3) array along its last
     axis is 48 000 two-bin "spectra", with no error. Pass ``axis=0`` for that
     layout, or ``axis=-1`` to confirm the last axis is time.
+
+    The refusals of a ragged input and of the layout name the caller's
+    argument ``name``, and the layout one says what the caller would have
+    done along the channels, ``verb`` (a past participle); an ``axis`` the
+    array does not have is refused by :func:`normalize_axis`.
     """
     try:
         arr = np.asarray(data)
     except ValueError as exc:
         raise ConfigurationError(
-            f"{who}: data is not a rectangular array ({exc}).",
+            f"{who}: {name} is not a rectangular array ({exc}).",
             remediation="Pass one record as a 1-D array, or channels of "
-                        "equal length as a 2-D array.") from exc
+                        "equal length as a 2-D array.",
+            code='signal.not_an_array', parameter=name) from exc
     if arr.dtype == object:
         # Not numeric (a Field, say): the signal validator downstream names
         # what was passed and the bridge to its data.
@@ -225,18 +232,14 @@ def _time_axis_last(data, axis, who):
         if (arr.ndim == 2 and arr.shape[-1] <= _MAX_CHANNELS_GUESSED
                 and arr.shape[0] > arr.shape[-1]):
             raise ConfigurationError(
-                f"{who}: data is shaped {arr.shape}, which reads as "
+                f"{who}: {name} is shaped {arr.shape}, which reads as "
                 f"(n_samples, n_channels) — read_wav's layout — so the last "
-                f"axis would be transformed across the channels.",
+                f"axis would be {verb} across the channels.",
                 remediation="Pass axis=0 for (n_samples, n_channels), or "
-                            "axis=-1 if the last axis really is time.")
+                            "axis=-1 if the last axis really is time.",
+                code='axis.ambiguous', parameter='axis')
         return arr
-    try:
-        return np.moveaxis(arr, int(axis), -1)
-    except (np.exceptions.AxisError, TypeError, ValueError) as exc:
-        raise ConfigurationError(
-            f"{who}: axis={axis!r} is not an axis of data shaped "
-            f"{arr.shape}.") from exc
+    return np.moveaxis(arr, normalize_axis(arr, axis, who), -1)
 
 
 def _is_record_list(data):
@@ -396,17 +399,17 @@ class SpectralEstimate(PlottedResult,
 
     def band_levels(self, *, band_type="decidecade", freq_min=None,
                     freq_max=None, ref=REFERENCE_PRESSURE_WATER):
-        """The estimate integrated into the band levels of a standard
+        """The estimate's bins summed into the band levels of a standard
         ladder: :func:`~uacpy.acoustic_signal.band_levels` of ``power`` over
         ``frequencies`` (``band_type``, ``freq_min``, ``freq_max``, ``ref``
         passed on), a
         :class:`~uacpy.acoustic_signal.BandLevels` with one band row per
         channel of a multichannel estimate.
 
-        Band levels integrate a density over each band, so an estimate of
-        another ``scaling`` — per-bin power, whose bins would be counted
-        again by their width, or an exposure — is refused, as is one whose
-        values already sit on standard bands.
+        A band sums each bin's density times the part of the bin inside it,
+        so an estimate of another ``scaling`` — per-bin power, whose bins
+        would be counted again by their width, or an exposure — is refused,
+        as is one whose values already sit on standard bands.
         """
         who = "SpectralEstimate.band_levels"
         if self.bands is not None:
@@ -414,11 +417,12 @@ class SpectralEstimate(PlottedResult,
                 f"{who}: this estimate's values already sit on "
                 f"{self.band_type} bands.",
                 remediation="Read its levels with level_dB(), or estimate "
-                            "on bins (welch) to integrate another ladder.")
+                            "on bins (welch) to sum them into another "
+                            "ladder.")
         if self.scaling != "density":
             raise ConfigurationError(
-                f"{who}: band levels integrate a density (Pa²/Hz), and this "
-                f"estimate holds scaling={self.scaling!r}.",
+                f"{who}: band levels sum the bins of a density (Pa²/Hz), "
+                f"and this estimate holds scaling={self.scaling!r}.",
                 remediation="Estimate with scaling='density' (welch's "
                             "default).")
         # Deferred: bands imports this module at load time.
@@ -925,7 +929,10 @@ def sound_exposure(data, sample_rate, *, band_type="decidecade",
         with one of them, ``n_bands`` is not used and a ``FallbackWarning``
         says so. Linear bands are used as given, so one reaching above
         Nyquist is ``NaN`` (the record never sampled it), with a warning;
-        the geometric ladders drop such a band.
+        the geometric ladders drop such a band. One lying wholly inside the
+        0 Hz bin (below ``sample_rate / nperseg / 2``) overlaps no bin that
+        counts and is ``NaN`` too, unwarned, as in
+        :func:`uacpy.acoustic_signal.band_levels`.
     nperseg : int, optional
         FFT segment length; the sample rate by default, i.e. 1 Hz bins.
     batch_size : int, optional
@@ -1045,7 +1052,7 @@ def _probabilistic_estimate(
     energy, so they are not
     clipped by ``level_min_dB`` / ``level_max_dB`` the way the histogram is; if levels fall
     outside that window the two stop describing the same population. A
-    silent segment's no-energy level (-600 dB) is left out of the histogram
+    silent segment's no-energy level (``-inf``) is left out of the histogram
     and of both, with one notice counting them (:func:`level_histogram`).
 
     Every level in the result is dB re ``ref**2`` (per Hz, since the default
@@ -1182,12 +1189,12 @@ def _probabilistic_estimate(
     pdf_matrix, mean_psd, std_psd, n_left_out, n_levels = _level_statistics(
         who, psd_segments_dB, level_edges_dB)
     _warn_no_energy_levels(who, n_left_out, n_levels)
-    energetic = psd_segments_dB[~no_energy_mask(psd_segments_dB)]
+    energetic = psd_segments_dB[~np.isinf(psd_segments_dB)]
     if energetic.size == 0:
         warnings.warn(
-            f"{who}: every segment carries no energy (the -600 dB marker of "
-            f"a silent record), so pdf is all-NaN and mean_dB is the marker. "
-            f"Check that the record holds signal.",
+            f"{who}: every segment carries no energy (a silent record), so "
+            f"pdf is all-NaN and mean_dB is -inf. Check that the record "
+            f"holds signal.",
             NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
     elif np.all(np.isnan(pdf_matrix)):
         warnings.warn(
@@ -1248,12 +1255,7 @@ def spectral_centroid(frequencies, weights, *, axis=-1):
     w = np.atleast_1d(np.asarray(weights, dtype=float))
     require_non_negative(w, "spectral_centroid: weights",
                          hint="one finite, non-negative weight per frequency")
-    try:
-        w = np.moveaxis(w, int(axis), -1)
-    except (np.exceptions.AxisError, TypeError, ValueError) as exc:
-        raise ConfigurationError(
-            f"spectral_centroid: axis={axis!r} is not an axis of weights "
-            f"shaped {np.shape(weights)}.") from exc
+    w = np.moveaxis(w, normalize_axis(w, axis, "spectral_centroid"), -1)
     if band.ndim != 1 or w.shape[-1] != band.size:
         raise ConfigurationError(
             f"spectral_centroid: weights must hold one value per frequency "
@@ -1297,17 +1299,15 @@ def level_histogram(levels_dB, level_edges_dB, *, axis=0):
     ``mean_dB`` and ``std_dB`` are taken over every level of the slice that
     carries energy, inside the window or not.
 
-    A no-energy level — the -600 dB marker a silent segment gets from
-    :func:`~uacpy.core.acoustics.power_to_dB`, found by
-    :func:`~uacpy.core.acoustics.no_energy_mask` — is not a level: the dB
-    of zero energy is undefined, and averaging the marker in moves the
-    mean by however far the marker sits from the record. In a population
-    that carries energy those levels are left out of ``pdf``, ``mean_dB``
-    and ``std_dB``, and one ``FallbackWarning`` counts them. A population
-    whose every level is the marker carries no energy at all: its
-    ``mean_dB`` is the marker and its ``std_dB`` 0. Percentiles
-    (:func:`level_percentiles`) are order statistics and keep the marker,
-    which sorts below every level.
+    A no-energy level — the ``-inf`` a silent segment gets from
+    :func:`~uacpy.core.acoustics.power_to_dB` — is not a level to average:
+    one of them would take the mean to ``-inf``. In a population that
+    carries energy those levels are left out of ``pdf``, ``mean_dB`` and
+    ``std_dB``, and one ``FallbackWarning`` counts them. A population whose
+    every level is ``-inf`` carries no energy at all: its ``mean_dB`` is
+    ``-inf`` and its ``std_dB`` 0. Percentiles (:func:`level_percentiles`)
+    are order statistics and keep ``-inf``, which sorts below every
+    level.
 
     Parameters
     ----------
@@ -1357,12 +1357,15 @@ def _level_statistics(who, levels_dB, level_edges_dB, axis=0):
         raise ConfigurationError(
             f"{who}: levels_dB must have an axis to histogram "
             "along; got a scalar.")
+    axis = normalize_axis(levels, axis, who)
     moved = np.moveaxis(levels, axis, 0)
     columns = moved.reshape(moved.shape[0], -1)
-    marker = no_energy_mask(columns)
-    # A population of markers alone carries no energy and keeps them: its
-    # mean is the marker. Elsewhere the markers are not levels.
-    left_out = marker & ~marker.all(axis=0)
+    no_energy = np.isinf(columns)
+    # A population of no-energy levels alone carries no energy and keeps
+    # them: its mean is -inf and its spread 0. Elsewhere they are not
+    # levels.
+    silent = no_energy.all(axis=0)
+    left_out = no_energy & ~silent
     pdf = np.zeros((edges.size - 1, columns.shape[1]))
     for i in range(columns.shape[1]):
         # density=True over a population with no level inside the window
@@ -1374,15 +1377,20 @@ def _level_statistics(who, levels_dB, level_edges_dB, axis=0):
                                    density=True)
         pdf[:, i] = hist
     out_shape = moved.shape[1:]
-    if left_out.any():
-        kept = ~left_out
-        n_kept = kept.sum(axis=0)
-        mean = np.where(kept, columns, 0.0).sum(axis=0) / n_kept
-        std = np.sqrt(np.where(kept, (columns - mean) ** 2, 0.0).sum(axis=0)
-                      / n_kept)
-        mean, std = mean.reshape(out_shape), std.reshape(out_shape)
-    else:
-        mean, std = np.mean(levels, axis=axis), np.std(levels, axis=axis)
+    # A silent population's spread is set below: its levels less their mean
+    # are -inf - -inf, NaN, there.
+    with np.errstate(invalid='ignore'):
+        if left_out.any():
+            kept = ~left_out
+            n_kept = kept.sum(axis=0)
+            mean = np.where(kept, columns, 0.0).sum(axis=0) / n_kept
+            std = np.sqrt(np.where(kept, (columns - mean) ** 2,
+                                   0.0).sum(axis=0) / n_kept)
+            mean, std = mean.reshape(out_shape), std.reshape(out_shape)
+        else:
+            mean, std = np.mean(levels, axis=axis), np.std(levels, axis=axis)
+    if silent.any():
+        std = np.where(silent.reshape(out_shape), 0.0, std)[()]
     return (pdf.reshape((edges.size - 1,) + out_shape), mean, std,
             int(left_out.sum()), int(columns.size))
 
@@ -1393,9 +1401,9 @@ def _warn_no_energy_levels(who, n_left_out, n_levels):
     the caller counted."""
     if n_left_out:
         warnings.warn(
-            f"{who}: {n_left_out} of {n_levels} levels carry no energy (the "
-            f"-600 dB marker of silence) and are left out of pdf, mean_dB "
-            f"and std_dB, which describe the levels that carry energy.",
+            f"{who}: {n_left_out} of {n_levels} levels carry no energy "
+            f"(-inf dB, silence) and are left out of pdf, mean_dB and "
+            f"std_dB, which describe the levels that carry energy.",
             FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
 
@@ -1404,6 +1412,10 @@ def level_percentiles(levels_dB, q, *, axis=0):
     :func:`numpy.percentile`, with ``q`` checked by name. What
     :meth:`ProbabilisticSpectralEstimate.percentiles` returns from a
     ``probabilistic_*`` estimate's ``segment_levels_dB``.
+
+    A no-energy level (``-inf``, a silent segment) sorts below every
+    level, and a percentile whose lower order statistic is one is ``-inf``:
+    no level lies between a silent segment and the next.
 
     Parameters
     ----------
@@ -1425,7 +1437,15 @@ def level_percentiles(levels_dB, q, *, axis=0):
         raise ConfigurationError(
             f"level_percentiles: q must be percentiles in [0, 100]; got "
             f"{q!r}.")
-    return np.percentile(np.asarray(levels_dB, dtype=float), qs, axis=axis)
+    levels = np.asarray(levels_dB, dtype=float)
+    axis = normalize_axis(levels, axis, "level_percentiles")
+    # A percentile interpolates between its two order statistics, and
+    # beside a no-energy level (-inf) that interpolation is NaN: the
+    # percentile is -inf where the lower one is.
+    with np.errstate(invalid='ignore'):
+        out = np.percentile(levels, qs, axis=axis)
+    lower = np.percentile(levels, qs, axis=axis, method='lower')
+    return np.where(np.isneginf(lower), -np.inf, out)[()]
 
 
 #: Share of a frequency column's levels that may fall outside the histogram
@@ -1451,7 +1471,7 @@ def _warn_levels_outside_window(who, columns, freqs, level_edges_dB):
     outside = np.full(len(columns), np.nan)
     for i, col in enumerate(columns):
         col = np.asarray(col)
-        col = col[np.isfinite(col) & ~no_energy_mask(col)]
+        col = col[np.isfinite(col)]
         if col.size:
             outside[i] = np.mean((col < lo) | (col > hi))
     lossy = np.flatnonzero(outside > _LEVELS_OUTSIDE_WARN_FRACTION)

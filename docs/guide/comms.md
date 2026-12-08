@@ -971,7 +971,7 @@ other. uacpy implements the **baseline 64-bit packet** and its physical layer.
 | `JanusPacket(class_id, app_type, app_data, mobility, ...)` | the 64-bit packet, `.to_bits()` / `.from_bits()` |
 | `janus_encode` / `janus_decode` | 64 bits ↔ 144 coded, interleaved channel symbols |
 | `janus_modulate` / `janus_demodulate` | FH-BFSK waveform ↔ a `JanusReception`, which unpacks as `(bits, crc_ok)` |
-| `janus_detect(waveform, sample_rate)` | a `JanusDetection`, which unpacks as `(start, statistic)`, from the CMRE GO-CFAR detector; it carries `.times`, the statistic's time axis (s, one value per quarter-chip column), and `.detected` (whether the threshold was crossed) |
+| `janus_detect(waveform, sample_rate, ..., doppler_max_speed=None, sound_speed=None)` | a `JanusDetection`, which unpacks as `(start, statistic)`, from the CMRE GO-CFAR detector (`None` = 5 m/s and 1500 m/s, as on `janus_demodulate`); it carries `.times`, the statistic's time axis (s, one value per quarter-chip column), and `.detected` (whether the threshold was crossed) |
 | `janus_transmit(packet, *, sample_rate, ...)` / `janus_receive(waveform, sample_rate, ...)` | packet ↔ waveform, one call; `janus_receive` returns `(packet, reception)`, the `JanusReception` holding `crc_ok` and how the packet was found (`packet` is `None` when no complete frame was in the recording) |
 
 `sample_rate` is required on every JANUS function: a recording read at the
@@ -1040,10 +1040,16 @@ packet" from `reception.crc_ok`, with no exception to catch.
 
 The Doppler search spans radial speeds up to `doppler_max_speed` (5 m/s
 unset): an estimate at that edge comes with a `NumericsWarning`, since the
-true speed may lie beyond it — raise `doppler_max_speed`. Passing `start=`
-skips the detector and the Doppler stage, so a `doppler_max_speed` or
-`sound_speed` given with it gets a `FallbackWarning`, as does a `sound_speed`
-under `doppler_max_speed=0`.
+true speed may lie beyond it — raise `doppler_max_speed`. One `sound_speed`
+turns that speed range into a time scale, in the detector's Goertzel window
+and in the Doppler search alike, on `janus_detect` and `janus_demodulate`
+both; unset it is the package's 1500 m/s (`DEFAULT_SOUND_SPEED`), and
+`sound_speed=1540` runs the CMRE reference's detector and Doppler bank, which
+hard-code 1540 m/s in both places. Pass the same `sound_speed` to both
+functions when you call both.
+Passing `start=` skips the detector and the Doppler stage, so a
+`doppler_max_speed` or `sound_speed` given with it gets a `FallbackWarning`,
+as does a `sound_speed` under `doppler_max_speed=0`, on either function.
 
 ---
 

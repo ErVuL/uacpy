@@ -29,8 +29,7 @@ from typing import (Callable, List, Mapping, NamedTuple, Optional, TextIO,
 import numpy as np
 
 from uacpy.core.deck_limits import DECK_DEPTH_FMT, DECK_DEPTH_RESOLUTION
-from uacpy.core.absorption import (_BAND_ABSORPTION_CHECK_DEPTHS,
-                                   _absorption_law, minimax_anchor_frequency)
+from uacpy.core.absorption import _absorption_law
 from uacpy.core.environment import BoundaryProperties, Environment
 from uacpy.core.source import Source
 from uacpy.core._repr import FieldsRepr
@@ -43,10 +42,11 @@ from uacpy.core._export import CarrierExport
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core._validate import (
     equally_spaced, real_scalar_or_none, rounded_up, steps_are_uniform,
+    whole_count,
 )
 from uacpy.io.input_checks import _collapsed_pair_index
 from uacpy.core.units import m_to_km
-from uacpy.io.oalib_writer import writable_layers
+from uacpy.io.oalib_writer import water_ac_anchor_frequency, writable_layers
 from uacpy.io._fortran_records import deck_title
 from uacpy.core.engine_defaults import (
     default_c_low,
@@ -242,23 +242,6 @@ def _fluid_ac_text(ac: float, shear_speed: float, sound_speed: float) -> str:
     return f"{ac:.6f}"
 
 
-def water_ac_anchor_frequency(env: 'Environment', freq_min: float,
-                              freq_max: float) -> float:
-    """The frequency (Hz) a multi-frequency OASES deck (an OAST or OASN
-    sweep, OASP, OASSP) evaluates its water AC at: OASES re-applies the one
-    AC per layer at every frequency as ``VI4 = FREQ*VV/(8.68588964*V(I,2))``
-    (``oaseun31.f:1522``), linear in ``f``, so the deck carries
-    ``α(f_a)·f/f_a`` across ``[freq_min, freq_max]``. ``f_a`` is
-    :func:`~uacpy.core.absorption.minimax_anchor_frequency` of
-    ``env.absorption`` over that band and the water column (the depths the
-    band warning scans), the anchor whose line departs least, at its worst,
-    from the law. The band centre when there is no law or the law is already
-    linear in ``f``; a single frequency is its own anchor."""
-    depths = np.linspace(0.0, float(env.depth), _BAND_ABSORPTION_CHECK_DEPTHS)
-    return minimax_anchor_frequency(env.absorption, freq_min, freq_max,
-                                    depths=depths)
-
-
 def _water_ac(env: 'Environment', frequency: float, z_top: float,
               z_bottom: float, sound_speed: float) -> float:
     """AC (dB/wavelength) of one OASES water layer from ``env.absorption``.
@@ -272,7 +255,8 @@ def _water_ac(env: 'Environment', frequency: float, z_top: float,
     ``frequency``; a multi-frequency deck (OASP, OASSP, an OASN or OAST
     sweep) carries one AC per layer for the whole band, so across it the
     loss scales as ``alpha(frequency) * f / frequency`` — linear in ``f``.
-    Every multi-frequency deck passes :func:`water_ac_anchor_frequency`,
+    Every multi-frequency deck passes
+    :func:`~uacpy.io.oalib_writer.water_ac_anchor_frequency`,
     and the models warn when even that line departs from the law
     (``models/oases/_programs.py`` ``_warn_if_water_ac_extrapolates``).
     ``None`` writes :data:`_LOSSLESS_WATER_AC`, and a zero ``alpha`` (a
@@ -2277,9 +2261,14 @@ def _resolve_source_record(
     return {'dip_angle_deg': 0.0 if dip_angle_deg is None else float(dip_angle_deg)}
 
 
-def _check_n_wavenumbers(writer: str, n_wavenumbers, *, power_of_two: bool):
-    """Validate a pinned wavenumber-sample count against OASES' NP array bound
-    and, for OAST (``power_of_two``), against its power-of-two rule.
+def check_n_wavenumbers(who: str, n_wavenumbers, *, power_of_two: bool):
+    """Refuse a pinned wavenumber-sample count ``who`` (a writer or an
+    engine) cannot put in a deck as given: not an integer of at least 1
+    (:func:`~uacpy.core._validate.whole_count`), above OASES' NP array
+    bound, or, for OAST (``power_of_two``), not a power of two; returns the
+    count as an ``int``. ``None`` (OASES' automatic sampling) passes. The
+    one rule: the writers call it, and each engine calls it on its knob
+    before a deck is written.
 
     A pinned ``NW`` above NP is silently clamped by ``NWVNO=MIN0(NWVNO,NP)``
     (unoast31.f:435, unoasp22.f:174), which changes the wavenumber step — and
@@ -2296,17 +2285,10 @@ def _check_n_wavenumbers(writer: str, n_wavenumbers, *, power_of_two: bool):
     """
     if n_wavenumbers is None:
         return n_wavenumbers
-    nw = int(n_wavenumbers)
-    if nw < 1:
-        raise ConfigurationError(
-            f"{writer}: n_wavenumbers={nw} is not a wavenumber count; pin a "
-            f"whole number >= 1.",
-            remediation="Pass n_wavenumbers=None for OASES' automatic "
-                        "sampling.",
-            code='wavenumbers.not_a_count', parameter='n_wavenumbers')
+    nw = whole_count(f"{who}: n_wavenumbers", n_wavenumbers, 1)
     if nw > _OASES_MAX_WAVENUMBERS:
         raise ConfigurationError(
-            f"{writer}: n_wavenumbers={nw} exceeds OASES' wavenumber array bound "
+            f"{who}: n_wavenumbers={nw} exceeds OASES' wavenumber array bound "
             f"NP = {_OASES_MAX_WAVENUMBERS} (oases/src/compar.f:37-38 "
             f"`NPEXP = 16, NP = 2**NPEXP`); OASES would clamp it to "
             f"{_OASES_MAX_WAVENUMBERS} and integrate on a coarser wavenumber "
@@ -2315,13 +2297,13 @@ def _check_n_wavenumbers(writer: str, n_wavenumbers, *, power_of_two: bool):
                          f"None for OASES' automatic sampling."),
             code='wavenumbers.above_bound', parameter='n_wavenumbers')
     if power_of_two:
-        refuse_non_power_of_two_wavenumbers(writer, nw)
-    return n_wavenumbers
+        refuse_non_power_of_two_wavenumbers(who, nw)
+    return nw
 
 
 def refuse_non_power_of_two_wavenumbers(who: str, n_wavenumbers) -> None:
     """Refuse an OAST wavenumber count that is not a power of two
-    (oast.tex:73 ``NW = 2^M``; see :func:`_check_n_wavenumbers` for what the
+    (oast.tex:73 ``NW = 2^M``; see :func:`check_n_wavenumbers` for what the
     binary does with another count), naming the two neighbouring powers.
     ``who`` names the call in the message (a writer, or ``'OAST'``)."""
     nw = int(n_wavenumbers)
@@ -2469,34 +2451,31 @@ def oases_source_layer_speed(env: Environment, source_depth: float) -> float:
     return records[layer][1]
 
 
-def _check_n_time_samples(writer: str, n_time) -> None:
-    """Refuse a pinned FFT length OASP/OASSP would not take as given.
+def check_n_time_samples(who: str, n_time_samples) -> None:
+    """Refuse a pinned FFT length OASP/OASSP would not take as given from
+    ``who`` (a writer or an engine): not an integer of at least 2
+    (:func:`~uacpy.core._validate.whole_count`), past the transform bound,
+    or not a power of two. ``None`` passes. The one rule: the writers call
+    it, and ``OASP`` / ``OASSP`` call it on the knob before a deck is
+    written.
 
     ``NT`` is not taken as given: both binaries round it up to the next power
     of two and then clamp it with ``NX = MIN0( NX, 2*NP )`` — 131072
     (unoasp22.f:222-234, unoassp30.f:190-202, oases/src/compar.f:37-38). The
     round-up is announced on stdout only, and the clamp not at all, while
     ``DLFREQ = 1/(DT*NX)`` (unoasp22.f:237) moves with it — so either would
-    silently relabel every bin of the ``.trf``; both are refused, and
-    ``OASP`` / ``OASSP`` refuse both before the deck is written
-    (:func:`~uacpy.models.oases._sampling.check_power_of_two_time_samples`).
+    silently relabel every bin of the ``.trf``; both are refused. The walk
+    starts at 2, so OASP reads an NT of 0 or 1 as ``NX = 2``
+    (unoasp22.f:222-232), and it reads a negative NT as its automatic time
+    sampling (unoasp22.f:204-219), which the writers do not take: the count
+    is at least 2.
     """
-    if n_time is None:
+    if n_time_samples is None:
         return
-    nt = int(n_time)
-    if nt < 1:
-        raise ConfigurationError(
-            f"{writer}: n_time_samples={nt} is not a positive FFT length; "
-            f"OASP reads NT = 0 through its power-of-two walk as NX = 2 "
-            f"(unoasp22.f:222-227) and a negative NT as its automatic time "
-            f"sampling (unoasp22.f:204-219), which this writer does not "
-            f"take.",
-            remediation="Pass a positive power of two (NT = 2^M, oasp.tex "
-                        "Block VIII).",
-            code='time_samples.not_positive', parameter='n_time_samples')
+    nt = whole_count(f"{who}: n_time_samples", n_time_samples, 2)
     if nt > _OASES_MAX_TIME_SAMPLES:
         raise ConfigurationError(
-            f"{writer}: n_time_samples={nt} exceeds OASES' transform bound "
+            f"{who}: n_time_samples={nt} exceeds OASES' transform bound "
             f"2*NP = {_OASES_MAX_TIME_SAMPLES} (oases/src/compar.f:37-38); "
             f"the binary clamps NX to {_OASES_MAX_TIME_SAMPLES} silently "
             f"(unoasp22.f:234) and every .trf bin then sits at "
@@ -2508,7 +2487,7 @@ def _check_n_time_samples(writer: str, n_time) -> None:
     if nt & (nt - 1):
         rounded = 1 << (nt - 1).bit_length()
         raise ConfigurationError(
-            f"{writer}: n_time_samples={nt} is not a power of two: oasp.tex:129 "
+            f"{who}: n_time_samples={nt} is not a power of two: oasp.tex:129 "
             f"states NT = 2^M, and OASES rounds any other count up to "
             f"{rounded} (unoasp22.f:222-232), so the .trf bin spacing "
             f"DLFREQ = 1/(DT*{rounded}) would not be the one {nt} implies.",
@@ -2688,7 +2667,7 @@ def write_oast_input(
     check_oast_deck_inputs(options, receiver, n_frequencies=nfreq,
                            dip_angle_deg=dip_angle_deg)
     _refuse_oast_pade(n_wavenumbers)
-    n_wavenumbers = _check_n_wavenumbers(
+    n_wavenumbers = check_n_wavenumbers(
         'write_oast_input', n_wavenumbers, power_of_two=True)
     integration_window = refuse_unusable_integration_window(
         'write_oast_input', integration_window, n_wavenumbers)
@@ -3614,10 +3593,10 @@ def write_oasp_input(
         options = f"{OASES_PRESSURE_LETTER} J"
     check_oasp_deck_inputs('write_oasp_input', options, receiver,
                            dip_angle_deg=dip_angle_deg, range_step=range_step)
-    _check_n_wavenumbers('write_oasp_input', n_wavenumbers, power_of_two=False)
+    check_n_wavenumbers('write_oasp_input', n_wavenumbers, power_of_two=False)
     integration_window = refuse_unusable_integration_window(
         'write_oasp_input', integration_window, n_wavenumbers)
-    _check_n_time_samples('write_oasp_input', n_time)
+    check_n_time_samples('write_oasp_input', n_time)
 
     # INTF gates integrand *plots* (unoasp22.f:591
     # `IF (MOD(JJ-LXP1,INTF).EQ.0) KPLOT=1`, consumed at :678) and, when > 0,
@@ -4069,10 +4048,10 @@ range_step
             f"realization from it (unoassp30.f:170, :535), so a negative "
             f"value walks the seed towards 0. Got {realization}.",
             code='realization.negative', parameter='realization')
-    _check_n_wavenumbers('write_oassp_input', n_wavenumbers, power_of_two=False)
+    check_n_wavenumbers('write_oassp_input', n_wavenumbers, power_of_two=False)
     integration_window = refuse_unusable_integration_window(
         'write_oassp_input', integration_window, n_wavenumbers)
-    _check_n_time_samples('write_oassp_input', n_time_samples)
+    check_n_time_samples('write_oassp_input', n_time_samples)
 
     if c_high is not None and 'P' not in chars:
         # unoassp30.f:205-217: without 'P' the run is cylindrical, and CMAXIN

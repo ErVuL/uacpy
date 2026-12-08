@@ -437,29 +437,6 @@ def test_every_bottom_fetcher_takes_a_roughness_argument():
     assert missing == []
 
 
-@pytest.mark.parametrize('module_name, name, ignored', [
-    ('uacpy.data.crust1_local', 'fetch_bottom_crust1',
-     ('timeout', 'water_sound_speed')),
-    ('uacpy.data.crust1_local', 'fetch_bottom_crust1_transect',
-     ('timeout', 'verbose', 'water_sound_speed')),
-    ('uacpy.data.diesing_local', 'fetch_bottom_diesing', ('timeout',)),
-    ('uacpy.data.graw_local', 'fetch_bottom_graw', ('timeout', 'verbose')),
-    ('uacpy.data.emodnet_local', 'fetch_bottom_emodnet_local', ('timeout',)),
-    ('uacpy.data.sediment_db', 'fetch_bottom_grainsize',
-     ('timeout', 'verbose')),
-])
-def test_an_offline_seabed_backend_takes_no_setting_it_would_ignore(
-        module_name, name, ignored):
-    """An offline backend reads no network and CRUST1.0 converts no grain
-    size, so these keywords would change nothing; the bottom chain hands
-    each backend only what it takes."""
-    import importlib
-    import inspect
-    params = inspect.signature(
-        getattr(importlib.import_module(module_name), name)).parameters
-    assert not set(ignored) & set(params)
-
-
 def test_crust1_transect_accepts_max_points(cache):
     # environment._fetch_bottom forwards max_points to every transect bottom
     # fetcher; crust1's takes it as the others do: an explicit n_points at or

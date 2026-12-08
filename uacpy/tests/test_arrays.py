@@ -161,7 +161,8 @@ def test_beamform_field_resolves_true_angle_not_mirror(true_deg):
     pos = np.arange(16) * (c / f / 2.0)
     ang = np.linspace(-60, 60, 241)
     a = steering_vectors(pos, [true_deg], f, c)[0]
-    snr = beamform_field(a[:, None], pos, ang, f).snr_dB(0.0, 0.0)
+    snr = beamform_field(a[:, None], ang, positions=pos,
+                         frequency=f).snr_dB(0.0, source_level_dB=0.0)
     assert abs(ang[np.argmax(snr[:, 0])] - true_deg) < 1.0
 
 
@@ -341,8 +342,8 @@ def test_look_direction_agrees_with_an_independently_propagated_field():
     assert expected_deg > 0.0                      # receivers below the source
 
     angles = np.arange(-20.0, 20.01, 0.05)
-    snr = beamform_field(p[:, None], z_rcv, angles, freq,
-                         sound_speed=c).snr_dB(0.0, 0.0)
+    snr = beamform_field(p[:, None], angles, positions=z_rcv, frequency=freq,
+                         sound_speed=c).snr_dB(0.0, source_level_dB=0.0)
     peak_deg = angles[np.argmax(snr)]
     assert peak_deg == pytest.approx(expected_deg, abs=0.5)
 
@@ -362,8 +363,10 @@ def test_look_direction_agrees_with_an_independently_propagated_field():
 def _snr(pressure, positions, angles_deg, frequency, source_level_dB,
          noise_level_dB, **options):
     """The SNR (dB) of :func:`beamform_field` over ``pressure``."""
-    return beamform_field(pressure, positions, angles_deg, frequency,
-                          **options).snr_dB(source_level_dB, noise_level_dB)
+    return beamform_field(pressure, angles_deg, positions=positions,
+                          frequency=frequency,
+                          **options).snr_dB(noise_level_dB,
+                                            source_level_dB=source_level_dB)
 
 
 LAM = C / FREQ                     # 1.5 m at 1000 Hz in 1500 m/s water
@@ -633,20 +636,108 @@ class TestBeamformedFieldSNR:
         np.testing.assert_allclose(snr[:, 0], expected, atol=1e-12)
 
     def test_it_has_the_shape_of_the_response(self):
-        out = beamform_field(np.ones((16, 3, 2), dtype=complex), _array(),
-                             np.arange(-90, 91, 1), FREQ)
-        assert out.snr_dB(0.0, 0.0).shape == out.response.shape
+        out = beamform_field(np.ones((16, 3, 2), dtype=complex),
+                             np.arange(-90, 91, 1), positions=_array(),
+                             frequency=FREQ)
+        assert out.snr_dB(0.0, source_level_dB=0.0).shape \
+            == out.response.shape
 
     @pytest.mark.parametrize('bad', [np.nan, np.inf, [1.0, 2.0]])
     def test_a_level_that_is_not_a_finite_scalar_is_refused(self, bad):
-        out = beamform_field(np.ones((16, 1), dtype=complex), _array(),
-                             [0.0], FREQ)
+        out = beamform_field(np.ones((16, 1), dtype=complex), [0.0],
+                             positions=_array(), frequency=FREQ)
         with pytest.raises(ConfigurationError,
                            match='snr_dB: source_level_dB must be a finite'):
-            out.snr_dB(bad, 0.0)
+            out.snr_dB(0.0, source_level_dB=bad)
         with pytest.raises(ConfigurationError,
                            match='snr_dB: noise_level_dB must be a finite'):
-            out.snr_dB(0.0, bad)
+            out.snr_dB(bad, source_level_dB=0.0)
+
+    def test_the_source_level_is_the_fields_unless_given(self):
+        """A Field run with a source level hands it to the beams; a level
+        given to snr_dB replaces it; neither is refused."""
+        import copy
+        import pickle
+        from uacpy.core.results import Field
+        rng = np.random.default_rng(4)
+        data = (rng.standard_normal((16, 3))
+                + 1j * rng.standard_normal((16, 3)))
+        coords = {'depth': _array() + 10.0,
+                  'range': np.linspace(1000.0, 3000.0, 3)}
+        ang = np.linspace(-30.0, 30.0, 13)
+        beams = beamform_field(
+            Field(data=data, coords=coords, pinned={'frequency': FREQ},
+                  source_level_dB=150.0), ang, sound_speed=C)
+        assert beams.source_level_dB == 150.0
+        for back in (pickle.loads(pickle.dumps(beams)), copy.copy(beams),
+                     type(beams).from_dict(beams.to_dict())):
+            assert back.source_level_dB == 150.0
+        want = _snr(data, coords['depth'], ang, FREQ, 150.0, 60.0,
+                    sound_speed=C)
+        np.testing.assert_array_equal(beams.snr_dB(60.0), want)
+        np.testing.assert_allclose(
+            beams.snr_dB(60.0, source_level_dB=140.0), want - 10.0,
+            atol=1e-9)
+        unlevelled = beamform_field(
+            Field(data=data, coords=coords, pinned={'frequency': FREQ}),
+            ang, sound_speed=C)
+        assert unlevelled.source_level_dB is None
+        with pytest.raises(ConfigurationError) as excinfo:
+            unlevelled.snr_dB(60.0)
+        assert excinfo.value.code == 'field.no_source_level'
+        assert excinfo.value.parameter == 'source_level_dB'
+
+    def test_the_beam_of_a_received_spectrum_is_no_transfer_function(self):
+        """A received spectrum is beamformed, and its beam keeps its kind
+        and its record's rate, saved and copied with it: a density in Pa·s
+        with the source already on it, which snr_dB and to_time_trace
+        refuse, a source level given or not, a waveform given or not."""
+        import copy
+        import pickle
+        from uacpy.core.results import Field
+        fs = 4.0 * FREQ
+        t = np.arange(64) / fs
+        trace = Field(
+            data=np.random.default_rng(5).standard_normal((16, 1, t.size)),
+            coords={'depth': _array() + 10.0, 'range': np.array([1000.0]),
+                    'time': t},
+            kind='pressure', unit='Pa', source_level_dB=150.0)
+        spectrum = trace.to_transfer_function().window(
+            frequency=(FREQ - 200.0, FREQ + 200.0))
+        beams = beamform_field(spectrum.at(range=1000.0),
+                               np.linspace(-30.0, 30.0, 13), sound_speed=C)
+        assert (beams.kind, beams.sample_rate) == ('received_spectrum', fs)
+        assert beams.source_level_dB is None
+        for back in (pickle.loads(pickle.dumps(beams)), copy.copy(beams),
+                     type(beams).from_dict(beams.to_dict()),
+                     type(beams).from_xarray(beams.to_xarray())):
+            assert (back.kind, back.sample_rate) == ('received_spectrum', fs)
+        for given in ({}, {'source_level_dB': 0.0}):
+            with pytest.raises(ConfigurationError) as excinfo:
+                beams.snr_dB(60.0, **given)
+            assert excinfo.value.code == 'field.not_a_transfer_function'
+            assert excinfo.value.parameter == 'kind'
+        for given in ({}, {'source_waveform': np.hanning(16)}):
+            with pytest.raises(ConfigurationError) as excinfo:
+                beams.to_time_trace(0.0, range=1000.0, sample_rate=fs,
+                                    **given)
+            assert excinfo.value.code == 'field.not_a_transfer_function'
+            assert excinfo.value.parameter == 'kind'
+
+    def test_the_beam_of_a_transfer_function_is_of_its_kind(self):
+        """A pressure Field's beam is of kind 'pressure', and so is an
+        array's, read as complex pressure; neither carries a sample
+        rate."""
+        from uacpy.core.results import Field
+        data = np.ones((16, 3), dtype=complex)
+        beams = beamform_field(
+            Field(data=data, coords={'depth': _array() + 10.0,
+                                     'range': np.linspace(1e3, 3e3, 3)},
+                  pinned={'frequency': FREQ}), [0.0], sound_speed=C)
+        assert (beams.kind, beams.sample_rate) == ('pressure', None)
+        array = beamform_field(data, [0.0], positions=_array(),
+                               frequency=FREQ, sound_speed=C)
+        assert (array.kind, array.sample_rate) == ('pressure', None)
 
     def test_unit_plane_wave_peaks_at_10log10_n_and_the_levels_add(self):
         pos = _array()
@@ -681,11 +772,13 @@ class TestBeamformFieldTakesAField:
         return Field(data=data, coords=coords), data
 
     def test_a_narrowband_field_in_any_axis_order(self):
+        """A Field that states no frequency takes it from frequency=."""
         ang = np.linspace(-30.0, 30.0, 13)
         field, data = self._field(('range', 'depth'), (5, 16))
         pos = np.asarray(field.coords['depth'])
-        got = beamform_field(field, pos, ang, 200.0, sound_speed=C)
-        want = beamform_field(data.T, pos, ang, 200.0, sound_speed=C,
+        got = beamform_field(field, ang, frequency=200.0, sound_speed=C)
+        want = beamform_field(data.T, ang, positions=pos, frequency=200.0,
+                              sound_speed=C,
                               grid_coords={'range': field.coords['range']})
         np.testing.assert_array_equal(got.response, want.response)
         np.testing.assert_array_equal(got.grid_coords['range'],
@@ -697,24 +790,145 @@ class TestBeamformFieldTakesAField:
         field, data = self._field(('frequency', 'depth', 'range'), (9, 16, 3),
                                   band)
         pos = np.asarray(field.coords['depth'])
-        got = beamform_field(field, pos, ang, band, sound_speed=C)
-        want = beamform_field(np.transpose(data, (1, 2, 0)), pos, ang, band,
-                              sound_speed=C)
+        got = beamform_field(field, ang, sound_speed=C)
+        want = beamform_field(np.transpose(data, (1, 2, 0)), ang,
+                              positions=pos, frequency=band, sound_speed=C)
         np.testing.assert_array_equal(got.response, want.response)
-        with pytest.raises(ConfigurationError, match='must be the same'):
-            beamform_field(field, pos, ang, band[:-1], sound_speed=C)
+        np.testing.assert_array_equal(got.frequencies, band)
 
     def test_a_field_with_no_phase_or_no_depth_axis_is_refused(self):
         from uacpy.core.results import Field
         field, data = self._field(('depth', 'range'), (16, 3))
-        pos = np.asarray(field.coords['depth'])
         tl = Field(data=np.abs(data), coords=field.coords)
         with pytest.raises(ConfigurationError, match='a beam sums complex'):
-            beamform_field(tl, pos, [0.0], 200.0)
+            beamform_field(tl, [0.0], frequency=200.0)
         line = Field(data=data[:, 0], coords={'range': np.linspace(
             0.0, 15.0, 16)})
         with pytest.raises(ConfigurationError, match='vertical array'):
-            beamform_field(line, pos, [0.0], 200.0)
+            beamform_field(line, [0.0], frequency=200.0)
+
+    @pytest.mark.parametrize('carried', [
+        {'pinned': {'frequency': 200.0}},
+        {'frequencies': np.array([200.0])},
+    ], ids=['pinned', 'identity'])
+    def test_a_field_gives_its_own_depths_and_frequency(self, carried):
+        """The element depths and the frequency are the Field's, so the call
+        states neither."""
+        from uacpy.core.results import Field
+        ang = np.linspace(-30.0, 30.0, 13)
+        bare, data = self._field(('depth', 'range'), (16, 3))
+        pos = np.asarray(bare.coords['depth'])
+        field = Field(data=data, coords=bare.coords, **carried)
+        want = beamform_field(data, ang, positions=pos, frequency=200.0,
+                              sound_speed=C)
+        got = beamform_field(field, ang, sound_speed=C)
+        np.testing.assert_array_equal(got.response, want.response)
+
+    @pytest.mark.parametrize('argument, given', [
+        ('positions', 'own'), ('positions', 'other'),
+        ('grid_coords', 'own'), ('grid_coords', 'other'),
+        ('frequency', 200.0), ('frequency', 'one-element list'),
+        ('frequency', 400.0), ('frequency', 'band')])
+    @pytest.mark.parametrize('carried', ['pinned', 'one-bin axis', 'band'])
+    def test_what_the_field_states_is_not_stated_again(
+            self, carried, argument, given):
+        """Its own value or another: the Field is the one record of where
+        and at what frequency its pressure was computed."""
+        from uacpy.core.results import Field
+        band = np.linspace(150.0, 250.0, 9)
+        if carried == 'pinned':
+            bare, data = self._field(('depth', 'range'), (16, 3))
+            field = Field(data=data, coords=bare.coords,
+                          pinned={'frequency': 200.0})
+        else:
+            freqs = band if carried == 'band' else np.array([200.0])
+            field, _ = self._field(('depth', 'range', 'frequency'),
+                                   (16, 3, freqs.size), freqs)
+        depths = np.asarray(field.coords['depth'])
+        ranges = np.asarray(field.coords['range'])
+        value = {('positions', 'own'): depths,
+                 ('positions', 'other'): 0.5 * depths,
+                 ('grid_coords', 'own'): {'range': ranges},
+                 ('grid_coords', 'other'): {'range': ranges + 1.0},
+                 ('frequency', 'one-element list'): [200.0],
+                 ('frequency', 'band'): band}.get((argument, given), given)
+        with pytest.raises(ConfigurationError) as excinfo:
+            beamform_field(field, [0.0], **{argument: value})
+        assert excinfo.value.code == f'{argument}.restates_field'
+        assert excinfo.value.parameter == argument
+
+    def test_a_field_over_several_sources_is_ambiguous(self):
+        """Sources at the element depths over a plane of receivers (a
+        reciprocity run) and receivers lit by several sources share the
+        axes (source_depth, depth, range), so such a Field is refused,
+        whatever positions= says. One source names a receiver array; the
+        array with the source depths as positions, a reciprocity one."""
+        from uacpy.core.results import Field
+        ang = np.linspace(-30.0, 30.0, 13)
+        elements = _array()[:4] + 10.0
+        plane = np.linspace(10.0, 200.0, 6)
+        ranges = np.linspace(1000.0, 3000.0, 3)
+        rng = np.random.default_rng(5)
+        data = (rng.standard_normal((4, 6, 3))
+                + 1j * rng.standard_normal((4, 6, 3)))
+        field = Field(data=data, coords={'source_depth': elements,
+                                         'depth': plane, 'range': ranges},
+                      frequencies=[200.0])
+        for positions in (None, plane):
+            with pytest.raises(ConfigurationError) as excinfo:
+                beamform_field(field, ang, positions=positions, sound_speed=C)
+            assert excinfo.value.code == 'axis.ambiguous'
+            assert excinfo.value.parameter == 'pressure'
+        want = beamform_field(data[1], ang, positions=plane, frequency=200.0,
+                              sound_speed=C)
+        one = beamform_field(field.at(source_depth=elements[1]), ang,
+                             sound_speed=C)
+        np.testing.assert_allclose(one.response, want.response, rtol=1e-12)
+        lone = Field(data=data[1:2], coords={'source_depth': elements[1:2],
+                                             'depth': plane, 'range': ranges},
+                     frequencies=[200.0])
+        np.testing.assert_allclose(
+            beamform_field(lone, ang, sound_speed=C).response[:, 0],
+            want.response, rtol=1e-12)
+        reciprocity = beamform_field(field.p, ang, positions=elements,
+                                     frequency=200.0, sound_speed=C)
+        assert reciprocity.response.shape == (ang.size, plane.size,
+                                              ranges.size)
+
+    def test_a_field_that_states_no_frequency_needs_one(self):
+        """Nor does a time trace: the one frequency it lists is the band it
+        was synthesised from, not a frequency of the pressure."""
+        from uacpy.core.results import Field
+        field, data = self._field(('depth', 'range'), (16, 3))
+        trace = Field(data=data, coords={'depth': field.coords['depth'],
+                                         'time': np.arange(3) * 1e-3},
+                      frequencies=[200.0])
+        for held in (field, trace):
+            with pytest.raises(ConfigurationError) as excinfo:
+                beamform_field(held, [0.0])
+            assert excinfo.value.code == 'frequency.missing'
+            assert excinfo.value.parameter == 'frequency'
+
+    def test_plain_arrays_need_their_positions_and_frequency(self):
+        """An array carries neither, so the call states both."""
+        _, data = self._field(('depth', 'range'), (16, 3))
+        pos = _array() + 10.0
+        with pytest.raises(ConfigurationError) as excinfo:
+            beamform_field(data, [0.0], frequency=200.0)
+        assert excinfo.value.code == 'positions.missing'
+        assert excinfo.value.parameter == 'positions'
+        with pytest.raises(ConfigurationError) as excinfo:
+            beamform_field(data, [0.0], positions=pos)
+        assert excinfo.value.code == 'frequency.missing'
+        assert excinfo.value.parameter == 'frequency'
+
+    def test_positions_and_frequency_are_keywords(self):
+        """Angles are the one argument every call states after the pressure;
+        the positions and the frequency are named, so a Field call and an
+        array call read alike."""
+        _, data = self._field(('depth', 'range'), (16, 3))
+        with pytest.raises(TypeError, match='positional'):
+            beamform_field(data, [0.0], _array() + 10.0, 200.0)
 
 
 class TestBeamformFieldGoesBroadband:
@@ -735,7 +949,8 @@ class TestBeamformFieldGoesBroadband:
     def test_each_bin_is_steered_at_its_own_frequency(self):
         pos, ang = _array(), np.linspace(-30.0, 30.0, 25)
         H, freqs = self._band()
-        out = beamform_field(H, pos, ang, freqs, sound_speed=C)
+        out = beamform_field(H, ang, positions=pos, frequency=freqs,
+                             sound_speed=C)
         expected = np.empty((ang.size, freqs.size), dtype=complex)
         for i, f in enumerate(freqs):
             e = steering_vectors(pos, ang, f, C)
@@ -745,14 +960,16 @@ class TestBeamformFieldGoesBroadband:
     def test_it_differs_from_steering_once_at_the_band_centre(self):
         pos, ang = _array(), np.linspace(-30.0, 30.0, 25)
         H, freqs = self._band()
-        broadband = beamform_field(H, pos, ang, freqs, sound_speed=C)
+        broadband = beamform_field(H, ang, positions=pos, frequency=freqs,
+                                   sound_speed=C)
         centre = steering_vectors(pos, ang, float(np.mean(freqs)), C).conj() @ H
         assert not np.allclose(broadband.response, centre, atol=1e-6)
 
     def test_the_response_is_complex_and_power_is_its_modulus_squared(self):
         pos, ang = _array(), np.linspace(-30.0, 30.0, 9)
         H, freqs = self._band()
-        out = beamform_field(H, pos, ang, freqs, sound_speed=C)
+        out = beamform_field(H, ang, positions=pos, frequency=freqs,
+                             sound_speed=C)
         assert np.iscomplexobj(out.response)
         np.testing.assert_allclose(out.power, np.abs(out.response) ** 2)
 
@@ -760,13 +977,15 @@ class TestBeamformFieldGoesBroadband:
         pos, ang = _array(), np.linspace(-30.0, 30.0, 9)
         H, freqs = self._band()
         with pytest.raises(ConfigurationError, match='frequency'):
-            beamform_field(H[:, :-1], pos, ang, freqs, sound_speed=C)
+            beamform_field(H[:, :-1], ang, positions=pos, frequency=freqs,
+                           sound_speed=C)
 
     def test_a_single_frequency_keeps_the_narrowband_shape(self):
         """One frequency must not grow a length-1 frequency axis."""
         pos, ang = _array(), np.linspace(-30.0, 30.0, 9)
         H, _ = self._band()
-        out = beamform_field(H[:, 0], pos, ang, FREQ, sound_speed=C)
+        out = beamform_field(H[:, 0], ang, positions=pos, frequency=FREQ,
+                             sound_speed=C)
         assert out.response.shape == (ang.size,)
         assert out.frequencies is None
 
@@ -796,8 +1015,8 @@ class TestBeamformedFieldDrawsItsBeam:
         else:
             bearings = np.linspace(-30.0, 30.0, n_r)
             p = np.exp(-1j * k * np.outer(pos, np.sin(np.deg2rad(bearings))))
-        return beamform_field(p, pos, ang, FREQ, sound_speed=C,
-                              weights=shading_taper(16, 'hann'))
+        return beamform_field(p, ang, positions=pos, frequency=FREQ,
+                              sound_speed=C, weights=shading_taper(16, 'hann'))
 
     def test_it_draws_one_curve_against_the_look_angle(self):
         fig, ax = self._beams().plot()
@@ -832,8 +1051,8 @@ class TestBeamformedFieldDrawsItsBeam:
         pos = _array()
         k = 2.0 * np.pi * FREQ / C
         p = np.exp(-1j * k * pos * np.sin(np.deg2rad(12.0)))[:, None]
-        beams = beamform_field(p, pos, np.linspace(-45.0, 45.0, 181), FREQ,
-                               sound_speed=C,
+        beams = beamform_field(p, np.linspace(-45.0, 45.0, 181), positions=pos,
+                               frequency=FREQ, sound_speed=C,
                                grid_coords={'range': np.array([4000.0])})
         assert beams.power.shape == (181, 1)
         fig, ax = beams.plot()
@@ -866,7 +1085,8 @@ class TestBeamformedFieldDrawsItsBeam:
         pos = _array()
         freqs = np.linspace(180.0, 220.0, 5)
         H = np.ones((16, freqs.size), dtype=complex)
-        beams = beamform_field(H, pos, np.linspace(-45, 45, 91), freqs, sound_speed=C)
+        beams = beamform_field(H, np.linspace(-45, 45, 91), positions=pos,
+                               frequency=freqs, sound_speed=C)
         with pytest.raises(ConfigurationError, match='at='):
             beams.plot()
 
@@ -881,8 +1101,9 @@ class TestBeamformedFieldSynthesisesAReception:
         rng = np.random.default_rng(3)
         H = (rng.standard_normal((16, freqs.size))
              + 1j * rng.standard_normal((16, freqs.size))) * 1e-3
-        return beamform_field(H, pos, np.array([-10.0, 0.0, 10.0]), freqs,
-                              sound_speed=C, weights=shading_taper(16, 'hann'))
+        return beamform_field(H, np.array([-10.0, 0.0, 10.0]), positions=pos,
+                              frequency=freqs, sound_speed=C,
+                              weights=shading_taper(16, 'hann'))
 
     _FS = 1000.0       # Hz: the band reaches 250 Hz
 
@@ -939,7 +1160,8 @@ class TestBeamformedFieldSynthesisesAReception:
     def test_a_narrowband_beam_cannot_make_a_trace(self):
         pos = _array()
         p = np.ones((16, 4), dtype=complex)
-        narrow = beamform_field(p, pos, np.array([0.0]), FREQ, sound_speed=C)
+        narrow = beamform_field(p, np.array([0.0]), positions=pos,
+                                frequency=FREQ, sound_speed=C)
         with pytest.raises(ConfigurationError, match='frequency'):
             narrow.to_time_trace(0.0, range=5000.0, sample_rate=self._FS)
 
@@ -947,7 +1169,8 @@ class TestBeamformedFieldSynthesisesAReception:
         pos = _array()
         freqs = np.linspace(150.0, 250.0, 17)
         H = np.ones((16, 5, freqs.size), dtype=complex)    # 5 ranges
-        beams = beamform_field(H, pos, np.array([0.0]), freqs, sound_speed=C)
+        beams = beamform_field(H, np.array([0.0]), positions=pos,
+                               frequency=freqs, sound_speed=C)
         with pytest.raises(ConfigurationError, match='one point'):
             beams.to_time_trace(0.0, range=5000.0, sample_rate=self._FS)
 
@@ -969,8 +1192,10 @@ class TestWeightsMayBeComplex:
         k = 2.0 * np.pi * FREQ / C
         p = np.exp(-1j * k * pos * np.sin(np.deg2rad(10.0)))[:, None]
         w = self._complex_taper()
-        full = beamform_field(p, pos, ang, FREQ, sound_speed=C, weights=w)
-        real_only = beamform_field(p, pos, ang, FREQ, sound_speed=C, weights=w.real)
+        full = beamform_field(p, ang, positions=pos, frequency=FREQ,
+                              sound_speed=C, weights=w)
+        real_only = beamform_field(p, ang, positions=pos, frequency=FREQ,
+                                   sound_speed=C, weights=w.real)
         assert not np.allclose(full.power, real_only.power), \
             'the imaginary part was discarded'
 
@@ -1008,7 +1233,8 @@ class TestWeightsMayBeComplex:
         p = np.exp(-1j * k * pos * np.sin(0.0))[:, None]     # broadside wave
         w = shading_taper(16, 'hann') * np.exp(-1j * np.linspace(0.0, 8.0, 16))
         broadside = plane_wave_array_gain(w)
-        scan = beamform_field(p, pos, ang, FREQ, sound_speed=C, weights=w)
+        scan = beamform_field(p, ang, positions=pos, frequency=FREQ,
+                              sound_speed=C, weights=w)
         assert broadside < 1.0                    # the ramp nulls broadside
         assert scan.array_gain()[0] > 9.0         # the scan finds the lobe
         assert scan.array_gain()[0] - broadside > 9.0
@@ -1045,14 +1271,15 @@ class TestWeightsMayBeComplex:
         pos, ang = _array(), np.linspace(-45.0, 45.0, 9)
         p = np.ones((16, 3), dtype=complex)
         with pytest.raises(ConfigurationError, match='no power'):
-            beamform_field(p, pos, ang, FREQ, sound_speed=C, weights=np.zeros(16))
+            beamform_field(p, ang, positions=pos, frequency=FREQ,
+                           sound_speed=C, weights=np.zeros(16))
 
     def test_non_numeric_weights_are_refused(self):
         pos, ang = _array(), np.linspace(-45.0, 45.0, 9)
         p = np.ones((16, 3), dtype=complex)
         with pytest.raises(ConfigurationError, match='weights'):
-            beamform_field(p, pos, ang, FREQ, sound_speed=C,
-                           weights=np.array(['a'] * 16))
+            beamform_field(p, ang, positions=pos, frequency=FREQ,
+                           sound_speed=C, weights=np.array(['a'] * 16))
 
 
 class TestShadedSteeringIsRenormalised:
@@ -1083,8 +1310,10 @@ class TestShadedSteeringIsRenormalised:
         pos, ang = _array(), np.linspace(-45.0, 45.0, 361)
         k = 2.0 * np.pi * FREQ / C
         p = np.exp(-1j * k * pos * np.sin(np.deg2rad(0.0)))[:, None]
-        raw = beamform_field(p, pos, ang, FREQ, sound_speed=C, weights=self._raw_taper())
-        tapered = beamform_field(p, pos, ang, FREQ, sound_speed=C,
+        raw = beamform_field(p, ang, positions=pos, frequency=FREQ,
+                             sound_speed=C, weights=self._raw_taper())
+        tapered = beamform_field(p, ang, positions=pos, frequency=FREQ,
+                                 sound_speed=C,
                                  weights=shading_taper(16, 'hann'))
         np.testing.assert_allclose(raw.array_gain(), tapered.array_gain(),
                                    atol=1e-9)
@@ -1115,7 +1344,8 @@ class TestBeamformFieldCoversAWholeGrid:
         pos, ang = _array(), np.linspace(-45.0, 45.0, 61)
         p = self._plane()
         taper = shading_taper(16, 'hann')
-        out = beamform_field(p, pos, ang, FREQ, sound_speed=C, weights=taper)
+        out = beamform_field(p, ang, positions=pos, frequency=FREQ,
+                             sound_speed=C, weights=taper)
         W = steering_vectors(pos, ang, FREQ, C) * taper[None, :]
         W /= np.linalg.norm(W, axis=1, keepdims=True)
         expected = np.abs(np.einsum('ae,ezr->azr', W.conj(), p)) ** 2
@@ -1125,7 +1355,8 @@ class TestBeamformFieldCoversAWholeGrid:
     def test_a_one_dimensional_grid_keeps_its_shape(self):
         pos, ang = _array(), np.linspace(-45.0, 45.0, 61)
         p = self._plane()[:, 0, :]
-        out = beamform_field(p, pos, ang, FREQ, sound_speed=C)
+        out = beamform_field(p, ang, positions=pos, frequency=FREQ,
+                             sound_speed=C)
         assert out.power.shape == (ang.size, p.shape[1])
         assert out.element_power.shape == (p.shape[1],)
 
@@ -1135,7 +1366,8 @@ class TestBeamformFieldCoversAWholeGrid:
         k = 2.0 * np.pi * FREQ / C
         for truth in (-20.0, 0.0, 12.5):
             p = np.exp(-1j * k * pos * np.sin(np.deg2rad(truth)))[:, None]
-            out = beamform_field(p, pos, ang, FREQ, sound_speed=C)
+            out = beamform_field(p, ang, positions=pos, frequency=FREQ,
+                                 sound_speed=C)
             assert out.best_angle_deg[0] == pytest.approx(truth, abs=0.5)
 
     def test_array_gain_of_a_matched_plane_wave_is_the_weight_vector_gain(self):
@@ -1145,14 +1377,15 @@ class TestBeamformFieldCoversAWholeGrid:
         p = np.exp(-1j * k * pos * np.sin(np.deg2rad(0.0)))[:, None]
         for window in ('boxcar', 'hann'):
             w = shading_taper(16, window)
-            out = beamform_field(p, pos, ang, FREQ, sound_speed=C, weights=w)
+            out = beamform_field(p, ang, positions=pos, frequency=FREQ,
+                                 sound_speed=C, weights=w)
             assert out.array_gain()[0] == pytest.approx(
                 plane_wave_array_gain(w), abs=1e-9)
 
     def test_the_element_count_is_checked(self):
         with pytest.raises(ConfigurationError, match='element'):
-            beamform_field(self._plane(n_el=15), _array(),
-                           np.linspace(-45.0, 45.0, 9), FREQ, sound_speed=C)
+            beamform_field(self._plane(n_el=15), np.linspace(-45.0, 45.0, 9),
+                           positions=_array(), frequency=FREQ, sound_speed=C)
 
 
 class TestPlaneWaveArrayGainIsTheWeightVectorRatio:
@@ -1205,7 +1438,8 @@ class TestMatchedReplicaGainIsTheWhiteNoiseCeiling:
         rng = np.random.default_rng(5)
         p = (rng.standard_normal((16, 40))
              + 1j * rng.standard_normal((16, 40)))      # a multi-mode arrival
-        scan = beamform_field(p, pos, ang, FREQ, sound_speed=C).array_gain()
+        scan = beamform_field(p, ang, positions=pos, frequency=FREQ,
+                              sound_speed=C).array_gain()
         assert np.all(scan <= matched_replica_gain(p) + 1e-9)
 
 
@@ -1362,8 +1596,8 @@ class TestBeamformFieldTakesAShadingTaper:
     def test_a_taper_that_does_not_fit_the_array_is_refused(self):
         p = np.ones((16, 1), dtype=complex)
         with pytest.raises(ConfigurationError, match='weights'):
-            beamform_field(p, _array(), np.arange(-90, 91), FREQ,
-                           weights=np.ones(15))
+            beamform_field(p, np.arange(-90, 91), positions=_array(),
+                           frequency=FREQ, weights=np.ones(15))
 
 
 class TestPowerAverageEqualsCovarianceBeamforming:
@@ -1448,8 +1682,9 @@ class TestArrayGuards:
     def test_beamform_field_rejects_zero_sound_speed(self):
         with pytest.raises(ConfigurationError,
                            match="sound_speed must be > 0 m/s"):
-            beamform_field(np.ones((2, 3)), np.array([0.0, 0.75]), [0.0],
-                           100.0, sound_speed=0.0)
+            beamform_field(np.ones((2, 3)), [0.0],
+                           positions=np.array([0.0, 0.75]), frequency=100.0,
+                           sound_speed=0.0)
 
     @pytest.mark.parametrize("bad", [-0.1, np.nan])
     def test_snapshots_covariance_negative_or_nan_loading_raises(self, bad):
@@ -1478,15 +1713,16 @@ class TestBeamformFieldValidatesOwnArguments:
         with pytest.raises(ConfigurationError,
                            match="beamform_field: sound_speed must be > 0 "
                                  "m/s and finite"):
-            beamform_field(np.ones((4, 3), dtype=complex), np.arange(4.0),
-                           [0.0], 100.0, sound_speed=bad_c)
+            beamform_field(np.ones((4, 3), dtype=complex), [0.0],
+                           positions=np.arange(4.0), frequency=100.0,
+                           sound_speed=bad_c)
 
     def test_negative_frequency_error_names_beamform_field(self):
         with pytest.raises(ConfigurationError,
                            match="beamform_field: frequency must be > 0 Hz "
                                  "and finite"):
-            beamform_field(np.ones((4, 3), dtype=complex), np.arange(4.0),
-                           [0.0], -5.0)
+            beamform_field(np.ones((4, 3), dtype=complex), [0.0],
+                           positions=np.arange(4.0), frequency=-5.0)
 
     def test_steering_vectors_keeps_its_own_sound_speed_guard(self):
         with pytest.raises(ConfigurationError,
@@ -1535,8 +1771,9 @@ class TestSnapshotsBridgeARecordToTheCovarianceEstimators:
         cols = N.snapshots(rec.T, self.FS, 200.0, nperseg=1024, axis=1)
         assert cols.frequency == rows.frequency
         np.testing.assert_array_equal(cols.data, rows.data)
-        with pytest.raises(ConfigurationError, match='axis=2 is not an axis'):
+        with pytest.raises(ConfigurationError) as excinfo:
             N.snapshots(rec, self.FS, 200.0, nperseg=1024, axis=2)
+        assert excinfo.value.code == 'array_axis.out_of_range'
 
     def test_the_window_default_is_boxcar_and_none_selects_it(self):
         _pos, rec = self._record()
@@ -1642,27 +1879,29 @@ class TestBeamformFieldCarriesItsGrid:
         import copy
         import pickle
         z, r = np.array([10.0, 20.0, 30.0]), np.linspace(1e3, 5e3, 5)
-        beams = N.beamform_field(self._p(8, 3, 5), self.POS, self.ANG,
-                                 1000.0, grid_coords={'depth': z, 'range': r})
+        beams = N.beamform_field(self._p(8, 3, 5), self.ANG,
+                                 positions=self.POS, frequency=1000.0,
+                                 grid_coords={'depth': z, 'range': r})
         assert list(beams.grid_coords) == ['depth', 'range']
         assert np.array_equal(beams.grid_coords['depth'], z)
         assert beams.grid_coords['range'] is not r
         for back in (pickle.loads(pickle.dumps(beams)), copy.copy(beams),
                      beams._replace(frequencies=None)):
             assert list(back.grid_coords) == ['depth', 'range']
-        assert N.beamform_field(self._p(8, 3, 5), self.POS, self.ANG,
-                                1000.0).grid_coords is None
+        assert N.beamform_field(self._p(8, 3, 5), self.ANG, positions=self.POS,
+                                frequency=1000.0).grid_coords is None
 
     def test_a_band_leaves_its_frequency_axis_out_of_the_grid(self):
         r = np.linspace(1e3, 5e3, 5)
-        beams = N.beamform_field(self._p(8, 5, 4), self.POS, self.ANG,
-                                 np.linspace(900.0, 1100.0, 4),
+        beams = N.beamform_field(self._p(8, 5, 4), self.ANG,
+                                 positions=self.POS,
+                                 frequency=np.linspace(900.0, 1100.0, 4),
                                  grid_coords={'range': r})
         assert list(beams.grid_coords) == ['range']
         with pytest.raises(ConfigurationError,
                            match='frequency band, which frequencies names'):
-            N.beamform_field(self._p(8, 5, 4), self.POS, self.ANG,
-                             np.linspace(900.0, 1100.0, 4),
+            N.beamform_field(self._p(8, 5, 4), self.ANG, positions=self.POS,
+                             frequency=np.linspace(900.0, 1100.0, 4),
                              grid_coords={'range': r,
                                           'frequency': np.arange(4.0)})
 
@@ -1670,7 +1909,8 @@ class TestBeamformFieldCarriesItsGrid:
     def test_a_coordinate_of_another_length_is_refused(self, n):
         with pytest.raises(ConfigurationError,
                            match=r"grid_coords\['range'\] must be 1-D with 5"):
-            N.beamform_field(self._p(8, 3, 5), self.POS, self.ANG, 1000.0,
+            N.beamform_field(self._p(8, 3, 5), self.ANG, positions=self.POS,
+                             frequency=1000.0,
                              grid_coords={'depth': np.arange(3.0),
                                           'range': np.arange(float(n))})
 
@@ -1678,7 +1918,8 @@ class TestBeamformFieldCarriesItsGrid:
         with pytest.raises(ConfigurationError,
                            match=r"names 1 axes \(\['range'\]\), but "
                                  r"pressure has 2 grid axes"):
-            N.beamform_field(self._p(8, 3, 5), self.POS, self.ANG, 1000.0,
+            N.beamform_field(self._p(8, 3, 5), self.ANG, positions=self.POS,
+                             frequency=1000.0,
                              grid_coords={'range': np.arange(5.0)})
 
 
@@ -1690,8 +1931,9 @@ class TestRealisedArrayGainIsTheArrayForm:
     def _beams():
         rng = np.random.default_rng(2)
         p = rng.standard_normal((8, 3, 5)) + 1j * rng.standard_normal((8, 3, 5))
-        return N.beamform_field(p, 0.75 * np.arange(8),
-                                np.linspace(-60.0, 60.0, 31), 1000.0)
+        return N.beamform_field(p, np.linspace(-60.0, 60.0, 31),
+                                positions=0.75 * np.arange(8),
+                                frequency=1000.0)
 
     def test_the_method_is_the_function(self):
         beams = self._beams()
@@ -1723,10 +1965,11 @@ class TestRealisedArrayGainIsTheArrayForm:
 def test_an_all_zero_beam_snr_warns_through_the_warnings_machinery():
     """A filterable ``ValidityWarning``, not a log line."""
     from uacpy.core.exceptions import ValidityWarning
-    out = beamform_field(np.zeros((8, 3), dtype=complex), np.arange(8) * 0.75,
-                         np.linspace(-60.0, 60.0, 7), 1000.0)
+    out = beamform_field(np.zeros((8, 3), dtype=complex),
+                         np.linspace(-60.0, 60.0, 7),
+                         positions=np.arange(8) * 0.75, frequency=1000.0)
     with pytest.warns(ValidityWarning, match='every beam output is zero'):
-        snr = out.snr_dB(150.0, 60.0)
+        snr = out.snr_dB(60.0, source_level_dB=150.0)
     assert np.all(np.isneginf(snr))
 
 
@@ -1754,8 +1997,9 @@ class TestBeamformFieldGuardsItsInputsAsBeamformDoes:
                     angles_deg=np.linspace(-60.0, 60.0, 7), frequency=1000.0)
         args.update(changes)
         sound_speed = args.pop('sound_speed', 1500.0)
-        return beamform_field(args['pressure'], args['positions'],
-                              args['angles_deg'], args['frequency'],
+        return beamform_field(args['pressure'], args['angles_deg'],
+                              positions=args['positions'],
+                              frequency=args['frequency'],
                               sound_speed=sound_speed)
 
     def test_a_point_with_a_nan_sample_gets_nan_beams_and_one_warning(self):

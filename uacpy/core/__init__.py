@@ -33,8 +33,8 @@ _EXPORTS = {
     **{name: 'uacpy.core.exceptions' for name in (
         'UACPYError', 'ExecutableNotFoundError', 'ModelExecutionError',
         'InvalidDepthError', 'UnsupportedFeatureError', 'ConfigurationError',
-        'MissingFileError', 'DataFetchError', 'FileFormatError', 'OutputContractError',
-        'UACPYWarning', 'NumericsWarning', 'ValidityWarning',
+        'MissingFileError', 'UnavailableViewError', 'DataFetchError',
+        'FileFormatError', 'OutputContractError', 'UACPYWarning', 'NumericsWarning', 'ValidityWarning',
         'FallbackWarning', 'ProvenanceWarning', 'IOWarning',
     )},
     **{name: 'uacpy.core.materials' for name in (
@@ -77,8 +77,9 @@ if _typing.TYPE_CHECKING:
         ConfigurationError, DataFetchError, ExecutableNotFoundError,
         FileFormatError, InvalidDepthError, MissingFileError,
         ModelExecutionError, OutputContractError, UACPYError,
-        UnsupportedFeatureError, UACPYWarning, NumericsWarning,
-        ValidityWarning, FallbackWarning, ProvenanceWarning, IOWarning,
+        UnavailableViewError, UnsupportedFeatureError, UACPYWarning,
+        NumericsWarning, ValidityWarning, FallbackWarning, ProvenanceWarning,
+        IOWarning,
     )
     from uacpy.core.materials import (  # noqa: F401
         MATERIALS, get_material, list_materials, materials_table,

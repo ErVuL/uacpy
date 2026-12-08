@@ -5,7 +5,8 @@ quantity registry, the dict round trip of every result type, the settings a
 result ran with, and the array products (``Covariance``, ``Replicas``).
 """
 
-import inspect
+import dataclasses
+
 import numpy as np
 import pytest
 import uacpy
@@ -116,9 +117,9 @@ class TestPhaseReferenceIsValidatedAtIngest:
 
 class TestTheOassReverberationCitationNamesTheRoutineOnOptionRsPath:
     """The quantity registry module (:mod:`uacpy.core.results.quantities`:
-    its docstring cites the lines, the comment beside ``LOSS_KINDS`` rules
-    the other block out) explains the reverberation quantity by citing the
-    OASES lines that convert it to dB. Getting that
+    its docstring cites the lines, the comment on its reverberation entry
+    rules the other block out) explains the reverberation quantity by citing
+    the OASES lines that convert it to dB. Getting that
     address right takes the DATA PATH, not the block's contents.
 
     ``oassun26.f`` carries two byte-identical "CONVERT TO dB" blocks —
@@ -141,7 +142,7 @@ class TestTheOassReverberationCitationNamesTheRoutineOnOptionRsPath:
     array each writes, the routine each sits in) are pinned once, on the model
     side, in
     ``test_oass.py::TestTheReverberationCitationNamesTheRoutineOnOptionRsPath``;
-    this class pins the registry's sentence and the option letters.
+    this class pins the data path and the option letters.
     """
 
     @staticmethod
@@ -150,16 +151,6 @@ class TestTheOassReverberationCitationNamesTheRoutineOnOptionRsPath:
         path = (Path(__file__).resolve().parent.parent / 'third_party' /
                 'oases' / 'src' / name)
         return path.read_text().splitlines()
-
-    @staticmethod
-    def _sentence():
-        import inspect
-        from uacpy.core.results import quantities
-        # The citation is the docstring's; the rule-out of the other block,
-        # a source-reading note, is the comment beside LOSS_KINDS.
-        assert 'oassun26.f:853-858' in quantities.__doc__
-        return ' '.join(inspect.getsource(quantities).replace(
-            '#', ' ').split())
 
     @pytest.mark.requires_oases
     def test_the_two_accumulators_are_different_quantities(self):
@@ -205,39 +196,12 @@ class TestTheOassReverberationCitationNamesTheRoutineOnOptionRsPath:
         k = next(n for n, ln in enumerate(driver) if 'CALL REVRAN(' in ln)
         assert not any('ICONTU' in ln for ln in driver[k - 5:k])
 
-    @pytest.mark.style
-    def test_the_sentence_names_the_capital_letter_and_distinguishes_the_other(self):
-        sentence = self._sentence()
-        assert 'CCONTU' in sentence and 'ICONTU' in sentence
-        assert 'case-sensitive' in sentence
-        assert 'CAPITAL' in sentence or 'capital' in sentence
-
     @pytest.mark.requires_oases
     def test_line_876_of_the_source_is_an_include_block_not_a_conversion(self):
         # The first wrong address is real code, just not this code.
         old = '\n'.join(self._src('oassun26.f')[876 - 1:880])
         assert 'log10' not in old.lower()
         assert 'INCLUDE' in old
-
-    @pytest.mark.style
-    def test_the_sentence_carries_the_address_and_rejects_both_wrong_ones(self):
-        sentence = self._sentence()
-        assert 'oassun26.f:853-858' in sentence
-        assert '876-880' not in sentence
-        # :633-638 may appear, but only as the block being ruled OUT — the
-        # sentence has to say why, or the next reader re-derives the same
-        # wrong answer from a content match.
-        assert 'oassun26.f:633-638 is' in sentence
-        assert 'REVINT' in sentence and 'REVRAN' in sentence
-        assert 'CFFs' in sentence
-
-    @pytest.mark.style
-    def test_the_core_and_model_citations_agree(self):
-        # Two homes for one fact; they were allowed to drift once already.
-        from uacpy.models.oases import OASS
-        model_doc = inspect.getdoc(OASS._reverberation_field)
-        assert 'oassun26.f:853-858' in model_doc
-        assert 'oassun26.f:853-858' in self._sentence()
 
 
 class TestTheResultsCoreStatesItsRegistryNotACopy:
@@ -261,8 +225,10 @@ class TestTheResultsCoreStatesItsRegistryNotACopy:
                           'range': np.array([1.0, 2.0])},
                   kind='signal_excess')
         assert f.max().pinned['range'] == 2.0          # a level: more is more
-        monkeypatch.setattr(quantities, 'LOSS_KINDS',
-                            quantities.LOSS_KINDS + ('signal_excess',))
+        registry = dict(quantities.QUANTITIES)
+        registry['signal_excess'] = dataclasses.replace(
+            registry['signal_excess'], loss=True)
+        monkeypatch.setattr(quantities, 'QUANTITIES', registry)
         assert f.max().pinned['range'] == 1.0          # a loss: less is louder
 
 

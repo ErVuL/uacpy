@@ -153,11 +153,14 @@ one frequency — the rule of every engine with a `BROADBAND` mode. Like every
 model, Scooter's `COHERENT_TL` rejects a multi-frequency `Source` with a
 `ConfigurationError`.
 
-**A band is taken in any order.** The binary sizes its wavenumber grid from
-the deck's last frequency (`Scooter/scooter.f90:67-69`), so the deck always
-lists the band in ascending order, and the result holds the bins in the order
-the `Source` gave them: a descending band reads the same numbers as the
-ascending one.
+**A band is taken in any order and returned ascending.** Every engine marches
+a `Source`'s band in ascending order, whatever order the `Source` lists it in,
+and the result's frequency axis ascends: a descending band gives the ascending
+one's result, on `BROADBAND` and on `TIME_SERIES`. Ascending is the order the
+Scooter binary needs: it sizes its wavenumber grid once, from the deck's last
+frequency (`Scooter/scooter.f90:67-69`), and solves every frequency on that
+grid, so the last frequency must be the band's highest. The deck's frequency
+line is the band's lowest.
 
 **A line source is normalised per frequency.** With
 `Source(source_type='line')` each bin of `H(f)` is scaled to unit amplitude at
@@ -612,9 +615,15 @@ would have chosen is caught before anything launches — `n_mesh=50` at 200 Hz
 here raises `ConfigurationError` naming the count the deck reader requires
 (the run would otherwise stop with *"Mesh is too coarse"*). And in a
 multi-frequency run the mesh scales as `f/f₀`, so
-`n_mesh` is a count at the *first* frequency, not at every one: `f₀`, the
-deck's frequency line, is the Source's first frequency, and the binary re-sizes
-the mesh from it at every swept frequency (`scooter.f90:106`).
+`n_mesh` is a count at `f₀`, not at every frequency: `f₀`, the
+deck's frequency line, is the lowest bin of the band, the one the Source lists
+or the one the run derives, and the binary re-sizes the mesh from it at every
+swept frequency (`scooter.f90:106`), so the count is the least any bin gets.
+A water absorption law the SSP rows carry (Francois-Garrison as a profile, a
+measured table) is written there in dB/λ at the band's minimax anchor, the
+frequency the OASES decks evaluate their water `AC` at, since the solver
+re-applies each row at every bin (`misc/AttenMod.f90:73`), linear in
+frequency.
 
 **A multi-frequency source runs `BROADBAND` unless told otherwise.**
 `Scooter().run(env, source_with_a_band, receiver)` returns `H(f)`; pass

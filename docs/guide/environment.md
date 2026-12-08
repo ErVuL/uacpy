@@ -470,6 +470,80 @@ returning the `r = 0` column would be wrong physics on exactly the profiles the
 2-D carrier exists for. Pin the range as well, or collapse the range axis
 first.
 
+### Channel, duct and convergence zone
+
+`SoundSpeedProfile.diagnostics(*, range=None, seafloor_depth=None)` reads the
+numbers one looks at before choosing an engine, a frequency or a source depth.
+`uacpy.acoustics.ssp_diagnostics(depths, sound_speed, *, seafloor_depth=None)`
+is the same on plain arrays, and both return an `SSPDiagnostics` (re-exported
+as `uacpy.acoustics.SSPDiagnostics`). The profile is read on its linear
+interpolant from 0 m down to the seafloor (or the last depth). A profile
+starting below 0 m holds its first speed up to the surface, and one starting
+above it is read at its interpolated value at 0 m.
+
+| field | definition | source |
+|---|---|---|
+| `axis_depth`, `axis_sound_speed` | the minimum speed; on a tie the shallowest node | Etter, *Underwater Acoustic Modeling and Simulation*, §3.8, p.131; Jensen et al., *Computational Ocean Acoustics*, §1.4.2.3, p.43 |
+| `sonic_layer_depth`, `layer_sound_speed` | the maximum speed between the surface and the axis; on a tie the deepest node; 0 m when the speed only falls | Jensen et al., p.44; Hodges, *Underwater Acoustics*, §5.5, p.96; Etter, §3.7, p.122-124 |
+| `surface_duct_cutoff` | the layer speed over the longest wavelength the duct above the layer depth traps, integrated exactly per linear segment; `None` without a positive gradient above the layer | Etter, §3.7.3, Eq. 3.9, p.130-131 |
+| `critical_depth` | the first depth below the axis where the speed returns to `layer_sound_speed`, by linear crossing; `None` when it never does above the seafloor | Etter, §3.8, p.132; Hodges, §5.5, p.96 |
+| `depth_excess` | `seafloor_depth - critical_depth` | Etter, §3.9, p.133; Hodges, §5.5, p.96 |
+| `convergence_zone_range` | the loop length of the ray horizontal at the layer depth, down to the critical depth and back, summed over the linear segments | Jensen et al., §1.4.2.2, Eq. 1.34, p.41-42 |
+
+Two conventions are fixed, and the books differ on both. The critical depth is
+measured from the layer speed (the maximum above the axis), as Etter, Hodges
+and Jensen et al. have it, not from the surface speed, which Erbe et al. use;
+the two differ only when a surface duct exists. The layer depth is the global
+maximum above the axis, not the first local maximum from the surface (Etter,
+p.124), which needs a noise threshold no book gives; on a double-channel
+profile it can therefore be the deeper maximum. The convergence-zone range of a
+profile with a surface duct is that of the ray horizontal at the layer depth.
+Jensen et al. derive the formula without a surface duct (p.41).
+
+Validity limits are documented, not refused. The axis and the layer depth
+sit on profile nodes, so a smooth profile is read as finely as it is sampled;
+the critical depth is a linear crossing between nodes. The cutoff is not a sharp one (Etter, §3.7.3), a guide to the
+frequencies that stay in the duct. The convergence-zone formula is Jensen et
+al.'s two-gradient result summed over every segment. A cast held constant
+below its last sample has no critical depth below it;
+`uacpy.data.fetch_environment` continues its columns along the deep gradient,
+a hand-built `Environment` does not. A seafloor shallower than the axis reads
+only the water above it, and leaves no critical depth.
+
+A range-dependent profile has one set of diagnostics per column, so it needs
+`range=` and reads the interpolated column (`ssp.eval(range=...)`); without it
+the call is refused, `ssp.range_not_pinned`. A `range=` given must be one
+finite real number on every profile (`value.not_a_number`, `value.not_finite`).
+
+```python
+munk = uacpy.SoundSpeedProfile.from_munk(5000.0)
+d = munk.diagnostics(seafloor_depth=5000.0)
+d.axis_depth, d.axis_sound_speed      # 1300.0 m, 1500.0 m/s
+d.critical_depth, d.depth_excess      # about 4799.9 m, about 200.1 m
+d.surface_duct_cutoff                 # None: the speed falls from the surface
+d.convergence_zone_range              # about 65.4 km
+```
+
+`d.plot(ax=ax)` marks the channel axis, the sonic layer, the critical depth, the
+seafloor and the depth excess over the profile, each labelled with its value:
+
+```python
+fig, ax = munk.plot()
+d.plot(ax=ax)
+```
+
+On a fetched environment the seafloor depth comes from the environment, and a
+cast is read with the function. `env.depth` is the deepest point of the
+environment, the seafloor under the profile only when the seafloor is flat, as
+at a point fetch; under a sloping one pass the seafloor at the range `r` read,
+`env.ssp.diagnostics(range=r, seafloor_depth=env.bathymetry.eval(range=r))`:
+
+```python
+env = uacpy.data.fetch_environment((36.0, -20.0), date='2024-08-15')
+print(env.ssp.diagnostics(seafloor_depth=env.depth))    # a point: a flat seafloor
+uacpy.acoustics.ssp_diagnostics(depths, speeds, seafloor_depth=4200.0)   # a CTD cast
+```
+
 ---
 
 ## 4. The seabed
@@ -1011,8 +1085,9 @@ How each engine carries Francois–Garrison (one row or a profile) or a table
   into the same loss at that row's own sound speed. The law is sampled at
   the SSP nodes and interpolated between them — a fetched environment's
   profile comes from the same column, so its nodes are the T/S samples. A
-  broadband deck (`TopOpt(6)='B'`) re-applies those rows at every
-  frequency, linear in `f`, and warns (`NumericsWarning`) when that line
+  broadband deck (`TopOpt(6)='B'`) writes them at the band's minimax
+  anchor, the frequency the OASES decks evaluate their water `AC` at, and
+  re-applies them at every frequency, linear in `f`, and warns (`NumericsWarning`) when that line
   departs from the law by 0.05 dB/km or more somewhere in the band. Under
   a range-dependent Bellhop profile (`'Q'`) the imaginary sound speed comes
   from the `.env` rows alone (`Bellhop/sspMod.f90:520`), the range-0

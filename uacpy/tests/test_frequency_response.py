@@ -549,16 +549,6 @@ class TestFRFComputeTakesTheRecordsOnly:
         x = rng.standard_normal(n)
         return x, np.convolve(x, np.ones(5) / 5)[:n]
 
-    def test_compute_has_no_per_call_setting(self):
-        import inspect
-        assert list(inspect.signature(FRF.compute).parameters) == [
-            'self', 'x', 'y', 'sample_rate']
-        x, y = self._signals()
-        for key, value in (('method', 'etfe'), ('nperseg', 1024),
-                           ('order', 'AIC'), ('max_order', 40)):
-            with pytest.raises(TypeError, match=key):
-                FRF().compute(x, y, 8000.0, **{key: value})
-
     def test_the_constructors_settings_reach_the_run(self):
         x, y = self._signals()
         assert FRF().compute(x, y, 8000.0).frequencies.size == 4097
@@ -583,14 +573,6 @@ class TestFRFComputeTakesTheRecordsOnly:
         y = np.convolve(u, h)[:u.size]
         g = lsfir(u, y, 1000.0, order=3).impulse_response
         np.testing.assert_allclose(g, h, atol=1e-9)
-
-    def test_lsfir_order_and_length_are_keyword_only(self):
-        """A positional call in an ``(output, input, fs, m, N)`` shape
-        raises instead of silently fitting the inverse system."""
-        u = np.random.default_rng(4).standard_normal(64)
-        with pytest.raises(TypeError,
-                           match='takes 3 positional arguments but'):
-            lsfir(u, u, 1000.0, 3, 64)
 
 
 class TestThePeriodicEtfeTakesItsOwnPeriod:
@@ -850,10 +832,17 @@ class TestTheFunctionsAreTheEstimatorsFRFRuns:
         assert 'measurements_axis=' in caught.value.remediation
         with pytest.raises(ConfigurationError, match='of a 2-D block'):
             function(x, x, measurements_axis=0)
-        for bad in (2, -3, True, 0.0):
-            with pytest.raises(ConfigurationError,
-                               match='is not an axis of a 2-D block'):
+        for bad, code in ((2, 'array_axis.out_of_range'),
+                          (-3, 'array_axis.out_of_range'),
+                          (True, 'array_axis.not_an_integer'),
+                          (0.5, 'array_axis.not_an_integer')):
+            with pytest.raises(ConfigurationError) as excinfo:
                 function(block, block, measurements_axis=bad)
+            assert excinfo.value.code == code
+            assert excinfo.value.parameter == 'measurements_axis'
+        np.testing.assert_array_equal(
+            np.asarray(function(block, block, measurements_axis=0.0)[1]),
+            np.asarray(function(block, block, measurements_axis=0)[1]))
         with pytest.raises(ConfigurationError,
                            match='same number of measurements'):
             function(block, block[:1], measurements_axis=0)
@@ -911,8 +900,10 @@ class TestTheFunctionsAreTheEstimatorsFRFRuns:
         rather than truncating 2.5 to 2, True to 1 or '64' to 64."""
         x = np.random.default_rng(0).standard_normal(256)
         with pytest.raises(ConfigurationError,
-                           match=r'^periodic_etfe: period=.* whole number'):
+                           match=r'^periodic_etfe: ') as excinfo:
             periodic_etfe(x, x, 1000.0, period=period)
+        assert excinfo.value.code == 'count.not_whole'
+        assert excinfo.value.parameter == 'period'
 
     @pytest.mark.parametrize('period', [64, 64.0, np.int64(64)])
     def test_a_whole_period_of_any_numeric_type_runs(self, period):

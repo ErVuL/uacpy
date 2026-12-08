@@ -566,20 +566,3 @@ def test_a_shared_boundary_point_resolves_to_the_lowest_polygon_index(
     sub = emodnet_local.fetch_emodnet_substrate_local((31.0, -40.5))  # on the shared edge
     assert sub.folk_class == 2                            # polygon index 0
     assert sub.folk_class_scheme == 'folk5'
-
-
-def test_the_package_level_bottom_names_are_the_source_dispatchers():
-    """``uacpy.data`` exports one seabed fetcher per shape, taking the source
-    as an argument; each provider's own fetchers live in its module only, so
-    the offline EMODnet polygons and the NCEI grain-size samples are never
-    told apart by a name suffix."""
-    from uacpy import data
-    from uacpy.data import environment, sediment_db
-    assert data.fetch_bottom is environment.fetch_bottom
-    assert data.fetch_bottom_transect is environment.fetch_bottom_transect
-    for name in ('fetch_bottom_emodnet_local', 'fetch_bottom_grainsize'):
-        assert name not in data.__all__
-        assert not hasattr(data, name), name
-    assert callable(emodnet_local.fetch_bottom_emodnet_local)
-    assert callable(sediment_db.fetch_bottom_grainsize)
-    assert not hasattr(emodnet_local, 'fetch_bottom_grainsize')

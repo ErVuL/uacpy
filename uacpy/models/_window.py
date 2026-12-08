@@ -27,7 +27,7 @@ from uacpy.core.exceptions import (
     ConfigurationError, NumericsWarning, ValidityWarning,
 )
 from uacpy.core.run_settings import Notice, RunMode
-from uacpy.models._knobs import positive_finite
+from uacpy.models._knobs import non_negative_finite, positive_finite
 
 # The unpinned ``c_low`` is the wavenumber-integration default every engine
 # shares (:func:`uacpy.core.engine_defaults.default_c_low`, with its sources):
@@ -126,45 +126,66 @@ class PhaseSpeedWindow(NamedTuple):
     c_high_origin: str
 
 
-def check_pinned_window(model_name: str, *, c_low, c_high) -> None:
+def check_pinned_window(model_name: str, *, c_low, c_high,
+                        zero_c_low: bool = False) -> None:
     """Refuse a pinned bound that is not a positive finite speed (the
     integral's ``k_max = omega/c_low`` and ``k_min = omega/c_high`` need
     one), and two pinned bounds with ``c_low >= c_high``. A single pinned
     bound is held to the other once a run derives it
-    (:func:`refuse_inverted_window`)."""
-    positive_finite(f"{model_name}: c_low (m/s)", c_low, optional=True)
+    (:func:`refuse_inverted_window`). An unbounded ``c_high`` is ``None``,
+    which each engine resolves to the number its deck carries; ``inf`` is
+    not a speed a deck can carry.
+
+    ``zero_c_low`` takes a ``c_low`` of 0 as a value: KRAKEN computes its
+    lower limit itself when the deck's is zero (``doc/kraken.htm``, the
+    phase speed limits)."""
+    if zero_c_low:
+        non_negative_finite(f"{model_name}: c_low (m/s)", c_low,
+                            optional=True)
+    else:
+        positive_finite(f"{model_name}: c_low (m/s)", c_low, optional=True)
     positive_finite(f"{model_name}: c_high (m/s)", c_high, optional=True)
     if (c_low is not None and c_high is not None
             and c_low >= c_high):
         raise ConfigurationError(
             f"{model_name} spectral phase-velocity band requires "
             f"c_low < c_high; got c_low={c_low} m/s, "
-            f"c_high={c_high} m/s."
-        )
+            f"c_high={c_high} m/s.",
+            code='c_low.not_below_c_high', parameter='c_low')
 
 
 def refuse_inverted_window(model_name: str, cl: float, ch: float, *,
-                           c_low, c_high) -> None:
+                           c_low, c_high, c_low_origin: Optional[str] = None,
+                           c_high_origin: Optional[str] = None) -> None:
     """Refuse a resolved window ``[cl, ch]`` with ``cl >= ch``, naming the
     bound the caller pinned (``c_low`` / ``c_high``, ``None`` when derived),
-    since that is the one to move."""
+    since that is the one to move, and where a derived bound came from
+    (``c_low_origin`` / ``c_high_origin``, when the caller has it)."""
     if cl < ch:
         return
+
+    def derived(value: float, origin: Optional[str]) -> str:
+        return f"{value:.1f} m/s" + (f" ({origin})" if origin else "")
+
+    parameter = None
     if c_low is not None and c_high is None:
+        parameter = 'c_low'
         pinned = (f"the pinned c_low={c_low} m/s is at or above "
-                  f"the env-derived c_high = {ch:.1f} m/s")
+                  f"the env-derived c_high = {derived(ch, c_high_origin)}")
     elif c_high is not None and c_low is None:
+        parameter = 'c_high'
         pinned = (f"the pinned c_high={c_high} m/s is at or "
-                  f"below the env-derived c_low = {cl:.1f} m/s")
+                  f"below the env-derived c_low = {derived(cl, c_low_origin)}")
     else:
         pinned = (f"the env-derived band collapsed to c_low = "
-                  f"{cl:.1f} m/s, c_high = {ch:.1f} m/s")
+                  f"{derived(cl, c_low_origin)}, c_high = "
+                  f"{derived(ch, c_high_origin)}")
     raise ConfigurationError(
         f"{model_name} spectral phase-velocity band requires "
         f"c_low < c_high: {pinned}.",
         remediation="Widen the pinned bound, or leave both unset to "
                     "derive the band from the SSP and bottom.",
-    )
+        code='c_low.not_below_c_high', parameter=parameter)
 
 
 def resolve_window(env, *, c_low, c_high, c_high_unbounded: float,
@@ -190,17 +211,18 @@ def resolve_window(env, *, c_low, c_high, c_high_unbounded: float,
     """
     cl, ch = resolve_phase_speed_bounds(
         env, c_low, c_high_unbounded if c_high is None else c_high)
-    refuse_inverted_window(model_name, cl, ch, c_low=c_low, c_high=c_high)
     if c_high is not None:
         high_origin = f"{model_name}(c_high=…)"
     else:
         high_origin = (f"unbounded ({c_high_unbounded:g} m/s): k_min = 0, "
                        f"every phase speed (Jensen et al., Computational "
                        f"Ocean Acoustics, ch. 4 App. 1)")
+    low_origin = (f"{model_name}(c_low=…)" if c_low is not None
+                  else default_c_low(env)[1])
+    refuse_inverted_window(model_name, cl, ch, c_low=c_low, c_high=c_high,
+                           c_low_origin=low_origin, c_high_origin=high_origin)
     return PhaseSpeedWindow(
-        c_low=cl, c_high=ch,
-        c_low_origin=(f"{model_name}(c_low=…)" if c_low is not None
-                      else default_c_low(env)[1]),
+        c_low=cl, c_high=ch, c_low_origin=low_origin,
         c_high_origin=high_origin)
 
 

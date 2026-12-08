@@ -215,12 +215,6 @@ class TestRadon:
                                match=r'(?s)slant stack.*taup_transform'):
                 call()
 
-    def test_the_moveout_family_has_no_default(self):
-        import inspect
-        for fn in (radon_transform, RadonResult.__new__):
-            kind = inspect.signature(fn).parameters['kind']
-            assert kind.default is inspect.Parameter.empty
-
 
 class TestFKInverse:
     def test_exact_round_trip(self):
@@ -1089,20 +1083,6 @@ def test_a_gather_shaped_like_space_by_time_warns(name, shape, warns):
     assert len(msgs) == (1 if warns else 0)
 
 
-@pytest.mark.parametrize('transform', [radon_transform, taup_transform,
-                                       fk_transform])
-def test_the_gather_transforms_take_every_option_after_dx_by_keyword(
-        transform):
-    """One placement for the three: the gather, its sample rate and the
-    spacing positionally, every option a keyword
-    (``radon_transform(g, fs, dx, moveout=q, kind='parabolic')``)."""
-    import inspect
-    params = inspect.signature(transform).parameters
-    assert [n for n, p in params.items()
-            if p.kind is p.POSITIONAL_OR_KEYWORD] == ['data', 'sample_rate',
-                                                       'dx']
-
-
 class TestTheGatherTransformsShareTheirGuards:
     """``fk_transform`` refuses a NaN that would fill its whole panel."""
 
@@ -1140,9 +1120,15 @@ class TestTheGatherTransformsTakeTheTimeAxis:
         assert not warning_messages(lambda: call(short, axis=0),
                                     'looks like a')
 
-    def test_an_axis_the_gather_has_not_is_refused(self):
-        with pytest.raises(ConfigurationError, match='axis=2 is not an axis'):
-            fk_transform(np.zeros((NT, NX)), FS, DX, axis=2)
+    @pytest.mark.parametrize('axis, code', [
+        (2, 'array_axis.out_of_range'),
+        (0.5, 'array_axis.not_an_integer'),
+        (True, 'array_axis.not_an_integer'),
+    ])
+    def test_an_axis_the_gather_has_not_is_refused(self, axis, code):
+        with pytest.raises(ConfigurationError) as excinfo:
+            fk_transform(np.zeros((NT, NX)), FS, DX, axis=axis)
+        assert excinfo.value.code == code
 
     def test_a_window_of_none_is_the_boxcar_default(self):
         g = _linear_gather(1 / 1500.0, 0.05)

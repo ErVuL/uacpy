@@ -466,9 +466,9 @@ def coordinate_axis(name: str, values) -> str:
     return axis(values, plural(word), coordinate_unit(name), singular=word)
 
 
-#: A value matches an axis entry within this fraction of the axis span, the
-#: value or 1, whichever is largest (:func:`axis_match_tolerance`).
-_AXIS_MATCH_RTOL = 1e-6
+#: The axes a position is made of: what a TL metric compares over and what
+#: a vector's medium is recorded over.
+_POSITION_AXES = ('depth', 'range')
 
 
 def saved_model_source(value):
@@ -580,20 +580,6 @@ def joint_environment_identity(results) -> Dict[str, Any]:
     joint['data_sources'] = dedupe_records(
         record for result in results for record in result.data_sources)
     return joint
-
-
-def axis_match_tolerance(axis_values, value):
-    """How far ``value`` may sit from a point of ``axis_values`` and still
-    be that point: a coordinate written to an engine's deck and read back
-    from its output file carries the deck's rounding.
-
-    A float for a scalar ``value``; for an array of values, the array of
-    their tolerances, the axis span taken once."""
-    axis_values = np.asarray(axis_values, dtype=float).ravel()
-    tol = _AXIS_MATCH_RTOL * np.maximum(
-        max(float(np.ptp(axis_values)), 1.0),
-        np.abs(np.asarray(value, dtype=float)))
-    return float(tol) if tol.ndim == 0 else tol
 
 
 class Result(DeepCopyMixin, Exportable):
@@ -777,7 +763,8 @@ class Result(DeepCopyMixin, Exportable):
                 f"{type(self).__name__}: metadata carries {carried}, which "
                 f"are attributes of the result, not metadata.",
                 remediation="Pass them as keywords: "
-                            + ", ".join(f"{t}=..." for t in carried) + ".")
+                            + ", ".join(f"{t}=..." for t in carried) + ".",
+                code='metadata.restates_field', parameter='metadata')
         self.model = model
         # Membership-checked for the reason phase_reference is below: a typo
         # ('cohernt_tl') compares unequal to every mode downstream, so each

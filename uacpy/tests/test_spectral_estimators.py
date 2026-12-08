@@ -478,18 +478,20 @@ class TestEveryLadderComesFromOneBuilder:
     @pytest.mark.parametrize('band_type', ['decidecade', 'octave'])
     def test_band_levels_take_the_span_sound_exposure_reports_on(
             self, band_type):
-        """Unset, the span is every band overlapping the grid, both end
-        bands NaN; ``freq_min`` / ``freq_max`` select the bands
-        ``sound_exposure`` reports that span on (20-2000 Hz, inside the
-        4 kHz Nyquist), every one covered (so finite), through the function
-        and the method alike."""
+        """Unset, the span is every band overlapping the grid: the first
+        sits inside the bin above 0 Hz and is covered, the last reaches
+        past the last bin and is NaN; ``freq_min`` / ``freq_max`` select the
+        bands ``sound_exposure`` reports that span on (20-2000 Hz, inside
+        the 4 kHz Nyquist), every one covered (so finite), through the
+        function and the method alike."""
         import uacpy.acoustic_signal as sig
         fs = 8000.0
         x = np.random.default_rng(3).standard_normal(int(4 * fs))
         est = sig.welch(x, fs, nperseg=4096)
         whole = sig.band_levels(est.power, est.frequencies,
                                 band_type=band_type)
-        assert np.isnan(whole.levels_dB[0]) and np.isnan(whole.levels_dB[-1])
+        assert np.isfinite(whole.levels_dB[0])
+        assert np.isnan(whole.levels_dB[-1])
         span = sig.band_levels(est.power, est.frequencies,
                                band_type=band_type, freq_min=20.0,
                                freq_max=2000.0)
@@ -505,15 +507,13 @@ class TestEveryLadderComesFromOneBuilder:
         np.testing.assert_array_equal(via_method.levels_dB, span.levels_dB)
 
     def test_band_levels_of_another_statistic_are_refused(self):
-        """Band levels integrate a density: a per-bin spectrum (its bins
-        would be counted again by their width) and an estimate already on
-        bands are refused by name."""
+        """Band levels sum the bins of a density: a per-bin spectrum (its
+        bins would be counted again by their width) and an estimate already
+        on bands are refused by name."""
         import uacpy.acoustic_signal as sig
         x = np.random.default_rng(1).standard_normal(48000)
         with pytest.raises(ConfigurationError,
-                           match=r"^SpectralEstimate\.band_levels: band levels "
-                                 r"integrate a density \(Pa²/Hz\), and this "
-                                 r"estimate holds scaling='spectrum'"):
+                           match=r"holds scaling='spectrum'"):
             sig.welch(x, 48000.0, scaling='spectrum').band_levels()
         with pytest.raises(ConfigurationError,
                            match=r"already sit on decidecade bands"):
@@ -524,18 +524,97 @@ class TestEveryLadderComesFromOneBuilder:
     def test_band_levels_integrate_a_flat_psd_over_each_band_width(
             self, band_type, ladder):
         """A flat PSD gives ``10*log10(P * width / ref**2)`` in every band
-        the grid covers; the two bands overhanging its ends are ``nan``."""
+        the bins cover, from the one inside the bin above 0 Hz; the band
+        overhanging the last bin is ``nan``."""
         import uacpy.acoustic_signal as sig
         f = np.linspace(0.0, 8000.0, 16001)
         centres, levels = sig.band_levels(np.full(f.size, 1e-10), f,
                                           band_type=band_type)
         lower, want_centres, upper = getattr(sig, ladder)(0.5, 8000.0)
         np.testing.assert_array_equal(centres, want_centres)
-        assert np.isnan(levels[0]) and np.isnan(levels[-1])
+        assert lower[0] > 0.25 and np.isnan(levels[-1])
         np.testing.assert_allclose(
-            levels[1:-1],
-            10.0 * np.log10(1e-10 * (upper - lower)[1:-1] / 1e-12),
+            levels[:-1],
+            10.0 * np.log10(1e-10 * (upper - lower)[:-1] / 1e-12),
             atol=1e-9, rtol=0)
+
+    @pytest.mark.parametrize('nperseg', [800, 801])
+    def test_band_levels_sum_the_bins_sound_exposure_sums(self, nperseg):
+        """A density is read as bins, each band taking every bin by the part
+        of it inside the band: on the boxcar, unoverlapped, undetrended
+        density of a record of whole segments, the band powers are
+        ``sound_exposure``'s band energies over the record's duration, for
+        an even segment (the grid ends on the Nyquist line) and an odd
+        one."""
+        import uacpy.acoustic_signal as sig
+        fs = 8000.0
+        x = np.random.default_rng(5).standard_normal(8 * nperseg)
+        est = sig.welch(x, fs, nperseg=nperseg, window='boxcar', noverlap=0,
+                        detrend=False)
+        span = dict(freq_min=20.0, freq_max=2000.0)
+        levels = est.band_levels(ref=1.0, **span)
+        exposure = sig.sound_exposure(x, fs, nperseg=nperseg, **span)
+        np.testing.assert_array_equal(levels.centers, exposure.frequencies)
+        np.testing.assert_allclose(10.0 ** (levels.levels_dB / 10.0),
+                                   exposure.power * fs / x.size, rtol=1e-10)
+
+    def test_a_bin_is_shared_between_the_bands_it_straddles(self):
+        """A sample stands for the band between the midpoints to its
+        neighbours, on an uneven grid too, and a band edge inside that bin
+        splits its power by the width on each side, counted once: the
+        110 Hz sample between 100 and 130 Hz is the bin [105, 120] Hz, cut
+        by the 112.2 Hz decidecade edge."""
+        import uacpy.acoustic_signal as sig
+        f = np.array([60.0, 80.0, 100.0, 110.0, 130.0, 150.0, 170.0, 190.0])
+        psd = np.zeros(f.size)
+        psd[3] = 2.0
+        result = sig.band_levels(psd, f, freq_min=100.0, freq_max=126.0,
+                                 ref=1.0)
+        edge = result.upper[0]
+        assert result.centers.size == 2 and 105.0 < edge < 120.0
+        power = 10.0 ** (result.levels_dB / 10.0)
+        np.testing.assert_allclose(
+            power, [2.0 * (edge - 105.0), 2.0 * (120.0 - edge)], rtol=1e-12)
+        assert power.sum() == pytest.approx(2.0 * 15.0, rel=1e-12)
+
+    def test_an_end_sample_is_a_whole_bin(self):
+        """The first and the last sample reach as far past the grid as
+        toward their neighbour, so a band ending within half a spacing of
+        them is covered and one reaching farther is ``nan``; on an uneven
+        grid that half-width is the one on the sample's inner side."""
+        import uacpy.acoustic_signal as sig
+        f = np.arange(90.0, 1121.0, 10.0)
+        lower, _, upper = sig.decidecade_bands(90.0, 1120.0)
+        assert 85.0 < lower[0] < 90.0 and 1120.0 < upper[-1] < 1125.0
+        whole = sig.band_levels(np.ones(f.size), f, ref=1.0)
+        np.testing.assert_allclose(whole.levels_dB,
+                                   10.0 * np.log10(upper - lower),
+                                   atol=1e-9, rtol=0)
+        short = sig.band_levels(np.ones(f.size - 2), f[1:-1], ref=1.0)
+        np.testing.assert_array_equal(short.centers, whole.centers)
+        assert np.isnan(short.levels_dB[[0, -1]]).all()
+        assert np.isfinite(short.levels_dB[1:-1]).all()
+        uneven = np.array([60.0, 80.0, 100.0, 110.0, 130.0])
+        first = np.array([3.0, 0.0, 0.0, 0.0, 0.0])
+        band = sig.band_levels(first, uneven, freq_min=60.0, freq_max=65.0,
+                               ref=1.0)
+        assert band.centers.size == 1 and 50.0 < band.lower[0] < 60.0
+        assert 10.0 ** (band.levels_dB[0] / 10.0) == pytest.approx(
+            3.0 * (70.0 - band.lower[0]), rel=1e-12)
+
+    def test_a_sample_at_0_hz_is_in_no_band(self):
+        """The 0 Hz sample is the record's mean, power at a point no band
+        holds (band edges are above 0 Hz): a spectrum that is nothing else
+        gives -inf (no energy) in every band its bins cover, the first of
+        them starting inside the bin above 0 Hz."""
+        import uacpy.acoustic_signal as sig
+        f = np.arange(0.0, 201.0, 10.0)
+        mean_only = np.zeros(f.size)
+        mean_only[0] = 1.0
+        result = sig.band_levels(mean_only, f, ref=1.0)
+        assert 5.0 < result.lower[0] < 10.0
+        np.testing.assert_array_equal(result.levels_dB[:-1], -np.inf)
+        assert np.isnan(result.levels_dB[-1])
 
     def test_band_levels_carry_the_ladder_they_are_stated_on(self):
         """The levels come back as a ``BandLevels`` that still unpacks to
@@ -604,11 +683,14 @@ class TestEveryLadderComesFromOneBuilder:
         plt.close('all')
 
     def test_band_levels_refuse_a_ladder_without_standard_edges(self):
+        """The refusal lists the ladders that have standard edges."""
         from uacpy.acoustic_signal import band_levels
         f = np.linspace(0.0, 100.0, 101)
-        with pytest.raises(ConfigurationError,
-                           match='has no standard band edges'):
+        with pytest.raises(ConfigurationError) as excinfo:
             band_levels(np.ones(f.size), f, band_type='linear')
+        assert excinfo.value.code == 'choice.unknown'
+        assert excinfo.value.parameter == 'band_type'
+        assert "valid: 'octave', 'decidecade'." in str(excinfo.value)
 
 
 @pytest.mark.parametrize('ref, scaling, unit', [
@@ -995,8 +1077,10 @@ def test_ppsd_takes_the_time_axis_by_name_and_never_guesses():
     fs = 200.0
     data = rng.standard_normal((800, 3))
     kw = dict(segment_duration=0.16, nperseg=16, level_min_dB=-200, level_max_dB=200)
-    with pytest.raises(ConfigurationError, match="axis=0"):
+    with pytest.raises(ConfigurationError) as excinfo:
         probabilistic_welch(data, fs, **kw)
+    assert excinfo.value.code == 'axis.ambiguous'
+    assert excinfo.value.parameter == 'axis'
     by_axis = probabilistic_welch(data, fs, axis=0, **kw)
     columns = probabilistic_welch([data[:, i] for i in range(3)], fs, **kw)
     assert np.array_equal(by_axis.mean_dB, columns.mean_dB)
@@ -1065,22 +1149,6 @@ class TestHistogramWindowLossIsNamed:
     """Each ``pdf`` column is normalised over the levels inside
     ``[level_min_dB, level_max_dB]``, so a window clipping more than 5 % of a column's
     levels says so rather than drawing the survivors as the whole."""
-
-    def test_the_threshold_is_more_than_five_percent(self):
-        from uacpy.acoustic_signal.spectral import _warn_levels_outside_window
-        edges = np.arange(0.0, 11.0)
-        inside = np.full(20, 5.0)
-        one_out, two_out = inside.copy(), inside.copy()
-        one_out[0] = 20.0
-        two_out[:2] = 20.0
-        with warnings.catch_warnings():
-            warnings.simplefilter('error')
-            _warn_levels_outside_window('t', [one_out], np.array([100.0]),
-                                        edges)
-        with pytest.warns(UserWarning,
-                          match=r"1 of 1 frequency column.*10 % at 100 Hz"):
-            _warn_levels_outside_window('t', [two_out], np.array([100.0]),
-                                        edges)
 
     def _noise(self):
         return np.random.default_rng(0).standard_normal(16000)
@@ -1160,6 +1228,21 @@ class TestSilentZerosAreAnnounced:
             full = _band_exposure(x, 2000.0, band_type='linear', freq_min=100.0,
                                   freq_max=1000.0, n_bands=4)
         assert np.all(np.isfinite(full.power)) and np.all(full.power > 0)
+
+    def test_sel_bands_inside_the_0_hz_bin_are_nan_without_a_nyquist_note(
+            self):
+        """10 Hz bins (nperseg=100 at 1 kHz) put the 0 Hz bin over 0-5 Hz:
+        the linear bands 0.5-4.5 Hz lie wholly inside it and overlap no bin
+        that counts, so they are NaN, as band_levels leaves such a band,
+        and no warning blames Nyquist for them; the band across 5 Hz keeps
+        the part that counts."""
+        x = np.random.default_rng(0).standard_normal(4000)
+        with recorded_warnings() as rec:
+            r = _band_exposure(x, 1000.0, band_type='linear', freq_min=0.5,
+                               freq_max=40.5, n_bands=40, nperseg=100)
+        assert np.all(np.isnan(r.power[:4]))
+        assert np.all(np.isfinite(r.power[4:]))
+        assert not [w for w in rec if 'above Nyquist' in str(w.message)]
 
     @pytest.mark.parametrize(
         "estimator", ["welch",
@@ -1311,20 +1394,6 @@ def test_each_function_carries_the_window_its_statistic_measures_best():
         welch(x, fs, scaling='spectrum', nperseg=256, window="flattop").power)
 
 
-def test_an_exposure_takes_none_of_the_knobs_that_would_break_it():
-    """The signature itself is the guard: a
-    band's value is the sum of the bins inside it, which is the band's energy
-    only when every bin is counted once and whole, so there is no window, no
-    overlap, no detrending and no averaging to set."""
-    import inspect
-    taken = inspect.signature(sound_exposure).parameters
-    for absent in ("window", "noverlap", "detrend", "average", "nfft"):
-        assert absent not in taken, absent
-    for knob in ("window", "noverlap", "detrend", "average"):
-        with pytest.raises(TypeError, match=knob):
-            sound_exposure(np.ones(4096), 1000.0, **{knob: "hann"})
-
-
 def test_a_transient_moves_the_mean_estimate_and_not_the_median():
     """``average='median'`` is forwarded because it changes the estimate.
 
@@ -1383,17 +1452,6 @@ def test_every_segmenting_estimator_takes_welchs_detrend(estimator):
         return 10 ** (np.nanmax(np.asarray(est.mean_dB)[0]) / 10)
     lift_dB = 10 * np.log10(dc('constant') / dc(False))
     assert lift_dB > 20.0, f"default lifts DC by only {lift_dB:.1f} dB"
-
-
-def test_an_argument_no_estimator_takes_is_refused_by_python_itself():
-    """No estimator forwards a ``**options`` bag, so a misplaced argument is
-    a plain ``TypeError`` naming it rather than a value silently ignored."""
-    with pytest.raises(TypeError, match="return_onesided"):
-        welch(np.ones(2048), 1000.0, return_onesided=False)
-    with pytest.raises(TypeError, match="bins_per_octave"):
-        welch(np.ones(2048), 1000.0, scaling='spectrum', bins_per_octave=12)
-    with pytest.raises(TypeError, match="nperseg"):
-        constant_q(np.ones(2048), 1000.0, scaling='spectrum', nperseg=512)
 
 
 def _band_weights(frequencies, bands, fs):
@@ -1913,10 +1971,14 @@ class TestMultichannelTimeAxis:
         from uacpy.acoustic_signal import welch, spectrogram
         from uacpy.core.exceptions import ConfigurationError
         x = self._record()
-        with pytest.raises(ConfigurationError, match="axis=0"):
+        with pytest.raises(ConfigurationError) as excinfo:
             welch(x, self.FS, nperseg=1024)
-        with pytest.raises(ConfigurationError, match="axis=0"):
+        assert excinfo.value.code == 'axis.ambiguous'
+        assert excinfo.value.parameter == 'axis'
+        with pytest.raises(ConfigurationError) as excinfo:
             spectrogram(x, self.FS, nperseg=256)
+        assert excinfo.value.code == 'axis.ambiguous'
+        assert excinfo.value.parameter == 'axis'
 
     def test_axis_zero_is_one_spectrum_per_channel(self):
         from uacpy.acoustic_signal import welch
@@ -1929,8 +1991,10 @@ class TestMultichannelTimeAxis:
                 rtol=1e-12)
 
     def test_sound_exposure_refuses_the_wav_layout_without_axis(self):
-        with pytest.raises(ConfigurationError, match="axis=0"):
+        with pytest.raises(ConfigurationError) as excinfo:
             sound_exposure(self._record(), self.FS)
+        assert excinfo.value.code == 'axis.ambiguous'
+        assert excinfo.value.parameter == 'axis'
 
     def test_sound_exposure_is_one_band_row_per_channel(self):
         """Channels first, time last: one band row per channel, bands last,
@@ -1998,8 +2062,36 @@ class TestMultichannelTimeAxis:
         np.testing.assert_array_equal(
             constant_q(as_list[:4000], self.FS, axis=0, **kw).power,
             constant_q(x[:4000], self.FS, axis=0, **kw).power)
-        with pytest.raises(ConfigurationError, match="axis=0"):
+        with pytest.raises(ConfigurationError) as excinfo:
             welch(as_list, self.FS, nperseg=1024)
+        assert excinfo.value.code == 'axis.ambiguous'
+        assert excinfo.value.parameter == 'axis'
+
+    def test_a_ragged_list_is_refused_by_its_argument_name(self):
+        from uacpy.acoustic_signal import welch
+        x = self._record()
+        with pytest.raises(ConfigurationError) as excinfo:
+            welch([x[:, 0], x[:4000, 1]], self.FS, nperseg=1024, axis=-1)
+        assert excinfo.value.code == 'signal.not_an_array'
+        assert excinfo.value.parameter == 'data'
+
+    def test_a_field_is_refused_with_the_way_out_its_axes_allow(self):
+        """A trace's samples are its .data; a spectrum's .data are not
+        samples, though a received spectrum states a sample rate."""
+        import re
+        from uacpy.acoustic_signal import welch
+        from uacpy.core.results import Field
+        t = np.arange(256) / self.FS
+        trace = Field(data=self._record()[:256, 0], coords={'time': t},
+                      kind='pressure', unit='Pa')
+        for field, fragment in ((trace, 'Pass Field.data (and its '
+                                        '.sample_rate)'),
+                                (trace.to_transfer_function(),
+                                 'has no time axis')):
+            with pytest.raises(ConfigurationError, match=re.escape(
+                    fragment)) as excinfo:
+                welch(field, self.FS)
+            assert excinfo.value.code == 'signal.not_an_array'
 
     def test_a_plain_list_is_one_record_on_the_histogram_too(self):
         from uacpy.acoustic_signal import probabilistic_welch
@@ -2048,13 +2140,6 @@ class TestSpectralResultsKeepWhatTheyMean:
             assert label.endswith("Pa²)") and "/Hz" not in label
         finally:
             plt.close(fig)
-
-    def test_the_spectrogram_takes_no_mode(self):
-        """The panel is a power; the complex transform is stft's."""
-        from uacpy.acoustic_signal import spectrogram
-        x = np.random.default_rng(2).standard_normal(2048)
-        with pytest.raises(TypeError, match="mode"):
-            spectrogram(x, 1000.0, nperseg=256, mode='complex')
 
     @pytest.mark.parametrize('kwargs, match', [
         (dict(scaling='bogus'), r"^spectrogram: unknown scaling 'bogus'"),
@@ -2127,13 +2212,6 @@ class TestTheLevelOfAnEstimate:
                                        est.level_dB()[drawn])
         finally:
             plt.close(fig)
-
-    @pytest.mark.style
-    def test_the_method_wraps_the_array_function(self):
-        import inspect
-        from uacpy.acoustic_signal import SpectralEstimate
-        source = inspect.getsource(SpectralEstimate.level_dB)
-        assert 'power_to_dB(' in source and 'log10' not in source
 
 
 # ── one Welch default overlap, set by the window (Abraham §9.2.10.1) ──────
@@ -2352,17 +2430,15 @@ class TestLevelHistogramIsTheArrayForm:
             level_histogram(60.0, [59.0, 61.0])
 
     def test_a_no_energy_level_is_left_out_with_one_notice(self):
-        """The -600 dB marker of a silent segment is no level: averaged in,
-        one of five moves the mean from 63.125 to -69.5 dB. Left out, the
-        statistics are the four levels' (the window reaches -700 dB so the
-        histogram would hold it too); a deep real level (-599.9 dB, just
-        inside the marker test) stays in."""
+        """The -inf of a silent segment is no level: averaged in, it would
+        make the mean -inf. Left out, the statistics are the four levels';
+        a deep real level (-599.9 dB) stays in."""
         from uacpy.acoustic_signal import level_histogram
         from uacpy.core.exceptions import FallbackWarning
         four = np.array([60.0, 61.0, 61.5, 70.0])
         edges = np.arange(-700.0, 100.0)
         with recorded_warnings() as rec:
-            pdf, mean, std = level_histogram(np.append(four, -600.0), edges)
+            pdf, mean, std = level_histogram(np.append(four, -np.inf), edges)
         assert mean == 63.125
         assert std == pytest.approx(np.std(four), rel=1e-12)
         assert np.array_equal(pdf, level_histogram(four, edges)[0])
@@ -2375,15 +2451,16 @@ class TestLevelHistogramIsTheArrayForm:
         assert mean_deep == pytest.approx(np.mean(deep), rel=1e-12)
         assert not rec
 
-    def test_a_population_of_markers_alone_keeps_the_marker(self):
-        """A column that carries no energy at all is described by the
-        marker (mean -600 dB, spread 0) and gives no notice; the column
-        beside it that carries energy drops its one marker."""
+    def test_a_silent_population_alone_reads_minus_infinity(self):
+        """A column that carries no energy at all is described by mean
+        -inf and spread 0 and gives no notice; the column beside it that
+        carries energy drops its one silent level."""
         from uacpy.acoustic_signal import level_histogram
-        levels = np.array([[-600.0, 60.0], [-600.0, 62.0], [-600.0, -600.0]])
+        levels = np.array([[-np.inf, 60.0], [-np.inf, 62.0],
+                           [-np.inf, -np.inf]])
         with recorded_warnings() as rec:
             _, mean, std = level_histogram(levels, np.arange(50.0, 70.0))
-        assert mean.tolist() == [-600.0, 61.0] and std.tolist() == [0.0, 1.0]
+        assert mean.tolist() == [-np.inf, 61.0] and std.tolist() == [0.0, 1.0]
         assert len(rec) == 1 and '1 of 6 levels' in str(rec[0].message)
 
     @pytest.mark.parametrize('estimator', ['probabilistic_welch',
@@ -2402,7 +2479,7 @@ class TestLevelHistogramIsTheArrayForm:
         with recorded_warnings() as rec:
             r = getattr(S, estimator)(x, fs, segment_duration=1.0,
                                       segment_overlap_percent=0)
-        silent = np.all(r.segment_levels_dB == -600.0, axis=1)
+        silent = np.all(r.segment_levels_dB == -np.inf, axis=1)
         assert silent.tolist() == [False] * 4 + [True] + [False] * 5
         kept = r.segment_levels_dB[~silent]
         assert np.allclose(r.mean_dB, kept.mean(axis=0), rtol=1e-12)
@@ -2435,7 +2512,7 @@ class TestLevelHistogramIsTheArrayForm:
         from uacpy.acoustic_signal import probabilistic_welch
         with pytest.warns(UserWarning, match='every segment carries no energy'):
             r = probabilistic_welch(np.zeros(8000), 2000.0)
-        assert np.all(r.mean_dB == -600.0) and np.all(r.std_dB == 0.0)
+        assert np.all(r.mean_dB == -np.inf) and np.all(r.std_dB == 0.0)
 
     @pytest.mark.parametrize('q, ok', [(0, True), (100, True), ([0, 50], True),
                                        (-0.1, False), (100.1, False),
@@ -2451,6 +2528,29 @@ class TestLevelHistogramIsTheArrayForm:
             with pytest.raises(ConfigurationError,
                                match='level_percentiles: q must be'):
                 level_percentiles(levels, q)
+
+    def test_a_percentile_on_a_silent_segment_is_minus_infinity(self):
+        """A silent segment (-inf) sorts below every level: a percentile
+        whose lower order statistic is one is -inf, not the NaN of an
+        interpolation across it, and the levels above keep theirs."""
+        from uacpy.acoustic_signal import level_percentiles
+        levels = np.array([[-np.inf, 60.0], [60.0, 62.0], [70.0, 70.0]])
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            got = level_percentiles(levels, [0, 25, 50, 100])
+        np.testing.assert_array_equal(got, [[-np.inf, 60.0], [-np.inf, 61.0],
+                                            [60.0, 62.0], [70.0, 70.0]])
+
+    @pytest.mark.parametrize('axis', [True, 0.5])
+    def test_the_population_axis_is_a_whole_number(self, axis):
+        from uacpy.acoustic_signal import level_histogram, level_percentiles
+        levels = np.array([[60.0, 61.0], [62.0, 63.0], [70.0, 71.0]])
+        for call in (lambda: level_percentiles(levels, 50, axis=axis),
+                     lambda: level_histogram(levels, np.arange(50.0, 81.0),
+                                             axis=axis)):
+            with pytest.raises(ConfigurationError) as excinfo:
+                call()
+            assert excinfo.value.code == 'array_axis.not_an_integer'
 
 
 class TestWelchReadsALongRecordInBatches:

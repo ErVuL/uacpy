@@ -23,12 +23,12 @@ import scipy.fft as _sp_fft
 import scipy.linalg as _sp_linalg
 import scipy.signal as _sig
 from uacpy.acoustic_signal._results import PlottedResult
-from uacpy.core.constants import PRESSURE_FLOOR
 from uacpy.core.exceptions import ConfigurationError, NumericsWarning
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from typing import Optional, Tuple
 from uacpy.core._validate import (
-    normalize_axis, real_array_or_none, real_scalar_or_none,
+    is_uniform_ascending, normalize_axis, real_array_or_none,
+    real_scalar_or_none,
     require_finite_signal, require_positive_finite_scalar,
     require_strictly_increasing, require_whole_count, steps_are_uniform,
     whole_number_or_none,
@@ -1526,8 +1526,8 @@ def arrival_grid_transfer_function(frequencies, cells, *,
         Complex, shape ``(n_i, n_j, n_frequencies)``. A cell whose arrival
         list is empty holds zeros, the empty sum, as
         :func:`arrival_transfer_function` returns for it; its dB view is
-        the 600 dB no-energy marker, which plots and metrics leave out
-        (:func:`~uacpy.core.acoustics.no_energy_mask`). A cell the engine
+        the ``+inf`` loss of no energy, which plots and metrics leave out
+        of their scales and statistics. A cell the engine
         never evaluated is the model wrapper's to mark NaN (Bellhop's
         ``r = 0`` column).
     """
@@ -1749,10 +1749,8 @@ def broadband_loss(H, weights=None, *, axis: int = -1):
         Loss in dB, ``H``'s shape without ``axis``. A cell with a NaN at
         any weighted frequency stays NaN: a no-data bin must not average
         away into a finite level. A cell with no energy in any weighted bin
-        is the 600 dB no-energy marker
-        (:data:`~uacpy.core.constants.NO_ENERGY_DB`), as
-        :func:`~uacpy.core.acoustics.transmission_loss_dB` reports a zero
-        pressure.
+        is ``+inf``, as :func:`~uacpy.core.acoustics.transmission_loss_dB`
+        reports a zero pressure.
 
     Raises
     ------
@@ -1816,11 +1814,10 @@ def _broadband_loss(H, weights=None, *, axis: int = -1,
             # column average to a finite level.
             power += np.where(np.isnan(moved[i]), np.nan, 0.0)
     # A cell with no energy in any weighted bin (an empty arrival list, an
-    # empty modal sum) reports the one no-energy level, the 600 dB that
-    # PRESSURE_FLOOR gives transmission_loss_dB for a zero pressure.
-    total = w.sum()
-    return 10.0 * np.log10(total / np.maximum(power,
-                                              total * PRESSURE_FLOOR ** 2))
+    # empty modal sum) has the loss +inf, as transmission_loss_dB gives a
+    # zero pressure.
+    with np.errstate(divide='ignore'):
+        return 10.0 * np.log10(w.sum() / power)
 
 
 def synthesize_time_series(H, *, frequencies, source_waveform, sample_rate: float,
@@ -1960,8 +1957,8 @@ def _uniform_frequency_step(frequencies, *,
             remediation="Run the model on a Source listing two or more "
                         "equispaced frequencies.")
     df = float(freqs[1] - freqs[0])
-    spacings = np.diff(freqs)
-    if df <= 0 or not steps_are_uniform(spacings, df):
+    if not is_uniform_ascending(freqs):
+        spacings = np.diff(freqs)
         raise ConfigurationError(
             f"{who}: the frequency axis must be uniformly spaced and "
             f"ascending; spacing runs from {spacings.min():.6g} Hz to "
@@ -1969,7 +1966,7 @@ def _uniform_frequency_step(frequencies, *,
             f"Resample H(f) onto an equispaced grid before synthesising.",
             remediation="Run the model on a Source listing equispaced "
                         "frequencies.",
-        )
+            code='frequencies.not_equispaced', parameter='frequencies')
     return df
 
 

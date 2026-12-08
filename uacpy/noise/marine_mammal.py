@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from uacpy.core.acoustics import band_level, no_energy_mask
+from uacpy.core.acoustics.levels import _band_level
 from uacpy.core.acoustics.weighting import (  # noqa: F401  (re-exported by uacpy.noise)
     EXPOSURE_THRESHOLDS,
     HEARING_GROUPS,
@@ -32,9 +32,8 @@ def apply_weighting(level_dB, *, frequency, weighting, axis: int = -1):
     ``W(f)`` is :func:`~uacpy.acoustics.frequency_weighting`'s, so
     ``weighting`` takes the three forms every ``weighting=`` takes, and a
     frequency at or below 0 Hz (a spectrum's DC bin) carries no weight:
-    ``-inf`` there. A no-energy bin (the -600 dB marker
-    :func:`~uacpy.acoustics.no_energy_mask` reads) holds no level to weight
-    and stays the marker, as in :func:`weighted_level`.
+    ``-inf`` there. A no-energy bin (``-inf``) stays ``-inf``, as in
+    :func:`weighted_level`.
 
     Parameters
     ----------
@@ -59,22 +58,14 @@ def apply_weighting(level_dB, *, frequency, weighting, axis: int = -1):
             f"values; got shape {f.shape}.")
     weight = frequency_weighting(frequency, weighting)
     if level.ndim == 0 or f.ndim == 0:
-        return _weighted(level, weight)
+        return (level + weight)[()]
     axis = normalize_axis(level, axis, "apply_weighting")
     if level.shape[axis] != f.size:
         raise ConfigurationError(
             f"apply_weighting: level_dB has {level.shape[axis]} samples "
             f"along axis={axis} (shape {level.shape}) but frequency has "
             f"{f.size}; one level per frequency along axis=.")
-    return np.moveaxis(_weighted(np.moveaxis(level, axis, -1), weight),
-                       -1, axis)
-
-
-def _weighted(level, weight):
-    """``level + weight``, the no-energy marker cells of ``level`` left as
-    they are: the marker is no level, so a weighting does not move it."""
-    level, weight = np.broadcast_arrays(level, weight)
-    return np.where(no_energy_mask(level), level, level + weight)[()]
+    return np.moveaxis(np.moveaxis(level, axis, -1) + weight, -1, axis)
 
 
 def weighted_level(psd_dB, *, frequency, weighting, axis: int = -1):
@@ -85,18 +76,18 @@ def weighted_level(psd_dB, *, frequency, weighting, axis: int = -1):
         10·log10( ∫ 10^((L(f) + W(f))/10) df )
 
     where ``psd_dB`` is a level density (dB re ref²/Hz) at ``frequency`` [Hz].
-    Integrating — rather than summing the samples — makes the result
-    **independent of the frequency-grid spacing** (a bare sum is not: it scales
-    with the number of bins). Mirrors how :func:`uacpy.acoustic_signal.welch`
-    and SEL integrate a PSD. ``frequency`` need not be pre-sorted, but it needs
-    at least two entries to span a bandwidth; the level of a single frequency
-    is :func:`apply_weighting`. A DC bin (``f <= 0``, as :func:`welch`
-    returns first) carries no weight, so a welch spectrum is taken as it
-    comes. The integral is :func:`uacpy.core.acoustics.band_level`'s, so a
-    spectrum that carries no power reads ``-inf``, the level of an empty band
-    throughout uacpy, and one whose every bin is the no-energy marker
-    (-600 dB, a silent record) reads the marker: the weighting does not move
-    a marker bin.
+    The integral is :func:`uacpy.core.acoustics.band_level`'s over the whole
+    spectrum: each sample is a bin, one density times the width between the
+    midpoints to its neighbours, an end sample's bin reaching as far past
+    the grid as toward its neighbour, and the bins are summed — the sum
+    :func:`uacpy.acoustic_signal.band_levels` and SEL make, which does not
+    scale with the number of bins as a bare sum of levels would.
+    ``frequency`` need not be pre-sorted, but it needs at least two entries
+    to span a bandwidth; the level of a single frequency is
+    :func:`apply_weighting`. A DC bin (``f <= 0``, as :func:`welch` returns
+    first) is in no band and carries no weight, so a welch spectrum is
+    taken as it comes. A spectrum whose every weighted level is ``-inf`` (a
+    silent record's, among others) reads ``-inf``.
 
     Parameters
     ----------
@@ -117,9 +108,8 @@ def weighted_level(psd_dB, *, frequency, weighting, axis: int = -1):
         without ``axis`` otherwise.
     """
     f = np.atleast_1d(np.asarray(frequency, dtype=float))
-    # Fewer than two samples span zero bandwidth, so the trapezoid integral is
-    # 0 and the returned level would be the 10·log10(float-tiny) floor
-    # (-3076.5 dB), so it is refused. A scalar is normalised to shape (1,) first,
+    # A lone sample has no neighbour to set its bin's width, so it spans no
+    # bandwidth and is refused. A scalar is normalised to shape (1,) first,
     # so it is refused with the same message rather than crashing on indexing.
     if f.size < 2:
         raise ConfigurationError(
@@ -142,8 +132,7 @@ def weighted_level(psd_dB, *, frequency, weighting, axis: int = -1):
             f"one level per frequency along axis=.")
     order = np.argsort(f)
     density = np.moveaxis(psd, axis, -1)[..., order]
-    # A no-energy bin (-600 dB) holds no level to weight: it stays the
-    # marker, so a silent spectrum's weighted level is the marker too.
-    weighted = np.where(no_energy_mask(density), density,
-                        density + frequency_weighting(f[order], weighting))
-    return band_level(weighted, f[order], axis=-1)
+    weighted = density + frequency_weighting(f[order], weighting)
+    return _band_level(weighted, f[order], None, None, -1,
+                       who="weighted_level", density_name='psd_dB',
+                       frequencies_name='frequency')

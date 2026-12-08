@@ -8,6 +8,7 @@ import matplotlib.pyplot as plt
 from typing import Optional, Sequence, Tuple
 
 from uacpy.core.environment import Environment
+from uacpy.core._grid import nearest_drawn_index
 from uacpy.core.exceptions import ConfigurationError
 from uacpy.core.results import Field
 from uacpy.core.results._superposition import split_source_depths
@@ -496,7 +497,8 @@ def plot_time_snapshots(
         row_aspect = row_aspects[i]
         pm = p_max_per_row[i]
         for j, t_target in enumerate(times):
-            k = int(np.argmin(np.abs(field_times - t_target)))
+            k = nearest_drawn_index(field_times, t_target, 'time',
+                                    who='plot_time_snapshots')
             slab = data3[:, :, k]
             ax = axes[i, j]
             im = _depth_range_heatmap(

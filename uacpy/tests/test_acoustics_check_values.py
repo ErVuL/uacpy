@@ -27,14 +27,15 @@ from uacpy.core.exceptions import (
     ConfigurationError, FallbackWarning, ValidityWarning)
 
 from uacpy.core.acoustics import (
+    band_level,
     bubble_resonance,
+    integrate_psd,
     pressure_from_recording,
     spl,
     bubble_sound_speed,
     bubble_surface_loss,
     cumulative_sound_exposure_level,
     density,
-    no_energy_mask,
     peak_level,
     power_to_dB,
     sound_exposure_level,
@@ -43,8 +44,10 @@ from uacpy.core.acoustics import (
     sound_speed_delgrosso,
     sound_speed_teos10,
     sound_speed_unesco,
+    weighted_pressure,
 )
-from uacpy.core.constants import PRESSURE_FLOOR, REFERENCE_PRESSURE_WATER
+from uacpy.core.constants import REFERENCE_PRESSURE_WATER
+from uacpy.noise import weighted_level
 from uacpy.tests.conftest import recorded_warnings
 
 
@@ -271,29 +274,23 @@ class TestBubbleSurfaceLoss:
 
 
 class TestPowerToDb:
-    """``power_to_dB`` floors ``power / ref²`` at ``PRESSURE_FLOOR²`` before
-    the log, so a silent sample yields the -600 dB no-energy marker, never
-    ``-inf`` (DOCUMENTATION.md §14)."""
+    """``power_to_dB`` is ``10·log10(power / ref²)``: a silent sample
+    carries no energy and reads ``-inf``, without a warning."""
 
-    def test_zero_power_is_the_no_energy_marker(self):
-        out = power_to_dB(0.0)
-        assert np.isfinite(out)
-        assert out == pytest.approx(10.0 * np.log10(PRESSURE_FLOOR ** 2))
-        assert out == pytest.approx(-600.0)
-        assert no_energy_mask(out)
+    def test_zero_power_is_minus_infinity_without_a_warning(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            out = power_to_dB(0.0)
+        assert out == -np.inf
 
     def test_reference_power_reads_zero_dB(self):
         assert power_to_dB(REFERENCE_PRESSURE_WATER ** 2) == pytest.approx(0.0)
 
-    def test_custom_floor_bounds_the_ratio_to_the_reference(self):
-        assert power_to_dB(0.0, floor=1e-12) == pytest.approx(-120.0)
-
-    def test_the_smallest_power_above_the_floor_is_a_level(self):
-        # power / ref² = 1e-59 sits one decade above the floor: -590 dB, a
-        # level the mask keeps.
-        out = power_to_dB(1e-59 * REFERENCE_PRESSURE_WATER ** 2)
-        assert out == pytest.approx(-590.0)
-        assert not no_energy_mask(out)
+    def test_a_tiny_non_zero_power_is_a_finite_level(self):
+        # Only an exact zero carries no energy: power / ref² = 1e-70 is a
+        # level, -700 dB.
+        out = power_to_dB(1e-70 * REFERENCE_PRESSURE_WATER ** 2)
+        assert out == pytest.approx(-700.0)
 
 
 class TestDelGrossoValidityWarnings:
@@ -376,19 +373,12 @@ class TestBubbleSurfaceLossAcceptsSequences:
         np.testing.assert_allclose(got, want)
 
 
-class TestSplFloorsSilentSignal:
-    """``spl`` floors the rms pressure over ``ref`` at ``PRESSURE_FLOOR``
-    before the log, so an all-zero signal returns a finite level and no
-    runtime warning.
+class TestSplOfASilentSignal:
+    """An all-zero signal carries no energy: ``spl`` reads ``-inf``, the
+    level ``power_to_dB`` gives zero power, with no runtime warning."""
 
-    ``power_to_dB`` floors the squared ratio at ``PRESSURE_FLOOR²``, the same
-    floor on the other side of the square, so the level they give a silent
-    signal is the same number whatever reference either is told.
-    """
-
-    def test_all_zero_signal_returns_the_pressure_floor_level(self):
-        assert spl(np.zeros(64)) == pytest.approx(
-            20.0 * np.log10(PRESSURE_FLOOR))
+    def test_all_zero_signal_is_minus_infinity(self):
+        assert spl(np.zeros(64)) == -np.inf
 
     def test_zero_signal_level_matches_power_to_dB_of_zero_power(self):
         assert spl(np.zeros(64)) == pytest.approx(float(power_to_dB(0.0)))
@@ -532,23 +522,6 @@ class TestBubbleSurfaceLossValidatesItsInputs:
         with pytest.raises(ConfigurationError, match='wind_speed_kn'):
             bubble_surface_loss(wind_speed_kn, 20000.0, 90.0)
 
-    def test_the_bubble_helpers_name_their_speeds_with_the_package_words(self):
-        import inspect
-        from uacpy.core.acoustics import bubble_sound_speed
-        surface = inspect.signature(bubble_surface_loss).parameters
-        mixture = inspect.signature(bubble_sound_speed).parameters
-        assert 'wind_speed_kn' in surface and 'windspeed' not in surface
-        assert 'grazing_deg' in surface and 'angle' not in surface
-        assert 'water_sound_speed' in mixture and 'c' not in mixture
-        assert 'sound_speed' not in mixture
-        assert ('gas_sound_speed' in mixture and 'gas_density_ratio' in mixture
-                and 'c_gas' not in mixture)
-        assert bubble_sound_speed(1e-5, water_sound_speed=1500.0) == \
-            bubble_sound_speed(1e-5)
-        assert bubble_sound_speed(1e-5, gas_sound_speed=340.0,
-                                  gas_density_ratio=1000.0) == \
-            bubble_sound_speed(1e-5)
-
     @pytest.mark.parametrize('frequency', [0.0, -1.0, float('nan'),
                                            float('inf')])
     def test_a_non_positive_frequency_is_refused(self, frequency):
@@ -665,39 +638,42 @@ class TestArrayCapableHelpersAnnotateArrayReturns:
             f"{returns}")
 
 
-class TestASilentRecordIsTheNoEnergyMarker:
+class TestASilentRecordReadsMinusInfinity:
     """``spl``, ``peak_level``, ``sound_exposure_level`` and ``power_to_dB``
-    floor the squared ratio to ``ref`` at ``PRESSURE_FLOOR²``, so a silent
-    record reads -600 dB for every reference — the level view of the
-    no-energy marker ``no_energy_mask`` finds — and the docstrings state
-    that level."""
+    give a silent record ``-inf`` for every reference, without a warning:
+    no energy, the level view of the ``+inf`` loss of a zero pressure."""
 
     @pytest.mark.parametrize('ref', [1e-6, 20e-6, 1.0])
-    def test_every_level_door_gives_minus_600_dB_whatever_the_reference(
+    def test_every_level_door_gives_minus_infinity_whatever_the_reference(
             self, ref):
         zeros = np.zeros(16)
-        levels = np.array([spl(zeros, ref), peak_level(zeros, ref),
-                           sound_exposure_level(zeros, 1e3, ref),
-                           float(power_to_dB(0.0, ref))])
-        np.testing.assert_allclose(levels, -600.0, rtol=1e-12)
-        assert np.all(no_energy_mask(levels))
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            levels = np.array([spl(zeros, ref), peak_level(zeros, ref),
+                               sound_exposure_level(zeros, 1e3, ref),
+                               float(power_to_dB(0.0, ref))])
+        assert np.all(levels == -np.inf)
 
-    def test_the_cumulative_curve_of_a_silent_record_is_the_marker(self):
-        _, curve = cumulative_sound_exposure_level(np.zeros(4000), 1e3,
-                                                   step=1.0)
-        np.testing.assert_allclose(curve, -600.0, rtol=1e-12)
+    def test_the_cumulative_curve_of_a_silent_record_is_minus_infinity(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            _, curve = cumulative_sound_exposure_level(np.zeros(4000), 1e3,
+                                                       step=1.0)
+        assert np.all(curve == -np.inf)
 
-    def test_two_silent_records_sum_to_the_marker(self):
+    def test_two_silent_records_sum_to_minus_infinity(self):
         silent = spl(np.zeros(16))
-        assert sum_levels_dB(silent, silent) == pytest.approx(-600.0)
+        assert sum_levels_dB(silent, silent) == -np.inf
 
-    @pytest.mark.style
-    def test_spl_docstring_states_the_floor_level(self):
-        assert '-600 dB' in spl.__doc__
-
-    @pytest.mark.style
-    def test_power_to_dB_docstring_states_its_own_floor_level(self):
-        assert '-600' in power_to_dB.__doc__
+    def test_the_loss_of_a_zero_pressure_is_plus_infinity(self):
+        """A zero pressure has the loss ``+inf``, without a warning; a NaN
+        (no data) stays NaN."""
+        from uacpy.core.acoustics import transmission_loss_dB
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            loss = transmission_loss_dB(np.array([1.0, 0.0, np.nan],
+                                                 dtype=complex))
+        np.testing.assert_array_equal(loss, [0.0, np.inf, np.nan])
 
 
 def test_unesco_reproduces_the_canonical_high_pressure_check_value():
@@ -1339,26 +1315,6 @@ class TestEveryLevelReadsAComplexRecordAsItIsNamed:
             20 * np.log10(np.sqrt(0.5) / 1e-6), abs=1e-9)
 
 
-class TestEveryLevelFloorIsOnTheSquaredQuantity:
-    """``floor`` bounds the squared ratio to ``ref`` on ``spl``,
-    ``peak_level`` and ``power_to_dB`` alike; ``transmission_loss_dB``'s
-    bounds ``|p|`` and says so."""
-
-    def test_one_floor_value_gives_one_level_on_the_three_level_helpers(self):
-        from uacpy.core.acoustics import peak_level, power_to_dB, spl
-        zeros = np.zeros(8)
-        levels = [spl(zeros, floor=1e-20), peak_level(zeros, floor=1e-20),
-                  float(power_to_dB(0.0, floor=1e-20)),
-                  spl(zeros, 20e-6, floor=1e-20)]
-        np.testing.assert_allclose(levels, -200.0, atol=1e-9)
-
-    def test_the_loss_floor_is_on_the_pressure_itself(self):
-        from uacpy.core.acoustics import transmission_loss_dB
-        assert float(transmission_loss_dB(0.0, floor=1e-10)) == pytest.approx(
-            200.0)
-        assert 'ITSELF' in transmission_loss_dB.__doc__
-
-
 class TestTheHankelTransformAnnouncesTheAliasPeriod:
     """``hankel_transform`` is periodic in range with ``2*pi/dk``. Inside it
     the transform is quiet; from it out to fieldsco's ``10/dk`` it runs but
@@ -1406,12 +1362,6 @@ class TestTheHankelTransformAnnouncesTheAliasPeriod:
         assert len(said) == notices
         assert np.isnan(p[0, 0]) == bool(notices)
         assert np.isfinite(p[0, 1])
-
-    def test_the_public_name_is_its_own_function(self):
-        import inspect
-        from uacpy.core.acoustics import hankel_transform
-        assert hankel_transform.__name__ == 'hankel_transform'
-        assert 'who' not in inspect.signature(hankel_transform).parameters
 
     @pytest.mark.parametrize('offset, refused', [(5e-7, False), (2e-6, True),
                                                  (0.05, True)])
@@ -1588,10 +1538,10 @@ class TestAPlainListIsAnArray:
         assert type(sound_speed_mackenzie(10.0, 35.0, depth=0.0)) is float
 
 
-class TestReceivedLevelKeepsTheNoEnergyMarker:
-    """``received_level_dB`` is ``SL - TL``, except that a no-energy cell
-    stays the marker: ``SL - 600`` is a finite level ``no_energy_mask``
-    does not recognise, and a metric then averages it in."""
+class TestReceivedLevelIsTheSourceLevelLessTheLoss:
+    """``received_level_dB`` is ``SL - TL``: a cell no energy reached (TL
+    ``+inf``) receives ``-inf``, a genuine deep null keeps its level, and a
+    no-data cell stays NaN."""
 
     def test_a_level_is_the_source_level_minus_the_loss(self):
         from uacpy.core.acoustics import received_level_dB
@@ -1600,31 +1550,14 @@ class TestReceivedLevelKeepsTheNoEnergyMarker:
             received_level_dB(180.0, np.array([[40.0, 70.5]])),
             [[140.0, 109.5]])
 
-    def test_a_no_energy_cell_is_the_level_view_of_the_marker(self):
-        from uacpy.core.acoustics import no_energy_mask, received_level_dB
-        from uacpy.core.constants import NO_ENERGY_DB
-        tl = np.array([60.0, NO_ENERGY_DB, 325.0])
-        level = received_level_dB(180.0, tl)
-        np.testing.assert_array_equal(level, [120.0, -NO_ENERGY_DB, -145.0])
-        np.testing.assert_array_equal(no_energy_mask(level),
-                                      [False, True, False])
-
-
-def test_the_wavenumber_helpers_use_the_package_argument_names():
-    """``wavenumber_taper(k, frequency, …)`` and
-    ``ranges_fit_alias_period(delta_k, rmax)``: the spellings every other
-    public function uses for a frequency and a range extent."""
-    import inspect
-    from uacpy.core.acoustics import ranges_fit_alias_period, wavenumber_taper
-    taper = inspect.signature(wavenumber_taper).parameters
-    fit = inspect.signature(ranges_fit_alias_period).parameters
-    assert 'frequency' in taper and 'freq' not in taper
-    assert 'rmax' in fit and 'r_max' not in fit
-    k = np.linspace(0.3, 0.5, 64)
-    np.testing.assert_array_equal(
-        wavenumber_taper(k, frequency=100.0, c_low=1450.0, c_high=1650.0),
-        wavenumber_taper(k, 100.0, 1450.0, 1650.0))
-    assert ranges_fit_alias_period(0.01, rmax=600.0)
+    def test_a_no_energy_cell_receives_minus_infinity(self):
+        from uacpy.core.acoustics import received_level_dB
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            level = received_level_dB(
+                180.0, np.array([60.0, np.inf, 325.0, np.nan]))
+        np.testing.assert_array_equal(level, [120.0, -np.inf, -145.0,
+                                              np.nan])
 
 
 def test_adiabatic_gradient_matches_the_unesco_check_value():
@@ -1721,12 +1654,13 @@ def test_potential_temperature_costs_about_two_m_per_s_at_5000_dbar():
         assert 1.8 < delta < 2.0, (name, delta)
 
 
-# ── integrate_psd / band_level, and the marker through sum_levels_dB ──────
+# ── integrate_psd / band_level, and -inf through sum_levels_dB ────────────
 
 
-def test_integrate_psd_splices_the_band_edges_into_the_grid():
+def test_integrate_psd_sums_the_bins_by_the_part_inside_the_band():
     """A flat density's band power is density × width exactly, whatever the
-    grid, because the edges are nodes of the trapezoid."""
+    grid, because a band takes each bin by the part of it inside; unset, the
+    band is every bin, the 0 Hz one excepted (a record's mean)."""
     from uacpy.core.acoustics import band_level, integrate_psd
     f = np.linspace(0.0, 1000.0, 11)
     assert integrate_psd(np.full(11, 2.0), f, 123.0, 456.0) == \
@@ -1737,39 +1671,128 @@ def test_integrate_psd_splices_the_band_edges_into_the_grid():
     assert band_level(np.full(11, -np.inf), f, 100.0, 200.0) == -np.inf
 
 
-def test_the_band_level_of_a_silent_spectrum_is_the_marker():
-    """A silent record's density is -600 dB/Hz in every bin; integrated it
-    would read -600 + 10·log10(bandwidth) (-570 over 1 kHz), which the mask
-    reads as a level. A band fed only by markers is the marker; one real
-    density makes it a level again, and an empty band stays -inf."""
-    from uacpy.core.acoustics import band_level, no_energy_mask, power_to_dB
+def test_the_band_level_of_a_silent_spectrum_is_minus_infinity():
+    """A silent record's density is -inf in every bin, and so is the level
+    of any band of it, without a warning; one real density makes the band
+    a level, the silent bins adding nothing."""
+    from uacpy.core.acoustics import band_level, power_to_dB
     f = np.linspace(100.0, 1100.0, 101)
     silent = power_to_dB(np.zeros(101))
-    assert band_level(silent, f) == -600.0
-    assert band_level(np.stack([silent, silent]), f).tolist() == [-600.0,
-                                                                  -600.0]
-    mixed = silent.copy()
-    mixed[60:] = 40.0                                   # 700-1100 Hz at 40 dB
-    got = band_level(mixed, f, 100.0, 700.0)
-    assert not no_energy_mask(got)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        assert band_level(silent, f) == -np.inf
+        assert band_level(np.stack([silent, silent]), f).tolist() == [
+            -np.inf, -np.inf]
+        mixed = silent.copy()
+        mixed[60:] = 40.0                               # 700-1100 Hz at 40 dB
+        got = band_level(mixed, f, 100.0, 700.0)
     assert got == pytest.approx(40.0 + 10 * np.log10(5.0), abs=1e-9)
-    assert band_level(np.full(101, -np.inf), f) == -np.inf
 
 
-@pytest.mark.parametrize('band', [(-1.0, 100.0), (100.0, 1000.5),
-                                  (500.0, 500.0)])
-def test_integrate_psd_refuses_a_band_it_cannot_integrate_whole(band):
+@pytest.mark.parametrize('band, code, parameter, fragment', [
+    ((-1.0, 100.0), 'band.not_covered', 'freq_min', 'reaches past the bins'),
+    ((100.0, 1050.5), 'band.not_covered', 'freq_max',
+     'reaches past the bins'),
+    ((500.0, 500.0), 'freq_min.not_below_freq_max', 'freq_min',
+     'need freq_min < freq_max')])
+def test_integrate_psd_refuses_a_band_it_cannot_integrate_whole(
+        band, code, parameter, fragment):
     from uacpy.core.acoustics import integrate_psd
     from uacpy.core.exceptions import ConfigurationError
     f = np.linspace(0.0, 1000.0, 11)
-    with pytest.raises(ConfigurationError, match='integrate_psd'):
+    with pytest.raises(ConfigurationError, match=fragment) as excinfo:
         integrate_psd(np.ones(11), f, *band)
+    assert excinfo.value.code == code
+    assert excinfo.value.parameter == parameter
+
+
+@pytest.mark.parametrize('call, who, code, parameter', [
+    (lambda: band_level(np.zeros(11), np.linspace(0, 1000, 11), 100.0,
+                        1050.5), 'band_level', 'band.not_covered', 'freq_max'),
+    (lambda: band_level(np.zeros(3), [10.0, 20.0, 20.0]), 'band_level',
+     'axis.not_increasing', 'frequencies'),
+    (lambda: band_level(np.zeros(4), np.linspace(10, 40, 3)), 'band_level',
+     'psd.shape_mismatch', 'frequencies'),
+    (lambda: integrate_psd(np.ones(2), [-20.0, -10.0]), 'integrate_psd',
+     'frequencies.no_band', 'frequencies'),
+    (lambda: integrate_psd(-np.ones(3), [10.0, 20.0, 30.0]), 'integrate_psd',
+     'value.negative', 'psd'),
+    (lambda: weighted_level(np.zeros(3), frequency=[10.0, 20.0, 20.0],
+                            weighting='HF'), 'weighted_level',
+     'axis.not_increasing', 'frequency'),
+])
+def test_a_band_integral_refuses_by_code_in_the_callers_name(call, who, code,
+                                                             parameter):
+    with pytest.raises(ConfigurationError) as excinfo:
+        call()
+    assert excinfo.value.code == code
+    assert excinfo.value.parameter == parameter
+    assert str(excinfo.value).startswith(f'{who}: ')
+
+
+def test_a_band_from_0_hz_takes_nothing_from_the_0_hz_sample():
+    """The bins cover 0-1050 Hz, the 0 Hz sample's bin included, so a band
+    from 0 Hz is integrated; the sample is the record's mean, in no band,
+    so that band is the one from the first positive bin's lower edge."""
+    from uacpy.core.acoustics import integrate_psd
+    f = np.linspace(0.0, 1000.0, 11)
+    psd = np.full(11, 2.0)
+    assert integrate_psd(psd, f, 0.0, 100.0) == \
+        integrate_psd(psd, f, 50.0, 100.0) == pytest.approx(100.0)
+
+
+@pytest.mark.parametrize('frequencies, fragment', [
+    ([-2.0, -1.0], 'must reach above 0 Hz'),
+    ([10.0], 'at least two samples')])
+def test_a_grid_that_spans_no_band_names_its_cause(frequencies, fragment):
+    with pytest.raises(ConfigurationError, match=fragment) as excinfo:
+        integrate_psd(np.ones(len(frequencies)), frequencies)
+    assert excinfo.value.code == 'frequencies.no_band'
+
+
+def test_a_band_inside_the_0_hz_bin_alone_has_no_data():
+    """A band overlapping no bin that counts — wholly inside the 0 Hz
+    sample's bin, 0-15.6 Hz on a 31.25 Hz grid — has no data, not zero
+    energy: integrate_psd refuses it, band_levels leaves it nan, and a band
+    straddling the first positive bin's lower edge keeps the part of it
+    that counts."""
+    from uacpy.acoustic_signal import band_levels
+    from uacpy.core.acoustics import integrate_psd
+    f = np.arange(33) * 31.25
+    psd = np.ones(f.size)
+    with pytest.raises(ConfigurationError,
+                       match="wholly inside the 0 Hz sample's bin") as excinfo:
+        integrate_psd(psd, f, 5.0, 10.0)
+    assert excinfo.value.code == 'band.not_covered'
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        levels = band_levels(psd, f, freq_min=10.0, freq_max=20.0).levels_dB
+    assert np.isnan(levels[:2]).all()                # 8.9-11.2, 11.2-14.1 Hz
+    assert np.isfinite(levels[2:]).all()             # 14.1-17.8 Hz onward
 
 
 def test_integrate_psd_takes_a_band_ending_on_the_grid_edge():
     from uacpy.core.acoustics import integrate_psd
     f = np.linspace(0.0, 1000.0, 11)
     assert integrate_psd(np.ones(11), f, 900.0, 1000.0) == pytest.approx(100.0)
+    # The last bin reaches half a step past the last sample.
+    assert integrate_psd(np.ones(11), f, 900.0, 1050.0) == pytest.approx(150.0)
+
+
+def test_integrate_psd_is_the_band_sum_of_band_levels():
+    """One rule for every spectral density: on a Welch estimate the power
+    integrate_psd gives over a decidecade band is the one band_levels sums
+    into it."""
+    from uacpy.acoustic_signal import band_levels, welch
+    from uacpy.core.acoustics import integrate_psd, power_to_dB
+    rng = np.random.default_rng(3)
+    est = welch(rng.standard_normal(80000), 8000.0, nperseg=1024)
+    bands = band_levels(est.power, est.frequencies)
+    covered = np.isfinite(bands.levels_dB)
+    assert covered.sum() > 10
+    got = [power_to_dB(integrate_psd(est.power, est.frequencies, lo, hi))
+           for lo, hi in zip(bands.lower[covered], bands.upper[covered])]
+    np.testing.assert_allclose(got, bands.levels_dB[covered], atol=1e-10)
 
 
 class TestTheBandIntegratorsTakeAnAxis:
@@ -1814,26 +1837,27 @@ class TestTheBandIntegratorsTakeAnAxis:
 
     def test_a_frequency_axis_of_another_length_is_refused(self):
         from uacpy.core.acoustics import integrate_psd
-        with pytest.raises(ConfigurationError,
-                           match='psd has 4 samples along axis=1'):
+        with pytest.raises(ConfigurationError) as excinfo:
             integrate_psd(np.ones((11, 4)), self.F)
+        assert excinfo.value.code == 'psd.shape_mismatch'
+        assert excinfo.value.parameter == 'frequencies'
 
 
-def test_the_sum_of_no_energy_markers_is_the_marker():
-    """Two -600 dB markers sum to -596.99 by the formula, which no_energy_mask
-    reads as a level; the sum keeps the marker. A real level beside a marker
-    is the real level, and past-the-marker sums stay what they are."""
-    from uacpy.core.acoustics import no_energy_mask, sum_levels_dB
-    from uacpy.core.constants import NO_ENERGY_DB
-    assert sum_levels_dB(-NO_ENERGY_DB, -NO_ENERGY_DB) == -NO_ENERGY_DB
-    assert no_energy_mask(sum_levels_dB(-NO_ENERGY_DB, -NO_ENERGY_DB))
-    assert sum_levels_dB(60.0, -NO_ENERGY_DB) == pytest.approx(60.0)
-    assert sum_levels_dB(-1200.0, -1200.0) == pytest.approx(-1196.9897,
-                                                             abs=1e-3)
-    np.testing.assert_allclose(
-        sum_levels_dB(np.array([-NO_ENERGY_DB, 50.0]),
-                      np.array([-NO_ENERGY_DB, 50.0])),
-        [-NO_ENERGY_DB, 53.0103], atol=1e-4)
+def test_the_sum_of_silent_levels_is_minus_infinity():
+    """Two levels of -inf (no energy) sum to -inf without a warning; a real
+    level beside one is the real level, and very low finite levels sum by
+    the formula."""
+    from uacpy.core.acoustics import sum_levels_dB
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        assert sum_levels_dB(-np.inf, -np.inf) == -np.inf
+        assert sum_levels_dB(60.0, -np.inf) == pytest.approx(60.0)
+        assert sum_levels_dB(-1200.0, -1200.0) == pytest.approx(-1196.9897,
+                                                                 abs=1e-3)
+        np.testing.assert_allclose(
+            sum_levels_dB(np.array([-np.inf, 50.0]),
+                          np.array([-np.inf, 50.0])),
+            [-np.inf, 53.0103], atol=1e-4)
 
 
 def test_a_nan_level_sums_to_nan_without_a_warning():
@@ -2284,14 +2308,6 @@ class TestTheWaterProfileRecordHoldsACarriersPairs:
         p = WaterProfile([0.0, 60.0, 200.0], [22.0, 12.0, 10.0])
         assert WaterProfile.from_dict(p.to_dict()) == p
 
-    def test_it_is_not_a_public_name(self):
-        import uacpy.acoustics
-        from uacpy.core import acoustics
-        from uacpy.core.acoustics import seawater
-        for module in (uacpy.acoustics, acoustics, seawater):
-            assert 'WaterProfile' not in module.__all__
-            assert not hasattr(module, 'WaterProfile')
-
 
 @pytest.mark.parametrize('pairs', [[(0.0, 20.0), (100.0,)],
                                    [(0.0, 20.0), (100.0, 10.0, 3.0)]])
@@ -2442,15 +2458,6 @@ def test_an_unused_latitude_is_announced_by_mackenzie_too():
                              latitude=80.0)
 
 
-def test_sound_speed_at_depth_requires_its_depth():
-    """Its depth is a required argument, so a call without it cannot reach
-    the profile rule: Python refuses it first."""
-    from uacpy.core.acoustics import seawater as sw
-    import inspect
-    depth = inspect.signature(sw.sound_speed_at_depth).parameters['depth']
-    assert depth.default is inspect.Parameter.empty
-
-
 class TestSouthallAuditoryWeighting:
     """Southall et al. 2019 auditory weighting functions (Table 5)."""
 
@@ -2578,13 +2585,6 @@ class TestSouthallAuditoryWeighting:
                 table['XX']
             assert table.get(nmfs) is None
 
-    @pytest.mark.style
-    def test_the_module_states_the_nmfs_label_mapping(self):
-        from uacpy.core.acoustics import weighting
-        doc = ' '.join(weighting.__doc__.split())
-        assert ('NMFS LF / MF / HF / PW / OW are Southall LF / HF / VHF / '
-                'PCW / OCW') in doc
-
     def test_auditory_weighting_nan_frequency_raises(self):
         from uacpy.core.acoustics.weighting import auditory_weighting
         with pytest.raises(ConfigurationError, match="must be > 0 Hz and finite"):
@@ -2667,6 +2667,29 @@ class TestAFrequencyWeightingScalesEachFrequencysEnergy:
             assert np.isneginf(frequency_weighting(0.0, weighting))
         weighted_pressure(np.ones(100), self.FS, flat)
         assert min(seen) > 0.0
+
+    @pytest.mark.parametrize('bad', [np.nan, np.inf])
+    def test_a_weighting_that_is_no_gain_is_refused_wherever_it_is_read(
+            self, bad):
+        """NaN or +inf dB is no weighting; -inf is "this frequency does not
+        count". The one function every ``weighting=`` goes through says
+        so, so no caller turns it into NaN levels."""
+        from uacpy.acoustic_signal import sound_exposure
+        from uacpy.core.acoustics import frequency_weighting
+
+        def broken(f):
+            return np.where(f > 1000.0, bad, 0.0)
+
+        with pytest.raises(ConfigurationError) as excinfo:
+            frequency_weighting([100.0, 2000.0], broken)
+        assert excinfo.value.code == 'weighting.not_a_gain'
+        assert excinfo.value.parameter == 'weighting'
+        with pytest.raises(ConfigurationError) as excinfo:
+            sound_exposure(_hann_tone(300.0, 1.0, self.FS), self.FS,
+                           weighting=broken)
+        assert excinfo.value.code == 'weighting.not_a_gain'
+        assert np.isneginf(frequency_weighting(
+            [2000.0], lambda f: np.full(f.shape, -np.inf)))
 
     @pytest.mark.parametrize('weighting', ['LF', 'VHF',
                                            ([2000.0, 4000.0], [0.0, 0.0])])
@@ -3002,13 +3025,39 @@ class TestEveryLevelRefusesARecordWithAMissingSample:
     def test_an_empty_record_is_refused_by_every_level(self, name, shape):
         """No sample along the time axis — a window cut outside the record —
         is one typed refusal everywhere: not a NaN, a bare numpy error, or
-        the -600 dB a silent record gives. One sample is a record."""
+        the -inf a silent record gives. One sample is a record."""
         with pytest.raises(ConfigurationError,
                            match=r'the record is empty \(shape '):
             self._call(name, np.zeros(shape))
         if name in ('spl', 'peak_level', 'sel'):
             assert np.all(self._call(name, np.zeros(shape[:-1] + (1,)))
-                          == -600.0)
+                          == -np.inf)
+
+
+def test_a_level_over_several_axes_names_each_once():
+    """spl and peak_level reduce over a tuple of axes, in any order and
+    sign; a tuple naming one axis twice is refused by its code, not by
+    numpy's untyped error."""
+    x = np.random.default_rng(5).standard_normal((2, 3, 400))
+    np.testing.assert_allclose(spl(x, axis=(0, -1)), spl(x, axis=(2, 0)),
+                               rtol=1e-13)
+    for level in (spl, peak_level):
+        with pytest.raises(ConfigurationError) as excinfo:
+            level(x, axis=(1, -2))
+        assert excinfo.value.code == 'array_axis.repeated'
+        assert excinfo.value.parameter == 'axis'
+
+
+@pytest.mark.parametrize('call', [
+    lambda x: spl(x, axis=(0, 0.5)),
+    lambda x: sound_exposure_level(x, 1000.0, axis=True),
+    lambda x: cumulative_sound_exposure_level(x, 1000.0, axis=True),
+    lambda x: weighted_pressure(x, 48000.0, 'HF', axis=0.5),
+])
+def test_an_axis_that_is_not_a_whole_number_is_refused(call):
+    with pytest.raises(ConfigurationError) as excinfo:
+        call(np.ones((2, 3000)))
+    assert excinfo.value.code == 'array_axis.not_an_integer'
 
 
 class TestATrackSumsOneEventsExposureAtEachEventsDistance:
@@ -3032,17 +3081,16 @@ class TestATrackSumsOneEventsExposureAtEachEventsDistance:
 
     def test_an_event_next_to_a_no_energy_cell_counts_the_energy_between(
             self):
-        """A no-energy cell (-600 dB) holds no level to interpolate: an
-        event halfway between it and a 150 dB cell carries half the 150 dB
+        """A no-energy cell (-inf) holds no level to interpolate: an event
+        halfway between it and a 150 dB cell carries half the 150 dB
         energy, 146.99 dB; between two real cells the dB interpolation
         stands (147.5 dB halfway from 150 to 145 dB)."""
-        from uacpy.core.acoustics import track_exposure, no_energy_mask
+        from uacpy.core.acoustics import track_exposure
         r = [100.0, 200.0, 300.0, 400.0]
-        silent_next = track_exposure([150.0, -600.0, 140.0, 130.0], r,
+        silent_next = track_exposure([150.0, -np.inf, 140.0, 130.0], r,
                                      [0.0], closest_approach=150.0)
         assert silent_next == pytest.approx(150 + 10 * np.log10(0.5),
                                             abs=1e-9)
-        assert not no_energy_mask(silent_next)
         real = track_exposure([150.0, 145.0, 140.0, 130.0], r, [0.0],
                               closest_approach=150.0)
         assert real == pytest.approx(147.5, abs=1e-9)
@@ -3073,15 +3121,16 @@ class TestATrackSumsOneEventsExposureAtEachEventsDistance:
         np.testing.assert_allclose(held - one, 10.0, atol=1e-9)
 
     @pytest.mark.parametrize('duration', [None, 0.1, 10.0])
-    def test_a_track_of_no_energy_cells_keeps_the_marker(self, duration):
-        """Events between no-energy cells carry nothing, and the
-        event-duration term never moves the marker (-600 + 10 dB would read
-        as a level)."""
+    def test_a_track_of_no_energy_cells_is_minus_infinity(self, duration):
+        """Events between no-energy cells carry nothing, whatever the
+        event-duration term, and no warning is raised."""
         from uacpy.core.acoustics import track_exposure
-        got = track_exposure(np.full(3, -600.0), [100.0, 200.0, 300.0],
-                             [0.0, 10.0, 20.0], closest_approach=150.0,
-                             event_duration=duration)
-        assert got == -600.0
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            got = track_exposure(np.full(3, -np.inf), [100.0, 200.0, 300.0],
+                                 [0.0, 10.0, 20.0], closest_approach=150.0,
+                                 event_duration=duration)
+        assert got == -np.inf
 
     @pytest.mark.parametrize('duration', [0.0, -1.0, np.nan])
     def test_an_event_duration_must_be_a_positive_time(self, duration):

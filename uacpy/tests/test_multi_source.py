@@ -14,6 +14,7 @@ on fields that cannot add.
 """
 
 from pathlib import Path
+import warnings
 
 
 import numpy as np
@@ -1049,8 +1050,8 @@ def test_an_incoherent_sum_refuses_time_domain_traces():
 
 class TestAnIntensitySumReadsEachSourceAsWhatItIs:
     """``superpose(coherent=False)`` adds the power behind each source's
-    field: a dB level or loss through its sign, real linear magnitudes in
-    ``'Pa'`` as they stand, and nothing that is not a power."""
+    field: a dB level or loss through its sign, the modulus of complex
+    data, and nothing that is not a power or has no dB form."""
 
     @staticmethod
     def _pair(**field):
@@ -1059,13 +1060,21 @@ class TestAnIntensitySumReadsEachSourceAsWhatItIs:
                          source_depths=[z], **field)
         return _pair(one(10.0), one(20.0))
 
-    def test_real_linear_magnitudes_add_as_magnitudes(self):
-        out = self._pair(data=[[1.0, 2.0]], unit='Pa').superpose(
-            coherent=False)
-        # |p| = sqrt(2) * [1, 2], so TL = -20 log10 of that.
-        np.testing.assert_allclose(
-            out.data, -20.0 * np.log10(np.sqrt(2.0) * np.array([[1.0, 2.0]])),
-            atol=1e-12)
+    def test_real_values_in_a_linear_unit_are_refused_as_their_dB_is(self):
+        """Real data in ``'Pa'`` is not a level: the intensity sum refuses
+        it by the rule ``to_dB()`` refuses it by, and does not read the
+        values as magnitudes."""
+        pair = self._pair(data=[[1.0, 2.0]], unit='Pa')
+        with pytest.raises(ConfigurationError) as excinfo:
+            pair.superpose(coherent=False)
+        assert excinfo.value.code == 'field.no_level'
+        assert excinfo.value.parameter == 'unit'
+        assert str(excinfo.value).startswith(
+            'Field.superpose(coherent=False): ')
+        with pytest.raises(ConfigurationError) as excinfo:
+            pair.to_dB()
+        assert excinfo.value.code == 'field.no_level'
+        assert excinfo.value.parameter == 'unit'
 
     def test_dB_levels_and_losses_add_in_intensity(self):
         level = self._pair(data=[[120.0, 100.0]], kind='level', unit='dB')
@@ -1079,13 +1088,14 @@ class TestAnIntensitySumReadsEachSourceAsWhatItIs:
             [[60.0 - 10 * np.log10(2.0), 80.0 - 10 * np.log10(2.0)]],
             atol=1e-12)
 
-    def test_a_cell_no_energy_reached_keeps_the_no_energy_marker(self):
-        """Two zero-pressure sources sum to the package's no-energy marker
-        (600 dB loss), not to a finite loss 3 dB under it."""
-        from uacpy.core.constants import NO_ENERGY_DB
-        out = self._pair(data=[[0.0 + 0j, 1.0 + 0j]]).superpose(
-            coherent=False)
-        assert out.data[0, 0] == NO_ENERGY_DB
+    def test_a_cell_no_energy_reached_is_an_infinite_loss(self):
+        """Two zero-pressure sources sum to no energy, a loss of +inf,
+        without a warning."""
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            out = self._pair(data=[[0.0 + 0j, 1.0 + 0j]]).superpose(
+                coherent=False)
+        assert out.data[0, 0] == np.inf
         np.testing.assert_allclose(out.data[0, 1], -10 * np.log10(2.0),
                                    atol=1e-12)
 
@@ -1176,6 +1186,33 @@ class TestTheFieldsOfSeveralSourcesJoinOnOneAxis:
         assert 'source_depth' not in planes[1].pinned
         again = stack_fields(planes, pair.coords['source_depth'])
         np.testing.assert_array_equal(again.data, pair.data)
+
+    def test_received_spectra_join_only_at_one_sample_rate(self):
+        """A received spectrum's sample rate places the bins its one-sided
+        level counts once: spectra of records at one rate join and keep
+        it; at two rates they are refused, not stacked under the first."""
+        def spectrum(fs):
+            # 64 ms at fs: 15.625 Hz bins, 500 Hz the Nyquist at 1 kHz.
+            t = np.arange(int(0.064 * fs)) / fs
+            return Field(data=np.sin(2 * np.pi * 100.0 * t)[None, None],
+                         coords={'depth': np.array([10.0]),
+                                 'range': np.array([100.0]), 'time': t},
+                         kind='pressure', unit='Pa').to_transfer_function()
+        a = spectrum(1000.0)
+        assert stack_fields([a, a], [10.0, 20.0]).sample_rate \
+            == a.sample_rate
+        b = spectrum(2000.0).window(frequency=(0.0, 500.0))
+        with pytest.raises(ConfigurationError) as excinfo:
+            stack_fields([a, b], [10.0, 20.0])
+        assert excinfo.value.code == 'stack.sample_rates_differ'
+        assert excinfo.value.parameter == 'sample_rate'
+        # Rates apart by more than the tolerance are named apart, however
+        # close.
+        near = a.replace(sample_rate=1000.00001)
+        with pytest.raises(ConfigurationError,
+                           match='at 1000.00001 Hz') as excinfo:
+            stack_fields([a, near], [10.0, 20.0])
+        assert excinfo.value.code == 'stack.sample_rates_differ'
 
     def test_metadata_the_depths_disagree_on_is_kept_per_depth(self):
         a, b = _complex_slab(10.0, 1.0), _complex_slab(20.0, 2.0)

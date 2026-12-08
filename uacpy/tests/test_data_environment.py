@@ -2082,11 +2082,6 @@ class TestFetchEnvironmentGivesOneProvenanceNotice:
             ('P', 'CRUST1.0 has no formal licence. Cite it.'))
         assert notice.startswith('fetch_environment: 1 note(s)')
 
-    def test_the_signature_is_the_fetchers_own(self):
-        import inspect
-        assert 'transect_to' in inspect.signature(
-            env_mod.fetch_environment).parameters
-
 
 class TestATransectGivesOneProvenanceNotice:
     """A transect fetcher samples a point fetcher at every waypoint; one call

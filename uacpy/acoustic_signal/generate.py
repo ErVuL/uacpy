@@ -12,6 +12,7 @@ from typing import Optional, Tuple, Literal
 import numpy as np
 from uacpy.core.exceptions import ConfigurationError, NumericsWarning
 from uacpy.core.constants import REFERENCE_PRESSURE_WATER
+from uacpy.core.acoustics.levels import _integrate_psd
 from uacpy.core._validate import (
     require_below_nyquist, require_finite, require_generator,
     require_positive_finite_scalar, require_real_scalar,
@@ -1145,7 +1146,11 @@ def synthesize_noise_from_psd(psd, frequencies, duration=1, *,
         sample_rate, "synthesize_noise_from_psd", "sample_rate", " Hz")
     # The synthesis grid stops at sample_rate/2, so target power above it
     # cannot be drawn: all of it is a refusal, part of it a warning naming
-    # the fraction lost.
+    # the fraction lost. The target's power is its bin sum (integrate_psd's)
+    # over the band the synthesis draws, from its first sample to its last:
+    # unset, sample_rate puts that last sample on Nyquist and drops nothing.
+    # The part lost is the band from sample_rate/2 (above the first sample,
+    # or the refusal below) to the last sample.
     nyquist = sample_rate / 2.0
     if frequencies[0] >= nyquist:
         raise ConfigurationError(
@@ -1155,11 +1160,11 @@ def synthesize_noise_from_psd(psd, frequencies, duration=1, *,
             remediation=f"Raise sample_rate above {2 * frequencies[-1]:g} Hz, or leave "
                         f"it unset (2*frequencies[-1]).")
     if frequencies[-1] > nyquist * (1.0 + _ON_NYQUIST_RTOL):
-        total = np.trapezoid(psd, frequencies)
-        above = frequencies > nyquist
-        f_above = np.concatenate(([nyquist], frequencies[above]))
-        p_above = np.concatenate(([np.interp(nyquist, frequencies, psd)], psd[above]))
-        dropped = np.trapezoid(p_above, f_above)
+        who = "synthesize_noise_from_psd"
+        total = _integrate_psd(psd, frequencies, frequencies[0],
+                               frequencies[-1], -1, who=who)
+        dropped = _integrate_psd(psd, frequencies, nyquist, frequencies[-1],
+                                 -1, who=who)
         if dropped > 0:
             warnings.warn(
                 f"synthesize_noise_from_psd: frequencies reaches {frequencies[-1]:g} Hz, above "

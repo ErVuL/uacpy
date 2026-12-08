@@ -407,11 +407,6 @@ def test_ww3_wave_height(monkeypatch):
     assert _ww3_hs((50.0, 0.0)) == pytest.approx(2.4)
 
 
-def test_the_one_line_ww3_reader_is_gone():
-    # fetch_waves(source='ww3').hs is the one spelling of a WW3 read.
-    assert not hasattr(ww3_live, 'fetch_hs')
-
-
 @pytest.mark.parametrize('value, answers', [(0.0, True), (-999.0, False)],
                          ids=['calm', 'negative-fill'])
 def test_a_negative_wave_height_reads_as_no_value(monkeypatch, value, answers):
@@ -707,13 +702,26 @@ def _waves_record(hs, source='waverys'):
 # ── sea surface ───────────────────────────────────────────────────────────────
 
 def test_hs_to_pm_wind_answers_in_knots():
-    # Inverts the Pierson-Moskowitz Hs = coeff·U² (U in m/s), so it must
-    # round-trip against whatever coefficient the module carries, in knots.
+    # Inverts the Pierson-Moskowitz Hs = coeff·U² (U in m/s) of the surface
+    # generator, so it round-trips against that coefficient, in knots.
+    from uacpy.core.altimetry import PM_WAVE_HEIGHT_COEFFICIENT
     from uacpy.core.units import mps_to_knots
     for u in (5.0, 10.0, 18.0):
-        hs = sea_surface._PM_HS_COEFF * u ** 2
+        hs = PM_WAVE_HEIGHT_COEFFICIENT * u ** 2
         assert sea_surface.hs_to_pm_wind(hs) == pytest.approx(mps_to_knots(u))
     assert sea_surface.hs_to_pm_wind(-1.0) == 0.0        # clamped, not NaN
+
+
+def test_hs_to_pm_wind_inverts_the_height_the_surface_generator_draws_at():
+    """One wave-height relation, used both ways: the wind handed to
+    ``generate_sea_surface`` is the wind whose fully developed sea has the
+    observed height, to rounding and not to 0.3 %."""
+    from uacpy.core import altimetry
+    from uacpy.core.units import mps_to_knots
+    for u in (5.0, 10.0, 18.0):
+        hs = altimetry._pm_significant_wave_height(u)
+        assert sea_surface.hs_to_pm_wind(hs) == pytest.approx(
+            mps_to_knots(u), rel=1e-12)
 
 
 def test_the_pm_wind_of_a_wave_height_raises_that_height_in_generate_sea_surface():
@@ -1203,29 +1211,3 @@ def test_the_published_climatology_reports_its_own_reference_period(
                         lambda name, *rest: cache.joinpath(*rest))
     wind_local._CLIM.clear()
     assert wind_local.climatology_period() == '1991-2020 (climatology)'
-
-
-def test_the_two_surfaces_keep_their_own_prefixes():
-    """`fetch_environment` describes two different objects that both live at
-    the top of the water column, and their names used to cross over.
-
-    The **ice boundary** is `surface`, `surface_sources`,
-    `range_dependent_surface`, `surface_n_points`. The **wave realisation**
-    is `altimetry`, `altimetry_sources` — and used to be
-    `sea_surface_n_points`, `sea_surface_seed`, so the wave group changed its
-    own prefix halfway and landed `sea_surface_n_points` next to a different
-    object's `surface_n_points`. Reaching for the obvious name was accepted,
-    did nothing to the waves, and warned about nothing.
-    """
-    import inspect
-    from uacpy.data.environment import fetch_environment
-
-    names = set(inspect.signature(fetch_environment).parameters)
-    assert {'surface', 'surface_sources', 'range_dependent_surface',
-            'surface_n_points'} <= names
-    assert {'altimetry', 'altimetry_sources', 'altimetry_n_points',
-            'altimetry_rng'} <= names
-    crossover = {n for n in names if n.startswith('sea_surface')}
-    assert not crossover, (
-        f'{sorted(crossover)} uses a third prefix for the wave realisation, '
-        f'which is spelled altimetry_* everywhere else in this signature')

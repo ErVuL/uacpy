@@ -11,11 +11,13 @@ interpolation semantics. ``at`` is ``method='nearest'``; ``eval`` defaults to
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 
 from uacpy.core._repr import axis, build, extent
-from uacpy.core.exceptions import ConfigurationError
-from uacpy.core.constants import DEFAULT_SOUND_SPEED, NO_ENERGY_DB
+from uacpy.core.exceptions import ConfigurationError, FallbackWarning
+from uacpy.core.constants import DEFAULT_SOUND_SPEED
 from uacpy.core.deck_limits import DECK_RANGE_RESOLUTION
 from uacpy.core._validate import (
     normalize_axis, real_scalar_or_none, require_non_negative,
@@ -24,6 +26,26 @@ from uacpy.core._validate import (
 from uacpy.core._carrier import DeepCopyMixin, RevalidateOnAssignMixin
 from uacpy.core._export import CarrierExport
 from uacpy.core._plotting import plotter
+from uacpy.core._warn_frames import USER_FRAME_SKIP
+
+
+#: A value matches an axis entry within this fraction of the axis span, the
+#: value or 1, whichever is largest (:func:`axis_match_tolerance`).
+_AXIS_MATCH_RTOL = 1e-6
+
+
+def axis_match_tolerance(axis_values, value):
+    """How far ``value`` may sit from a point of ``axis_values`` and still
+    be that point: a coordinate written to an engine's deck and read back
+    from its output file carries the deck's rounding.
+
+    A float for a scalar ``value``; for an array of values, the array of
+    their tolerances, the axis span taken once."""
+    axis_values = np.asarray(axis_values, dtype=float).ravel()
+    tol = _AXIS_MATCH_RTOL * np.maximum(
+        max(float(np.ptp(axis_values)), 1.0),
+        np.abs(np.asarray(value, dtype=float)))
+    return float(tol) if tol.ndim == 0 else tol
 
 INTERP_METHODS = ('linear', 'nearest', 'cubic')
 
@@ -132,26 +154,72 @@ def nearest_index_on_axis(axis_values, value, name='range', *, who,
     return int(np.argmin(np.abs(axis - label)))
 
 
+def edge_sample_past_axis(axis_values, label):
+    """The edge sample of ``axis_values`` a ``label`` past the axis falls
+    back to, or ``None`` when the label is on the axis.
+
+    Past the axis means more than half the edge sample step beyond either
+    end: the nearest sample is then the edge one, a different place from
+    the one asked for. The one test of it: ``Field.at``, the Green's
+    function slice, the shared-range metric and the plotters that draw a
+    nearest sample all ask here. A one-sample axis has no step to measure
+    against and gives ``None``.
+    """
+    axis = np.sort(np.asarray(axis_values, dtype=float).ravel())
+    if axis.size < 2:
+        return None
+    if (axis[0] - 0.5 * (axis[1] - axis[0]) <= label
+            <= axis[-1] + 0.5 * (axis[-1] - axis[-2])):
+        return None
+    return float(axis[0] if label < axis[0] else axis[-1])
+
+
+def off_axis_notice(axis_values, label, name, *, who, used='returned'):
+    """The sentence saying ``label`` lies past the ``name`` axis
+    (:func:`edge_sample_past_axis`) and which sample is ``used`` instead,
+    or ``None`` when it is on the axis."""
+    edge = edge_sample_past_axis(axis_values, label)
+    if edge is None:
+        return None
+    axis = np.asarray(axis_values, dtype=float)
+    return (f"{who}: {name}={label:g} lies outside the {name!r} axis "
+            f"[{np.min(axis):g}, {np.max(axis):g}] by more than half a "
+            f"sample step; the edge sample {name}={edge:g} is {used} "
+            f"instead.")
+
+
+def nearest_drawn_index(axis_values, value, name, *, who):
+    """Index of the sample a plotter draws for the label ``value``: the
+    nearest one (:func:`nearest_index_on_axis`, which refuses a label that
+    is not one finite number), with a ``FallbackWarning`` when the label
+    lies past the axis and the edge sample is drawn in its place."""
+    index = nearest_index_on_axis(axis_values, value, name, who=who)
+    said = off_axis_notice(axis_values, float(value), name, who=who,
+                           used='drawn')
+    if said is not None:
+        warnings.warn(said, FallbackWarning,
+                      skip_file_prefixes=USER_FRAME_SKIP)
+    return index
+
+
 def interpolate_dB(values, interpolate, *, method, who):
     """``interpolate``, a linear map from samples to interpolated values,
     applied to dB values (levels or losses) through the energy wherever a
     no-energy cell enters the stencil.
 
-    A cell no energy reached holds the marker ``±NO_ENERGY_DB``
-    (:func:`~uacpy.core.acoustics.levels.no_energy_mask`): its energy is
-    zero, a dB value it does not have. An interpolated value whose stencil
-    holds such a cell is therefore the interpolated energy, the marker
-    counting as zero, converted back to dB; one whose every weighted sample
-    is the marker is the marker. Every other value is the dB interpolation
-    itself. The marker's sign says which view the values are: ``+600`` a
-    loss, energy ``10^(-L/10)`` (TL = -10·log10(I/I0), Jensen et al.,
-    *Computational Ocean Acoustics*, sect. 1.3.4, Eq. 1.15), ``-600`` a
-    level, energy ``10^(L/10)``. ``method='cubic'`` is refused once a
-    marker is present: the spline couples every sample of an axis, so the
-    marker would reach every interpolated value. ``who``, the call, opens
-    the refusals.
+    A cell no energy reached is infinite (a loss of ``+inf``, a level of
+    ``-inf``): its energy is zero, a dB value it does not have. An
+    interpolated value whose stencil holds such a cell is therefore the
+    interpolated energy, the cell counting as zero, converted back to dB;
+    one whose every weighted sample has no energy is infinite too. Every
+    other value is the dB interpolation itself. The sign of the infinity
+    says which view the values are: ``+inf`` a loss, energy ``10^(-L/10)``
+    (TL = -10·log10(I/I0), Jensen et al., *Computational Ocean Acoustics*,
+    sect. 1.3.4, Eq. 1.15), ``-inf`` a level, energy ``10^(L/10)``.
+    ``method='cubic'`` is refused once such a cell is present: the spline
+    couples every sample of an axis, so the cell would reach every
+    interpolated value. ``who``, the call, opens the refusals.
     """
-    from uacpy.core.acoustics.levels import no_energy_mask
     v = np.asarray(values)
     if np.iscomplexobj(v):
         raise ConfigurationError(
@@ -159,40 +227,39 @@ def interpolate_dB(values, interpolate, *, method, who):
             remediation="Interpolate the complex pressure with dB=False and "
                         "take its level afterwards.")
     v = v.astype(float)
-    marker = no_energy_mask(v)
-    if not marker.any():
+    silent = np.isinf(v)
+    if not silent.any():
         return interpolate(v)
     if method == 'cubic':
         raise ConfigurationError(
             f"{who}: method='cubic' on dB values that hold "
-            f"{int(marker.sum())} no-energy cell(s) (the ±{NO_ENERGY_DB:g} "
-            f"dB marker): a cubic spline couples every sample of an axis, so "
-            f"a cell with no level would enter every interpolated value.",
+            f"{int(silent.sum())} no-energy cell(s) (an infinite dB value): "
+            f"a cubic spline couples every sample of an axis, so a cell "
+            f"with no level would enter every interpolated value.",
             remediation="Use method='linear' (the energy is interpolated "
                         "next to a no-energy cell) or 'nearest'.")
-    signs = np.sign(v[marker])
+    signs = np.sign(v[silent])
     if np.any(signs != signs[0]):
         raise ConfigurationError(
-            f"{who}: the dB values hold both the loss marker "
-            f"+{NO_ENERGY_DB:g} and the level marker -{NO_ENERGY_DB:g}; one "
-            f"grid is either losses or levels.",
-            remediation="Pass losses (no energy at +600) or levels (no "
-                        "energy at -600), not both.")
+            f"{who}: the dB values hold both +inf (a loss with no energy) "
+            f"and -inf (a level with no energy); one grid is either losses "
+            f"or levels.",
+            remediation="Pass losses (no energy at +inf) or levels (no "
+                        "energy at -inf), not both.")
     louder = -1.0 if signs[0] > 0 else 1.0       # a loss falls as it gets louder
-    oriented = louder * np.where(marker, np.nan, v)
+    oriented = louder * np.where(silent, np.nan, v)
     finite = oriented[np.isfinite(oriented)]
     # The energies relative to the loudest sample, so 10^(L/10) cannot
     # overflow whatever the dB reference.
     top = float(finite.max()) if finite.size else 0.0
-    energy = np.where(marker, 0.0, 10.0 ** ((oriented - top) / 10.0))
+    energy = np.where(silent, 0.0, 10.0 ** ((oriented - top) / 10.0))
+    # Zero interpolated energy (every weighted sample silent) is infinite,
+    # +inf on a loss and -inf on a level.
     with np.errstate(divide='ignore', invalid='ignore'):
         through_energy = louder * (top + 10.0 * np.log10(interpolate(energy)))
-    # Zero interpolated energy (every weighted sample silent) is the marker.
-    through_energy = np.where(np.isinf(through_energy),
-                              -louder * NO_ENERGY_DB, through_energy)
-    touched = interpolate(marker.astype(float)) > 0.0
+    touched = interpolate(silent.astype(float)) > 0.0
     return np.where(touched, through_energy,
-                    interpolate(np.where(marker, 0.0, v)))
+                    interpolate(np.where(silent, 0.0, v)))
 
 
 def _resample_axis(arr, axis_values, labels, method, *, axis, name, who,
@@ -315,15 +382,15 @@ def resample_along_axis(values, coords, new_coords, *, axis=-1,
     coordinate per axis; :func:`resample_depth_range` resamples a
     ``(depth, range)`` grid in one call.
 
-    A level or loss marks a cell no energy reached with the marker ``±600``
-    dB (:func:`~uacpy.acoustics.no_energy_mask`), which has no dB value to
-    interpolate. ``dB=True`` says ``values`` are such dB values: a new
-    sample next to a marker is interpolated in energy (the marker counting
-    as zero) and converted back, so halfway between an 80 dB loss and a
-    no-energy cell reads 83.01 dB; one between two markers is the marker,
-    and every other sample is the dB interpolation unchanged.
-    ``method='cubic'`` is refused on dB values that hold the marker.
-    ``dB=False`` (default) interpolates the numbers as they are.
+    A cell no energy reached has an infinite level or loss (``-inf`` dB a
+    level, ``+inf`` a loss), no dB value to interpolate. ``dB=True`` says
+    ``values`` are such dB values: a new sample next to a no-energy cell is
+    interpolated in energy (the cell counting as zero) and converted back,
+    so halfway between an 80 dB loss and a no-energy cell reads 83.01 dB;
+    one between two no-energy cells is infinite too, and every other sample
+    is the dB interpolation unchanged. ``method='cubic'`` is refused on dB
+    values that hold a no-energy cell. ``dB=False`` (default) interpolates
+    the numbers as they are.
 
     Parameters
     ----------
@@ -356,8 +423,8 @@ def resample_along_axis(values, coords, new_coords, *, axis=-1,
         coordinate per sample, ``new_coords`` that are not finite or not at
         most 1-D, an unknown ``method``, ``coords`` that are not monotonic
         for an interpolating method, ``'cubic'`` on fewer than 4 samples, or
-        with ``dB=True``: complex values, ``'cubic'`` over the no-energy
-        marker, or both the loss and the level marker.
+        with ``dB=True``: complex values, ``'cubic'`` over a no-energy cell
+        (an infinite dB value), or both ``+inf`` and ``-inf`` cells.
     """
     who = "resample_along_axis"
     arr = np.asarray(values)
@@ -543,17 +610,18 @@ def resample_depth_range(values, depths, ranges, new_depths, new_ranges, *,
     against its neighbours. Every other axis of ``values`` is carried
     through. :meth:`uacpy.Field.resample_to` is this on a Field.
 
-    A level or loss grid marks a cell no energy reached with the marker
-    ``±600`` dB (:func:`~uacpy.acoustics.no_energy_mask`), which has no dB
-    value to interpolate. ``dB=True`` says ``values`` are such dB values: a
-    new point whose stencil holds the marker is interpolated in energy (the
-    marker counting as zero) and converted back, so halfway between an
-    80 dB loss and a no-energy cell reads 83.01 dB; a point whose stencil is
-    all marker is the marker, and every other point is the dB interpolation
-    unchanged. ``method='cubic'`` is refused on dB values that hold the
-    marker: the spline couples every sample of an axis, so the marker would
-    reach every new point. ``dB=False`` (default) interpolates the numbers
-    as they are, the marker included.
+    A cell no energy reached has an infinite level or loss (``-inf`` dB a
+    level, ``+inf`` a loss), no dB value to interpolate. ``dB=True`` says
+    ``values`` are such dB values: a new point whose stencil holds a
+    no-energy cell is interpolated in energy (the cell counting as zero)
+    and converted back, so halfway between an 80 dB loss and a no-energy
+    cell reads 83.01 dB; a point whose stencil holds no energy at all is
+    infinite too, and every other point is the dB interpolation unchanged.
+    ``method='cubic'`` is refused on dB values that hold a no-energy cell:
+    the spline couples every sample of an axis, so the cell would reach
+    every new point. ``dB=False`` (default) interpolates the numbers as
+    they are: a new point whose stencil holds an infinite sample is
+    infinite, or NaN where that sample's weight is zero.
 
     Interpolating a coherent field is only faithful while its carrier is
     resolved: samples under a quarter wavelength apart on both axes (the
@@ -589,13 +657,13 @@ def resample_depth_range(values, depths, ranges, new_depths, new_ranges, *,
         An unknown ``method``, ``'cubic'`` on an axis of fewer than 4
         samples, two axes that are not two distinct axes of ``values``,
         stored axes that do not match ``values``, or with ``dB=True``:
-        complex values, ``'cubic'`` over the no-energy marker, or both the
-        loss and the level marker in one grid.
+        complex values, ``'cubic'`` over a no-energy cell, or both ``+inf``
+        and ``-inf`` in one grid.
 
     Examples
     --------
     >>> import numpy as np
-    >>> loss = [[80.0, 600.0, 90.0]]
+    >>> loss = [[80.0, np.inf, 90.0]]
     >>> resample_depth_range(loss, [10], [100, 200, 300], [10], [150, 250],
     ...                      dB=True).round(2)
     array([[83.01, 93.01]])

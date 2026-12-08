@@ -874,8 +874,9 @@ def test_each_frequency_bin_is_checked_with_its_own_cell_and_wavenumber():
 
 
 #: A 150-250 Hz band on a deck whose frequency line, and so AT's default
-#: count (266 over the 100 m of water), is at 200 Hz: the deck of a Source
-#: listing 200 Hz first (the docs' recipe lists 150 Hz first). A lambda/50
+#: count (266 over the 100 m of water), is at 200 Hz: the deck of a
+#: one-frequency 200 Hz Source, whose default band this is (the docs'
+#: recipe lists the band, which puts the line at 150 Hz). A lambda/50
 #: stencil at 250 Hz, 0.12 m, is finer than lambda/50 at the lower bins,
 #: where the default mesh then warns.
 _BAND = np.array([150.0, 175.0, 200.0, 225.0, 250.0])

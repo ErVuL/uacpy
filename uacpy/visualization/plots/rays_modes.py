@@ -10,7 +10,7 @@ from matplotlib.ticker import MaxNLocator
 from typing import Optional, Sequence, Tuple
 
 from uacpy.core.environment import Environment
-from uacpy.core.constants import PRESSURE_FLOOR
+from uacpy.core._grid import nearest_drawn_index
 from uacpy.core.exceptions import (
     ConfigurationError, FallbackWarning, ValidityWarning,
 )
@@ -39,7 +39,8 @@ from uacpy.visualization.plots._overlays import (DEPTH_AXIS_HEADROOM,
                                                  ZORDER_LEGEND, ZORDER_RAYS,
                                                  ZORDER_SEDIMENT,
                                                  ZORDER_SURFACE)
-from uacpy.visualization.plots._values import _floored_dB, _MAGNITUDE_VIEWS
+from uacpy.visualization.plots._values import (_floored_dB, _MAGNITUDE_VIEWS,
+                                               _silent_on_floor)
 
 
 #: The views of :func:`plot_beam_power`: the power in dB, or linear.
@@ -476,13 +477,14 @@ def _plot_arrivals(
     # The stems, drawn once the axis has its unit: (delay ms, level, colour).
     stems = []
     if dB and levels is not None:
-        # Convert to 20·log10 and put the floor ``range_dB`` under the peak.
-        # A level is the negative of a transmission loss, so this is the
-        # canonical ``transmission_loss_dB`` conversion with its sign flipped,
-        # sharing the PRESSURE_FLOOR clamp that holds a silent arrival at
-        # -600 dB rather than -inf, which would take the whole axis with it.
-        levels = 20.0 * np.log10(np.maximum(levels, PRESSURE_FLOOR))
-        floor = float(np.max(levels)) - range_dB
+        # Convert to 20·log10 and put the floor ``range_dB`` under the
+        # loudest arrival. A silent arrival is -inf, under every floor, and
+        # counted with the arrivals below it; when every arrival is silent
+        # no stem is drawn, on a window hung from 0 dB.
+        with np.errstate(divide='ignore'):
+            levels = 20.0 * np.log10(levels)
+        heard = levels[np.isfinite(levels)]
+        floor = (float(np.max(heard)) if heard.size else 0.0) - range_dB
     # ``levels`` is None only when there are no arrivals, and then the loop
     # below reads none.
     arrival_levels = np.empty(0) if levels is None else levels
@@ -1147,12 +1149,14 @@ def plot_greens_function(
     _owns_fig = ax is None
     fig, ax = fig_ax(ax, figsize)
     peak = float(np.nanmax(panel)) if np.any(np.isfinite(panel)) else 0.0
-    ref = peak if peak > PRESSURE_FLOOR else PRESSURE_FLOOR
+    # A panel with no energy has no peak to be relative to: its levels are
+    # read re 1, every one -inf, drawn on the floor.
+    ref = peak if peak > 0.0 else 1.0
 
     if depth is None:
         with np.errstate(divide='ignore'):
-            level_dB = 20.0 * np.log10(np.maximum(panel, PRESSURE_FLOOR) / ref)
-        im = ax.pcolormesh(k_r, z, level_dB,
+            level_dB = 20.0 * np.log10(panel / ref)
+        im = ax.pcolormesh(k_r, z, _silent_on_floor(level_dB, floor_dB),
                            **{'shading': 'auto',
                               'cmap': (MAGNITUDE_COLORMAP if cmap is None
                                        else cmap),
@@ -1162,11 +1166,12 @@ def plot_greens_function(
         ax.set_ylabel('Depth (m)')
         invert_yaxis_once(ax)
     else:
-        j = int(np.argmin(np.abs(z - float(depth))))
+        j = nearest_drawn_index(z, depth, 'depth',
+                                who='plot_greens_function')
         with np.errstate(divide='ignore'):
-            cut = 20.0 * np.log10(
-                np.maximum(panel[j], PRESSURE_FLOOR) / ref)
-        ax.plot(k_r, cut, **{'lw': 1.0, 'color': 'C0', **mpl_kw})
+            cut = 20.0 * np.log10(panel[j] / ref)
+        ax.plot(k_r, _silent_on_floor(cut, floor_dB),
+                **{'lw': 1.0, 'color': 'C0', **mpl_kw})
         ax.set_ylabel('$|G|$ (dB re panel max)')
         ax.set_ylim(floor_dB, 5.0)
         ax.set_title(_title_or(
@@ -1613,11 +1618,12 @@ _REFLECTION_BRANCH_UNUSED = {
     'narrowband': _REFLECTION_MAP_ONLY,
 }
 
-#: Where the decibel-loss view stops. The loss drawn is ``rc.dB``, whose null
-#: reflection is the 600 dB no-energy marker; a view scaled to that marker
-#: flattens every real loss against its floor, so a loss past this level is
-#: drawn at its value and cut by the axis (line) or saturates the colour scale
-#: (map).
+#: Where the decibel-loss view stops. The loss drawn is ``rc.dB``, whose
+#: near-null reflections run to hundreds of dB (a null is ``+inf``); a view
+#: scaled to them flattens every real loss against its floor, so a loss past
+#: this level is drawn at its value and cut by the axis (line, where a null is
+#: a gap) or saturates the colour scale (map, where a null takes the top
+#: colour).
 _LOSS_VIEW_MAX_DB = 120.0
 
 
@@ -1824,6 +1830,11 @@ def _plot_reflection_coefficient(
                      and np.nanmax(values) > _LOSS_VIEW_MAX_DB)
         if saturates:
             vmax = _LOSS_VIEW_MAX_DB
+        if value == 'loss' and vmax is not None:
+            # A null reflection's loss (+inf) is drawn at vmax, the top
+            # colour any loss past vmax takes, rather than left blank as a
+            # no-data cell is.
+            values = np.where(np.isposinf(values), vmax, values)
         if angle_on_x:
             x, y, C = rc.angles_deg, f_axis, values.T
             xlabel, ylabel = 'Grazing angle (°)', f_label
@@ -2384,8 +2395,10 @@ def plot_mode_excitation(
           linefmt='C0-', markerfmt='C0o', label='mode excitation (waveguide)')
     af = np.asarray(pattern.pattern, dtype=float)
     if show_array_factor and af.max() > 0.0:
-        ax.plot(pattern.pattern_angles_deg,
-                np.maximum(20.0 * np.log10(af / af.max()), floor_dB),
+        # A null of the pattern (af = 0, -inf dB) is drawn on the floor.
+        with np.errstate(divide='ignore'):
+            af_dB = 20.0 * np.log10(af / af.max())
+        ax.plot(pattern.pattern_angles_deg, np.maximum(af_dB, floor_dB),
                 'C3-', lw=1.2, alpha=0.85,
                 label=('array beam pattern P=f·A (free field, ±θ)'
                        if pattern.directional else
@@ -2583,7 +2596,8 @@ def _beam_grid_index(at, axes):
         index = []
         for name, values in axes:
             if name in at:
-                index.append(int(np.argmin(np.abs(values - float(at[name])))))
+                index.append(nearest_drawn_index(
+                    values, at[name], name, who='plot_beam_power'))
             elif values is not None and values.size == 1:
                 index.append(0)
             else:

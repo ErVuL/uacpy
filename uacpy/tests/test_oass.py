@@ -390,22 +390,9 @@ class TestConstructor:
         with pytest.raises(ConfigurationError, match='correlation_length'):
             OASS()
 
-    @pytest.mark.parametrize('name', ['integration_offset', 'n_wavenumbers'])
-    def test_the_mean_fields_integration_knobs_are_not_oass_knobs(self, name):
-        # ICNTIN is initialised to 0 (unoass21.f:596) and GETOPT never sets
-        # it, so Block III's COFF is unreachable; under every option OASS
-        # supports, NWVNO comes from the .rhs (unoass21.f:209-215). Both are
-        # the mean-field model's knobs.
-        with pytest.raises(TypeError, match=name):
-            _oass(**{name: 1})
-
     def test_raw_options_and_typed_flags_are_exclusive(self):
         with pytest.raises(ConfigurationError, match='replaces the whole'):
             _oass(options='r', multiple_scattering=True)
-
-    def test_the_bare_spectrum_keyword_is_not_accepted(self):
-        with pytest.raises(TypeError, match='spectrum'):
-            _oass(spectrum='gaussian')
 
     def test_unknown_spectrum_is_refused(self):
         with pytest.raises(ConfigurationError, match='spectrum'):

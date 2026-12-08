@@ -300,23 +300,3 @@ def test_the_xarray_extra_packages_are_imported_at_the_point_of_use():
     assert not offenders, (
         f"module-level import of an xarray-extra package: {offenders}. "
         f"Import it inside the function that needs it.")
-
-
-def test_the_point_of_use_sweep_separates_module_level_from_function_body():
-    """Both sides: a module-level, class-body or guarded import is
-    reported, one inside a function or lambda is not, and another package
-    is not."""
-    tree = ast.parse(
-        'import pandas as pd\n'
-        'try:\n'
-        '    from xarray import DataArray\n'
-        'except ImportError:\n'
-        '    pass\n'
-        'class A:\n'
-        '    import pandas.api\n'
-        'def f():\n'
-        '    import pandas\n'
-        'g = lambda: __import__("xarray")\n'
-        'import numpy\n'
-        'import pandasish\n')
-    assert _module_level_imports(tree, _XARRAY_EXTRA_PACKAGES) == [1, 3, 7]

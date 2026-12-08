@@ -69,8 +69,10 @@ from uacpy.models._band import (
     ESTIMATED_RECORD_ORIGIN, BandResolution, arrivals_record,
     arrivals_record_notice, frequencies_text,
     pad_waveform_to_duration, pulse_length,
+    refuse_a_band_not_uniform_ascending,
     refuse_a_record_shorter_than_the_pulse, refuse_a_record_stated_twice,
-    resolve_band, time_settings,
+    refuse_band_knobs_beside_a_source_band, resolve_band,
+    source_with_ascending_band, time_settings,
 )
 from uacpy.models._checks import (
     check_carrier_types, check_run_signature, check_source_depths,
@@ -84,8 +86,8 @@ from uacpy.models._extract import (
 )
 from uacpy.core._records import _plain
 from uacpy.models._knobs import (
-    is_positive_finite, is_real_number, read_numeric_knobs,
-    refuse_unknown_knob,
+    count_knob_names, is_positive_finite, is_real_number, read_numeric_knobs,
+    refuse_unknown_knob, stored_count,
 )
 from uacpy.models._replay import (check_recorded_per_launch,
                                   model_from_run_settings)
@@ -192,8 +194,13 @@ def _traits_features(traits: EngineTraits) -> frozenset:
 class _RunCall:
     """A run call after its own arguments are checked: the run mode,
     resolved once, the keywords the engine is handed (``t_start`` dropped
-    where the mode cannot place a record), and the environment the engine
-    runs on: the caller's, projected onto what the engine reads. ``env`` is
+    where the mode cannot place a record), the Source every later stage
+    reads, and the environment the engine runs on: the caller's, projected
+    onto what the engine reads. ``source`` is the caller's with its
+    frequencies in ascending order
+    (:func:`~uacpy.models._band.source_with_ascending_band`), the caller's
+    own object when they already ascend; the stages read it here and are
+    handed no other. ``env`` is
     ``None`` until stage 1 projects it
     (:meth:`PropagationModel._check_carriers_of_call`). ``engine_request``
     is what an engine's own entry point asked for beyond :meth:`run`'s
@@ -201,6 +208,7 @@ class _RunCall:
     from ``run``."""
     mode: 'RunMode'
     kwargs: Dict[str, object]
+    source: 'Source'
     env: Optional['Environment'] = None
     engine_request: object = None
 
@@ -468,9 +476,14 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
         """Assign ``name``; on a constructed engine, a public name it does
         not already carry is refused
         (:func:`~uacpy.models._knobs.refuse_unknown_knob`), since no run
-        would read it."""
+        would read it. A count knob is stored as the ``int`` a whole number
+        is, one per medium as a tuple
+        (:func:`~uacpy.models._knobs.stored_count`), at construction and on
+        every later assignment alike."""
         if vars(self).get('_constructed'):
             refuse_unknown_knob(self, name)
+        if name in count_knob_names(type(self)):
+            value = stored_count(value)
         super().__setattr__(name, value)
 
     def __init__(
@@ -748,7 +761,9 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
         ``run()`` accepts a fixed keyword-only set: ``source_waveform``,
         ``sample_rate``, ``output_duration``, ``t_start``. The frequencies
         are the ``Source``'s alone (``source.frequencies``): one frequency
-        for a single-frequency mode, the band itself when it lists several,
+        for a single-frequency mode, the band itself when it lists several
+        (in any order: the run marches the band ascending and the result's
+        frequency axis ascends),
         and the centre of the engine's default band when a ``BROADBAND`` /
         ``TIME_SERIES`` run is given one. ``output_duration`` and ``t_start`` describe the
         TIME_SERIES record the caller wants — its length and the time of its
@@ -843,9 +858,8 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
             own power-of-two ladder; a pulse band of fewer than 9 bins on
             the record, subdivided so it resolves an arrival). On the IFFT
             wrappers a band the call names — a multi-element
-            ``Source.frequencies``, RAM's ``record_duration`` —
-            fixes the record, ``1/Δf``, so a value beside it is refused,
-            naming both.
+            ``Source.frequencies`` — fixes the record, ``1/Δf``, so a
+            value beside it is refused, naming both.
         t_start : float, optional
             Keyword-only. Time (s after emission) of the first sample of the
             TIME_SERIES record; ``None`` opens it just before the earliest
@@ -876,7 +890,7 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
             env, source, receiver, run_mode,
             source_waveform=source_waveform, sample_rate=sample_rate,
             output_duration=output_duration, t_start=t_start)
-        return self._run_call(env, source, receiver, call)
+        return self._run_call(env, receiver, call)
 
     def run_settings(
         self,
@@ -947,8 +961,8 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
             env, source, receiver, run_mode,
             source_waveform=source_waveform, sample_rate=sample_rate,
             output_duration=output_duration, t_start=t_start)
-        call = self._check_carriers_of_call(env, source, receiver, call)
-        return self._resolve_settings(env, source, receiver, call)
+        call = self._check_carriers_of_call(env, receiver, call)
+        return self._resolve_settings(env, receiver, call)
 
     def projected_environment(
         self,
@@ -1037,7 +1051,7 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
             env, source, receiver, run_mode,
             source_waveform=source_waveform, sample_rate=sample_rate,
             output_duration=output_duration, t_start=t_start, announce=False)
-        return self._check_carriers_of_call(env, source, receiver, call).env
+        return self._check_carriers_of_call(env, receiver, call).env
 
     # ── a producer another engine runs ──────────────────────────────────
 
@@ -1059,10 +1073,10 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
         normalised = self._normalise_env(env, call.mode)
         self._check_time_series_keywords(call)
         projected, notices = self._environment_projection(normalised)
-        self._check_carriers(projected, source, receiver, call.mode,
+        self._check_carriers(projected, call.source, receiver, call.mode,
                              request=call)
         settings = self._resolve_settings(
-            env, source, receiver, dataclasses.replace(call, env=projected),
+            env, receiver, dataclasses.replace(call, env=projected),
             announce=False)
         return settings, notices
 
@@ -1078,30 +1092,32 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
 
     # ── stages of a run ─────────────────────────────────────────────────
 
-    def _run_call(self, env, source, receiver, call: _RunCall):
-        """:meth:`run` after :meth:`_check_call`: stages 1-6 of ``call``.
+    def _run_call(self, env, receiver, call: _RunCall):
+        """:meth:`run` after :meth:`_check_call`: stages 1-6 of ``call``,
+        on its Source (``call.source``).
         An engine's own entry point (``Bellhop.run_with_bounce``) checks its
         call with :meth:`_check_call`, sets its ``engine_request`` and runs
         it here."""
-        call = self._check_carriers_of_call(env, source, receiver, call)
+        call = self._check_carriers_of_call(env, receiver, call)
         token = _INSIDE_RUN.set(True)
         try:
-            settings = self._resolve_settings(env, source, receiver, call)
-            result, settings = self._execute_call(env, source, receiver,
-                                                  call, settings)
+            settings = self._resolve_settings(env, receiver, call)
+            result, settings = self._execute_call(env, receiver, call,
+                                                  settings)
             stamp_environment(result, env)
             return self._stamp_run_settings(result, settings)
         finally:
             _INSIDE_RUN.reset(token)
 
-    def _check_carriers_of_call(self, env, source, receiver,
+    def _check_carriers_of_call(self, env, receiver,
                                 call: _RunCall) -> _RunCall:
         """Stages 1-2 after :meth:`_check_call`, for :meth:`run`,
         :meth:`run_settings`, :meth:`validate_inputs` and
         :meth:`projected_environment`: the engine's own
         reduction of the environment for the mode (:meth:`_normalise_env`),
         the TIME_SERIES keywords (:meth:`_check_time_series_keywords`), then
-        the projection of the environment and the carriers checked against
+        the projection of the environment and the carriers (the call's
+        Source, ``call.source``) checked against
         it, both handed ``request=call``. Returns ``call`` carrying the
         projected environment. A ``collapse=`` key whose feature the
         caller's ``env`` does not carry gets a ``FallbackWarning`` first
@@ -1115,7 +1131,7 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
         env = self._normalise_env(env, call.mode)
         self._check_time_series_keywords(call)
         projected = self._project_environment(env, request=call)
-        self._check_carriers(projected, source, receiver, call.mode,
+        self._check_carriers(projected, call.source, receiver, call.mode,
                              request=call)
         return dataclasses.replace(call, env=projected)
 
@@ -1168,7 +1184,10 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
         """Check a call's own arguments and resolve its run mode, once.
 
         The part of a run that needs no environment projection: the carrier
-        types, the lossless-water notice, ``t_start`` / ``output_duration``,
+        types, the Source's band put in ascending order (the returned
+        call's ``source``, which every later stage reads:
+        :func:`~uacpy.models._band.source_with_ascending_band`), the
+        lossless-water notice, ``t_start`` / ``output_duration``,
         the run mode (resolved here and nowhere else in the call, from the
         ``Source``'s frequencies when ``run_mode`` is ``None``), the
         ``output_duration`` beside a band the ``Source`` names, and the
@@ -1184,6 +1203,10 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
         check_carrier_types(
             self.model_name, env, source, receiver,
             allow_none_receiver=bool(self._traits.none_receiver_modes))
+        # Ascending is the order a deck needs: Scooter sizes its wavenumber
+        # grid once, from ``freqVec( Nfreq )``, the deck's last frequency
+        # (``Scooter/scooter.f90:67-69``), which must be the band's highest.
+        source = source_with_ascending_band(source)
         if announce and self._traits.consumes_volume_absorption:
             _warn_if_volume_absorption_is_missing(env, source, receiver)
         if t_start is not None:
@@ -1245,7 +1268,7 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
                         f"it starts at emission"),
                 t_start=t_start)
             kwargs['t_start'] = None
-        return _RunCall(mode=mode, kwargs=kwargs)
+        return _RunCall(mode=mode, kwargs=kwargs, source=source)
 
     def _run_keywords_never_consumed(self) -> frozenset:
         """The optional run keywords no mode of this model reads: the
@@ -1263,8 +1286,12 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
         engine's knobs and the ``use_tmpfs`` / ``work_dir`` pair again
         (:meth:`_check_knobs`,
         :func:`~uacpy.models._host.refuse_tmpfs_beside_a_work_dir`: the
-        attributes can be reassigned after construction), and the engine's
-        own refusals (:meth:`_validate_engine`, handed ``request``)."""
+        attributes can be reassigned after construction), a band knob
+        (:attr:`_BAND_KNOBS`) set beside a Source listing several
+        frequencies
+        (:func:`~uacpy.models._band.refuse_band_knobs_beside_a_source_band`),
+        and the engine's own refusals (:meth:`_validate_engine`, handed
+        ``request``)."""
         if (mode in self._traits.single_frequency_modes
                 and len(source.frequencies) > 1):
             raise self._multi_frequency_refusal(mode, source)
@@ -1286,6 +1313,9 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
                                        use_tmpfs=self.use_tmpfs,
                                        work_dir=self.work_dir)
         self._check_knobs()
+        refuse_band_knobs_beside_a_source_band(
+            self.model_name, source,
+            **{name: getattr(self, name) for name in self._BAND_KNOBS})
         self._validate_engine(env, source, receiver, mode, request=request)
 
     def _multi_frequency_refusal(self, mode, source) -> Exception:
@@ -1336,12 +1366,13 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
         ``None`` when the hook is called on its own. The base adds
         nothing."""
 
-    def _resolve_settings(self, env, source, receiver, call: _RunCall, *,
+    def _resolve_settings(self, env, receiver, call: _RunCall, *,
                           announce: bool = True) -> RunSettings:
         """Resolve every setting of a checked call, once: the frequency grid,
         the time-series request, the source-depth loop, the weights and the
         speed bounds of the environment the engine runs on (``call.env``,
-        projected in stage 1). The output contract is the engine's
+        projected in stage 1), for the call's Source (``call.source``).
+        The output contract is the engine's
         :attr:`outputs` entry for the mode, and the engine's own part comes
         from :meth:`_resolve_engine_settings`, whose refusals come before the
         weights-not-applied notice. ``announce=False`` (the
@@ -1354,13 +1385,20 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
         the band, resolved once
         (:meth:`_requested_frequencies`), whose notice is given on the modes
         the engine announces (``spec.traits.announced_band_modes``) and
-        whose refusals come whatever ``announce`` says. Last, on an engine
+        whose refusals come whatever ``announce`` says: on an engine whose
+        TIME_SERIES trace is the inverse FFT of the transfer function
+        (``spec.traits.synthesises_by_ifft``), a requested band that is not
+        uniform and ascending is refused there, before the engine resolves
+        its own settings on it
+        (:func:`~uacpy.models._band.refuse_a_band_not_uniform_ascending`).
+        Last, on an engine
         that reads the water's absorption, the law evaluated over the
         run's frequencies at the profile's depths, as its deck evaluates it
         (:func:`~uacpy.models._checks.evaluate_absorption_over_the_band`),
         so a value the law refuses is refused before anything launches."""
         kw = call.kwargs
         mode = call.mode
+        source = call.source
         ignored = self._traits.time_series_ignores_frequencies
         n_frequencies = int(np.atleast_1d(source.frequencies).size)
         if (announce and mode == RunMode.TIME_SERIES and ignored
@@ -1387,8 +1425,10 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
             time = time_settings(
                 kw, pads_pulse=self._traits.pads_pulse_to_output_duration)
         band = self._requested_frequencies(mode, source, time)
-        time, band = self._record_the_arrivals(call, source, receiver, time,
-                                               band)
+        if self._traits.synthesises_by_ifft:
+            refuse_a_band_not_uniform_ascending(
+                mode, band.frequencies, model_name=self.model_name)
+        time, band = self._record_the_arrivals(call, receiver, time, band)
         if (announce and band.notice is not None
                 and mode in self._traits.announced_band_modes):
             warnings.warn(band.notice, FallbackWarning,
@@ -1446,9 +1486,10 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
         settings = settings._replace(
             frequencies=self._marched_frequencies(settings))
         # The IFFT synthesis of a TIME_SERIES trace reads the pulse and the
-        # marched grid, both fixed now, so its record-length refusal is
-        # raised before anything launches (an engine whose trace is its own
-        # — Bellhop's delay-and-sum, SPARC's march — synthesises nothing).
+        # marched grid, both fixed now, so its refusal of a record shorter
+        # than the pulse is raised before anything launches (an engine whose
+        # trace is its own — Bellhop's delay-and-sum, SPARC's march —
+        # synthesises nothing).
         if self._traits.synthesises_by_ifft:
             refuse_a_record_shorter_than_the_pulse(
                 settings, model_name=self.model_name)
@@ -1456,7 +1497,7 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
             evaluate_absorption_over_the_band(call.env, settings.frequencies)
         return settings
 
-    def _record_the_arrivals(self, call, source, receiver,
+    def _record_the_arrivals(self, call, receiver,
                              time: Optional[TimeSettings],
                              band: BandResolution):
         """``(time, band)`` of a TIME_SERIES call whose record the run
@@ -1480,6 +1521,7 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
         not an inverse FFT (``spec.traits``); no usable pulse or grid; and
         a pulse already longer than the record."""
         kw = call.kwargs
+        source = call.source
         if (call.mode != RunMode.TIME_SERIES or time is None
                 or kw['output_duration'] is not None
                 or not self._traits.synthesises_by_ifft
@@ -1560,14 +1602,12 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
         - OASR's ``reflection_type``: read from a raw ``options=`` line when
           one was given;
         - OASP's ``freq_min`` / ``freq_max`` / ``fc``: the band edges
-          follow a Source listing several frequencies and ``fc`` is the
-          centre of the Source's frequencies (a pinned ``fc`` beside a
-          band changes nothing computed and draws a notice);
+          follow a Source listing several frequencies, beside which a
+          pinned edge is refused, and ``fc`` is the centre of the Source's
+          frequencies (a pinned ``fc`` beside a band changes nothing
+          computed and draws a notice);
         - RAM's ``stability_range``: by default the farthest receiver of
           the call;
-        - RAM's ``q_factor`` / ``record_duration``: the ``(fc, Q, T)`` sweep
-          follows the Source's frequencies, and a pinned pair is refused
-          beside a Source listing several;
         - Kraken's ``mode_coupling``: ``'none'`` on a range-independent run,
           which is no knob value;
         - Bounce's ``n_angles``: the count the deck tabulates, which follows
@@ -1635,6 +1675,16 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
     #: with a second binary declares it here too (Kraken's
     #: ``field_executable``).
     _BINARY_PATH_KNOBS = frozenset({'executable'})
+
+    #: The constructor knobs that state the band of a run (the
+    #: ``freq_min`` / ``freq_max`` of SPARC, OASP and OASSP, which can start
+    #: a band at 0 Hz, as no Source can), in the order a refusal names them:
+    #: stage 2
+    #: refuses one set beside a Source listing several frequencies, which
+    #: are the band itself
+    #: (:func:`~uacpy.models._band.refuse_band_knobs_beside_a_source_band`).
+    #: The base has none.
+    _BAND_KNOBS: Tuple[str, ...] = ()
 
     @classmethod
     def _unrecorded_knobs(cls) -> frozenset:
@@ -1729,14 +1779,16 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
         OASP's FFT ladder, OASSP's mean-field bins) returns that."""
         return settings.frequencies
 
-    def _execute_call(self, env, source, receiver, call: _RunCall,
+    def _execute_call(self, env, receiver, call: _RunCall,
                       settings: RunSettings):
         """Stages 4-5 of a checked call with its resolved ``settings``, on
-        the projected environment: one :meth:`_run_engine` per call of the
+        the projected environment and the call's Source (``call.source``):
+        one :meth:`_run_engine` per call of the
         engine, inside the source-depth loop and the weights of
         :func:`~uacpy.models._stacking.run_depth_loop`. Returns the result
         and the settings it ran with (the loop may sum every depth's trace
         again at one record start, :meth:`_resynthesize_at`)."""
+        source = call.source
         return run_depth_loop(
             source, settings,
             lambda single, ran: self._run_engine(call.env, single, receiver,
@@ -2016,8 +2068,8 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
             env, source, receiver, run_mode,
             source_waveform=source_waveform, sample_rate=sample_rate,
             output_duration=output_duration, t_start=t_start, announce=False)
-        call = self._check_carriers_of_call(env, source, receiver, call)
-        self._resolve_settings(env, source, receiver, call, announce=False)
+        call = self._check_carriers_of_call(env, receiver, call)
+        self._resolve_settings(env, receiver, call, announce=False)
 
     def _validate_geometry(
         self,

@@ -36,13 +36,16 @@ from uacpy.core._export import ExportRecord
 from uacpy.core._grid import interpolate_dB
 from uacpy.core._plotting import plotter
 from uacpy.core._warn_frames import USER_FRAME_SKIP
-from uacpy.core.constants import (NO_ENERGY_DB, PRESSURE_FLOOR,
-                                  REFERENCE_PRESSURE_WATER)
+from uacpy.core.constants import REFERENCE_PRESSURE_WATER
+from uacpy.core.acoustics._bins import (
+    bin_edges, covered_extent, fractional_bin_weights, overlaps_a_counted_bin,
+)
 from uacpy.core.acoustics.seawater import _sequence_as_array
 from uacpy.core.acoustics.weighting import _real_pressure, _weighted_blocks
 from uacpy.core._weighting_inputs import warn_in_air_group_in_water
 from uacpy.core._validate import (
-    normalize_axis, refuse_non_finite_samples, require_positive_finite_scalar)
+    normalize_axes, normalize_axis, refuse_non_finite_samples,
+    require_positive_finite_scalar)
 
 
 #: Relative slack on a band edge's comparison with a grid end, which
@@ -67,7 +70,6 @@ __all__ = [
     'track_exposure',
     'transmission_loss_dB',
     'received_level_dB',
-    'no_energy_mask',
     'sum_levels_dB',
     'integrate_psd',
     'band_level',
@@ -319,8 +321,7 @@ def _peak_amplitude(x, complex_record, who):
 
 
 def spl(x: np.ndarray, ref: float = REFERENCE_PRESSURE_WATER,
-        *, axis=None, floor: float = PRESSURE_FLOOR ** 2,
-        complex_record: Optional[str] = None):
+        *, axis=None, complex_record: Optional[str] = None):
     """
     Calculate Sound Pressure Level (SPL) of acoustic pressure signal.
 
@@ -337,11 +338,6 @@ def spl(x: np.ndarray, ref: float = REFERENCE_PRESSURE_WATER,
         Axes to average over. ``None`` (the default) averages everything and
         returns a scalar; ``-1`` gives one level per row of a block of
         records, which is what a gridded result needs.
-    floor : float, optional
-        Lower bound on the ratio of the MEAN-SQUARE pressure to ``ref**2``
-        before the log, read the same way :func:`power_to_dB` and
-        :func:`peak_level` read it. Default ``PRESSURE_FLOOR**2`` (1e-60):
-        a silent record reads -600 dB, the no-energy marker.
     complex_record : {'analytic', 'baseband'}, optional
         Required for a complex record, ignored for a real one: what the
         complex numbers are (see the module docstring). A complex record
@@ -373,34 +369,34 @@ def spl(x: np.ndarray, ref: float = REFERENCE_PRESSURE_WATER,
     >>> print(f"SPL: {spl_dB:.2f} dB re 1 µPa²")
     SPL: 39.81 dB re 1 µPa²
 
-    The ratio ``mean(x²) / ref²`` is floored at ``floor`` (default
-    ``PRESSURE_FLOOR**2``) before the log, so a silent (all-zero) signal
-    returns -600 dB for every ``ref`` instead of ``-inf``: the level view of
-    the no-energy marker (:func:`no_energy_mask`), the level
+    A silent (all-zero) signal carries no energy, and its level is
+    ``-inf`` for every ``ref``, without a warning: the level
     :func:`power_to_dB`, :func:`peak_level` and :func:`sound_exposure_level`
-    give a silent record too.
+    give a silent record too, and the level view of the ``+inf`` loss
+    :func:`transmission_loss_dB` gives a zero pressure.
 
     >>> float(spl(np.zeros(16)))
-    -600.0
+    -inf
     """
+    axis = normalize_axes(np.asarray(x), axis, 'spl')
     _refuse_an_empty_record(x, 'spl', axis)
     rmsx = np.sqrt(np.mean(_squared_pressure(x, complex_record, 'spl'),
                            axis=axis))
     _refuse_a_non_finite_record(rmsx, x, 'spl', axis)
-    return 20 * np.log10(np.maximum(rmsx / ref, np.sqrt(floor)))
+    with np.errstate(divide='ignore'):
+        return 20 * np.log10(rmsx / ref)
 
 
-def power_to_dB(power, ref: float = REFERENCE_PRESSURE_WATER, *,
-                floor: float = PRESSURE_FLOOR ** 2):
+def power_to_dB(power, ref: float = REFERENCE_PRESSURE_WATER):
     """Mean-square / power-like pressure quantity → level in dB re ``ref``.
 
     For a *squared* quantity (PSD in Pa²/Hz, SEL in Pa²·s, mean-square
-    pressure, an f-k spectrum, …) the level is ``10·log10(power / ref²)``. The
-    single conversion every spectral estimator should use: ``power / ref²`` is
-    floored at ``floor`` before the log, so a silent (zero) sample yields
-    -600 dB, the level view of the no-energy marker that
-    :func:`no_energy_mask` finds, instead of ``-inf`` (which would otherwise
-    poison a subsequent ``mean`` / ``histogram``).
+    pressure, an f-k spectrum, …) the level is ``10·log10(power / ref²)``,
+    the single conversion every spectral estimator uses. A silent (zero)
+    sample carries no energy and reads ``-inf`` whatever ``ref`` is, without
+    a warning: the level :func:`spl`, :func:`peak_level` and
+    :func:`sound_exposure_level` give a silent record. A ``NaN`` (no data)
+    stays ``NaN``.
 
     Parameters
     ----------
@@ -410,14 +406,6 @@ def power_to_dB(power, ref: float = REFERENCE_PRESSURE_WATER, *,
     ref : float, optional
         Reference pressure (default: 1 µPa, water). Use
         ``REFERENCE_PRESSURE_AIR`` for air.
-    floor : float, optional
-        Lower bound applied to the ratio ``power / ref²`` before the log,
-        guarding ``log10(0)``. The default ``PRESSURE_FLOOR**2`` (1e-60) puts
-        a silent input at ``10*log10(1e-60) = -600`` dB whatever ``ref`` is:
-        :data:`~uacpy.core.constants.NO_ENERGY_DB` with a level's sign, the
-        same level :func:`spl`, :func:`peak_level` and
-        :func:`sound_exposure_level` give a silent record
-        (``spl(0) == power_to_dB(0) == -600.0``).
 
     Returns
     -------
@@ -425,11 +413,11 @@ def power_to_dB(power, ref: float = REFERENCE_PRESSURE_WATER, *,
         Level in dB re ``ref``.
     """
     power = np.asarray(power, dtype=float)
-    return 10.0 * np.log10(np.maximum(power / (ref ** 2), floor))
+    with np.errstate(divide='ignore'):
+        return 10.0 * np.log10(power / (ref ** 2))
 
 
 def peak_level(x, ref: float = REFERENCE_PRESSURE_WATER, *, axis=None,
-               floor: float = PRESSURE_FLOOR ** 2,
                complex_record: Optional[str] = None):
     """Peak pressure level of a record — ``20·log10(max|x| / ref)``.
 
@@ -454,11 +442,6 @@ def peak_level(x, ref: float = REFERENCE_PRESSURE_WATER, *, axis=None,
     axis : int or tuple of int, optional
         Axes to take the maximum over. ``None`` reduces everything to a
         scalar; ``-1`` gives one level per record of a block.
-    floor : float, optional
-        Lower bound on the ratio of the SQUARED peak to ``ref**2`` before the
-        log, read the same way :func:`power_to_dB` reads it, so a silent
-        record returns -600 dB (the no-energy marker) rather than ``-inf`` —
-        which would poison any mean taken over a map of them.
     complex_record : {'analytic', 'baseband'}, optional
         Required for a complex record, ignored for a real one; as on
         :func:`spl`.
@@ -466,7 +449,7 @@ def peak_level(x, ref: float = REFERENCE_PRESSURE_WATER, *, axis=None,
     Returns
     -------
     float or ndarray
-        dB re ``ref``.
+        dB re ``ref``; ``-inf`` for a silent record, as :func:`spl`.
 
     Raises
     ------
@@ -476,16 +459,18 @@ def peak_level(x, ref: float = REFERENCE_PRESSURE_WATER, *, axis=None,
         missing sample is undefined. The record holds no sample along the
         reduced axis (:func:`_refuse_an_empty_record`).
     """
+    axis = normalize_axes(np.asarray(x), axis, 'peak_level')
     _refuse_an_empty_record(x, 'peak_level', axis)
     peak = np.max(_peak_amplitude(x, complex_record, 'peak_level'),
                   axis=axis)
     _refuse_a_non_finite_record(peak, x, 'peak_level', axis)
-    return 20 * np.log10(np.maximum(peak / ref, np.sqrt(floor)))
+    with np.errstate(divide='ignore'):
+        return 20 * np.log10(peak / ref)
 
 
 def sound_exposure_level(pressure, sample_rate: float,
                          ref: float = REFERENCE_PRESSURE_WATER, *,
-                         axis: int = -1, floor: float = PRESSURE_FLOOR ** 2,
+                         axis: int = -1,
                          complex_record: Optional[str] = None,
                          weighting=None):
     """Sound exposure level of a pressure record —
@@ -530,8 +515,6 @@ def sound_exposure_level(pressure, sample_rate: float,
     axis : int, default -1
         Time axis. Every other axis is carried through, so a
         ``(depth, range, time)`` block returns a map.
-    floor : float, optional
-        As :func:`power_to_dB`.
     complex_record : {'analytic', 'baseband'}, optional
         Required for a complex record, ignored for a real one; as on
         :func:`spl`. A weighted level refuses a baseband record, whose
@@ -545,7 +528,7 @@ def sound_exposure_level(pressure, sample_rate: float,
     Returns
     -------
     float or ndarray
-        dB re ``ref²``·s.
+        dB re ``ref²``·s; ``-inf`` for a silent record, as :func:`spl`.
 
     Raises
     ------
@@ -558,19 +541,20 @@ def sound_exposure_level(pressure, sample_rate: float,
     who = 'sound_exposure_level'
     fs = _exposure_rate(sample_rate, who)
     warn_in_air_group_in_water(weighting, ref, who)
+    axis = normalize_axis(np.asarray(pressure), axis, who)
     _refuse_an_empty_record(pressure, who, axis)
     if weighting is None:
         p2 = _squared_pressure(pressure, complex_record, who)
         energy = np.sum(p2, axis=axis)
         _refuse_a_non_finite_record(energy, pressure, who, axis)
-        return power_to_dB(energy / fs, ref, floor=floor)
+        return power_to_dB(energy / fs, ref)
     x = np.moveaxis(_real_pressure(np.asarray(pressure), complex_record, who),
                     axis, -1)
     rows = x.reshape(-1, x.shape[-1])
     energy = np.zeros(rows.shape[0])
     for channels, _start, y in _weighted_blocks(rows, fs, weighting, who=who):
         energy[channels] += np.sum(y ** 2, axis=-1)
-    return power_to_dB(energy.reshape(x.shape[:-1]) / fs, ref, floor=floor)
+    return power_to_dB(energy.reshape(x.shape[:-1]) / fs, ref)
 
 
 def _refuse_an_empty_record(pressure, who, axis):
@@ -637,7 +621,6 @@ def cumulative_sound_exposure_level(pressure, sample_rate: float,
                                     step: float = 1.0,
                                     reset: Optional[float] = None,
                                     weighting=None, axis: int = -1,
-                                    floor: float = PRESSURE_FLOOR ** 2,
                                     complex_record: Optional[str] = None):
     """The sound exposure level accumulated over a record, at the end of
     every ``step`` seconds.
@@ -677,8 +660,6 @@ def cumulative_sound_exposure_level(pressure, sample_rate: float,
         As on :func:`sound_exposure_level`.
     axis : int, default -1
         Time axis; the curve replaces it, one value per step.
-    floor : float, optional
-        As :func:`power_to_dB`.
     complex_record : {'analytic', 'baseband'}, optional
         As on :func:`sound_exposure_level`.
 
@@ -713,8 +694,10 @@ def cumulative_sound_exposure_level(pressure, sample_rate: float,
     fs = _exposure_rate(sample_rate, who)
     warn_in_air_group_in_water(weighting, ref, who)
     step = require_positive_finite_scalar(step, who, "step", " s")
-    _refuse_an_empty_record(pressure, who, axis)
-    x = np.moveaxis(np.asarray(pressure), axis, -1)
+    x = np.asarray(pressure)
+    time_axis = normalize_axis(x, axis, who)
+    _refuse_an_empty_record(x, who, time_axis)
+    x = np.moveaxis(x, time_axis, -1)
     n = x.shape[-1]
     per_step = step * fs
     if per_step < 1.0:
@@ -755,7 +738,8 @@ def cumulative_sound_exposure_level(pressure, sample_rate: float,
     times = np.minimum((np.arange(n_steps) + 1) * step, n / fs)
     return CumulativeExposure(
         times=times,
-        levels_dB=np.moveaxis(power_to_dB(running, ref, floor=floor), -1, axis),
+        levels_dB=np.moveaxis(power_to_dB(running, ref), -1,
+                              time_axis),
         ref=float(ref), axis=int(axis))
 
 
@@ -816,12 +800,11 @@ def track_exposure(sel_dB, ranges, positions, *, closest_approach,
     with ``SEL(r_i)`` interpolated linearly in range. This assumes the
     environment is the same along the track (range-independent, or one
     bearing standing for all). The interpolation is in dB, except next to a
-    no-energy cell of ``sel_dB`` (the -600 dB marker,
-    :func:`no_energy_mask`), which holds no level: there the energy is
-    interpolated, the cell counting as zero, so an event halfway between a
-    150 dB cell and a no-energy one counts 146.99 dB. An event between two
-    no-energy cells contributes nothing; a receiver all of whose events do
-    keeps the marker.
+    no-energy cell of ``sel_dB`` (``-inf``), which holds no level: there the
+    energy is interpolated, the cell counting as zero, so an event halfway
+    between a 150 dB cell and a no-energy one counts 146.99 dB. An event
+    between two no-energy cells contributes nothing; a receiver all of
+    whose events do reads ``-inf``.
 
     This is the computation impact studies of survey lines make. Etter
     (*Underwater Acoustic Modeling and Simulation*, sect. 6.16.3) summarises
@@ -873,8 +856,8 @@ def track_exposure(sel_dB, ranges, positions, *, closest_approach,
     event_duration : float, optional
         Seconds each event lasts, for a continuous source: ``sel_dB`` is then
         a received level, and each event's SEL is that level plus
-        ``10·log10(event_duration / 1 s)``; a no-energy cell keeps the
-        marker. ``None`` (default) reads ``sel_dB`` as single-event SELs.
+        ``10·log10(event_duration / 1 s)``; a no-energy cell stays
+        ``-inf``. ``None`` (default) reads ``sel_dB`` as single-event SELs.
     per_event : bool, default False
         ``True`` returns each event's SEL at the receiver — the summands of
         the cumulative SEL, interpolated as the sum interpolates them — on a
@@ -933,8 +916,8 @@ def track_exposure(sel_dB, ranges, positions, *, closest_approach,
         held = require_positive_finite_scalar(event_duration, who,
                                               "event_duration", " s")
         # SEL of a constant level held over the interval (Ainslie Eq. 3.155);
-        # a no-energy cell holds no level, so it keeps the marker.
-        sel = np.where(no_energy_mask(sel), sel, sel + 10.0 * np.log10(held))
+        # a no-energy cell (-inf) stays -inf.
+        sel = sel + 10.0 * np.log10(held)
     # One receiver row of the plan view at a time: the whole
     # (..., along, closest_approach, event) block can outgrow memory.
     rows = []
@@ -978,7 +961,7 @@ def track_exposure(sel_dB, ranges, positions, *, closest_approach,
                        list(range(position, position + added)))
 
 
-def transmission_loss_dB(pressure, *, floor: float = PRESSURE_FLOOR):
+def transmission_loss_dB(pressure):
     """Complex pressure → transmission loss in dB — ``-20·log10(|p|)``.
 
     The canonical conversion every uacpy result uses for a TL view
@@ -990,10 +973,10 @@ def transmission_loss_dB(pressure, *, floor: float = PRESSURE_FLOOR):
     the opposite sign to :func:`spl` and :func:`power_to_dB`. It also takes
     the pressure itself, not its square.
 
-    ``|p|`` is clamped at :data:`~uacpy.core.constants.PRESSURE_FLOOR`
-    first, which caps an exactly-zero sample — a cell no energy reached —
-    at 600 dB rather than ``+inf``, keeping the array finite for plotting
-    and reductions. Shape is preserved; nothing is squeezed.
+    An exactly-zero sample — a cell no energy reached — has the loss
+    ``+inf``, without a warning: the loss view of the ``-inf`` level the
+    level helpers give a silent record. A ``NaN`` (no data) stays ``NaN``.
+    Shape is preserved; nothing is squeezed.
 
     Parameters
     ----------
@@ -1002,21 +985,14 @@ def transmission_loss_dB(pressure, *, floor: float = PRESSURE_FLOOR):
         expressed in. There is no ``ref``: a loss is a ratio to the 1 m
         reference the pressure already carries, so there is nothing to
         divide by.
-    floor : float, optional
-        Lower bound on ``|p|`` ITSELF before the log — not on the squared
-        ratio ``|p|²/ref²`` as the ``floor`` of :func:`spl`,
-        :func:`peak_level` and :func:`power_to_dB` is — so the default
-        :data:`PRESSURE_FLOOR` caps a loss at 600 dB (:data:`NO_ENERGY_DB`,
-        the no-energy marker), the loss view of the -600 dB the level
-        helpers give a silent record. Pass ``0.0`` for the unclamped
-        ``+inf``.
 
     Returns
     -------
     ndarray
         Loss in dB, same shape as ``pressure``.
     """
-    return -20.0 * np.log10(np.maximum(np.abs(pressure), floor))
+    with np.errstate(divide='ignore'):
+        return -20.0 * np.log10(np.abs(pressure))
 
 
 def sum_levels_dB(*levels_dB, axis=None):
@@ -1067,12 +1043,8 @@ def sum_levels_dB(*levels_dB, axis=None):
                 remediation="Pass the levels stacked in one array with "
                             "axis=, or as separate arguments without it.")
         levels = np.asarray(levels_dB[0], dtype=float)
-        try:
-            stack = np.moveaxis(levels, axis, 0)
-        except (np.exceptions.AxisError, TypeError) as exc:
-            raise ConfigurationError(
-                f"sum_levels_dB: axis={axis!r} is not an axis of levels "
-                f"shaped {levels.shape}.") from exc
+        stack = np.moveaxis(levels,
+                            normalize_axis(levels, axis, "sum_levels_dB"), 0)
     else:
         arrs = [np.asarray(x, dtype=float) for x in levels_dB]
         try:
@@ -1090,10 +1062,6 @@ def sum_levels_dB(*levels_dB, axis=None):
     with np.errstate(invalid='ignore'):
         total = (10.0 / ln10) * np.logaddexp.reduce(stack * (ln10 / 10.0),
                                                      axis=0)
-    # The sum of no-energy markers is the marker: two -600 dB cells sum to
-    # -596.99, which no_energy_mask would read as a level.
-    total = np.where(np.all(no_energy_mask(stack), axis=0)
-                     & ~no_energy_mask(total), -NO_ENERGY_DB, total)
     return float(total) if np.ndim(total) == 0 else total
 
 
@@ -1103,13 +1071,25 @@ def integrate_psd(psd, frequencies, freq_min=None, freq_max=None, *,
     ``[freq_min, freq_max]`` Hz: ``∫ psd df``, in ``psd`` units × Hz (Pa²/Hz →
     Pa²).
 
-    The band edges are spliced into the grid points inside the band and
-    ``psd`` is interpolated linearly onto them, so the edge intervals carry
-    their true width; the trapezoid rule then runs over those nodes. An unset
-    edge is the grid's own end. ``frequencies`` is strictly increasing and
-    the band lies inside it: a band reaching past the grid would integrate
-    only the covered part, which is not that band's power, so it is refused.
-    ``psd`` is non-negative.
+    The samples are bins, summed: each is one constant density over the
+    band between the midpoints to its neighbours (``f ± df/2`` on an FFT
+    grid), an end sample reaching as far past the grid as toward its
+    neighbour and nothing reaching below 0 Hz, and the band takes each bin
+    by the part of it inside ``[freq_min, freq_max]``. A sample at 0 Hz is
+    a record's mean, in no band. It is the one rule by which the package
+    integrates a spectral density, an estimate's or a model curve's, the sum
+    :func:`uacpy.acoustic_signal.band_levels` and
+    :func:`uacpy.acoustic_signal.sound_exposure` make. With both edges on
+    samples it weights each sample as the trapezoid rule does; an edge
+    between samples takes its bin's constant density.
+
+    An unset edge is the end of the bins: the whole spectrum is the sum of
+    every bin, from the lower edge of the first (clipped at 0 Hz) to the
+    upper edge of the last; a band from 0 Hz is inside the bins of a grid
+    that holds a 0 Hz sample, which adds nothing to it. ``frequencies`` is
+    strictly increasing and the band lies inside the bins: a band reaching
+    past them would integrate only the covered part, which is not that
+    band's power, so it is refused. ``psd`` is non-negative.
 
     Parameters
     ----------
@@ -1120,7 +1100,7 @@ def integrate_psd(psd, frequencies, freq_min=None, freq_max=None, *,
         Strictly increasing frequencies (Hz), one per sample of ``psd``
         along ``axis``.
     freq_min, freq_max : float, optional
-        The band (Hz); an unset edge is the grid's own end.
+        The band (Hz); an unset edge is the end of the bins.
     axis : int, default -1
         The frequency axis of ``psd``.
 
@@ -1130,63 +1110,96 @@ def integrate_psd(psd, frequencies, freq_min=None, freq_max=None, *,
         The band power: a float for one spectrum, ``psd``'s shape without
         ``axis`` otherwise.
     """
+    return _integrate_psd(psd, frequencies, freq_min, freq_max, axis,
+                          who="integrate_psd")
+
+
+def _integrate_psd(psd, frequencies, freq_min, freq_max, axis, *, who,
+                   psd_name='psd', frequencies_name='frequencies'):
+    """:func:`integrate_psd` reporting its refusals as ``who``, the public
+    function the caller called (``band_level``, ``weighted_level``), with
+    ``psd_name`` and ``frequencies_name`` the names of its arguments."""
     psd = np.asarray(psd, dtype=float)
     f = np.asarray(frequencies, dtype=float)
     if psd.ndim == 0 or f.ndim != 1:
         raise ConfigurationError(
-            f"integrate_psd: psd holds spectra along axis= and frequencies "
-            f"is one 1-D axis; got shapes {psd.shape} and {f.shape}.")
-    axis = normalize_axis(psd, axis, "integrate_psd")
+            f"{who}: {psd_name} holds spectra along axis= and "
+            f"{frequencies_name} is one 1-D axis; got shapes {psd.shape} and "
+            f"{f.shape}.",
+            code='psd.shape_mismatch',
+            parameter=frequencies_name if psd.ndim else psd_name)
+    axis = normalize_axis(psd, axis, who)
     if psd.shape[axis] != f.size:
         raise ConfigurationError(
-            f"integrate_psd: psd has {psd.shape[axis]} samples along "
-            f"axis={axis} (shape {psd.shape}) but frequencies has {f.size}; "
-            f"one value of psd per frequency along axis=.")
-    if f.size < 2 or np.any(np.diff(f) <= 0):
+            f"{who}: {psd_name} has {psd.shape[axis]} samples along "
+            f"axis={axis} (shape {psd.shape}) but {frequencies_name} has "
+            f"{f.size}; one value of {psd_name} per frequency along axis=.",
+            code='psd.shape_mismatch', parameter=frequencies_name)
+    if f.size < 2:
         raise ConfigurationError(
-            "integrate_psd: frequencies must be at least two strictly "
-            "increasing samples to span a band.")
+            f"{who}: {frequencies_name} must hold at least two samples to "
+            f"span a band; got {f.size}.",
+            code='frequencies.no_band', parameter=frequencies_name)
+    if not f[-1] > 0:
+        raise ConfigurationError(
+            f"{who}: {frequencies_name} must reach above 0 Hz to span a band "
+            f"(a sample at or below 0 Hz is in no band); the last is "
+            f"{f[-1]:g} Hz.",
+            code='frequencies.no_band', parameter=frequencies_name)
+    if np.any(np.diff(f) <= 0):
+        raise ConfigurationError(
+            f"{who}: {frequencies_name} must be strictly increasing; got "
+            f"{int(np.count_nonzero(np.diff(f) <= 0))} non-increasing "
+            f"step(s).",
+            code='axis.not_increasing', parameter=frequencies_name)
     if np.any(psd < 0):
         raise ConfigurationError(
-            f"integrate_psd: psd holds {int(np.count_nonzero(psd < 0))} "
-            f"negative value(s); a power spectral density is non-negative.")
-    lo = f[0] if freq_min is None else float(freq_min)
-    hi = f[-1] if freq_max is None else float(freq_max)
+            f"{who}: {psd_name} holds {int(np.count_nonzero(psd < 0))} "
+            f"negative value(s); a power spectral density is non-negative.",
+            code='value.negative', parameter=psd_name)
+    bin_lo, bin_hi = bin_edges(f)
+    covered_min, covered_max = covered_extent(f)
+    lo = covered_min if freq_min is None else float(freq_min)
+    hi = covered_max if freq_max is None else float(freq_max)
     if not lo < hi:
         raise ConfigurationError(
-            f"integrate_psd: need freq_min < freq_max; got [{lo:g}, {hi:g}] Hz.")
-    if (lo < f[0] * (1.0 - BAND_EDGE_RTOL)
-            or hi > f[-1] * (1.0 + BAND_EDGE_RTOL)):
+            f"{who}: need freq_min < freq_max; got [{lo:g}, {hi:g}] Hz.",
+            code='freq_min.not_below_freq_max', parameter='freq_min')
+    (idx, share), = fractional_bin_weights(f, [(lo, None, hi)])
+    below = lo < covered_min * (1.0 - BAND_EDGE_RTOL)
+    if below or hi > covered_max * (1.0 + BAND_EDGE_RTOL):
         raise ConfigurationError(
-            f"integrate_psd: the band [{lo:g}, {hi:g}] Hz reaches past the "
-            f"spectrum's [{f[0]:g}, {f[-1]:g}] Hz; the covered part alone is "
-            f"not the band's power.",
+            f"{who}: the band [{lo:g}, {hi:g}] Hz reaches past the "
+            f"bins of the spectrum, [{covered_min:g}, {covered_max:g}] Hz; "
+            f"the covered part alone is not the band's power.",
             remediation="Pass a spectrum that spans the band, or a band "
-                        "inside it.")
-    interior = f[(f > lo) & (f < hi)]
-    nodes = np.unique(np.concatenate(([lo], interior, [hi])))
-    # Linear interpolation of every spectrum onto the nodes, along axis.
-    right = np.clip(np.searchsorted(f, nodes, side='right'), 1, f.size - 1)
-    left = right - 1
-    weight = np.clip((nodes - f[left]) / (f[right] - f[left]), 0.0, 1.0)
-    x = np.moveaxis(psd, axis, -1)
-    on_nodes = x[..., left] * (1.0 - weight) + x[..., right] * weight
-    power = np.trapezoid(on_nodes, nodes, axis=-1)
+                        "inside it.",
+            code='band.not_covered',
+            parameter='freq_min' if below else 'freq_max')
+    if not overlaps_a_counted_bin((idx, share)):
+        raise ConfigurationError(
+            f"{who}: the band [{lo:g}, {hi:g}] Hz lies wholly inside the "
+            f"0 Hz sample's bin, which holds the record's mean and no band's "
+            f"power: no bin that counts states its power.",
+            remediation="Pass a band reaching above the first positive "
+                        "bin's lower edge, or a spectrum with finer bins.",
+            code='band.not_covered', parameter='freq_max')
+    # Only the bins the band overlaps are read, so a sample outside it
+    # (a NaN, say) does not reach the sum.
+    x = np.moveaxis(psd, axis, -1)[..., idx]
+    power = (x * (share * (bin_hi - bin_lo)[idx])).sum(axis=-1)
     return float(power) if power.ndim == 0 else power
 
 
 def band_level(level_density_dB, frequencies, freq_min=None,
                freq_max=None, *, axis: int = -1):
     """Band level (dB re ref²) of a level density (dB re ref²/Hz) over
-    ``[freq_min, freq_max]`` Hz: ``10·log10 ∫ 10^(L/10) df``, integrated by
-    :func:`integrate_psd`.
+    ``[freq_min, freq_max]`` Hz: ``10·log10 ∫ 10^(L/10) df``, the bin sum of
+    :func:`integrate_psd` (an unset edge is the end of the bins).
 
-    A band that carries no power (every level ``-inf``) is ``-inf``, the
-    level of an empty band throughout uacpy. A band whose every density is
-    the no-energy marker (-600 dB, :func:`no_energy_mask`: a silent record's
-    spectrum) is the marker, as :func:`sum_levels_dB` keeps it: integrated,
-    -600 dB/Hz over 1 kHz would read -570 dB, a level the mask no longer
-    sees.
+    A band whose every level is ``-inf`` (a silent record's spectrum, a
+    switched-off source, a weighting that counts no frequency) carries no
+    power and is ``-inf``.
 
     Parameters
     ----------
@@ -1196,7 +1209,7 @@ def band_level(level_density_dB, frequencies, freq_min=None,
     frequencies : array_like
         Strictly increasing frequencies (Hz), one per sample along ``axis``.
     freq_min, freq_max : float, optional
-        The band (Hz); an unset edge is the grid's own end.
+        The band (Hz); an unset edge is the end of the bins.
     axis : int, default -1
         The frequency axis of ``level_density_dB``.
 
@@ -1206,31 +1219,34 @@ def band_level(level_density_dB, frequencies, freq_min=None,
         The band level: a float for one spectrum, the input's shape without
         ``axis`` otherwise.
     """
+    return _band_level(level_density_dB, frequencies, freq_min, freq_max,
+                       axis, who="band_level")
+
+
+def _band_level(level_density_dB, frequencies, freq_min, freq_max, axis, *,
+                who, density_name='level_density_dB',
+                frequencies_name='frequencies'):
+    """:func:`band_level` reporting its refusals as ``who`` with its
+    arguments' names (:func:`_integrate_psd`)."""
+    names = dict(who=who, psd_name=density_name,
+                 frequencies_name=frequencies_name)
     density = np.asarray(level_density_dB, dtype=float)
     linear = 10.0 ** (density / 10.0)
-    power = integrate_psd(linear, frequencies, freq_min, freq_max, axis=axis)
-    # The power of the densities that are levels: none, while the markers
-    # carry some, means every density feeding the band is the marker.
-    levels_power = integrate_psd(np.where(no_energy_mask(density), 0.0, linear),
-                                 frequencies, freq_min, freq_max, axis=axis)
+    power = _integrate_psd(linear, frequencies, freq_min, freq_max, axis,
+                           **names)
     with np.errstate(divide='ignore'):
         level = 10.0 * np.log10(power)
-    level = np.where((levels_power == 0.0) & (power > 0.0), -NO_ENERGY_DB,
-                     level)
     return float(level) if np.ndim(level) == 0 else level
 
 
 def received_level_dB(source_level_dB, tl_dB):
-    """Received level ``SL - TL`` (dB re 1 µPa²), keeping the no-energy
-    marker.
+    """Received level ``SL - TL`` (dB re 1 µPa²).
 
     The propagation term of the sonar equation: a transmission loss is
     referenced to a unit source at 1 m, and subtracting it from the level
     the source is driven at gives what a hydrophone there reads. A cell no
-    energy reached carries the loss marker (``|TL| >= NO_ENERGY_DB``, see
-    :func:`no_energy_mask`); ``SL - 600`` would be a finite level hundreds
-    of dB down that no mask recognises, so such a cell is returned as
-    ``-NO_ENERGY_DB``, the level view of the same marker.
+    energy reached has the loss ``+inf`` and receives ``-inf``; a ``NaN``
+    (no data) stays ``NaN``.
 
     Parameters
     ----------
@@ -1248,51 +1264,10 @@ def received_level_dB(source_level_dB, tl_dB):
     --------
     >>> float(received_level_dB(180.0, 60.0))
     120.0
-    >>> float(received_level_dB(180.0, 600.0))
-    -600.0
+    >>> float(received_level_dB(180.0, np.inf))
+    -inf
     """
     sl = np.asarray(source_level_dB, dtype=float)
     tl = np.asarray(tl_dB, dtype=float)
-    level = np.where(no_energy_mask(tl), -NO_ENERGY_DB, sl - tl)
+    level = sl - tl
     return float(level) if level.ndim == 0 else level
-
-
-def no_energy_mask(levels_dB):
-    """``True`` where a dB level is the no-energy marker, not a level.
-
-    uacpy writes a cell no energy reached as an exact zero and lets
-    :data:`~uacpy.core.constants.PRESSURE_FLOOR` speak for it, so its loss is
-    600 dB (:data:`~uacpy.core.constants.NO_ENERGY_DB`) and its level -600
-    dB; a silent record's level is -600 dB too, through :func:`spl`,
-    :func:`peak_level`, :func:`sound_exposure_level` and
-    :func:`power_to_dB`. That number is finite, so a reduction that masks only NaN/inf would
-    average it in as a real 600 dB loss — one such cell in 50 turns a 0.8 dB
-    model agreement into 75 dB. Every metric and plotter excludes cells with
-    this one predicate.
-
-    The test is on MAGNITUDE, ``|level| >= NO_ENERGY_DB``, which covers a
-    loss view (+600) and a level view (-600) of the same cell. A genuine deep
-    null — a real 76 dB or even a round-off 325 dB — is kept: only the marker
-    reaches 600.
-
-    Anything that turns a loss into another level has to carry the marker
-    across, or this predicate stops seeing it: ``SL - TL`` puts a
-    no-energy cell at ``SL - 600``. :func:`received_level_dB` does, and
-    :meth:`~uacpy.Field.at_source_level` goes through it; the sonar budgets
-    (:func:`uacpy.sonar.echo_level`, :func:`uacpy.sonar.passive_signal_excess`,
-    :func:`uacpy.sonar.active_signal_excess` and the two signal-excess
-    ``*_field`` forms) mask on the one-way TL.
-
-    Parameters
-    ----------
-    levels_dB : array_like
-        Levels or losses in dB.
-
-    Returns
-    -------
-    ndarray of bool
-        Same shape as ``levels_dB``; NaN is not the marker (it is no data).
-    """
-    x = np.asarray(levels_dB, dtype=float)
-    with np.errstate(invalid='ignore'):
-        return np.abs(x) >= NO_ENERGY_DB

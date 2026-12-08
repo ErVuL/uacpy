@@ -227,34 +227,34 @@ def resolve_pulse_band(deck: float, frequencies, time, time_max: float, *,
                        model_name,
                        deck_name: str = 'source.frequencies[0]'
                        ) -> _PulseBand:
-    """The pulse band the deck carries, edge by edge, with each edge's
-    origin: the pinned ``freq_min`` / ``freq_max``; else the span of
-    ``frequencies``, the band a Source listing several frequencies names
-    (``None`` for a one-frequency Source); else the band
-    :func:`derived_band` derives with the ``time_max`` record (a canned
-    pulse's on the deck frequency ``deck``, named ``deck_name``).
+    """The pulse band the deck carries, with each edge's origin: the span
+    of ``frequencies``, the band a Source listing several frequencies names
+    (``None`` for a one-frequency Source), beside which a run has refused a
+    pinned edge in stage 2
+    (:func:`~uacpy.models._band.refuse_band_knobs_beside_a_source_band`);
+    else edge by edge, the pinned ``freq_min`` / ``freq_max`` and, for an
+    edge left unset, the band :func:`derived_band` derives with the
+    ``time_max`` record (a canned pulse's on the deck frequency ``deck``,
+    named ``deck_name``).
 
     Refuses a waveform the base rule derives no band from (the
-    synthesising engines' refusal) and a resolved band with
-    ``freq_min >= freq_max``.
+    synthesising engines' refusal) and a pinned edge on the wrong side of
+    the derived one (``freq_min >= freq_max``).
     """
+    if frequencies is not None:
+        grid = np.atleast_1d(np.asarray(frequencies, dtype=float))
+        return _PulseBand(float(grid.min()), float(grid.max()),
+                          _BAND_FROM_FREQUENCIES, _BAND_FROM_FREQUENCIES)
     derived = None
     if pinned_f_min is None or pinned_f_max is None:
-        if frequencies is not None:
-            grid = np.atleast_1d(np.asarray(frequencies, dtype=float))
-            derived = _PulseBand(
-                float(grid.min()), float(grid.max()),
-                _BAND_FROM_FREQUENCIES, _BAND_FROM_FREQUENCIES)
-        else:
-            derived = derived_band(deck, time, time_max,
-                                   pulse_type=pulse_type,
-                                   deck_name=deck_name)
-            if derived is None:
-                # The base rule's own refusal, with its reason.
-                time_series_band(
-                    pad_waveform_to_duration(
-                        time.source_waveform, time.sample_rate, time_max),
-                    time.sample_rate, model_name=model_name)
+        derived = derived_band(deck, time, time_max,
+                               pulse_type=pulse_type, deck_name=deck_name)
+        if derived is None:
+            # The base rule's own refusal, with its reason.
+            time_series_band(
+                pad_waveform_to_duration(
+                    time.source_waveform, time.sample_rate, time_max),
+                time.sample_rate, model_name=model_name)
     if pinned_f_min is not None:
         freq_min, freq_min_origin = float(pinned_f_min), 'SPARC(freq_min=…)'
     else:
@@ -264,37 +264,44 @@ def resolve_pulse_band(deck: float, frequencies, time, time_max: float, *,
     else:
         freq_max, freq_max_origin = derived.freq_max, derived.freq_max_origin
     if not freq_min < freq_max:
+        # Two pinned edges were refused at construction
+        # (models._knobs.band_edges), so one edge is pinned here, the
+        # other derived: the pinned one is the one to move.
         raise ConfigurationError(
-            f"SPARC pulse band requires freq_min < freq_max; got "
-            f"freq_min={freq_min:g} Hz ({freq_min_origin}), freq_max={freq_max:g} Hz "
-            f"({freq_max_origin}).",
+            f"{model_name}: freq_min={freq_min:g} Hz ({freq_min_origin}) is "
+            f"not below freq_max={freq_max:g} Hz ({freq_max_origin}). The "
+            f"deck's pulse-band line carries the two as fMin fMax "
+            f"(sparc.f90:107).",
             remediation=(
-                "Pin both edges with SPARC(freq_min=..., freq_max=...), or pass "
-                "a Source listing frequencies that span a band."),
-        )
+                "Move the pinned edge past the derived one, or pin both "
+                "edges with SPARC(freq_min=..., freq_max=...)."),
+            code='freq_min.not_below_freq_max',
+            parameter=('freq_min' if pinned_f_min is not None
+                       else 'freq_max' if pinned_f_max is not None
+                       else None))
     return _PulseBand(freq_min, freq_max, freq_min_origin, freq_max_origin,
                       None if derived is None else derived.grid)
 
 
 def frequencies_span_notice(band: _PulseBand, frequencies, deck: float,
                             deck_origin: str) -> Optional[Notice]:
-    """A notice when the Source's frequencies set an edge of the pulse
-    band, else ``None``. SPARC marches one pulse in time (doc/sparc.htm), so
-    the values set only the band edges they span, not a grid of solves, and
+    """A notice when the Source's frequencies set the pulse band (both its
+    edges: :func:`resolve_pulse_band`), else ``None``. SPARC marches one
+    pulse in time (doc/sparc.htm), so the values set only the band edges
+    they span, not a grid of solves, and
     the result's frequency axis is the deck frequency ``deck``
     (:func:`deck_frequency`, from ``deck_origin``), which the deck converts the
     attenuation at and builds a canned pulse on, with the band as its
     :attr:`~uacpy.core.results.Field.band`."""
-    if _BAND_FROM_FREQUENCIES not in (band.freq_min_origin,
-                                      band.freq_max_origin):
+    if band.freq_min_origin != _BAND_FROM_FREQUENCIES:
         return None
     grid = np.atleast_1d(np.asarray(frequencies, dtype=float))
     return Notice(
         "the Source's frequencies set the pulse band edges only",
         f"SPARC marches one pulse in time (doc/sparc.htm), so the "
-        f"{grid.size} frequencies of the Source set only the pulse band: "
-        f"freq_min = {band.freq_min:g} Hz ({band.freq_min_origin}), "
-        f"freq_max = {band.freq_max:g} Hz ({band.freq_max_origin}). The "
+        f"{grid.size} frequencies of the Source set only the pulse band, "
+        f"their span: freq_min = {band.freq_min:g} Hz, "
+        f"freq_max = {band.freq_max:g} Hz. The "
         f"result's frequency axis is the deck frequency "
         f"{deck:g} Hz, {deck_origin}, which the deck "
         f"converts the attenuation at and builds a canned pulse on, and the "

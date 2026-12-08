@@ -16,9 +16,9 @@ from uacpy.core.acoustics.ray_geometry import polyline_miss_distance
 from uacpy.core._export import (FrozenDict, FrozenList, _from_json,
                                 _to_json, read_only)
 
+from uacpy.core._grid import axis_match_tolerance
 from uacpy.core.results._base import (PhaseReference, Result, _count,
-                                      _window_pair, axis_match_tolerance,
-                                      coordinate_axis)
+                                      _window_pair, coordinate_axis)
 from uacpy.core.results.quantities import coordinate_unit
 from uacpy.core._repr import count
 
@@ -326,7 +326,8 @@ class Arrivals(Result):
                 "Arrivals: metadata carries 'absorption', which is an "
                 "attribute of the arrivals, not metadata.",
                 remediation="Pass it as a keyword: Arrivals(..., "
-                            "absorption=...).")
+                            "absorption=...).",
+                code='metadata.restates_field', parameter='metadata')
         super().__init__(**kwargs)
         self._absorption = absorption
         self.receiver_depths = np.atleast_1d(np.asarray(receiver_depths, dtype=float))
@@ -2089,7 +2090,7 @@ class Arrivals(Result):
 
 def _axis_index(axis: np.ndarray, value: float, who: str, name: str) -> int:
     """Index of ``value`` on ``axis``, matched within
-    :func:`~uacpy.core.results._base.axis_match_tolerance`."""
+    :func:`~uacpy.core._grid.axis_match_tolerance`."""
     axis = np.asarray(axis, dtype=float).ravel()
     hits = np.flatnonzero(np.abs(axis - value)
                           <= axis_match_tolerance(axis, value))
@@ -2121,7 +2122,7 @@ def _pair_index(depths: np.ndarray, ranges: np.ndarray, depth: float,
                 rng: float, who: str) -> int:
     """Index ``i`` of the irregular-grid receiver ``(depths[i], ranges[i])``
     at ``(depth, rng)``, each matched within
-    :func:`~uacpy.core.results._base.axis_match_tolerance`."""
+    :func:`~uacpy.core._grid.axis_match_tolerance`."""
     depths = np.asarray(depths, dtype=float).ravel()
     ranges = np.asarray(ranges, dtype=float).ravel()
     hits = np.flatnonzero(

@@ -9,6 +9,7 @@ zero-area range cell — is pinned alongside it so closing the guard cannot
 close those too.
 """
 
+import math
 import warnings
 from decimal import Decimal
 from fractions import Fraction
@@ -16,10 +17,14 @@ from fractions import Fraction
 import numpy as np
 from uacpy.core.units import mps_to_knots
 import pytest
-from scipy.stats import norm
+from scipy.integrate import quad
+from scipy.optimize import brentq
+from scipy.special import k1
+from scipy.stats import gamma, nbinom, ncx2, norm
 
 from uacpy import sonar
-from uacpy.core.exceptions import ConfigurationError
+from uacpy.core.exceptions import (ConfigurationError, FallbackWarning,
+                                   NumericsWarning, ValidityWarning)
 from uacpy.sonar import (APL_UW_SEDIMENTS, BottomParameters,
                          apl_uw_bottom_backscatter, apl_uw_bottom_loss,
                          apl_uw_surface_backscatter)
@@ -83,24 +88,23 @@ class TestReverberation:
         # re-derives it.
         assert rl[0] == pytest.approx(98.751, abs=0.01)
 
-    def test_a_no_energy_cell_keeps_the_marker(self):
-        """A 600 dB TL cell (no energy) reads the -600 dB level marker, as
-        the echo level does, not SL - 1200 + S + cell — on the boundary and
-        the volume levels alike."""
-        from uacpy.core.acoustics.levels import no_energy_mask
-        from uacpy.core.constants import NO_ENERGY_DB
+    def test_a_no_energy_cell_reads_minus_infinity(self):
+        """A TL cell of +inf (no energy) gives a reverberation level of
+        -inf, as the echo level does, without a warning — on the boundary
+        and the volume levels alike."""
         r = np.array([1000.0, 2000.0])
-        tl = np.array([60.0, NO_ENERGY_DB])
-        rl = sonar.boundary_reverberation(
-            r, 220.0, -40.0, pulse_length=0.1,
-            horizontal_beamwidth=0.1, sound_speed=1500.0, tl_dB=tl)
-        assert rl[1] == -NO_ENERGY_DB
+        tl = np.array([60.0, np.inf])
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            rl = sonar.boundary_reverberation(
+                r, 220.0, -40.0, pulse_length=0.1,
+                horizontal_beamwidth=0.1, sound_speed=1500.0, tl_dB=tl)
+            rv = sonar.volume_reverberation(
+                r, 220.0, -70.0, pulse_length=0.1, solid_angle_beamwidth=0.1,
+                sound_speed=1500.0, tl_dB=tl)
+        assert rl[1] == -np.inf
         assert rl[0] == pytest.approx(98.751, abs=0.01)
-        rv = sonar.volume_reverberation(
-            r, 220.0, -70.0, pulse_length=0.1, solid_angle_beamwidth=0.1,
-            sound_speed=1500.0, tl_dB=tl)
-        assert no_energy_mask(rv).tolist() == [False, True]
-        assert rv[1] == -NO_ENERGY_DB
+        assert rv[1] == -np.inf
         assert rv[0] == pytest.approx(sonar.volume_reverberation(
             r[:1], 220.0, -70.0, pulse_length=0.1, solid_angle_beamwidth=0.1,
             sound_speed=1500.0, tl_dB=tl[:1])[0])
@@ -276,6 +280,16 @@ class TestSonarEquation:
         assert np.isnan(sonar.detection_ranges(r, signal_excess_dB=se, crossing='first'))
         with pytest.raises(ConfigurationError, match="crossing must be"):
             sonar.detection_ranges(r, signal_excess_dB=se, crossing='last')
+
+    @pytest.mark.parametrize('axis, code', [
+        (True, 'array_axis.not_an_integer'), (0.5, 'array_axis.not_an_integer'),
+        (2, 'array_axis.out_of_range')])
+    def test_detection_range_axis_is_one_of_the_curves(self, axis, code):
+        r = np.linspace(1, 10, 10)
+        with pytest.raises(ConfigurationError) as excinfo:
+            sonar.detection_ranges(r, signal_excess_dB=np.ones((3, 10)),
+                                   axis=axis)
+        assert excinfo.value.code == code
 
     def test_detection_annuli_lists_every_interval(self):
         r = np.array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0])
@@ -495,7 +509,6 @@ class TestDetection:
         """The guide's DT_PASSIVE / DT_ACTIVE at (0.5, 1e-4) and w*t = 500 /
         50: 10*log10(S), S = Ginv(1-Pf; M)/Ginv(1-Pd; M) - 1 (Abraham 2.81),
         -7.5519 and -2.0482 dB, 0.24 and 0.74 dB above the large-M form."""
-        from scipy.stats import gamma
         for (bw, t, m, want) in ((50.0, 10.0, 500.0, -7.5519),
                                  (100.0, 0.5, 50.0, -2.0482)):
             got = sonar.detection_threshold_energy(0.5, 1e-4, bandwidth=bw,
@@ -516,9 +529,10 @@ class TestDetection:
         assert more_t == pytest.approx(base - 5.0, abs=1e-9)   # one decade of t
 
     def test_bad_probability_raises(self):
-        with pytest.raises(ConfigurationError,
-                           match=r'pd must be in \(0, 1\)'):
+        with pytest.raises(ConfigurationError) as excinfo:
             sonar.deflection_coefficient(1.0, 0.01)
+        assert excinfo.value.code == 'probability.out_of_range'
+        assert excinfo.value.parameter == 'pd'
 
     @pytest.mark.parametrize('call', [
         lambda pd, pf: sonar.deflection_coefficient(pd, pf),
@@ -530,9 +544,587 @@ class TestDetection:
         # Swapped (pd, pf) returned -9.30 dB, exactly the intended DT,
         # because the detection index squares the deflection.
         for pd, pf in ((1e-5, 1e-3), (1e-3, 1e-3)):
-            with pytest.raises(ConfigurationError, match='pd must exceed pf'):
+            with pytest.raises(ConfigurationError) as excinfo:
                 call(pd, pf)
+            assert excinfo.value.code == 'operating_point.below_chance'
+            assert excinfo.value.parameter == 'pd'
         assert np.isfinite(call(0.5, 0.49))
+
+
+SNRS = (-5.0, 0.0, 10.0, 20.0)
+PFS = (1e-8, 1e-4, 0.1)
+
+
+def _forward(*args, **kwargs):
+    return sonar.square_law_detection_probability(*args, **kwargs)
+
+
+class TestProbabilityChecksCarryCodes:
+    @pytest.mark.parametrize('call, parameter', [
+        (lambda: sonar.albersheim_snr(0.5, 0.0), 'pf'),
+        (lambda: sonar.per_look_false_alarm(0.0, 10), 'pf_scan'),
+        (lambda: sonar.scan_false_alarm(1.5, 10), 'pf_look'),
+        (lambda: sonar.probability_of_detection(2.0, [0.1, 1.5]), 'pf'),
+    ])
+    def test_an_out_of_range_probability_carries_its_code(self, call,
+                                                          parameter):
+        with pytest.raises(ConfigurationError) as excinfo:
+            call()
+        assert excinfo.value.code == 'probability.out_of_range'
+        assert excinfo.value.parameter == parameter
+
+    @pytest.mark.parametrize('pf', ['0.5', True, 0.5 + 0j])
+    def test_a_probability_that_is_not_a_real_number_is_refused(self, pf):
+        with pytest.raises(ConfigurationError) as excinfo:
+            sonar.probability_of_detection(1.0, pf)
+        assert excinfo.value.code == 'value.not_a_number'
+        assert excinfo.value.parameter == 'pf'
+
+
+class TestSquareLawForward:
+    def test_deterministic_single_look_is_marcum(self):
+        for snr in SNRS:
+            for pf in (1e-8, 1e-4, 0.1):
+                S = 10 ** (snr / 10)
+                assert _forward(snr, pf, fluctuation='deterministic') == \
+                    pytest.approx(ncx2.sf(-2 * math.log(pf), 2, 2 * S),
+                                  rel=1e-12)
+                got = _forward(snr, pf, fluctuation='deterministic',
+                               n_pulses=4)
+                assert got == pytest.approx(
+                    ncx2.sf(2 * gamma.isf(pf, 4), 8, 8 * S), rel=1e-12)
+
+    def test_gaussian_is_abraham_7_216(self):
+        for snr in SNRS:
+            for pf in PFS:
+                S = 10 ** (snr / 10)
+                for m in (1, 10):
+                    got = _forward(snr, pf, fluctuation='gaussian',
+                                   n_pulses=m)
+                    assert got == pytest.approx(
+                        gamma.sf(gamma.isf(pf, m) / (1 + S), m), rel=1e-12)
+                assert _forward(snr, pf, fluctuation='gaussian') == \
+                    pytest.approx(pf ** (1 / (1 + S)), rel=1e-12)
+
+    def test_rician_limits_are_deterministic_and_gaussian(self):
+        for snr in (0.0, 10.0):
+            kw = dict(n_pulses=4)
+            det = _forward(snr, 1e-6, fluctuation='deterministic', **kw)
+            gau = _forward(snr, 1e-6, fluctuation='gaussian', **kw)
+            assert _forward(snr, 1e-6, fluctuation='rician',
+                            rice_ratio_dB=200.0, **kw) == \
+                pytest.approx(det, rel=1e-9)
+            assert _forward(snr, 1e-6, fluctuation='rician',
+                            rice_ratio_dB=-200.0, **kw) == \
+                pytest.approx(gau, rel=1e-9)
+
+    def test_every_model_tends_to_pf_at_zero_snr(self):
+        for pf in (1e-8, 1e-3, 0.3):
+            for m in (1, 4):
+                for kw in (dict(fluctuation='deterministic'),
+                           dict(fluctuation='gaussian'),
+                           dict(fluctuation='rician', rice_ratio_dB=3.0)):
+                    assert _forward(-300.0, pf, n_pulses=m, **kw) == \
+                        pytest.approx(pf, rel=1e-9)
+            for si in (0.5, 2.5):
+                assert _forward(-300.0, pf, fluctuation='gamma',
+                                scintillation_index=si) == \
+                    pytest.approx(pf, rel=1e-9)
+
+    def test_a_huge_snr_detects_with_certainty(self):
+        pfs = (1e-12, 1e-6, 0.1)
+        models = [dict(fluctuation='deterministic'),
+                  dict(fluctuation='gaussian'),
+                  dict(fluctuation='rician', rice_ratio_dB=3.0),
+                  dict(fluctuation='rician', rice_ratio_dB=30.0)]
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', RuntimeWarning)
+            for pf in pfs:
+                assert _forward(200.0, pf, fluctuation='deterministic',
+                                n_pulses=4) == 1.0
+                for kw in models:
+                    v = _forward(200.0, pf, n_pulses=4, **kw)
+                    assert np.isfinite(v) and v >= 0.999
+                    assert _forward(4000.0, pf, n_pulses=4, **kw) == 1.0
+                v = _forward(200.0, pf, fluctuation='gamma',
+                             scintillation_index=2.5)
+                assert np.isfinite(v) and v >= 0.999
+                assert _forward(4000.0, pf, fluctuation='gamma',
+                                scintillation_index=2.5) == 1.0
+
+    def test_certain_detections_do_not_reach_scipy(self):
+        # SciPy raises or stalls for a small threshold with a large
+        # non-centrality; the forward value there is 1.
+        assert _forward(100.0, 1 - 1e-12, fluctuation='deterministic') == 1.0
+        assert _forward(40.0, 1 - 1e-9, fluctuation='deterministic') == 1.0
+        assert _forward(130.0, 1e-6, fluctuation='rician',
+                        rice_ratio_dB=30.0) == 1.0
+
+    def test_the_forward_function_broadcasts(self):
+        snr = np.array([[0.0], [5.0], [10.0]])
+        pf = np.array([1e-8, 1e-6, 1e-3, 0.1])
+        for kw in (dict(fluctuation='gaussian'),
+                   dict(fluctuation='rician', rice_ratio_dB=3.0),
+                   dict(fluctuation='gamma', scintillation_index=2.5)):
+            r = _forward(snr, pf, **kw)
+            assert r.shape == (3, 4)
+            for i in range(3):
+                for j in range(4):
+                    assert r[i, j] == pytest.approx(
+                        _forward(snr[i, 0], pf[j], **kw), rel=1e-12)
+        assert np.ndim(_forward(5.0, 1e-3, fluctuation='gaussian')) == 0
+
+    def test_a_roc_reuses_the_record(self):
+        pf = np.logspace(-8, -1, 50)
+        roc = sonar.RocCurve(pf, _forward(
+            10.0, pf, fluctuation='rician', rice_ratio_dB=3.0))
+        assert np.all(np.diff(roc.pd) >= 0)
+        assert np.all((roc.pd >= pf) & (roc.pd <= 1.0))
+
+    def test_an_unused_keyword_warns(self):
+        with pytest.warns(FallbackWarning, match='rice_ratio_dB'):
+            _forward(10.0, 1e-6, fluctuation='gaussian', rice_ratio_dB=3.0)
+        with pytest.warns(FallbackWarning, match='scintillation_index'):
+            _forward(10.0, 1e-6, fluctuation='deterministic',
+                     scintillation_index=2.5)
+
+
+class TestSquareLawRefusals:
+    @pytest.mark.parametrize('kwargs, code, parameter', [
+        (dict(snr_dB=10.0, pf=0.0, fluctuation='gaussian'),
+         'probability.out_of_range', 'pf'),
+        (dict(snr_dB=10.0, pf=[0.1, np.nan], fluctuation='gaussian'),
+         'probability.out_of_range', 'pf'),
+        (dict(snr_dB=np.nan, pf=1e-6, fluctuation='gaussian'),
+         'value.not_finite', 'snr_dB'),
+        (dict(snr_dB=10.0, pf=1e-6, fluctuation='swerling'),
+         'choice.unknown', 'fluctuation'),
+        (dict(snr_dB=10.0, pf=1e-6, fluctuation='gaussian', n_pulses=2.5),
+         'count.not_whole', 'n_pulses'),
+        (dict(snr_dB=10.0, pf=1e-6, fluctuation='rician'),
+         'fluctuation.parameter_missing', 'rice_ratio_dB'),
+        (dict(snr_dB=10.0, pf=1e-6, fluctuation='rician',
+              rice_ratio_dB=np.inf), 'value.not_finite', 'rice_ratio_dB'),
+    ])
+    def test_malformed_input_is_refused(self, kwargs, code, parameter):
+        with pytest.raises(ConfigurationError) as excinfo:
+            _forward(**kwargs)
+        assert excinfo.value.code == code
+        assert excinfo.value.parameter == parameter
+
+
+class TestGammaFluctuation:
+    def test_gamma_single_look_is_abraham_7_231(self):
+        pf = 1e-6
+        h = -math.log(pf)
+        i = np.arange(20000)
+        for snr, si, sanity in ((0.0, 0.4, 3.2734963490743e-04),
+                                (10.0, 2.5, 0.249012134837460),
+                                (20.0, 2.5, 0.658160212426257)):
+            S = 10 ** (snr / 10)
+            a = 1 / si
+            b = a / (a + S)
+            literal = np.sum(nbinom.pmf(i, a, b) * gamma.sf(h, i + 1))
+            got = _forward(snr, pf, fluctuation='gamma',
+                           scintillation_index=si)
+            assert got == pytest.approx(literal, rel=1e-12)
+            assert got == pytest.approx(sanity, rel=1e-9)
+
+    def test_gamma_unit_scintillation_is_gaussian(self):
+        for snr in (-5.0, 0.0, 10.0, 20.0):
+            for pf in PFS:
+                assert _forward(snr, pf, fluctuation='gamma',
+                                scintillation_index=1.0) == pytest.approx(
+                    _forward(snr, pf, fluctuation='gaussian'), rel=1e-12)
+
+    def test_gamma_small_scintillation_tends_to_marcum(self):
+        for pf in (1e-2, 1e-6, 1e-8):
+            for snr in (0.0, 10.0, 15.0):
+                g = _forward(snr, pf, fluctuation='gamma',
+                             scintillation_index=1e-6)
+                d = _forward(snr, pf, fluctuation='deterministic')
+                assert abs(g - d) <= 5e-6
+
+    def test_the_sum_is_bounded_at_tiny_pf(self):
+        for snr in (0.0, 30.0):
+            v = _forward(snr, 1e-300, fluctuation='gamma',
+                         scintillation_index=2.5)
+            assert np.isfinite(v) and 1e-300 <= v <= 1.0
+
+    def test_gamma_refuses_more_than_one_pulse(self):
+        with pytest.raises(ConfigurationError) as excinfo:
+            _forward(10.0, 1e-6, fluctuation='gamma',
+                     scintillation_index=2.5, n_pulses=2)
+        assert excinfo.value.code == 'fluctuation.single_pulse_only'
+        assert excinfo.value.parameter == 'n_pulses'
+
+    def test_gamma_needs_its_scintillation_index(self):
+        with pytest.raises(ConfigurationError) as excinfo:
+            _forward(10.0, 1e-6, fluctuation='gamma')
+        assert excinfo.value.code == 'fluctuation.parameter_missing'
+        assert excinfo.value.parameter == 'scintillation_index'
+        with pytest.raises(ConfigurationError) as excinfo:
+            _forward(10.0, 1e-6, fluctuation='gamma',
+                     scintillation_index=0.0)
+        assert excinfo.value.code == 'value.not_positive'
+        assert excinfo.value.parameter == 'scintillation_index'
+
+
+def _hmam(pd, pf, m):
+    """Hmam's approximation as printed (Abraham Eqs. 2.87-2.90, p.113)."""
+    b = 0.19 / (math.sqrt(0.819025 + 1.5206 * pd * (0.9998 - pd)) - 0.905)
+    a = math.copysign(1.0, 0.5 - pd) * math.sqrt(0.85616 * math.log(b))
+    h = gamma.isf(pf, m)
+    inner = (math.sqrt(h - m / 2 + 0.25) - a) ** 2 - m / 2 + 0.25
+    return -10 * math.log10(m) + 10 * math.log10(inner)
+
+
+class TestSquareLawInverse:
+    def test_gaussian_single_look_snr_is_abraham_2_75(self):
+        got = sonar.square_law_snr(0.9, 1e-6, fluctuation='gaussian')
+        assert got == pytest.approx(
+            10 * math.log10(math.log(1e-6) / math.log(0.9) - 1), rel=1e-12)
+        assert got == pytest.approx(21.144, abs=5e-4)
+
+    def test_gaussian_equals_detection_threshold_energy(self):
+        for m, value in ((1, 21.1436), (10, 6.2918), (100, -1.1229)):
+            got = sonar.square_law_snr(0.9, 1e-6, fluctuation='gaussian',
+                                       n_pulses=m)
+            ref = sonar.detection_threshold_energy(
+                0.9, 1e-6, bandwidth=m, integration_time=1.0)
+            assert got == pytest.approx(ref, abs=1e-12)
+            assert got == pytest.approx(value, abs=5e-4)
+
+    def test_deterministic_snr_within_hmam_accuracy(self):
+        for pd in (0.05, 0.1, 0.3, 0.5, 0.7, 0.9, 0.99, 0.999):
+            for pf in (1e-12, 1e-9, 1e-6, 1e-3):
+                for m in (1, 2, 5, 10, 20):
+                    got = sonar.square_law_snr(
+                        pd, pf, fluctuation='deterministic', n_pulses=m)
+                    assert abs(got - _hmam(pd, pf, m)) <= 0.085
+
+    def test_deterministic_near_robertson_value_in_ainslie(self):
+        got = sonar.square_law_snr(0.1, 1e-7, fluctuation='deterministic',
+                                   n_pulses=32)
+        assert got == pytest.approx(-0.9, abs=0.1)
+
+    def test_square_law_inverse_round_trips(self):
+        models = [dict(fluctuation='deterministic'),
+                  dict(fluctuation='gaussian'),
+                  dict(fluctuation='rician', rice_ratio_dB=3.0),
+                  dict(fluctuation='gamma', scintillation_index=2.5),
+                  dict(fluctuation='gamma', scintillation_index=0.5)]
+        rows = ((0.5, 1e-4, 1), (0.9, 1e-6, 4), (0.999999, 1e-12, 1),
+                (0.05, 1e-3, 16), (1e-6 * (1 + 1e-9), 1e-6, 1))
+        for kw in models:
+            for pd, pf, m in rows:
+                if kw['fluctuation'] == 'gamma' and m > 1:
+                    continue
+                snr = sonar.square_law_snr(pd, pf, n_pulses=m, **kw)
+                back = _forward(snr, pf, n_pulses=m, **kw)
+                assert back == pytest.approx(pd, rel=1e-9)
+                if pd - pf < 1e-9:
+                    # Passing the rel check alone would be vacuous here.
+                    assert (back - pf) == pytest.approx(pd - pf, rel=1e-4)
+
+    @pytest.mark.parametrize('rice_ratio_dB', [10.0, 30.0, 100.0])
+    @pytest.mark.parametrize('n_pulses', [1, 16, 64, 128])
+    def test_rician_inverse_round_trips_at_many_pulses(self, rice_ratio_dB,
+                                                       n_pulses):
+        kw = dict(fluctuation='rician', rice_ratio_dB=rice_ratio_dB,
+                  n_pulses=n_pulses)
+        snr = sonar.square_law_snr(0.9, 1e-6, **kw)
+        assert _forward(snr, 1e-6, **kw) == pytest.approx(0.9, rel=1e-9)
+
+    def test_an_snr_beyond_the_search_window_is_nan_with_a_warning(self):
+        with pytest.warns(NumericsWarning):
+            result = sonar.square_law_snr(
+                0.999, 1e-6, fluctuation='gamma', scintillation_index=10.0)
+        assert math.isnan(result)
+
+    @pytest.mark.parametrize('pd, pf, code, parameter', [
+        (1.5, 1e-6, 'probability.out_of_range', 'pd'),
+        (0.9, 0.0, 'probability.out_of_range', 'pf'),
+        (1e-6, 1e-3, 'operating_point.below_chance', 'pd')])
+    def test_malformed_operating_points_are_refused(self, pd, pf, code,
+                                                    parameter):
+        with pytest.raises(ConfigurationError) as excinfo:
+            sonar.square_law_snr(pd, pf, fluctuation='gaussian')
+        assert str(excinfo.value).startswith('square_law_snr: ')
+        assert excinfo.value.code == code
+        assert excinfo.value.parameter == parameter
+
+
+def _round_trip_error(forward, inverse, pf):
+    """``abs(ln forward(inverse(pf)) - ln pf)``, on ``ln P_f``: near
+    ``pf = 1`` a relative check on ``pf`` would pass a forward of 1.0."""
+    return abs(np.log(forward(inverse(pf))) - np.log(pf))
+
+
+def _round_trip_tolerance(pf):
+    return max(1e-9 * abs(np.log(pf)), 1e-13)
+
+
+class TestKDistribution:
+    def test_k_half_shape_is_weibull(self):
+        t = np.linspace(-20, 20, 41)
+        h = 10 ** (t / 10)
+        got = sonar.k_distribution_false_alarm(t, shape=0.5)
+        assert got == pytest.approx(np.exp(-np.sqrt(2 * h)), rel=1e-12)
+
+    @pytest.mark.parametrize('shape', [0.3, 1.0, 10.0, 300.0, 3000.0])
+    @pytest.mark.parametrize('threshold_dB', [-30.0, -10.0, 0.0, 10.0])
+    def test_k_matches_its_compound_integral(self, shape, threshold_dB):
+        # Covers both branches: the Bessel form and, from shape about 300,
+        # the uniform large-order expansion (the Bessel value overflows).
+        h = 10 ** (threshold_dB / 10)
+
+        def integrand(v):
+            return np.exp(-h / v) * gamma.pdf(v, shape, scale=1 / shape)
+
+        if shape <= 1:
+            oracle = quad(integrand, 0, np.inf, epsrel=1e-12, limit=1000)[0]
+        else:
+            r = 20 / np.sqrt(shape)
+            oracle = quad(integrand, max(0, 1 - r), 1 + r, points=[1.0],
+                          epsrel=1e-12, limit=1000)[0]
+        got = sonar.k_distribution_false_alarm(threshold_dB, shape=shape)
+        assert got == pytest.approx(oracle, rel=1e-9)
+
+    @pytest.mark.parametrize('shape', [1e6, 1e10])
+    @pytest.mark.parametrize('threshold_dB', [-10.0, 0.0, 10.0, 14.77])
+    def test_k_large_shape_tends_to_exponential(self, threshold_dB, shape):
+        h = 10 ** (threshold_dB / 10)
+        got = sonar.k_distribution_false_alarm(threshold_dB, shape=shape)
+        # Second order: ln P_f = -h + (h*h - 2*h)/(2*shape) + ...
+        assert abs(got / np.exp(-h) - 1) <= (h * h + 2 * h) / shape
+
+    @pytest.mark.parametrize('shape', [1e-3, 1.0, 1e12])
+    def test_k_far_beyond_float_range_is_zero_without_a_warning(self, shape):
+        # 10**(3080/10) is near the largest double; the tail is 0.0.
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            assert sonar.k_distribution_false_alarm(3080.0, shape=shape) == 0.0
+            assert np.all(sonar.k_distribution_false_alarm(
+                [3046.5, 3076.6, 3082.4], shape=shape) == 0.0)
+
+    @pytest.mark.parametrize('shape', [0.5, 1.0, 10.0])
+    def test_k_is_a_probability_and_falls_with_the_threshold(self, shape):
+        # Near P_f = 1 the value carries the rounding of the terms of
+        # Eq. 7.144, about 2e-14 at shape 10.
+        t = np.linspace(-120, 40, 40001)
+        got = sonar.k_distribution_false_alarm(t, shape=shape)
+        assert np.all(got <= 1.0)
+        assert np.all(np.diff(got) <= 1e-13)
+
+    @pytest.mark.parametrize('shape', [10.0, 1e4, 1e8])
+    def test_k_threshold_near_one_is_the_first_order_value(self, shape):
+        # P_f = 1 - F with F = E[1 - exp(-h/V)] = h*E[1/V] to first order in h,
+        # and E[1/V] = shape/(shape - 1) for V ~ Gamma(shape, 1/shape); the
+        # second order moves it by about h/2, 2e-6 dB here.
+        pf = 1 - 1e-6
+        expected = 10 * np.log10(-np.log(pf) * (shape - 1) / shape)
+        assert sonar.k_distribution_threshold_dB(pf, shape=shape) \
+            == pytest.approx(expected, abs=1e-5)
+
+    def test_k_unit_shape_threshold(self):
+        def excess(t):
+            z = 2 * np.sqrt(10 ** (t / 10))
+            return z * k1(z) - 1e-6
+
+        expected = brentq(excess, 0.0, 40.0, xtol=1e-13)
+        got = sonar.k_distribution_threshold_dB(1e-6, shape=1.0)
+        assert got == pytest.approx(expected, abs=1e-8)
+        assert got == pytest.approx(17.748, abs=1e-3)
+        assert 10 * np.log10(-np.log(1e-6)) == pytest.approx(11.404, abs=1e-3)
+
+    @pytest.mark.parametrize('shape', [0.1, 1.0, 300.0])
+    @pytest.mark.parametrize('pf', [1e-12, 1e-6, 0.1, 0.9, 1 - 1e-9])
+    def test_k_inverse_round_trips(self, shape, pf):
+        err = _round_trip_error(
+            lambda t: sonar.k_distribution_false_alarm(t, shape=shape),
+            lambda p: sonar.k_distribution_threshold_dB(p, shape=shape), pf)
+        assert err <= _round_trip_tolerance(pf)
+
+    def test_k_inverse_solves_where_the_tail_underflows(self):
+        assert np.isfinite(sonar.k_distribution_threshold_dB(1e-300, shape=50.0))
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            assert sonar.k_distribution_false_alarm(1000.0, shape=1.0) == 0.0
+
+    def test_k_without_a_root_in_the_window_is_nan_with_a_warning(self):
+        with pytest.warns(NumericsWarning):
+            assert math.isnan(
+                sonar.k_distribution_threshold_dB(1 - 1e-12, shape=1e-3))
+
+    @pytest.mark.parametrize('call, code, parameter', [
+        (lambda: sonar.k_distribution_false_alarm(0.0, shape=0.0),
+         'value.not_positive', 'shape'),
+        (lambda: sonar.k_distribution_false_alarm(0.0, shape=[1.0, 2.0]),
+         'value.not_a_number', 'shape'),
+        (lambda: sonar.k_distribution_false_alarm(np.nan, shape=1.0),
+         'value.not_finite', 'threshold_dB'),
+        (lambda: sonar.k_distribution_threshold_dB(0.0, shape=1.0),
+         'probability.out_of_range', 'pf'),
+        (lambda: sonar.k_distribution_threshold_dB([0.1, 0.2], shape=1.0),
+         'value.not_a_number', 'pf')])
+    def test_malformed_input_is_refused(self, call, code, parameter):
+        with pytest.raises(ConfigurationError) as excinfo:
+            call()
+        assert excinfo.value.code == code
+        assert excinfo.value.parameter == parameter
+
+
+class TestLogNormal:
+    def test_lognormal_closed_forms(self):
+        for sigma in (5.57, 10.0):
+            g = (sigma * np.log(10) / 10) ** 2
+            t = np.linspace(-30, 40, 15)
+            expected = norm.sf((t * np.log(10) / 10 + g / 2) / np.sqrt(g))
+            got = sonar.lognormal_false_alarm(t, sigma_dB=sigma)
+            assert got == pytest.approx(expected, rel=1e-12)
+            expected_t = (10 / np.log(10)) * (np.sqrt(g) * norm.isf(1e-6)
+                                              - g / 2)
+            assert sonar.lognormal_threshold_dB(1e-6, sigma_dB=sigma) \
+                == pytest.approx(expected_t, rel=1e-12)
+        # The median of a unit-mean log-normal is exp(-gamma/2).
+        assert sonar.lognormal_threshold_dB(0.5, sigma_dB=10.0) \
+            == pytest.approx(-5 * np.log(10), rel=1e-12)
+        assert sonar.lognormal_threshold_dB(1e-6, sigma_dB=5.57) \
+            == pytest.approx(22.905, abs=1e-3)
+        assert sonar.lognormal_threshold_dB(1e-6, sigma_dB=10.0) \
+            == pytest.approx(36.021, abs=1e-3)
+
+
+class TestRayleighMixture:
+    def test_single_component_mixture_is_exponential(self):
+        kw = dict(weights=[1.0], powers_dB=[7.0])
+        t = np.linspace(-20, 20, 9)
+        assert sonar.rayleigh_mixture_false_alarm(t, **kw) \
+            == pytest.approx(np.exp(-10 ** (t / 10)), rel=1e-12)
+        assert sonar.rayleigh_mixture_threshold_dB(1e-6, **kw) \
+            == pytest.approx(10 * np.log10(-np.log(1e-6)), rel=1e-12)
+
+    def test_mixture_is_referenced_to_its_mean(self):
+        kw = dict(weights=[0.9, 0.1], powers_dB=[0, 10])
+        expected = 0.9 * np.exp(-1.9) + 0.1 * np.exp(-0.19)
+        assert sonar.rayleigh_mixture_false_alarm(0.0, **kw) \
+            == pytest.approx(expected, rel=1e-12)
+        assert sonar.rayleigh_mixture_false_alarm(
+            0.0, weights=[0.9, 0.1], powers_dB=[13, 23]) \
+            == pytest.approx(expected, rel=1e-12)
+        assert sonar.rayleigh_mixture_threshold_dB(1e-6, **kw) \
+            == pytest.approx(17.824, abs=1e-3)
+
+    def test_far_apart_powers_stay_finite(self):
+        kw = dict(weights=[0.5, 0.5], powers_dB=[0, 400])
+        pf = sonar.rayleigh_mixture_false_alarm(0.0, **kw)
+        assert 0 < pf <= 1
+        assert np.isfinite(sonar.rayleigh_mixture_threshold_dB(1e-6, **kw))
+
+    def test_a_zero_weight_component_is_ignored(self):
+        got = sonar.rayleigh_mixture_threshold_dB(
+            1e-6, weights=[0.0, 1.0], powers_dB=[50, 0])
+        assert got == pytest.approx(10 * np.log10(-np.log(1e-6)), rel=1e-12)
+
+
+_CLUTTER = {
+    'K 0.5': (lambda t: sonar.k_distribution_false_alarm(t, shape=0.5),
+              lambda p: sonar.k_distribution_threshold_dB(p, shape=0.5)),
+    'K 10': (lambda t: sonar.k_distribution_false_alarm(t, shape=10.0),
+             lambda p: sonar.k_distribution_threshold_dB(p, shape=10.0)),
+    'K 3000': (lambda t: sonar.k_distribution_false_alarm(t, shape=3000.0),
+               lambda p: sonar.k_distribution_threshold_dB(p, shape=3000.0)),
+    'lognormal 5.57': (
+        lambda t: sonar.lognormal_false_alarm(t, sigma_dB=5.57),
+        lambda p: sonar.lognormal_threshold_dB(p, sigma_dB=5.57)),
+    'lognormal 10': (
+        lambda t: sonar.lognormal_false_alarm(t, sigma_dB=10.0),
+        lambda p: sonar.lognormal_threshold_dB(p, sigma_dB=10.0)),
+    'mixture': (
+        lambda t: sonar.rayleigh_mixture_false_alarm(
+            t, weights=[0.9, 0.1], powers_dB=[0, 10]),
+        lambda p: sonar.rayleigh_mixture_threshold_dB(
+            p, weights=[0.9, 0.1], powers_dB=[0, 10])),
+    'mixture, equal powers': (
+        lambda t: sonar.rayleigh_mixture_false_alarm(
+            t, weights=[0.5, 0.5], powers_dB=[3, 3 + 1e-12]),
+        lambda p: sonar.rayleigh_mixture_threshold_dB(
+            p, weights=[0.5, 0.5], powers_dB=[3, 3 + 1e-12])),
+}
+
+
+class TestClutterConvention:
+    @pytest.mark.parametrize('name', ['K 0.5', 'K 10', 'K 3000', 'lognormal 5.57',
+                                      'lognormal 10', 'mixture'])
+    def test_each_clutter_tail_is_on_unit_mean_intensity(self, name):
+        # E[zeta] = integral of P_f over h.
+        forward = _CLUTTER[name][0]
+        mean = quad(lambda t: forward(t) * 10 ** (t / 10) * np.log(10) / 10,
+                    -200, 150, points=[-20, 0, 20], limit=500,
+                    epsrel=1e-10)[0]
+        assert mean == pytest.approx(1.0, rel=1e-9)
+
+    @pytest.mark.parametrize('name', ['lognormal 5.57', 'lognormal 10',
+                                      'mixture', 'mixture, equal powers'])
+    @pytest.mark.parametrize('pf', [1e-12, 1e-6, 0.1, 0.9, 1 - 1e-9])
+    def test_clutter_inverses_round_trip(self, name, pf):
+        forward, inverse = _CLUTTER[name]
+        assert _round_trip_error(forward, inverse, pf) \
+            <= _round_trip_tolerance(pf)
+
+
+class TestClutterEdges:
+    def test_extreme_probabilities_and_long_vectors_do_not_fail(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            for pf in (1e-300, 1 - 1e-12):
+                assert np.isfinite(sonar.lognormal_threshold_dB(
+                    pf, sigma_dB=6.0))
+                assert np.isfinite(sonar.rayleigh_mixture_threshold_dB(
+                    pf, weights=[0.5, 0.5], powers_dB=[0, 40]))
+            t = np.linspace(-3000, 3000, 1201)
+            assert sonar.k_distribution_false_alarm(t, shape=5.0).shape \
+                == t.shape
+            assert sonar.lognormal_false_alarm(t, sigma_dB=6.0).shape \
+                == t.shape
+
+    def test_the_forward_functions_broadcast_like_their_input(self):
+        t = np.zeros((3, 2))
+        assert sonar.k_distribution_false_alarm(t, shape=2.0).shape == (3, 2)
+        assert sonar.lognormal_false_alarm(t, sigma_dB=2.0).shape == (3, 2)
+        assert sonar.rayleigh_mixture_false_alarm(
+            t, weights=[0.5, 0.5], powers_dB=[0, 5]).shape == (3, 2)
+
+
+@pytest.mark.parametrize('call, code, parameter', [
+    (lambda: sonar.lognormal_false_alarm(0.0, sigma_dB=0.0),
+     'value.not_positive', 'sigma_dB'),
+    (lambda: sonar.lognormal_threshold_dB(1.0, sigma_dB=5.0),
+     'probability.out_of_range', 'pf'),
+    (lambda: sonar.rayleigh_mixture_false_alarm(
+        0.0, weights=[0.5, 0.4], powers_dB=[0, 10]),
+     'weights.not_normalised', 'weights'),
+    (lambda: sonar.rayleigh_mixture_false_alarm(
+        0.0, weights=[0.5, 0.5], powers_dB=[0, 1, 2]),
+     'weights.shapes_differ', 'weights'),
+    (lambda: sonar.rayleigh_mixture_false_alarm(
+        0.0, weights=[1.1, -0.1], powers_dB=[0, 10]), 'value.negative',
+     'weights'),
+    (lambda: sonar.rayleigh_mixture_false_alarm(
+        0.0, weights=[0.5, 0.5], powers_dB=[0, np.inf]),
+     'value.not_finite', 'powers_dB'),
+    (lambda: sonar.rayleigh_mixture_threshold_dB(
+        np.nan, weights=[1.0], powers_dB=[0]),
+     'probability.out_of_range', 'pf'),
+    (lambda: sonar.lognormal_threshold_dB([0.1], sigma_dB=5.0),
+     'value.not_a_number', 'pf'),
+])
+def test_malformed_clutter_input_is_refused(call, code, parameter):
+    with pytest.raises(ConfigurationError) as excinfo:
+        call()
+    assert excinfo.value.code == code
+    assert excinfo.value.parameter == parameter
 
 
 class TestSignalExcessField:
@@ -556,7 +1148,7 @@ class TestSignalExcessField:
     def test_passive_matches_scalar_formula(self):
         field, tl = self._tl_field()
         se = sonar.passive_signal_excess_field(
-            field, source_level_dB=140.0, noise_level_dB=60.0,
+            field.replace(source_level_dB=140.0), noise_level_dB=60.0,
             directivity_index_dB=15.0, detection_threshold_dB=3.0,
         )
         expected = sonar.passive_signal_excess(
@@ -571,7 +1163,7 @@ class TestSignalExcessField:
     def test_complex_pressure_field_converts_via_tl(self):
         field, tl = self._tl_field(complex_data=True)
         se = sonar.passive_signal_excess_field(
-            field, source_level_dB=140.0, noise_level_dB=60.0, detection_threshold_dB=0.0
+            field.replace(source_level_dB=140.0), noise_level_dB=60.0, detection_threshold_dB=0.0
         )
         expected = 140.0 - tl - 60.0
         np.testing.assert_allclose(se.data, expected, atol=1e-9)
@@ -588,33 +1180,26 @@ class TestSignalExcessField:
                      frequencies=2000.0), tl
 
     @pytest.mark.parametrize('budget', ['passive', 'active'])
-    def test_a_cell_no_energy_reached_keeps_the_marker(self, budget):
-        from uacpy.core.acoustics.levels import no_energy_mask
-        from uacpy.core.constants import NO_ENERGY_DB
+    def test_a_cell_no_energy_reached_is_undetectable(self, budget):
         field, tl = self._surface_row_field()
         if budget == 'passive':
             se = sonar.passive_signal_excess_field(
-                field, source_level_dB=180.0, noise_level_dB=60.0,
+                field.replace(source_level_dB=180.0), noise_level_dB=60.0,
                 detection_threshold_dB=0.0)
             expected = 180.0 - tl - 60.0
         else:
             se = sonar.active_signal_excess_field(
-                field, source_level_dB=220.0, target_strength_dB=10.0,
+                field.replace(source_level_dB=220.0), target_strength_dB=10.0,
                 noise_level_dB=60.0, detection_threshold_dB=0.0)
             expected = 220.0 - 2.0 * tl + 10.0 - 60.0
-        np.testing.assert_array_equal(se.data[0], -NO_ENERGY_DB)
-        assert no_energy_mask(se.data[0]).all()
+        np.testing.assert_array_equal(se.data[0], -np.inf)
         np.testing.assert_allclose(se.data[1:], expected[1:], atol=1e-9)
-        assert not no_energy_mask(se.data[1:]).any()
 
     @pytest.mark.parametrize('budget', ['echo', 'passive', 'active'])
-    def test_the_array_functions_keep_the_marker_too(self, budget):
-        """``levels.py``: anything turning a loss into another level carries
-        the marker across. A 600 dB one-way TL gives -600 dB, as the Field
-        route does, not SL-600-... (which the mask would not read as
-        no-energy); finite cells and scalar-in-scalar-out are unchanged."""
-        from uacpy.core.acoustics.levels import no_energy_mask
-        from uacpy.core.constants import NO_ENERGY_DB
+    def test_the_array_functions_read_minus_infinity_too(self, budget):
+        """A one-way TL of +inf (no energy) gives -inf, as the Field route
+        does, without a warning; finite cells and scalar-in-scalar-out are
+        unchanged."""
         call = {
             'echo': lambda tl: sonar.echo_level(200.0, tl, 10.0),
             'passive': lambda tl: sonar.passive_signal_excess(
@@ -623,35 +1208,21 @@ class TestSignalExcessField:
                 200.0, tl, 10.0, noise_level_dB=60.0,
                 detection_threshold_dB=10.0),
         }[budget]
-        out = call(np.array([70.0, NO_ENERGY_DB]))
-        assert out[1] == -NO_ENERGY_DB
-        assert no_energy_mask(out).tolist() == [False, True]
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            out = call(np.array([70.0, np.inf]))
+        assert out[1] == -np.inf
         assert out[0] == pytest.approx(float(call(70.0)))
         assert np.ndim(call(70.0)) == 0
 
-    def test_a_two_way_deep_null_is_not_read_as_the_marker(self):
-        # 350 dB one way is a real (round-off) null, kept by the mask; two
-        # ways it is 700 dB, which the marker test on the product would take.
-        from uacpy.core.acoustics.levels import no_energy_mask
-        from uacpy.core.results import Field
-        field, tl = self._tl_field()
-        tl = tl.copy()
-        tl[0, 0] = 350.0
-        field = Field(data=tl, coords=field.coords, frequencies=2000.0)
-        se = sonar.active_signal_excess_field(
-            field, source_level_dB=220.0, target_strength_dB=10.0,
-            noise_level_dB=60.0, detection_threshold_dB=0.0)
-        assert se.data[0, 0] == pytest.approx(220.0 - 700.0 + 10.0 - 60.0)
-        assert not no_energy_mask(se.data).any()
-
-    def test_the_excess_map_window_ignores_the_marker_cells(self):
+    def test_the_excess_map_window_ignores_the_silent_cells(self):
         import matplotlib
         matplotlib.use('Agg')
         import matplotlib.pyplot as plt
         from uacpy.visualization.plots import plot_signal_excess
         field, tl = self._surface_row_field()
         se = sonar.passive_signal_excess_field(
-            field, source_level_dB=140.0, noise_level_dB=60.0,
+            field.replace(source_level_dB=140.0), noise_level_dB=60.0,
             detection_threshold_dB=0.0)
         fig, ax = plot_signal_excess(se)
         real = np.abs(140.0 - tl[1:] - 60.0).max()
@@ -663,7 +1234,7 @@ class TestSignalExcessField:
         field, tl = self._tl_field()
         rl = np.linspace(90.0, 70.0, field.coords['range'].size)
         se = sonar.active_signal_excess_field(
-            field, source_level_dB=220.0, target_strength_dB=10.0,
+            field.replace(source_level_dB=220.0), target_strength_dB=10.0,
             noise_level_dB=60.0, directivity_index_dB=15.0,
             reverberation_level_dB=rl, detection_threshold_dB=3.0,
         )
@@ -684,7 +1255,7 @@ class TestSignalExcessField:
                  'directivity_index_dB', 'array_gain_dB', 'processing_loss_dB'}
         field, _ = self._tl_field()
         se = sonar.passive_signal_excess_field(
-            field, source_level_dB=140.0, noise_level_dB=60.0,
+            field.replace(source_level_dB=140.0), noise_level_dB=60.0,
             directivity_index_dB=15.0, detection_threshold_dB=3.0,
         )
         assert se.sonar_budget == {
@@ -696,7 +1267,7 @@ class TestSignalExcessField:
             'processing_loss_dB': 0.0}
         rl = np.linspace(90.0, 70.0, field.coords['range'].size)
         se_act = sonar.active_signal_excess_field(
-            field, source_level_dB=220.0, target_strength_dB=10.0,
+            field.replace(source_level_dB=220.0), target_strength_dB=10.0,
             reverberation_level_dB=rl, array_gain_dB=12.0,
             detection_threshold_dB=0.0
         )
@@ -717,13 +1288,13 @@ class TestSignalExcessField:
         # — dB but neither pressure nor a loss, so .max() finds the best cell.
         field, _ = self._tl_field()
         se = sonar.passive_signal_excess_field(
-            field, source_level_dB=140.0, noise_level_dB=60.0, detection_threshold_dB=0.0
+            field.replace(source_level_dB=140.0), noise_level_dB=60.0, detection_threshold_dB=0.0
         )
         assert se.kind == 'signal_excess'
         assert se.unit == 'dB'
         assert se.kind == 'signal_excess'
         se_act = sonar.active_signal_excess_field(
-            field, source_level_dB=220.0, target_strength_dB=10.0,
+            field.replace(source_level_dB=220.0), target_strength_dB=10.0,
             noise_level_dB=60.0, detection_threshold_dB=0.0
         )
         assert se_act.kind == 'signal_excess'
@@ -735,7 +1306,7 @@ class TestSignalExcessField:
                 ConfigurationError,
                 match='reverberation_level_dB length .* must match'):
             sonar.active_signal_excess_field(
-                field, source_level_dB=220.0, target_strength_dB=10.0,
+                field.replace(source_level_dB=220.0), target_strength_dB=10.0,
                 reverberation_level_dB=np.zeros(3), detection_threshold_dB=0.0
             )
 
@@ -749,23 +1320,74 @@ class TestSignalExcessField:
                 ConfigurationError,
                 match='a time-domain Field is not transmission loss'):
             sonar.passive_signal_excess_field(
-                f, source_level_dB=140.0, noise_level_dB=60.0, detection_threshold_dB=0.0
+                f, noise_level_dB=60.0, detection_threshold_dB=0.0
             )
 
     def test_non_field_rejected(self):
         with pytest.raises(ConfigurationError,
                            match='expected a Field, got ndarray'):
             sonar.passive_signal_excess_field(
-                np.zeros((3, 3)), source_level_dB=140.0, noise_level_dB=60.0,
+                np.zeros((3, 3)), noise_level_dB=60.0,
                 detection_threshold_dB=0.0
             )
+
+    @staticmethod
+    def _pressure_grid(data, unit):
+        from uacpy.core.results import Field
+        return Field(data=data,
+                     coords={'depth': np.array([10.0, 20.0, 30.0]),
+                             'range': np.array([100.0, 200.0, 300.0, 400.0])},
+                     frequencies=100.0, unit=unit)
+
+    def test_a_received_spectrum_is_refused_as_tl(self):
+        """A received spectrum carries the source spectrum, so it is no
+        pressure field and its dB view is a level: neither budget reads it
+        as a loss, and neither warns before refusing it."""
+        spectrum = self._pressure_grid(
+            np.full((3, 4), 1e-3 + 0j), 'Pa').replace(
+                kind='received_spectrum', unit='Pa·s', sample_rate=1000.0)
+        for budget, target in ((sonar.passive_signal_excess_field, {}),
+                               (sonar.active_signal_excess_field,
+                                {'target_strength_dB': 10.0})):
+            with pytest.raises(ConfigurationError) as excinfo, \
+                    warnings.catch_warnings():
+                warnings.simplefilter('error', ValidityWarning)
+                budget(spectrum, noise_level_dB=60.0,
+                       detection_threshold_dB=10.0, **target)
+            assert excinfo.value.code == 'field.not_pressure'
+            assert excinfo.value.parameter == 'kind'
+
+    @pytest.mark.parametrize('kind, unit', [
+        ('velocity_radial', 'm/s'), ('intensity_vertical', 'W/m²'),
+        ('rho_c_velocity_radial', 'Pa')])
+    def test_a_vector_quantity_is_refused_with_the_budgets_remedy(
+            self, kind, unit):
+        """Whatever the kind refused, the remedy is the budget's own (pass
+        the propagation result), not one for another call."""
+        field = self._pressure_grid(np.full((3, 4), 1e-6 + 0j), 'Pa').replace(
+            kind=kind, unit=unit)
+        with pytest.raises(ConfigurationError) as excinfo:
+            sonar.passive_signal_excess_field(
+                field, noise_level_dB=60.0, detection_threshold_dB=10.0)
+        assert excinfo.value.code == 'field.not_pressure'
+        assert 'Pass the propagation result itself' \
+            in excinfo.value.remediation
+        assert 'synthesize_time_series' not in excinfo.value.remediation
+
+    def test_real_pressure_in_a_linear_unit_is_refused_as_tl(self):
+        linear = self._pressure_grid(np.full((3, 4), 1e-3), 'Pa')
+        with pytest.raises(ConfigurationError) as excinfo:
+            sonar.passive_signal_excess_field(
+                linear, noise_level_dB=60.0, detection_threshold_dB=10.0)
+        assert excinfo.value.code == 'field.no_level'
+        assert excinfo.value.parameter == 'unit'
 
     def test_plot_signal_excess_smoke(self):
         import matplotlib.pyplot as plt
         from uacpy.visualization.plots import plot_signal_excess
         field, _ = self._tl_field()
         se = sonar.passive_signal_excess_field(
-            field, source_level_dB=140.0, noise_level_dB=60.0,
+            field.replace(source_level_dB=140.0), noise_level_dB=60.0,
             directivity_index_dB=15.0, detection_threshold_dB=20.0,
         )
         assert se.data.min() < 0.0 < se.data.max()  # boundary present
@@ -783,7 +1405,7 @@ class TestSignalExcessField:
                            match='field must carry real signal excess in dB'):
             plot_signal_excess(field)
         se = sonar.passive_signal_excess_field(
-            field, source_level_dB=140.0, noise_level_dB=60.0, detection_threshold_dB=0.0
+            field.replace(source_level_dB=140.0), noise_level_dB=60.0, detection_threshold_dB=0.0
         )
         with pytest.raises(
                 ConfigurationError,
@@ -799,20 +1421,24 @@ class TestSignalExcessField:
         quantity, so each is refused by name in both budgets."""
         field, _ = self._tl_field()
         field = field.replace(kind=kind)
-        with pytest.raises(ConfigurationError, match=f"a '{kind}' field"):
-            sonar.passive_signal_excess_field(field, source_level_dB=140.0,
-                                              noise_level_dB=60.0, detection_threshold_dB=0.0)
-        with pytest.raises(ConfigurationError, match=f"a '{kind}' field"):
-            sonar.active_signal_excess_field(
-                field, source_level_dB=200.0, target_strength_dB=10.0,
-                noise_level_dB=60.0, detection_threshold_dB=0.0)
+        for budget in (
+                lambda: sonar.passive_signal_excess_field(
+                    field, noise_level_dB=60.0, detection_threshold_dB=0.0),
+                lambda: sonar.active_signal_excess_field(
+                    field, target_strength_dB=10.0,
+                    noise_level_dB=60.0, detection_threshold_dB=0.0)):
+            with pytest.raises(ConfigurationError) as excinfo:
+                budget()
+            assert excinfo.value.code == 'field.not_pressure'
+            assert excinfo.value.parameter == 'kind'
+            assert f"kind={kind!r}" in excinfo.value.message
 
     def test_a_loss_computed_from_pressure_is_accepted_as_tl(self):
         """Both spellings of TL pass: complex pressure and its real dB."""
         for complex_data in (False, True):
             field, tl = self._tl_field(complex_data=complex_data)
             se = sonar.passive_signal_excess_field(
-                field, source_level_dB=140.0, noise_level_dB=60.0, detection_threshold_dB=0.0)
+                field.replace(source_level_dB=140.0), noise_level_dB=60.0, detection_threshold_dB=0.0)
             np.testing.assert_allclose(se.data, 140.0 - 60.0 - tl,
                                        atol=1e-9)
 
@@ -827,13 +1453,15 @@ class TestSignalExcessField:
                                model='Bellhop', frequencies=2000.0,
                                phase_reference='travelling_wave')
         with pytest.warns(UserWarning, match='INCOHERENT_TL'):
-            sonar.passive_signal_excess_field(coherent, source_level_dB=140.0,
-                                              noise_level_dB=60.0, detection_threshold_dB=0.0)
+            sonar.passive_signal_excess_field(
+                coherent.replace(source_level_dB=140.0),
+                noise_level_dB=60.0, detection_threshold_dB=0.0)
         for quiet in (field, self._tl_field()[0]):
             with _w.catch_warnings():
                 _w.simplefilter('error', UserWarning)
-                sonar.passive_signal_excess_field(quiet, source_level_dB=140.0,
-                                                  noise_level_dB=60.0, detection_threshold_dB=0.0)
+                sonar.passive_signal_excess_field(
+                    quiet.replace(source_level_dB=140.0),
+                    noise_level_dB=60.0, detection_threshold_dB=0.0)
 
     @pytest.mark.parametrize('run_mode', [
         'coherent_tl', 'incoherent_tl', 'semicoherent_tl', 'broadband'])
@@ -852,7 +1480,7 @@ class TestSignalExcessField:
             phase_reference='travelling_wave' if complex_data else None)
         with recorded_warnings() as rec:
             sonar.passive_signal_excess_field(
-                stamped, source_level_dB=140.0, noise_level_dB=60.0,
+                stamped.replace(source_level_dB=140.0), noise_level_dB=60.0,
                 detection_threshold_dB=0.0)
         fired = [w for w in rec if 'INCOHERENT_TL' in str(w.message)]
         assert bool(fired) is (run_mode == 'coherent_tl' or complex_data)
@@ -861,7 +1489,7 @@ class TestSignalExcessField:
     def _warns(field):
         with recorded_warnings() as rec:
             sonar.passive_signal_excess_field(
-                field, source_level_dB=140.0, noise_level_dB=60.0,
+                field.replace(source_level_dB=140.0), noise_level_dB=60.0,
                 detection_threshold_dB=0.0)
         return any('INCOHERENT_TL' in str(w.message) for w in rec)
 
@@ -905,8 +1533,9 @@ class TestSignalExcessField:
             plot_signal_excess(field)
         with pytest.raises(ConfigurationError, match="'pressure' field"):
             plot_detection_probability(field)
-        se = sonar.passive_signal_excess_field(field, source_level_dB=140.0,
-                                               noise_level_dB=60.0, detection_threshold_dB=0.0)
+        se = sonar.passive_signal_excess_field(
+            field.replace(source_level_dB=140.0),
+            noise_level_dB=60.0, detection_threshold_dB=0.0)
         with pytest.raises(ConfigurationError, match="'signal_excess' field"):
             plot_detection_probability(se)
         fig, _ = plot_signal_excess(se)
@@ -917,53 +1546,68 @@ class TestSignalExcessField:
 
 
 class TestASignalExcessMapCarriesTheLevelItWasComputedAt:
-    """One source level per map: the budget's. ``source_level_dB=None``
-    takes the TL field's own, and a budget with no finite level to apply is
-    refused rather than returned as a NaN map."""
+    """One source level per map. The two functions read the level the TL
+    field carries from its Source and take none of their own; a field that
+    carries none is refused rather than returned as a NaN map. A
+    ``SonarBudget`` holds its own level and evaluates at it."""
 
     @staticmethod
     def _tl_field(source_level_dB):
         field, tl = TestSignalExcessField._tl_field()
         return field.replace(source_level_dB=source_level_dB), tl
 
-    @pytest.mark.parametrize('evaluate', [
-        lambda f, **kw: sonar.passive_signal_excess_field(
+    _EVALUATE = {
+        'passive': lambda f, **kw: sonar.passive_signal_excess_field(
             f, noise_level_dB=60.0, detection_threshold_dB=0.0, **kw),
-        lambda f, **kw: sonar.active_signal_excess_field(
+        'active': lambda f, **kw: sonar.active_signal_excess_field(
             f, target_strength_dB=10.0, noise_level_dB=60.0,
             detection_threshold_dB=0.0, **kw),
-    ], ids=['passive', 'active'])
-    def test_the_map_records_the_budgets_level(self, evaluate):
-        field, _ = self._tl_field(150.0)
-        se = evaluate(field, source_level_dB=170.0)
-        assert se.source_level_dB == 170.0
-        assert se.sonar_budget['source_level_dB'] == 170.0
-        pd = sonar.transition_probability_field(se, sigma_dB=5.0)
-        assert pd.source_level_dB == 170.0
+    }
 
-    def test_no_level_given_takes_the_fields_own(self):
+    @pytest.mark.parametrize('mode', ['passive', 'active'])
+    def test_the_level_is_the_one_the_field_carries(self, mode):
         field, tl = self._tl_field(150.0)
-        se = sonar.passive_signal_excess_field(
-            field, noise_level_dB=60.0, detection_threshold_dB=0.0)
-        np.testing.assert_allclose(se.data, 150.0 - tl - 60.0)
+        se = self._EVALUATE[mode](field)
+        expected = {'passive': 150.0 - tl - 60.0,
+                    'active': 150.0 - 2.0 * tl + 10.0 - 60.0}[mode]
+        np.testing.assert_allclose(se.data, expected)
         assert se.source_level_dB == 150.0
+        assert se.sonar_budget['source_level_dB'] == 150.0
+        pd = sonar.transition_probability_field(se, sigma_dB=5.0)
+        assert pd.source_level_dB == 150.0
 
-    def test_no_level_anywhere_is_refused(self):
+    @pytest.mark.parametrize('mode', ['passive', 'active'])
+    def test_a_field_that_carries_no_level_is_refused(self, mode):
         field, _ = self._tl_field(None)
-        for given in ({}, {'source_level_dB': None}):
-            with pytest.raises(ConfigurationError,
-                               match='tl_field carries none'):
-                sonar.passive_signal_excess_field(
-                    field, noise_level_dB=60.0, detection_threshold_dB=0.0,
-                    **given)
+        with pytest.raises(ConfigurationError) as excinfo:
+            self._EVALUATE[mode](field)
+        assert excinfo.value.code == 'field.no_source_level'
+        assert excinfo.value.parameter == 'source_level_dB'
+        assert f'{mode}_signal_excess_field' in str(excinfo.value)
+
+    @pytest.mark.parametrize('mode', ['passive', 'active'])
+    def test_a_budget_evaluates_at_its_own_level(self, mode):
+        """``SonarBudget.signal_excess_field`` is the door for a level other
+        than the run's: the budget's level is used and recorded whatever the
+        field carries, a field with none included."""
+        terms = dict(noise_level_dB=60.0, detection_threshold_dB=0.0)
+        if mode == 'active':
+            terms['target_strength_dB'] = 10.0
+        budget = sonar.SonarBudget(mode, source_level_dB=170.0, **terms)
+        for carried in (150.0, None):
+            field, tl = self._tl_field(carried)
+            se = budget.signal_excess_field(field)
+            np.testing.assert_allclose(se.data, budget.signal_excess(tl))
+            assert se.source_level_dB == 170.0
+            assert se.sonar_budget['source_level_dB'] == 170.0
 
     @pytest.mark.parametrize('term', ['source_level_dB', 'noise_level_dB',
                                       'detection_threshold_dB'])
     def test_a_term_that_is_not_finite_is_refused(self, term):
-        field, _ = self._tl_field(150.0)
         terms = dict(source_level_dB=150.0, noise_level_dB=60.0,
                      detection_threshold_dB=0.0)
         terms[term] = float('nan')
+        field, _ = self._tl_field(terms.pop('source_level_dB'))
         with pytest.raises(ConfigurationError,
                            match=f'{term} must be a finite dB level'):
             sonar.passive_signal_excess_field(field, **terms)
@@ -1034,7 +1678,7 @@ class TestBudgetKnobs:
     def test_field_variants_thread_knobs(self):
         field, tl = TestSignalExcessField._tl_field()
         se = sonar.passive_signal_excess_field(
-            field, source_level_dB=140.0, noise_level_dB=60.0,
+            field.replace(source_level_dB=140.0), noise_level_dB=60.0,
             array_gain_dB=12.0, processing_loss_dB=3.0, detection_threshold_dB=0.0
         )
         expected = 140.0 - tl - 48.0 - 3.0
@@ -1129,7 +1773,7 @@ class TestFieldArrayGainMayVaryPerSample:
         field, tl = TestSignalExcessField._tl_field()
         ag = np.linspace(6.0, 14.0, tl.size).reshape(tl.shape)
         se = sonar.passive_signal_excess_field(
-            field, source_level_dB=140.0, noise_level_dB=60.0, array_gain_dB=ag,
+            field.replace(source_level_dB=140.0), noise_level_dB=60.0, array_gain_dB=ag,
             detection_threshold_dB=0.0
         )
         np.testing.assert_allclose(se.data, 140.0 - tl - (60.0 - ag))
@@ -1143,7 +1787,7 @@ class TestFieldArrayGainMayVaryPerSample:
         ag = ag.reshape(tl.shape)
         assert not np.isclose(np.mean(ag), np.median(ag))
         se = sonar.passive_signal_excess_field(
-            field, source_level_dB=140.0, noise_level_dB=60.0, array_gain_dB=ag,
+            field.replace(source_level_dB=140.0), noise_level_dB=60.0, array_gain_dB=ag,
             detection_threshold_dB=0.0
         )
         recorded = np.asarray(se.sonar_budget['array_gain_dB'])
@@ -1157,7 +1801,7 @@ class TestFieldArrayGainMayVaryPerSample:
     def test_a_scalar_gain_stays_a_scalar_in_the_budget(self):
         field, _ = TestSignalExcessField._tl_field()
         se = sonar.passive_signal_excess_field(
-            field, source_level_dB=140.0, noise_level_dB=60.0, array_gain_dB=12.0,
+            field.replace(source_level_dB=140.0), noise_level_dB=60.0, array_gain_dB=12.0,
             detection_threshold_dB=0.0
         )
         assert se.sonar_budget['array_gain_dB'] == 12.0
@@ -1167,7 +1811,7 @@ class TestFieldArrayGainMayVaryPerSample:
         bad = np.linspace(6.0, 14.0, tl.shape[0] + 1)
         with pytest.raises(ConfigurationError, match='array_gain_dB'):
             sonar.passive_signal_excess_field(
-                field, source_level_dB=140.0, noise_level_dB=60.0, array_gain_dB=bad,
+                field.replace(source_level_dB=140.0), noise_level_dB=60.0, array_gain_dB=bad,
                 detection_threshold_dB=0.0
             )
 
@@ -1175,11 +1819,11 @@ class TestFieldArrayGainMayVaryPerSample:
         field, tl = TestSignalExcessField._tl_field()
         ag = np.full(tl.shape, 9.0)
         se_grid = sonar.active_signal_excess_field(
-            field, source_level_dB=220.0, target_strength_dB=10.0,
+            field.replace(source_level_dB=220.0), target_strength_dB=10.0,
             noise_level_dB=70.0, array_gain_dB=ag, detection_threshold_dB=0.0
         )
         se_scalar = sonar.active_signal_excess_field(
-            field, source_level_dB=220.0, target_strength_dB=10.0,
+            field.replace(source_level_dB=220.0), target_strength_dB=10.0,
             noise_level_dB=70.0, array_gain_dB=9.0, detection_threshold_dB=0.0
         )
         np.testing.assert_allclose(se_grid.data, se_scalar.data)
@@ -1506,11 +2150,9 @@ class TestDetectionThresholdLargeMEnvelope:
 
     @staticmethod
     def _exact_dt_dB(pd, pf, m):
-        from scipy.stats import gamma
         return 10.0 * np.log10(gamma.isf(pf, m) / gamma.isf(pd, m) - 1.0)
 
     def test_the_exact_benchmark_recovers_its_own_operating_point(self):
-        from scipy.stats import gamma
         pd, pf, m = 0.9, 1e-6, 40.0
         s = 10.0 ** (self._exact_dt_dB(pd, pf, m) / 10.0)
         h = gamma.isf(pf, m)
@@ -2432,24 +3074,6 @@ class TestReverberationGuardsRefuseNaNButKeepZeroRange:
                                  pulse_length=0.01,
                                  solid_angle_beamwidth=NAN)
 
-    @pytest.mark.parametrize("bad,first", [
-        (dict(pulse_length=NAN, sound_speed=-1.0, ranges=[-1.0]),
-         "pulse_length and horizontal_beamwidth must be > 0 and finite"),
-        (dict(sound_speed=-1.0, ranges=[-1.0]),
-         "boundary_reverberation: sound_speed must be > 0 m/s and finite"),
-        (dict(ranges=[-1.0]),
-         "boundary_reverberation: ranges must be >= 0 and finite"),
-    ])
-    def test_boundary_reverberation_reports_the_first_failing_guard(
-            self, bad, first):
-        # Guard order is pulse/beam, sound speed, ranges: a call with several
-        # bad arguments names the first of them.
-        kw = dict(ranges=[100.0], pulse_length=0.01,
-                  horizontal_beamwidth=0.1, sound_speed=1500.0)
-        kw.update(bad)
-        with pytest.raises(ConfigurationError, match=first):
-            boundary_reverberation(kw.pop("ranges"), 200.0, -30.0, **kw)
-
     def test_volume_reverberation_names_its_own_beam_argument_first(self):
         with pytest.raises(ConfigurationError,
                            match="volume_reverberation: pulse_length and "
@@ -2795,12 +3419,54 @@ class TestDetectionRangeFarEdgeRecovery:
         assert '(2 m)' in msgs[0]
 
 
+class TestASilentCellIsUndetectableNotNoData:
+    """A signal excess of ``-inf`` (a cell no energy reached) is data, and
+    undetectable; NaN is no data. A crossing beside ``-inf`` lies at the
+    finite sample, and none of it raises a RuntimeWarning."""
+
+    R = np.array([0.0, 1000.0, 2000.0, 3000.0])
+
+    def test_a_curve_ending_silent_has_its_crossing_in_the_grid(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            silent = sonar.detection_ranges(
+                self.R, signal_excess_dB=np.array([5.0, 3.0, 1.0, -INF]))
+        assert silent == 2000.0
+        assert sonar.detection_ranges(
+            self.R, signal_excess_dB=np.array([5.0, 3.0, 1.0, NAN])) == INF
+
+    def test_an_annulus_between_silent_cells_spans_its_levels(self):
+        se = np.array([-INF, 2.0, 4.0, -INF])
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            annuli = sonar.detection_annuli(self.R, signal_excess_dB=se)
+            first = sonar.detection_ranges(self.R, signal_excess_dB=se,
+                                           crossing='first')
+        assert annuli == [(1000.0, 2000.0)]
+        # The nearest range is in shadow, so there is no first loss.
+        assert np.isnan(first)
+
+    def test_a_signal_with_no_energy_is_undetectable_over_any_background(self):
+        """A received level of -inf over a background of -inf would
+        difference to NaN, the no-data value; the excess is -inf."""
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            passive = sonar.passive_signal_excess(
+                -INF, 60.0, -INF, detection_threshold_dB=0.0)
+            active = sonar.active_signal_excess(
+                200.0, 60.0, -INF, reverberation_level_dB=-INF,
+                detection_threshold_dB=0.0)
+        assert passive == -INF and active == -INF
+
+
 def _flat_tl_field():
-    """A 5x7 depth-range Field holding 60 everywhere."""
+    """A 5x7 depth-range Field holding 60 everywhere, from a 200 dB
+    source."""
     from uacpy.core.results import Field
     return Field(data=np.full((5, 7), 60.0),
                  coords={'depth': np.linspace(0.0, 100.0, 5),
-                         'range': np.linspace(100.0, 5000.0, 7)})
+                         'range': np.linspace(100.0, 5000.0, 7)},
+                 source_level_dB=200.0)
 
 
 class TestSignalExcessFieldRejectsANonScalarNoiseLevel:
@@ -2816,8 +3482,7 @@ class TestSignalExcessFieldRejectsANonScalarNoiseLevel:
         field = _flat_tl_field()
         nl = (np.linspace(55.0, 65.0, 7) if bad == 'per_range'
               else np.zeros((5, 7)))
-        kwargs = ({'source_level_dB': 200.0} if mode == 'passive'
-                  else {'source_level_dB': 200.0, 'target_strength_dB': -20.0})
+        kwargs = {} if mode == 'passive' else {'target_strength_dB': -20.0}
         call = getattr(sonar, f'{mode}_signal_excess_field')
         with pytest.raises(
                 ConfigurationError,
@@ -2831,19 +3496,18 @@ class TestSignalExcessFieldRejectsANonScalarNoiseLevel:
 
     def test_a_scalar_noise_level_is_accepted(self):
         se = sonar.passive_signal_excess_field(
-            _flat_tl_field(), source_level_dB=200.0, noise_level_dB=60.0,
+            _flat_tl_field(), noise_level_dB=60.0,
             detection_threshold_dB=0.0)
         assert se.data.shape == (5, 7)
 
     @pytest.mark.parametrize('mode, label', [
         (mode, label) for mode in ('passive', 'active')
-        for label in ('source_level_dB', 'directivity_index_dB',
+        for label in ('directivity_index_dB',
                       'detection_threshold_dB', 'processing_loss_dB',
                       'target_strength_dB')
         if not (mode == 'passive' and label == 'target_strength_dB')])
     def test_every_scalar_budget_term_is_named_up_front(self, mode, label):
-        kwargs = {'source_level_dB': 200.0, 'noise_level_dB': 60.0,
-                  'detection_threshold_dB': 0.0}
+        kwargs = {'noise_level_dB': 60.0, 'detection_threshold_dB': 0.0}
         if mode == 'active':
             kwargs['target_strength_dB'] = -20.0
         kwargs[label] = np.array([1.0, 2.0, 3.0])
@@ -2856,7 +3520,7 @@ class TestSignalExcessFieldRejectsANonScalarNoiseLevel:
     def test_the_per_range_term_the_message_points_at_accepts_an_array(
             self):
         se = sonar.active_signal_excess_field(
-            _flat_tl_field(), source_level_dB=200.0, target_strength_dB=-20.0,
+            _flat_tl_field(), target_strength_dB=-20.0,
             noise_level_dB=60.0,
             reverberation_level_dB=np.linspace(55.0, 65.0, 7), detection_threshold_dB=0.0)
         assert se.data.shape == (5, 7)
@@ -2884,7 +3548,7 @@ class TestScalarSonarEquationNamesItsFieldTwin:
 
     def test_the_twin_the_message_names_accepts_the_same_field(self):
         se = sonar.passive_signal_excess_field(
-            _flat_tl_field(), source_level_dB=180.0, noise_level_dB=60.0,
+            _flat_tl_field(), noise_level_dB=60.0,
             detection_threshold_dB=0.0)
         assert se.data.shape == (5, 7)
 
@@ -3096,6 +3760,22 @@ class TestBottomForwardLoss:
         assert apl_uw_bottom_loss(0.0, p) == pytest.approx(0.0, abs=1e-9)
         # no frequency argument at all: the model has none (IV.B.1)
         assert apl_uw_bottom_loss(20.0, p) == apl_uw_bottom_loss(20.0, p)
+
+    def test_a_bottom_that_reflects_nothing_has_an_infinite_loss(self):
+        """A sediment with the water's density and sound speed and no loss
+        has ``R = 0`` at every angle: its loss is ``+inf``, as
+        ``ReflectionCoefficient.dB`` gives a zero magnitude, without a
+        warning."""
+        from dataclasses import replace
+        with pytest.warns(ValidityWarning, match='loss_parameter'):
+            water = replace(BottomParameters.from_sediment('medium sand'),
+                            density_ratio=1.0, speed_ratio=1.0,
+                            loss_parameter=0.0)
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            loss = apl_uw_bottom_loss([30.0, 90.0], water)
+        assert loss.tolist() == [np.inf, np.inf]
+        assert apl_uw_bottom_loss(90.0, water) == np.inf
 
     @pytest.mark.parametrize('sediment', ['medium sand', 'medium silt', 'rock'])
     def test_the_report_coefficient_is_the_packages_fluid_one_conjugated(
@@ -3652,8 +4332,7 @@ class TestDetectionThresholdIsRequired:
         extra = {} if mode == 'passive' else {'target_strength_dB': 10.0}
         call = getattr(sonar, f'{mode}_signal_excess_field')
         with pytest.raises(TypeError, match='detection_threshold_dB'):
-            call(self._tl_field(), source_level_dB=160.0,
-                 noise_level_dB=60.0, **extra)
+            call(self._tl_field(), noise_level_dB=60.0, **extra)
 
     def test_it_is_keyword_only(self):
         """A DT passed in the fifth positional slot of
@@ -3679,7 +4358,7 @@ class TestDetectionRangeField:
         field = Field(data=tl, coords={'depth': np.array([10.0, 20.0]),
                                        'range': r})
         return sonar.passive_signal_excess_field(
-            field, source_level_dB=120.0, noise_level_dB=60.0,
+            field.replace(source_level_dB=120.0), noise_level_dB=60.0,
             detection_threshold_dB=0.0)
 
     @pytest.mark.parametrize('crossing', ['outermost', 'first'])
@@ -3755,8 +4434,11 @@ class TestSonarBudgetCarriesOneBudget:
         field, _ = _budget_tl_field()
         terms = dict(_BUDGETS[name])
         mode = terms.pop('mode')
-        se = getattr(sonar, f'{mode}_signal_excess_field')(field, **terms)
         budget = sonar.SonarBudget(mode, **terms)
+        # The function reads from the field the level the budget holds.
+        level = terms.pop('source_level_dB')
+        se = getattr(sonar, f'{mode}_signal_excess_field')(
+            field.replace(source_level_dB=level), **terms)
         assert np.array_equal(budget.signal_excess_field(field).data, se.data)
         recorded, written = se.sonar_budget, budget.to_dict()
         assert set(recorded) == set(written)
@@ -3927,7 +4609,7 @@ class TestSonarBudgetRefusesAnIncoherentBudget:
         with pytest.raises(ConfigurationError,
                            match='active_signal_excess_field: provide'):
             sonar.active_signal_excess_field(
-                field, source_level_dB=220.0, target_strength_dB=1.0,
+                field.replace(source_level_dB=220.0), target_strength_dB=1.0,
                 detection_threshold_dB=0.0)
 
     @pytest.mark.parametrize('shape', [(), (7,)])
@@ -3943,7 +4625,7 @@ class TestSonarBudgetRefusesAnIncoherentBudget:
     def test_a_per_range_level_must_match_the_range_axis(self, n):
         field, _ = _budget_tl_field()
         call = lambda: sonar.active_signal_excess_field(  # noqa: E731
-            field, source_level_dB=220.0, target_strength_dB=1.0,
+            field.replace(source_level_dB=220.0), target_strength_dB=1.0,
             reverberation_level_dB=np.full(n, 80.0),
             detection_threshold_dB=0.0)
         if n == 7:
@@ -3961,7 +4643,7 @@ class TestSonarBudgetRefusesAnIncoherentBudget:
                               'x': np.linspace(0.0, 600.0, 7)})
         with pytest.raises(ConfigurationError, match="carry a 'range' axis"):
             sonar.active_signal_excess_field(
-                field, source_level_dB=220.0, target_strength_dB=1.0,
+                field.replace(source_level_dB=220.0), target_strength_dB=1.0,
                 reverberation_level_dB=np.full(7, 80.0),
                 detection_threshold_dB=0.0)
 
@@ -3980,7 +4662,7 @@ class TestSonarBudgetRefusesAnIncoherentBudget:
         # (2, 5, 7) broadcasts WITH the grid but to a larger shape: refused.
         field, _ = _budget_tl_field()
         call = lambda: sonar.passive_signal_excess_field(  # noqa: E731
-            field, source_level_dB=140.0, noise_level_dB=60.0,
+            field.replace(source_level_dB=140.0), noise_level_dB=60.0,
             array_gain_dB=np.full(shape, 10.0), detection_threshold_dB=0.0)
         if fits:
             assert call().data.shape == (5, 7)
@@ -4105,15 +4787,3 @@ class TestDetectionRangesAppliesDetectionRangePerSlice:
             want = sonar.detection_ranges(self.RANGES,
                                           signal_excess_dB=self.ROWS, axis=1)
         np.testing.assert_array_equal(ranges, want)
-
-
-@pytest.mark.parametrize('name', ['ts_sphere', 'ts_convex', 'ts_ellipsoid',
-                                  'ts_cylinder', 'ts_plate'])
-def test_target_strength_names_frequency_as_the_rest_of_sonar_does(name):
-    """The five ts_* functions spelled it ``frequency_hz`` beside
-    ``chapman_harris_surface(frequency, …)`` and 36 other ``frequency``
-    parameters; the unit is the package's default (Hz), so no suffix."""
-    import inspect
-    params = inspect.signature(getattr(sonar, name)).parameters
-    assert 'frequency' in params and 'frequency_hz' not in params
-    assert params['frequency'].kind is inspect.Parameter.KEYWORD_ONLY

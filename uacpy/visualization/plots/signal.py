@@ -42,6 +42,7 @@ from uacpy.visualization.plots._values import (_ENVELOPE_VALUES,
                                                _envelope_view, _floored_dB,
                                                _frame_wrapped_phase,
                                                _no_energy_as_gap,
+                                               _silent_on_floor,
                                                _VALUE_LABELS)
 from uacpy.core.results.quantities import label as quantity_label
 from uacpy.visualization.style import (
@@ -329,8 +330,8 @@ def _fk_colorbar_label(scaling, wavenumber_unit, ref):
 # window every pixel sits above vmax and the figure is one uniform block — the
 # transform sums over the gather, so the level moves with its size. Scaled to
 # the data min..max instead, the window reaches the cells hundreds of dB under
-# the peak (rounding, or the -600 dB no-energy marker) and the signal sits in
-# its top tenth.
+# the peak (rounding) and the signal sits in its top tenth. A cell with no
+# energy (-inf) is drawn at the window's floor.
 @typed_plot_error
 def plot_fk(frequencies, wavenumbers=None, power=None, ax=None, *,
             scaling=None, wavenumber_unit="rad/m",
@@ -440,7 +441,8 @@ def plot_fk(frequencies, wavenumbers=None, power=None, ax=None, *,
     # Edge-aligned: the axes are FFT bin centres, and draw_sound_cone below
     # places the cone at true coordinates, so a half-bin shift would offset
     # the image against the very line used to read it.
-    im = ax.imshow(fk_dB, extent=_cell_edge_extent(k_axis, frequencies),
+    im = ax.imshow(_silent_on_floor(fk_dB, vmin),
+                   extent=_cell_edge_extent(k_axis, frequencies),
                    origin="lower", aspect="auto",
                    vmin=vmin, vmax=vmax, cmap=cmap, **mpl_kw)
     if sound_speed is not None:
@@ -1348,7 +1350,8 @@ def plot_spectrogram(frequencies, times=None, Sxx=None, ax=None, *,
         t_edges, f_edges = _cell_edges(times, 0.5), _cell_edges(frequencies, 0.5)
         mpl_kw.setdefault('interpolation', 'antialiased')
         mpl_kw.setdefault('interpolation_stage', 'rgba')
-        pcm = ax.imshow(Sxx_dB, origin='lower', aspect='auto',
+        pcm = ax.imshow(_silent_on_floor(Sxx_dB, vmin), origin='lower',
+                        aspect='auto',
                         extent=(t_edges[0], t_edges[-1],
                                 f_edges[0], f_edges[-1]),
                         cmap=LEVEL_IMAGE_COLORMAP if cmap is None else cmap,
@@ -1356,7 +1359,7 @@ def plot_spectrogram(frequencies, times=None, Sxx=None, ax=None, *,
     else:
         # imshow spaces rows evenly (``_is_uniform_axis``); a mesh puts each
         # cell on its own sample.
-        pcm = ax.pcolormesh(times, frequencies, Sxx_dB,
+        pcm = ax.pcolormesh(times, frequencies, _silent_on_floor(Sxx_dB, vmin),
                             cmap=LEVEL_IMAGE_COLORMAP if cmap is None else cmap,
                             shading="auto", vmin=vmin, vmax=vmax, **mpl_kw)
     if show_colorbar:
@@ -1523,7 +1526,7 @@ def plot_constant_q_spectrogram(frequencies, times=None, power=None,
     vmin, vmax = _level_window(power_dB, vmin, vmax, dynamic_range_dB)
     fig, ax = fig_ax(ax, figsize)
     x, y, shading = _log_axis_mesh(times, frequencies)
-    pcm = ax.pcolormesh(x, y, power_dB,
+    pcm = ax.pcolormesh(x, y, _silent_on_floor(power_dB, vmin),
                         cmap=LEVEL_IMAGE_COLORMAP if cmap is None else cmap,
                         shading=shading, vmin=vmin, vmax=vmax, **mpl_kw)
     if show_colorbar:
@@ -2212,10 +2215,11 @@ def plot_ambiguity(delays, doppler_shifts=None, chi=None, ax=None, *,
     # ``cmap_for_field(..., dB=True)`` for both views, the linear default
     # included, and that is not a description of the view: |chi| is a
     # magnitude, unsigned at either scaling, so it wants the quantity's own
-    # ordered map both times. cmap_for_field's dB=False arm returns
-    # LINEAR_VIEW_COLORMAP, the signed diverging map every linear *Field*
-    # view takes, which would spend half its range on negative values this
-    # surface cannot hold. The flag selects the map, not the axis.
+    # ordered map both times. cmap_for_field's dB=False arm returns, for a
+    # kind with no linear map of its own, LINEAR_VIEW_COLORMAP, the signed
+    # diverging map of a signed Field's linear views, which would spend half
+    # its range on negative values this surface cannot hold. The flag selects
+    # the map, not the axis.
     if cmap is None:
         cmap = cmap_for_field('ambiguity', dB=True)
     fig, ax = fig_ax(ax, figsize)

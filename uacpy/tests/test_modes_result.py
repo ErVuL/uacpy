@@ -69,10 +69,11 @@ class TestTheMediaTableIsAnAttribute:
         ('halfspace_density', 'halfspace_density')])
     def test_a_metadata_holding_a_member_is_refused(self, key, member):
         from uacpy.core.results import Modes
-        with pytest.raises(ConfigurationError,
-                           match=rf"metadata carries \['{key}'\]") as info:
+        with pytest.raises(ConfigurationError) as info:
             Modes(k=np.array([0.4 + 0j]), phi=np.ones((2, 1)),
                   depths=np.array([0.0, 50.0]), metadata={key: 1.0})
+        assert info.value.code == 'metadata.restates_field'
+        assert info.value.parameter == 'metadata'
         assert f'media=MediaTable({member}=...)' in info.value.remediation
 
     def test_a_media_that_is_not_a_table_is_refused(self):

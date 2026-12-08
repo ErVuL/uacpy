@@ -4,8 +4,8 @@ Turns a fetched sea state into the :class:`~uacpy.core.altimetry.Altimetry`
 carrier ``Environment(altimetry=...)`` consumes for rough-surface scattering,
 with the sea state's provenance on its ``data_sources``. The
 observed significant wave height ``Hs`` is inverted to the effective
-Pierson-Moskowitz wind ``U = √(Hs / 0.0214)`` (see :data:`_PM_HS_COEFF` for
-the sources) and handed to
+Pierson-Moskowitz wind ``U = √(Hs / 0.0213)`` (the inverse of
+:data:`uacpy.core.altimetry.PM_WAVE_HEIGHT_COEFFICIENT`) and handed to
 :func:`uacpy.core.altimetry.generate_sea_surface`, so the realization reproduces the
 observed ``Hs`` regardless of whether the sea is fully developed. When no wave
 source is available it falls back to the fetched 10 m wind, scaled to the
@@ -16,7 +16,8 @@ first, then the cached NBS monthly climatology.
 import numpy as np
 
 from uacpy.core.altimetry import Altimetry
-from uacpy.core.altimetry import SEA_SURFACE_CALM_WIND, generate_sea_surface
+from uacpy.core.altimetry import (PM_WAVE_HEIGHT_COEFFICIENT,
+                                  SEA_SURFACE_CALM_WIND, generate_sea_surface)
 from uacpy.core.units import knots_to_mps, mps_to_knots
 from uacpy._log import log_message
 from uacpy.core.geo import as_coordinate
@@ -29,13 +30,6 @@ from uacpy.data.wind_live import WIND_SOURCES
 __all__ = ['fetch_sea_surface', 'hs_to_pm_wind', 'SEA_SURFACE_SOURCES']
 
 SEA_SURFACE_SOURCES = ('waverys', 'ww3', 'nbs', 'local', 'auto')
-#: Pierson-Moskowitz fully-developed significant wave height Hs = 0.21·U²/g
-#: with U at the 19.5 m reference height, the relation used by
-#: :func:`generate_sea_surface`. Etter, *Underwater Acoustic Modeling and
-#: Simulation*, gives it as H(1/3) = 0.566e-2·V² for V in knots, which is
-#: 0.02139 in m/s; integrating Medwin & Clay's Pierson-Moskowitz spectrum
-#: (alpha 8.1e-3, beta 0.74) and taking Hs = 4·h_rms gives 0.02133.
-_PM_HS_COEFF = 0.0214
 #: Wind scaling from the 10 m observation height to the 19.5 m
 #: Pierson-Moskowitz reference height: the inverse of the approximate ratio
 #: v10/v20 ≈ 0.94 (Dobson 1981) of Ainslie, *Principles of Sonar Performance
@@ -49,14 +43,16 @@ _U10_TO_U195 = 1.0 / 0.94
 
 def _pm_wind_ms(hs):
     """The Pierson-Moskowitz wind (m/s, 19.5 m) of significant wave height
-    ``hs`` (m): ``U = √(Hs / _PM_HS_COEFF)``, a negative ``hs`` taken as 0."""
-    return float(np.sqrt(max(float(hs), 0.0) / _PM_HS_COEFF))
+    ``hs`` (m): ``U = √(Hs / PM_WAVE_HEIGHT_COEFFICIENT)``, the inverse of
+    the height :func:`generate_sea_surface` draws at; a negative ``hs`` is
+    taken as 0."""
+    return float(np.sqrt(max(float(hs), 0.0) / PM_WAVE_HEIGHT_COEFFICIENT))
 
 
 def hs_to_pm_wind(hs):
     """Pierson-Moskowitz wind (knots, at 19.5 m) that raises wave height ``hs``.
 
-    Inverts the fully developed ``Hs = 0.0214·U²`` (``U`` in m/s at the 19.5 m
+    Inverts the fully developed ``Hs = 0.0213·U²`` (``U`` in m/s at the 19.5 m
     PM reference height, not a 10 m wind) and returns ``U`` in knots, the unit
     of every wind in uacpy and of
     :func:`~uacpy.core.altimetry.generate_sea_surface`'s ``wind_speed_19_5m_kn``, so

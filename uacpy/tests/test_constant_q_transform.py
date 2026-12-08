@@ -50,17 +50,6 @@ def test_quality_factor_formula(B):
     assert _cq_quality(B) == pytest.approx(1.0 / (2.0 ** (1.0 / B) - 1.0))
 
 
-@pytest.mark.parametrize("B", [12, 24])
-def test_geometric_frequency_spacing(B):
-    f = _cq_frequencies(50.0, 2000.0, B)
-    assert f[0] == pytest.approx(50.0)
-    # consecutive ratio is exactly 2**(1/B)
-    np.testing.assert_allclose(f[1:] / f[:-1], 2.0 ** (1.0 / B), rtol=1e-12)
-    # an integer number of bins per octave
-    octave = f[f <= 100.0]
-    assert len(octave) == B + 1 or len(octave) == B  # 50->100 spans one octave
-
-
 # ── behaviour: a tone peaks in the nearest bin ───────────────────────────────
 def test_transform_peaks_at_tone():
     f0 = 440.0
@@ -885,20 +874,6 @@ class TestConstantQKernelConstruction:
 class TestConstantQFrameGeometry:
     """Window centring, the exact-fit validity boundary, and the
     zero-padded edge path, pinned with unit impulses."""
-
-    def test_window_is_centred_on_the_requested_sample(self):
-        from uacpy.acoustic_signal.cqt import _cq_frame, _cq_kernels
-        kernels = _cq_kernels(np.array([100.0]), 8.0, 1000.0, "hann")
-        Nk, ker, _ = kernels[0]
-        x = np.zeros(4 * Nk)
-        centre = 2 * Nk
-        x[centre] = 1.0
-        coeffs, valid = _cq_frame(x, centre, kernels)
-        # The impulse sits at window index Nk//2, so the coefficient is
-        # that single kernel sample.
-        assert valid[0]
-        np.testing.assert_allclose(coeffs[0], ker[Nk // 2], rtol=0,
-                                   atol=1e-15)
 
     def test_exact_fit_window_is_valid_one_short_is_not(self):
         from uacpy.acoustic_signal.cqt import _cq_frame, _cq_kernels

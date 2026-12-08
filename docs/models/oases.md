@@ -449,7 +449,9 @@ band from the source waveform's own spectrum and tells you what it picked;
 a `Source` listing the band pins it. A non-equispaced
 `source.frequencies` (OASP, OASR) is refused, with a remedy naming the
 `np.linspace` grid, because the deck carries a sweep as its edges and a count
-(`unoasp22.f:176`, `unoasr21.f:116`); under OASR's option `'C'` a vector that
+(`unoasp22.f:176`, `unoasr21.f:116`); on `TIME_SERIES` an uneven band is
+refused before that, by the rule of every engine whose trace is an inverse
+FFT (both `frequencies.not_equispaced`); under OASR's option `'C'` a vector that
 is not log-spaced is refused with an `np.geomspace` remedy. The default sweep
 starts at `0`, so its lowest bins are computed too: on example 13's case (100 m
 of water over a 400 m/s-shear half-space, `n_time_samples=1024`,
@@ -637,7 +639,7 @@ noticed as unused.
 | Name | Default | Meaning |
 |---|---|---|
 | `n_time_samples` | `None` | FFT length, a power of two (`oasp.tex:129`: NT = 2^M; any other count is refused). `None`: 4096 for the default sweep (uacpy guidance: the manual's worked decks use 2048, `oasp.tex:583`, and 1024, `oasp.tex:773`); for a requested band (a multi-frequency `Source`, a TIME_SERIES pulse, COHERENT_TL's source frequency) the smallest power of two whose bins are as fine as the requested spacing. A value set is written as given on every sweep; when its bins are coarser than the requested spacing, a `NumericsWarning` names the count that reaches it. A value set fixes the TIME_SERIES record (`NX·DT`, bins `DLFREQ = 1/(DT·NX)`, `unoasp22.f:237`), so a TIME_SERIES call that also passes `output_duration=` is refused naming both (on OASSP its own or its mean field's value); with `output_duration` unset the run does not estimate the record from the inputs, `run_settings.time.output_duration` stays `None`, and the notice of the grid the pulse implies states no record of its own (the trace's `time` axis holds the one `n_time_samples` fixes). |
-| `freq_min`, `freq_max` | `None`, `None` | Sweep edges (Hz); `None` derives `0` and `2.5 × fc`. A pinned edge that differs from a band the call names (a multi-frequency `Source`) is refused, naming both; beside a band the run derives (a `TIME_SERIES` pulse, `COHERENT_TL`'s source frequency) it gets a notice that it is not used. `0` and `2.5 × FRC` are the manual's worked OASP deck (FRC 5 Hz at `oasp.tex:572`, `0.0 12.5` at `oasp.tex:583`). |
+| `freq_min`, `freq_max` | `None`, `None` | Sweep edges (Hz); `None` derives `0` and `2.5 × fc`. A pinned edge beside a band the call names (a multi-frequency `Source`) is refused whatever its value (`band_knob.beside_source_band`): the band is given once, on the `Source`. Beside a band the run derives (a `TIME_SERIES` pulse, `COHERENT_TL`'s source frequency) it gets a notice that it is not used. `0` and `2.5 × FRC` are the manual's worked OASP deck (FRC 5 Hz at `oasp.tex:572`, `0.0 12.5` at `oasp.tex:583`). |
 | `fc` | `None` | Pulse carrier; defaults to the midpoint of the run's frequency band (a single frequency is its own centre). The manual's FRC, "Center frequency of source" (`oasp.tex:84`); OASP only records it (`oasp.tex:278-280`), uacpy derives `freq_max` from it. |
 | `integrand_plot_step` | `None` | `INTF`, the integrand-plot decimation (`unoasp22.f:591`); does **not** thin the `.trf`. `None` writes 0, the manual's worked deck (`oasp.tex:582`; `:772` writes 1): no integrand plots and none of the `.plp`/`.plt` plot files a value > 0 turns on (`unoasp22.f:173`). A whole number ≥ 0. |
 | `integration_offset`, `n_wavenumbers` | `0.0`, `None` | As OAST. |
@@ -757,8 +759,8 @@ takes 0.01-0.05 s per frequency.
 | `interface` | `None` | A cross-check on the scattering layer, which OASSP reads from the `.rhs`; a value that disagrees with the file raises (a whole number ≥ 1). |
 | `realization` | `0` | Realisation index `k` (a whole number ≥ 0); the OASES seed is `-123 - k`, so a given `k` repeats. In cylindrical geometry (a point `Source`) the same token sets the azimuthal Fourier order `k/2` (`unoassp30.f:171`): `k` = 0 and 1 are two draws of order 0, `k ≥ 2` a higher order — as a measured illustration, on a 100 m Pekeris guide `k` = 0 and 1 lie within 1 dB of their mean and `k` = 2-7 sit 2-8 dB below it. |
 | `scattered_only` | `True` | Option `'s'`: the `.trf` holds the scattered field alone — as both of the manual's worked OASSP decks (`oassp.tex:592`, `:653`); the program's own default is the total field (`oassp.tex:231-233`). |
-| `mean_field` | `None` | The producer `OASP`; `None` builds one (option line `'K J s'`) from the four band knobs below and the wavenumber knobs. A supplied producer keeps its own `verbose` and `timeout`; its files share OASSP's directory and `cleanup`. Its option line must carry `'s'` (e.g. `OASP(options='K J s')`), or it writes no `.rhs` (`unoasp22.f:250-254`) and is refused, as on `OASS`. |
-| `n_time_samples`, `freq_min`, `freq_max`, `fc` | `None`, `None`, `None`, `None` | Passed to the mean-field `OASP`; exclusive with `mean_field=`. A pinned `n_time_samples` (here or on the `mean_field`) fixes the TIME_SERIES record, as for OASP. |
+| `mean_field` | `None` | The producer `OASP`; `None` builds one (option line `'K J s'`) from the four band knobs below and the wavenumber knobs. A supplied producer keeps its own `verbose` and `timeout`; its files share OASSP's directory and `cleanup`. Its option line must carry `'s'` (e.g. `OASP(options='K J s')`), or it writes no `.rhs` (`unoasp22.f:250-254`) and is refused, as on `OASS`. Its pinned `freq_min` or `freq_max` is refused beside a multi-frequency `Source` (`band_knob.beside_source_band`), as for OASP. |
+| `n_time_samples`, `freq_min`, `freq_max`, `fc` | `None`, `None`, `None`, `None` | Passed to the mean-field `OASP`; exclusive with `mean_field=`. A pinned `n_time_samples` (here or on the `mean_field`) fixes the TIME_SERIES record, as for OASP. A pinned `freq_min` or `freq_max` is refused beside a multi-frequency `Source`, as for OASP. |
 | `integration_offset`, `n_wavenumbers` | `0.0`, `None` | As OASP, on both decks of the chain. |
 | `integration_window` | `None` | As OASP, on the OASSP deck alone (`oassp.tex:490-500`); a mean field takes its own through `mean_field=OASP(integration_window=…)`. |
 | `c_low`, `c_high` | `None`, `None` | As OASP, on both decks; `c_high` is inert in cylindrical geometry (a point Source): OASSP replaces `CMAX` with 1e12 (`unoassp30.f:205-217`), which `run_settings.engine.c_high_origin` states, and a `c_high` you set there — the 1e8 an unset one writes included — is warned as unused (`FallbackWarning`) when `run` writes the deck, once; `write_oassp_input` warns on any `c_high` it is given without `'P'`. When the derived `c_low` makes `oassp2` integrate on more than the 4096 wavenumbers its roughness branch holds (see Gotchas), the unpinned value is the lowest whole m/s whose count fits, at most 0.90 × the slowest compressional speed, on both decks; a `NumericsWarning` names the bound and where the window stops: `oassp2` fixes it in wavenumber at the band's top frequency, `WKMAX = 2π·FREQM/CMIN` (`unoassp30.f:351-352`), so it reaches down to `CMIN` at FREQM and to `CMIN·f/FREQM` at a lower frequency `f`, and each solved Scholte wave (Brekhovskikh & Lysanov eq. 3.4.29) slower than `CMIN` is named with the frequency below which it is inside the window. Over a seabed without shear that ceiling is the derived value itself, so nothing is fitted. A pinned `c_low` or `n_wavenumbers` is written as given. OASSP gives the floor warning for both decks, on oassp2's window (`WKMAX = 2π·FREQM/CMIN`, `unoassp30.f:351-352`): `c_low` under a pinned count; under automatic sampling a Hann taper to zero at AUTSAM's `CMIN` (`unoassp30.f:1120`; `oasvun31.f:832-833`), held to its weight at `c_ref`, warning under 0.9. The mean field it builds stays silent. |
@@ -777,13 +779,14 @@ offending `exc.parameter`: `options.unknown_letter`,
 `receiver.ranges_not_uniform`, `frequencies.not_equispaced`,
 `wavenumbers.not_power_of_two`, `time_samples.above_bound`,
 `interface.smooth`, … The models raise the same codes where they call the
-writers' checks, and for the bound and option checks they repeat before the
-deck is written (`OAST(n_wavenumbers=70000)`: `wavenumbers.above_bound`;
-`OASP(n_time_samples=100)`: `time_samples.not_power_of_two`); their type and
-lower-bound checks use the generic `knob.*` codes of the house validators
-(`OAST(n_wavenumbers=0)`: `knob.not_a_whole_count`, where the writer says
-`wavenumbers.not_a_count`). Test on the code rather than on the wording, which
-may change.
+writers' checks before the deck is written
+(`OAST(n_wavenumbers=70000)`: `wavenumbers.above_bound`;
+`OASP(n_time_samples=100)`: `time_samples.not_power_of_two`). A count that is
+not a whole number of at least its minimum (`512.0` is the count 512) carries
+the generic `knob.not_a_whole_count` of the house validators, from the model
+and from the writer alike (`OAST(n_wavenumbers=0)`,
+`write_oasp_input(n_wavenumbers=3.7)`).
+Test on the code rather than on the wording, which may change.
 
 **Check convergence over a seabed slower in shear than the water.** OASES's
 automatic sampling (`n_wavenumbers` unset) can stop well short of a converged

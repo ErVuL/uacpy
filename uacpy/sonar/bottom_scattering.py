@@ -40,6 +40,7 @@ from uacpy.core._repr import FieldsRepr
 from uacpy.core.bottom import Bottom, SeabedColumn
 from uacpy.core.sediment import (
     apl_uw_density_ratio, apl_uw_sound_speed_ratio, hamilton_attenuation)
+from uacpy.core.acoustics.levels import transmission_loss_dB
 from uacpy.core.constants import DEFAULT_SOUND_SPEED, DEFAULT_WATER_DENSITY
 from uacpy.core._export import CarrierExport
 from uacpy.core.exceptions import (ConfigurationError, FallbackWarning,
@@ -548,7 +549,9 @@ def apl_uw_bottom_loss(grazing_deg, params: BottomParameters):
     water_sound_speed=c_w, water_density=rho_w)|`` for any water ``c_w``,
     ``rho_w`` (equal to rounding), and :func:`uacpy.acoustics.bottom_loss_curve`
     for the same material. This function takes the APL-UW model's own
-    parameter record.
+    parameter record. A bottom that reflects nothing (``R = 0``) is
+    ``+inf``, as :attr:`~uacpy.core.results.ReflectionCoefficient.dB`
+    gives it.
 
     Parameters
     ----------
@@ -558,8 +561,7 @@ def apl_uw_bottom_loss(grazing_deg, params: BottomParameters):
     """
     theta = np.deg2rad(_grazing('apl_uw_bottom_loss', grazing_deg))
     R, _, _ = _rayleigh(theta, params)
-    with np.errstate(divide='ignore'):
-        return -20.0 * np.log10(np.abs(R))
+    return transmission_loss_dB(R)
 
 
 def _shadowing(theta_rad, s):

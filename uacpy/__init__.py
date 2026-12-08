@@ -110,7 +110,8 @@ if _TYPE_CHECKING:
         SoundSpeeds, Source, VectorField,
         Surface, Thorp, UACPYError, UACPYWarning, NumericsWarning,
         ValidityWarning, FallbackWarning, ProvenanceWarning, IOWarning,
-        UnsupportedFeatureError, generate_sea_surface, get_material,
+        UnavailableViewError, UnsupportedFeatureError, generate_sea_surface,
+        get_material,
         list_materials, load, materials_table, stack_fields,
     )
     from uacpy.models import (  # noqa: F401

@@ -15,11 +15,11 @@ from uacpy.models._extract import (
     mask_source_axis, result_kwargs,
 )
 from uacpy.models._band import (
-    BAND_MODES, FREQUENCY_ARRAY_FIELDS, BandResolution,
+    BAND_EDGE_KNOBS, BAND_MODES, FREQUENCY_ARRAY_FIELDS, BandResolution,
     refuse_a_record_stated_twice)
 from uacpy.models._spec import ModelSpec
-from uacpy.models._knobs import (non_negative_finite, positive_finite,
-                                 whole_count)
+from uacpy.core._validate import whole_count
+from uacpy.models._knobs import band_edges
 from uacpy.models._window import (
     c_low_floor_notice, check_pinned_window, scholte_wave_notice,
 )
@@ -31,22 +31,23 @@ from uacpy.core.exceptions import (
 from uacpy.io.oases_writer import (
     OASP_FREQ_MAX_PER_CENTER, oasp_centre_frequency, write_oasp_input,
     oases_frequency_sweep,
-    water_ac_anchor_frequency, refuse_unusable_integration_window,
+    refuse_unusable_integration_window,
     oases_layer_records, check_oasp_deck_inputs,
+    check_n_time_samples, check_n_wavenumbers,
 )
+from uacpy.io.oalib_writer import water_ac_anchor_frequency
 from uacpy.io._parsers import oasp_trf_pressure, parse_oasp_trf
 from uacpy.models.base import DEFAULT_RUN_TIMEOUT, _host_options
 from uacpy.models.oases._programs import (
     _OASES_TRAITS, _SCTOUT_BARE_FORT46, _geometry_options,
     _oases_binary, _reject_plane_geometry_letter_on_a_point_source,
     _reject_wavenumber_overrun, _warn_if_water_ac_extrapolates,
-    _check_n_wavenumbers_knob, _offset_ignored_notice, _pinned_count_note,
+    _offset_ignored_notice, _pinned_count_note,
     _reject_unreadable_trf_options, resolve_integration_window,
     resolve_phase_speed_window,
 )
 from uacpy.models.oases._sampling import (
     _oasp_fft_grid, _oasp_marched_frequencies, _oasp_wavenumber_top,
-    check_power_of_two_time_samples,
 )
 from uacpy.models.oases._base import OASES
 from uacpy.models._notices import message_notice
@@ -259,44 +260,35 @@ class OASPSettings(EngineSettings):
         super().__post_init__()
 
 
-def _band_named(source) -> bool:
-    """Whether the call names the band OASP sweeps — a multi-frequency
-    Source — rather than the run deriving it
-    (:meth:`OASP._requested_frequencies`)."""
-    return np.atleast_1d(np.asarray(source.frequencies)).size > 1
-
-
-def _check_oasp_knobs(freq_min, freq_max, n_time_samples) -> None:
-    """Refuse an OASP ``freq_min`` that is negative or not below
-    ``freq_max``, a non-positive ``freq_max``, and an ``n_time_samples``
-    that is not a power of two of at least 2
-    (:func:`~uacpy.models.oases._sampling.check_power_of_two_time_samples`).
+def _check_band_edges(model_name: str, freq_min, freq_max) -> None:
+    """Refuse a pinned edge of the band an OASP deck sweeps, OASP's own or
+    the one OASSP hands its mean field
+    (:func:`~uacpy.models._knobs.band_edges`): a ``freq_min`` that is
+    negative or not below ``freq_max``, a non-positive ``freq_max``, a
+    value that is not finite.
 
     An inverted pair reaches the deck unvalidated (the writer formats
     whatever it is given) and OASP then computes LX > MX, so the
     frequency loop never executes and the .trf comes back empty rather
     than wrong. The band check of a run compares freq_max against the
     band top only, never against freq_min, so this is the one place the
-    ordering is tested. ``n_time_samples`` is the FFT length NX, which a
-    fraction would reach truncated."""
-    non_negative_finite('OASP: freq_min (Hz)', freq_min, optional=True)
-    positive_finite('OASP: freq_max (Hz)', freq_max, optional=True)
-    if n_time_samples is not None:
-        check_power_of_two_time_samples('OASP: n_time_samples',
-                                        n_time_samples)
-    if freq_min is None:
-        freq_min = OASP_FREQ_MIN
-    if freq_max is not None and freq_min >= freq_max:
-        raise ConfigurationError(
-            f"OASP: freq_min={freq_min:g} Hz is not below "
-            f"freq_max={freq_max:g} Hz. Block VIII writes the two as "
-            f"FR1 FR2 (unoasp22.f:176) and the kernel indexes them as "
-            f"LX = FR1/DLFREQ + 1 .. MX = FR2/DLFREQ + 2 "
-            f"(unoasp22.f:238-239), so an inverted pair gives LX > MX and "
-            f"the frequency loop runs zero times.",
-            remediation="Pass the low edge as freq_min and the high edge "
-                        "as freq_max.",
-            code='freq_min.not_below_freq_max', parameter='freq_min')
+    ordering is tested."""
+    band_edges(
+        model_name, freq_min, freq_max, unset_freq_min=OASP_FREQ_MIN,
+        why=("Block VIII writes the two as FR1 FR2 (unoasp22.f:176) and "
+             "the kernel indexes them as LX = FR1/DLFREQ + 1 .. "
+             "MX = FR2/DLFREQ + 2 (unoasp22.f:238-239), so an inverted "
+             "pair gives LX > MX and the frequency loop runs zero times"))
+
+
+def _check_oasp_knobs(freq_min, freq_max, n_time_samples) -> None:
+    """Refuse an OASP band edge no deck can carry
+    (:func:`_check_band_edges`), and an ``n_time_samples`` that is not a
+    power of two of at least 2
+    (:func:`~uacpy.io.oases_writer.check_n_time_samples`): it is the FFT
+    length NX, which a fraction would reach truncated."""
+    _check_band_edges('OASP', freq_min, freq_max)
+    check_n_time_samples('OASP', n_time_samples)
 
 
 def _nearest_bin(ladder, frequency: float) -> int:
@@ -309,7 +301,7 @@ def _nearest_bin(ladder, frequency: float) -> int:
 
 def _oasp_sweep(mode, source, requested, *, knob_fc,
                 knob_freq_min, knob_freq_max,
-                knob_n_time_samples, band_named=False) -> _OaspSweep:
+                knob_n_time_samples) -> _OaspSweep:
     """Block III/VIII of the deck — the carrier, ``NX``, ``FR1``, ``FR2``
     — and the ladder of bins they give, resolved once for a call.
 
@@ -347,28 +339,16 @@ def _oasp_sweep(mode, source, requested, *, knob_fc,
         else:
             fc_run = oasp_centre_frequency(requested)
             fc_origin = 'centre of the requested band'
-        # A pinned edge the call's band does not share: the deck carries
-        # one sweep (FR1 FR2, unoasp22.f:176). Beside a band the caller
-        # named (``band_named``: a multi-frequency Source) the two pins
-        # contradict each other; beside a band the run
-        # derives (a TIME_SERIES pulse, COHERENT_TL's source frequency) the
-        # pinned edge is not used.
+        # A pinned edge the requested band does not share: the deck
+        # carries one sweep (FR1 FR2, unoasp22.f:176), the requested one.
+        # The band is one the run derives (a TIME_SERIES pulse,
+        # COHERENT_TL's source frequency), so the pinned edge is not used;
+        # beside a band the Source names, stage 2 has refused the knob
+        # (:func:`~uacpy.models._band.refuse_band_knobs_beside_a_source_band`).
         unused = [f"{name}={value:g}" for name, value, edge in
                   (('freq_min', knob_freq_min, fmin_user),
                    ('freq_max', knob_freq_max, freq_max))
                   if value is not None and abs(value - edge) > 1e-9]
-        if unused and band_named:
-            raise ConfigurationError(
-                f"OASP({', '.join(unused)}) pins the sweep and the call "
-                f"names the band too ({fmin_user:g}-{freq_max:g} Hz, from "
-                f"the Source's frequencies); the deck "
-                f"carries one sweep (FR1 FR2, unoasp22.f:176), so the two "
-                f"contradict each other.",
-                remediation=(
-                    "Leave OASP(freq_min=, freq_max=) unset to sweep the "
-                    "call's band, or drop the band from the call (a "
-                    "one-frequency Source) to sweep the "
-                    "pinned edges."))
         if unused:
             notices.append(message_notice(
                 f"OASP({', '.join(unused)}) is not used: this "
@@ -508,7 +488,7 @@ def _oasp_settings(mode, requested, *, options, c_low_pinned,
                    integrand_plot_step, dip_angle_deg,
                    knob_fc, knob_freq_min,
                    knob_freq_max, knob_n_time_samples, env,
-                   source, receiver, band_named=False,
+                   source, receiver,
                    offset_notice=True, scholte_notice=True,
                    floor_notice=True) -> OASPSettings:
     """Every value the OASP deck is written from, resolved once on the
@@ -531,8 +511,7 @@ def _oasp_settings(mode, requested, *, options, c_low_pinned,
                         knob_fc=knob_fc,
                         knob_freq_min=knob_freq_min,
                         knob_freq_max=knob_freq_max,
-                        knob_n_time_samples=knob_n_time_samples,
-                        band_named=band_named)
+                        knob_n_time_samples=knob_n_time_samples)
     options = _geometry_options(
         options if options is not None else _OASP_DEFAULT_OPTIONS, source)
     check_oasp_deck_inputs('write_oasp_input', options, receiver,
@@ -783,6 +762,9 @@ class OASP(OASES):
     # The band edges follow a multi-frequency Source when the call passes
     # one, and fc is the centre of the Source's frequencies.
     _UNPINNED_FIELDS = frozenset({'options', 'freq_min', 'freq_max', 'fc'})
+    #: The sweep's edges (FR1 FR2): a Source listing several frequencies is
+    #: the sweep itself.
+    _BAND_KNOBS = BAND_EDGE_KNOBS
     #: True on the mean-field producer OASSP builds itself: it carries
     #: OASSP's ``integration_offset``, whose notice OASSP's own settings
     #: give, so this run's settings do not repeat it.
@@ -885,7 +867,9 @@ class OASP(OASES):
             below ``freq_max`` when that is pinned. ``None`` (default) is
             0, the manual's worked deck (oasp.tex:583). A pinned edge beside
             a band the call names (a
-            multi-frequency Source) is refused, naming both; beside a band
+            multi-frequency Source) is refused whatever its value
+            (``code='band_knob.beside_source_band'``): the band is given
+            once, on the Source. Beside a band
             the run derives (a TIME_SERIES pulse, COHERENT_TL's source
             frequency) the run says it is not used. ``freq_max`` follows the
             same rule.
@@ -991,10 +975,7 @@ class OASP(OASES):
         # INTF is an INTEGER plot decimation (oasp.tex:125, IF >= 0).
         if integrand_plot_step is not None:
             whole_count('OASP: integrand_plot_step', integrand_plot_step, 0)
-        self.integrand_plot_step = (
-            int(integrand_plot_step)
-            if integrand_plot_step is not None else None
-        )
+        self.integrand_plot_step = integrand_plot_step
         self.options = options
         self.integration_offset = float(integration_offset)
         self.n_wavenumbers = n_wavenumbers
@@ -1009,8 +990,6 @@ class OASP(OASES):
         self._check_knobs()
         if self.n_wavenumbers is not None:
             self._log(_pinned_count_note('OASP', self.n_wavenumbers))
-        if n_time_samples is not None:
-            self.n_time_samples = int(n_time_samples)
         if freq_min is not None:
             self.freq_min = float(freq_min)
         if freq_max is not None:
@@ -1024,12 +1003,13 @@ class OASP(OASES):
 
     def _check_knobs(self) -> None:
         """Refuse a band or FFT length no run could use
-        (:func:`_check_oasp_knobs`), and a pinned phase-speed window that is
-        not positive or not ordered
+        (:func:`_check_oasp_knobs`), a wavenumber count no deck can carry
+        (:func:`~uacpy.io.oases_writer.check_n_wavenumbers`), and a pinned
+        phase-speed window that is not positive or not ordered
         (:func:`~uacpy.models._window.check_pinned_window`). Run at construction and again by every
         run (:meth:`_validate_engine`), since the attributes can be
         reassigned in between."""
-        _check_n_wavenumbers_knob(self.n_wavenumbers)
+        check_n_wavenumbers('OASP', self.n_wavenumbers, power_of_two=False)
         check_pinned_window('OASP', c_low=self.c_low, c_high=self.c_high)
         refuse_unusable_integration_window('OASP', self.integration_window,
                                            self.n_wavenumbers)
@@ -1041,7 +1021,9 @@ class OASP(OASES):
         (:meth:`OASES._validate_engine`), then the refusals of an option
         line the ``.trf`` reader cannot
         read back (:func:`~uacpy.models.oases._programs._reject_unreadable_trf_options`)
-        and of a raw ``'P'`` with a point Source."""
+        and of a raw ``'P'`` with a point Source. A pinned ``freq_min`` /
+        ``freq_max`` beside a Source listing several frequencies, which are
+        the sweep, is refused before this (:attr:`_BAND_KNOBS`)."""
         super()._validate_engine(env, source, receiver, run_mode,
                                  request=request)
         _reject_unreadable_trf_options('OASP', self.options,
@@ -1118,7 +1100,6 @@ class OASP(OASES):
             knob_freq_min=self.freq_min, knob_freq_max=self.freq_max,
             knob_n_time_samples=self.n_time_samples,
             env=env, source=source, receiver=receiver,
-            band_named=_band_named(source),
             offset_notice=not self._offset_said_by_owner,
             scholte_notice=not self._scholte_said_by_owner,
             floor_notice=not self._floor_said_by_owner)

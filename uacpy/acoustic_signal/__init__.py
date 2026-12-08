@@ -19,7 +19,7 @@ Named ``acoustic_signal`` so it does not collide with Python's stdlib
 * ``gathers``       — the gather transforms (f-k, tau-p, Radon), which take a
                       receiver spacing ``dx``
 * ``detect``        — *is my transmission in there*: matched filter, pulse
-                      compression, ambiguity
+                      compression, ambiguity, CFAR normalisation
 * ``frf``           — *what did the channel do to it*: frequency-response
                       estimation
 * ``channel``       — channel simulation and the transfer-function operations
@@ -127,10 +127,12 @@ _EXPORTS = {
     'plane_wave_array_gain': 'beamforming', 'matched_replica_gain': 'beamforming',
     'realised_array_gain': 'beamforming',
     'independent_beams': 'beamforming',
-    # detect: matched filter and ambiguity
+    # detect: matched filter, ambiguity and CFAR
     'AmbiguityResult': 'detect', 'ambiguity_function': 'detect',
     'matched_filter': 'detect', 'processing_gain_dB': 'detect',
     'pulse_compression': 'detect',
+    'cfar_normalize': 'detect', 'cfar_threshold': 'detect',
+    'cfar_loss_dB': 'detect',
     # arrays: gather transforms
     'fk_transform': 'gathers', 'inverse_fk': 'gathers',
     'adjoint_radon': 'gathers', 'adjoint_taup': 'gathers',
@@ -239,8 +241,8 @@ if _typing.TYPE_CHECKING:
         radon_transform, RadonResult, taup_transform, TauPResult,
     )
     from uacpy.acoustic_signal.detect import (  # noqa: F401
-        ambiguity_function, AmbiguityResult, matched_filter,
-        processing_gain_dB, pulse_compression,
+        ambiguity_function, AmbiguityResult, cfar_loss_dB, cfar_normalize,
+        cfar_threshold, matched_filter, processing_gain_dB, pulse_compression,
     )
     from uacpy.acoustic_signal.frf import (  # noqa: F401
         etfe, FRF, frf_welch, FRFResult, lsfir, periodic_etfe,

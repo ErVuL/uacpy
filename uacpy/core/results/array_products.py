@@ -8,6 +8,7 @@ import numpy as np
 from typing import Dict, Optional
 
 from uacpy.core._beamforming import MVDR_DIAGONAL_LOADING
+from uacpy.core.acoustics.levels import power_to_dB
 from uacpy.core.exceptions import ConfigurationError
 
 from uacpy.core.results._base import Result, coordinate_axis
@@ -93,13 +94,14 @@ def ambiguity_field(surface, candidates, *, reference_unit: str,
     max-normalised one), so ``field.reference * 10**(field.data / 10)`` is
     the linear surface again.
 
-    A candidate with zero power is ``-inf`` dB and one :func:`mvdr` could not
-    evaluate stays NaN; neither is floored, since a floor is a display choice
-    (``plot_matched_field``'s ``dynamic_range_dB``, or ``vmin=`` on
-    :func:`~uacpy.plot.plot_field`). A dB interpolation reads ``-inf`` as
-    the package's no-energy marker (:func:`~uacpy.core.acoustics.no_energy_mask`),
-    so :meth:`~uacpy.core.results.Field.eval` at such a candidate returns
-    the −600 dB marker, and between candidates it interpolates the energy.
+    A candidate with zero power is ``-inf`` dB, as
+    :func:`~uacpy.core.acoustics.power_to_dB` gives a silent sample: it
+    stands for a zero of the linear surface. One :func:`mvdr` could not
+    evaluate stays NaN. The levels are not floored, since a floor is a
+    display choice (``plot_matched_field``'s ``dynamic_range_dB``, or
+    ``vmin=`` on :func:`~uacpy.plot.plot_field`).
+    :meth:`~uacpy.core.results.Field.eval` at a zero-power candidate
+    returns ``-inf``, and between candidates it interpolates the energy.
 
     Parameters
     ----------
@@ -138,8 +140,7 @@ def ambiguity_field(surface, candidates, *, reference_unit: str,
         raise ConfigurationError(
             "ambiguity_field: the surface has no finite positive peak, so a "
             "level relative to it is undefined.")
-    with np.errstate(divide='ignore'):
-        level = 10.0 * np.log10(power / peak)
+    level = power_to_dB(power / peak, ref=1.0)
     return Field(data=level, coords=coords, model=model,
                  frequencies=frequencies, kind='ambiguity', unit='dB',
                  reference=peak, reference_unit=str(reference_unit))
@@ -317,8 +318,9 @@ class Covariance(Result):
         ``B(f, c) = w(f, c)ᴴ · C(f) · w(f, c)``, with ``w`` the replica
         vector at each candidate point ``c`` scaled to unit length. A
         zero-norm replica — a candidate position the forward model put no
-        energy at — scores a genuine zero ("nothing matches here"), ``-inf``
-        dB; :meth:`mvdr` instead leaves it undefined, NaN.
+        energy at — scores a genuine zero ("nothing matches here"), the
+        ``-inf`` dB of :func:`ambiguity_field`; :meth:`mvdr` instead leaves
+        it undefined, NaN.
 
         Parameters
         ----------

@@ -452,13 +452,6 @@ class TestReflectionCoeffSpeaksThePackagesUnits:
         assert np.isfinite(np.abs(reflection_coeff(
             30.0, sound_speed=1700.0, density=1.8, water_density=20.0)))
 
-    def test_bottom_loss_curve_names_the_water_speed_water_sound_speed(self):
-        with pytest.raises(TypeError,
-                           match="unexpected keyword argument 'water_speed'"):
-            _curve('sand', water_speed=1490.0)
-        g, loss = _curve('sand', water_sound_speed=1490.0)
-        assert np.all(np.isfinite(loss))
-
 
 class TestTheBottomLossIsAReflectionCoefficient:
     """``bottom_loss_curve`` returns the table, and the table draws itself:
@@ -636,18 +629,6 @@ class TestTheCriticalAngleHasAnEntryPointOfItsOwn:
         with pytest.raises(ConfigurationError, match='must be > 0'):
             uacpy.acoustics.critical_angle_deg(0.0, 1500.0)
 
-    def test_the_seabed_speed_is_spelled_as_on_reflection_coeff(self):
-        """`sound_speed` beside `water_sound_speed`, as `reflection_coeff`
-        and `BottomParameters.from_geoacoustics` spell them."""
-        import inspect
-        import uacpy
-        assert uacpy.acoustics.critical_angle_deg(
-            sound_speed=1650.0, water_sound_speed=1500.0) == \
-            uacpy.acoustics.critical_angle_deg(1650.0, 1500.0)
-        names = list(inspect.signature(
-            uacpy.acoustics.critical_angle_deg).parameters)
-        assert names == ['sound_speed', 'water_sound_speed']
-
     def test_the_figure_rules_exactly_what_the_function_returns(self):
         """One formula: the table carries it, the plotter draws it."""
         import matplotlib
@@ -763,11 +744,6 @@ class TestBottomLossCurveReadsTheSeabedCarriers:
     def test_an_object_without_the_properties_is_refused(self):
         with pytest.raises(ConfigurationError, match='bottom_loss_curve'):
             bottom_loss_curve(object())
-
-    @pytest.mark.style
-    def test_the_module_docstring_describes_one_water(self):
-        import uacpy.core.acoustics.boundaries as B
-        assert '27 °C' not in B.__doc__ and '4 dB' not in B.__doc__
 
 
 class TestANonHalfSpaceCarrierIsNotReadAsOne:

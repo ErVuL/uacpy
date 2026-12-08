@@ -13,12 +13,12 @@ from typing import Any, Dict, List, Tuple
 import numpy as np
 
 from uacpy.core.acoustics.levels import sum_levels_dB
-from uacpy.core.constants import PRESSURE_FLOOR
 from uacpy.core.exceptions import ConfigurationError, FallbackWarning
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core._validate import real_array_or_none
 from uacpy.core.results import quantities as _quantities
-from uacpy.core.results._base import (PhaseReference, axis_match_tolerance,
+from uacpy.core._grid import axis_match_tolerance
+from uacpy.core.results._base import (PhaseReference,
                                       joint_environment_identity)
 
 
@@ -26,7 +26,8 @@ from uacpy.core.results._base import (PhaseReference, axis_match_tolerance,
 #: mutually incoherent sources add them in intensity: a propagation loss and
 #: OASS reverberation (losses), a received level and a sound exposure
 #: (levels). A residual, a probability, a signal excess, a peak, a
-#: normalised ambiguity power and an impulse response do not add this way.
+#: normalised ambiguity power, an impulse response and a received spectrum
+#: do not add this way.
 _INTENSITY_SUM_KINDS = ('pressure', 'reverberation', 'level', 'sound_exposure')
 
 #: The axis the fields of several sources are stacked on.
@@ -181,8 +182,8 @@ def superpose_field(field, weights=None, *, coherent: bool = True,
                                 'weights': w.tolist(), 'coherent': True},
             **id_kwargs)
 
-    # An intensity sum: √Σ|wᵢ·pᵢ|² as a real dB field. It reads magnitudes
-    # only, so a dB-only field adds as well as a complex one.
+    # An intensity sum: √Σ|wᵢ·pᵢ|² as a real dB field. It reads the level
+    # of each source only, so a dB-only field adds as well as a complex one.
     if 'time' in field.coords or 'time' in field.pinned:
         raise ConfigurationError(
             f"{who}(coherent=False): the field holds time-domain traces or "
@@ -196,15 +197,11 @@ def superpose_field(field, weights=None, *, coherent: bool = True,
             f"power behind a loss or a level "
             f"({', '.join(_INTENSITY_SUM_KINDS)}).",
             remediation="Superpose the propagation field the run returned, "
-                        "then derive this quantity from the sum.")
-    from uacpy.core.results.field import (_RECEIVED_SPECTRUM_UNIT,
-                                          _received_spectrum_refusal)
-    if field.unit == _RECEIVED_SPECTRUM_UNIT:
-        # Its real-dB sum would come back as a pressure field in dB, which
-        # reads as TL.
-        raise ConfigurationError(_received_spectrum_refusal(
-            f"{who}(coherent=False)",
-            "its intensity sum would come back as one in dB"))
+                        "then derive this quantity from the sum.",
+            code='field.no_intensity_sum', parameter='kind')
+    # The sum adds the levels a dB form gives and returns them as real dB,
+    # so a field with none (real values in a linear unit) is refused.
+    field._require_dB_form(f"{who}(coherent=False)")
     if np.any(w.imag != 0.0):
         warnings.warn(
             f"{who}(coherent=False): an intensity sum carries no phase, so "
@@ -220,18 +217,17 @@ def superpose_field(field, weights=None, *, coherent: bool = True,
     # instead of 123.01.
     sign = -1.0 if _quantities.is_loss(field.kind) else 1.0
     with np.errstate(divide='ignore'):
-        if field.is_complex or field.unit != 'dB':
-            # Complex pressure, or real values in 'Pa' read as linear
-            # magnitudes: the level of each source counting up.
+        if field.is_complex:
+            # Complex pressure: the level of each source counting up.
             up = 20.0 * np.log10(np.abs(planes))
         else:
+            # A cell no energy reached (a loss of +inf, a level of -inf) is
+            # -inf counting up: it adds no power.
             up = sign * np.asarray(planes, dtype=float)
         up = up + (20.0 * np.log10(amp)).reshape((n,) + (1,) * (up.ndim - 1))
-    # The power sum of the per-source levels, clamped like every other dB
-    # view (``transmission_loss_dB``) so a cell no energy reached reads the
-    # package's no-energy marker instead of ``inf``.
-    summed = sum_levels_dB(up, axis=0)
-    level = sign * np.maximum(summed, 20.0 * np.log10(PRESSURE_FLOOR))
+    # The power sum of the per-source levels; a cell no source reached
+    # reads -inf counting up, a loss of +inf.
+    level = sign * sum_levels_dB(up, axis=0)
     id_kwargs['phase_reference'] = None
     # An intensity sum is incoherent whatever run mode produced the fields;
     # the run mode it inherits would say otherwise.
@@ -345,7 +341,7 @@ def _check_labels(slabs, coordinate, coordinate_name: str, who: str, *,
     one-depth run's ``source_depths``, a one-frequency field's
     ``frequencies``, or that coordinate pinned — is the field of that value,
     so its label must be it (within a deck's rounding,
-    :func:`~uacpy.core.results._base.axis_match_tolerance`)."""
+    :func:`~uacpy.core._grid.axis_match_tolerance`)."""
     from uacpy.core.results.field import _AXIS_IDENTITY_ATTR
     if not np.all(np.isfinite(coordinate)):
         raise ConfigurationError(
@@ -469,6 +465,25 @@ def _check_one_quantity(slabs, who: str) -> None:
                 f"one way.",
                 remediation="Convert the fields to one form first (e.g. "
                             "to_dB() on every one).")
+    # A received spectrum's sample rate places its 0 Hz and Nyquist bins,
+    # which its one-sided level weighs once: spectra of records at other
+    # rates weigh other bins so, and one Field states one rate. Rates read
+    # off time axes agree to rounding only.
+    rate = slabs[0]._sample_rate
+    if rate is None:
+        return
+    for i, slab in enumerate(slabs[1:], start=1):
+        if not np.isclose(slab._sample_rate, rate, rtol=1e-9, atol=0.0):
+            raise ConfigurationError(
+                f"{who}: fields[{i}] is the received spectrum of a record "
+                f"at {slab._sample_rate:.12g} Hz and fields[0] of one at "
+                f"{rate:.12g} Hz; their levels count other bins once (0 Hz "
+                f"and the Nyquist frequency), and one Field states one "
+                f"sample rate.",
+                remediation="Stack the spectra of records at one sample "
+                            "rate: resample the traces to one rate before "
+                            "to_transfer_function().",
+                code='stack.sample_rates_differ', parameter='sample_rate')
 
 
 def _check_one_identity(slabs, coordinate_name: str, who: str) -> None:
@@ -541,7 +556,8 @@ def stack_fields(fields, coordinate, *,
     ``Source``, and how the fields of sources run separately (two runs, a
     ``run_parallel`` sweep over source depths) become that one field. The
     fields must lie on one grid, hold one quantity (storage, kind, unit,
-    coherence, phase convention) and share their identity — model,
+    coherence, phase convention, and a received spectrum's sample rate,
+    ``stack.sample_rates_differ``) and share their identity — model,
     backend, run mode, source level, frequencies — except the identity
     the new axis lists (``source_depths`` for a ``source_depth`` axis,
     ``frequencies`` for a ``frequency`` axis), which becomes the axis

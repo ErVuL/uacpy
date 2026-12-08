@@ -3,14 +3,15 @@ the notice that states it (:func:`resolve_band`): the band a single
 BROADBAND carrier expands to, the grid a TIME_SERIES pulse implies, and the
 checks on the pulse the grid is derived from."""
 
-from typing import NamedTuple, Optional
+import dataclasses
+from typing import NamedTuple, Optional, Tuple
 
 import numpy as np
 
 from uacpy.acoustic_signal._synthesis import (
     record_lead, refuse_record_shorter_than_waveform, source_waveform_problem,
 )
-from uacpy.core._validate import steps_are_uniform
+from uacpy.core._validate import is_uniform_ascending
 from uacpy.core.exceptions import ConfigurationError
 from uacpy.core.run_settings import RunMode, TimeSettings
 from uacpy.models._budget import memory_budget
@@ -247,6 +248,99 @@ class BandResolution(NamedTuple):
     notice: Optional[str] = None
 
 
+def source_with_ascending_band(source):
+    """The ``Source`` the stages of a run read: ``source`` itself when its
+    frequencies ascend (a lone one included), else a copy listing them in
+    ascending order. A ``Source`` takes its frequencies in any order and
+    keeps them as given; a run reads them as a set, so the order carries no
+    meaning, and stage 1 of the run protocol sorts them here, once
+    (:meth:`PropagationModel._check_call
+    <uacpy.models.base.PropagationModel._check_call>`). Every engine then
+    marches an ascending band, the frequency axis of every result ascends,
+    and ``source.frequencies[0]`` is the band's lowest frequency in every
+    stage. Ascending is the order one binary requires: Scooter sizes its
+    wavenumber grid once, from ``freqVec( Nfreq )``, the deck's last
+    frequency, and solves every frequency on that grid
+    (``Scooter/scooter.f90:67-69``), so a deck whose last frequency is not
+    its highest is sampled too coarsely at the frequencies above it. Kraken
+    solves each frequency on a mesh of its own, scaled by ``freq / freq0``
+    (``Kraken/kraken.f90:75``), and needs no order. Nothing else of a
+    Source is aligned with its frequencies (the weights follow the depths),
+    so the copy differs in that one field."""
+    frequencies = np.atleast_1d(np.asarray(source.frequencies, dtype=float))
+    if frequencies.size < 2 or np.all(np.diff(frequencies) > 0.0):
+        return source
+    return dataclasses.replace(source, frequencies=np.sort(frequencies))
+
+
+#: The band knobs of an engine whose deck carries the band as its two edges
+#: (SPARC's pulse band, the sweep of OASP and of OASSP's mean field): its
+#: ``PropagationModel._BAND_KNOBS``.
+BAND_EDGE_KNOBS = ('freq_min', 'freq_max')
+
+
+def refuse_band_knobs_beside_a_source_band(model_name: str, source,
+                                           **knobs) -> None:
+    """Stage 2 of a run on an engine that has band knobs (its
+    ``PropagationModel._BAND_KNOBS``: the ``freq_min`` / ``freq_max`` of
+    SPARC, OASP and OASSP): refuse one of them set beside a ``Source``
+    listing several frequencies. Those frequencies are the band of the run, the one place a
+    band is given, so a knob that states the band too gives it twice; it is
+    refused whatever its value, one that agrees with the Source's band
+    included. ``knobs`` are the engine's band knobs by name, ``None`` when
+    unset; the refusal's ``parameter`` is the first one set. A mode that
+    takes one frequency has refused such a Source before this
+    (``spec.traits.single_frequency_modes``), so the rule needs no run
+    mode."""
+    n_frequencies = int(np.atleast_1d(source.frequencies).size)
+    pinned = {name: value for name, value in knobs.items()
+              if value is not None}
+    if n_frequencies < 2 or not pinned:
+        return
+    pins = ', '.join(f"{name}={value:g}" for name, value in pinned.items())
+    names = ' and '.join(knobs)
+    raise ConfigurationError(
+        f"{model_name}.run(): {model_name}({pins}) "
+        f"state{'s' if len(pinned) == 1 else ''} the band of the run, and "
+        f"the Source lists {n_frequencies} frequencies, which are the band "
+        f"itself; a band is given once.",
+        remediation=(f"Leave {names} unset to run the Source's "
+                     f"frequencies, or pass a one-frequency Source to run "
+                     f"the band the knobs describe."),
+        code='band_knob.beside_source_band', parameter=next(iter(pinned)))
+
+
+def refuse_a_band_not_uniform_ascending(mode, frequencies, *,
+                                        model_name: str) -> None:
+    """Stage 3 of a run in ``mode`` whose TIME_SERIES trace is synthesised
+    from the transfer function on the band: refuse a requested band
+    ``frequencies`` (Hz, ``None`` when the engine's settings choose it) of
+    two or more frequencies that is not uniform and ascending
+    (:func:`~uacpy.core._validate.is_uniform_ascending`, the test the
+    synthesis applies to its axis), before the engine resolves its own
+    settings on it. The inverse FFT places bin ``k`` at ``k·Δf``, so off
+    one ladder the frequencies land in the wrong bins. A run lists a
+    Source's band ascending (:func:`source_with_ascending_band`), so what
+    is refused here is an uneven band, in whatever order the Source gave
+    it. A band of fewer than two frequencies is left to the synthesis."""
+    freqs = frequencies
+    if mode != RunMode.TIME_SERIES or freqs is None:
+        return
+    f = np.atleast_1d(np.asarray(freqs, dtype=float))
+    if f.ndim != 1 or f.size < 2 or is_uniform_ascending(f):
+        return
+    spacings = np.diff(f)
+    raise ConfigurationError(
+        f"{model_name}.run(run_mode=TIME_SERIES): the band is not uniformly "
+        f"spaced (spacing runs from {spacings.min():.6g} Hz "
+        f"to {spacings.max():.6g} Hz). {model_name} synthesises the trace "
+        f"by an inverse FFT of the transfer function on the band, which "
+        f"places bin k at k·Δf.",
+        remediation="Pass a Source listing equispaced frequencies, or one "
+                    "frequency for the band the pulse implies.",
+        code='frequencies.not_equispaced', parameter='frequencies')
+
+
 def refuse_a_record_shorter_than_the_pulse(settings, *,
                                            model_name: str) -> None:
     """Stage 3 of a TIME_SERIES run whose trace is synthesised from the
@@ -254,48 +348,42 @@ def refuse_a_record_shorter_than_the_pulse(settings, *,
     synthesis gives a record ``1/Δf`` shorter than the pulse
     (:func:`~uacpy.acoustic_signal._synthesis.refuse_record_shorter_than_waveform`,
     the same function, so one rule), raised before the engine runs. A grid
-    that is not uniform is left to the synthesis, which refuses it."""
+    that is not uniform has no one record
+    (:func:`refuse_a_band_not_uniform_ascending` refuses it first)."""
     time, freqs = settings.time, settings.frequencies
     if (settings.run_mode != RunMode.TIME_SERIES or time is None
             or time.source_waveform is None or freqs is None):
         return
     f = np.atleast_1d(np.asarray(freqs, dtype=float))
-    if f.ndim != 1 or f.size < 2:
-        return
-    df = float(f[1] - f[0])
-    if df <= 0 or not steps_are_uniform(np.diff(f), df):
+    if not is_uniform_ascending(f):
         return
     refuse_record_shorter_than_waveform(
-        df, np.asarray(time.source_waveform), float(time.sample_rate),
-        f"{model_name}.run")
+        float(f[1] - f[0]), np.asarray(time.source_waveform),
+        float(time.sample_rate), f"{model_name}.run")
 
 
 def refuse_a_record_stated_twice(model_name: str, output_duration,
                                  setting: str, *, grid=None,
-                                 record=None,
                                  duration_route: str = ("output_duration= "
                                                         "alone")) -> None:
     """Stages 1-2 of a TIME_SERIES run whose trace is synthesised from the
     transfer function (the base's stage-1 call check; the stage-2
-    ``_check_time_series_request`` of RAM, for its ``record_duration``,
-    and of OASP and OASSP, for a pinned ``n_time_samples``, OASSP's own or
-    its mean field's): refuse ``output_duration=`` (s) beside ``setting``,
-    a setting that fixes the band — a multi-element
-    ``Source.frequencies``, RAM's ``record_duration``, OASP's and OASSP's
+    ``_check_time_series_request`` of OASP and OASSP, for a pinned
+    ``n_time_samples``, OASSP's own or its mean field's): refuse
+    ``output_duration=`` (s) beside ``setting``, a setting that fixes the
+    band — a multi-element ``Source.frequencies``, OASP's and OASSP's
     ``n_time_samples`` — and
     with it the record the inverse FFT makes, ``1/Δf``:
     ``output_duration=`` only zero-pads the pulse before the band is
-    sampled, so the two state one record. ``record`` (s), or the spacing of
-    a uniform ``grid`` (Hz), gives that record in the message.
+    sampled, so the two state one record. The spacing of a uniform
+    ``grid`` (Hz) gives that record in the message.
     ``duration_route`` is the call that keeps ``output_duration=``, for
     the remedy (a Source listing several frequencies needs a
     single-frequency one beside it)."""
     f = (None if grid is None
          else np.atleast_1d(np.asarray(grid, dtype=float)))
-    if record is None and f is not None:
-        if (f.ndim == 1 and f.size > 1 and f[1] > f[0]
-                and steps_are_uniform(np.diff(f), float(f[1] - f[0]))):
-            record = 1.0 / float(f[1] - f[0])
+    record = (1.0 / float(f[1] - f[0])
+              if f is not None and is_uniform_ascending(f) else None)
     head = (f"{model_name}.run(run_mode=TIME_SERIES): "
             f"output_duration={float(output_duration):g} s and {setting} ")
     keep_duration = (f"{duration_route} (the band is then derived from "
@@ -522,21 +610,32 @@ def arrivals_record_notice(model_name: str, record: ArrivalsRecord,
         f"`output_duration=` to pass.")
 
 
+def default_band_shape() -> Tuple[float, int]:
+    """``(h, n)`` of the default band a lone centre frequency ``fc`` expands
+    to: ``n`` =
+    :data:`~uacpy.models._defaults.DEFAULT_BROADBAND_N_FREQUENCIES` bins
+    spanning ``fc·(1 ± h)``, ``h`` half of the full fractional width
+    :data:`~uacpy.models._defaults.DEFAULT_BROADBAND_BANDWIDTH_FACTOR`.
+    The one statement of that band: :func:`broadband_band` lists its bins,
+    from which RAM derives its sweep as from any band
+    (:func:`~uacpy.models.ram._band.resolve_broadband_grid`)."""
+    return (0.5 * DEFAULT_BROADBAND_BANDWIDTH_FACTOR,
+            DEFAULT_BROADBAND_N_FREQUENCIES)
+
+
 def broadband_band(source) -> BandResolution:
     """The BROADBAND grid of ``source``: a multi-element
     ``source.frequencies`` *is* the band; a single centre frequency ``fc``
-    expands to :data:`~uacpy.models._defaults.DEFAULT_BROADBAND_N_FREQUENCIES`
-    bins spanning ``fc·(1 ± b/2)``, ``b`` =
-    :data:`~uacpy.models._defaults.DEFAULT_BROADBAND_BANDWIDTH_FACTOR`, built
-    as given (a sub-1 Hz centre included). Any other band is a Source
+    expands to the default band (:func:`default_band_shape`), built as
+    given (a sub-1 Hz centre included). Any other band is a Source
     listing it."""
     src_f = np.atleast_1d(np.asarray(source.frequencies, dtype=float))
     if src_f.size > 1:
         return BandResolution(src_f)
-    half_bw = 0.5 * DEFAULT_BROADBAND_BANDWIDTH_FACTOR
+    half_bw, n_bins = default_band_shape()
     return BandResolution(np.linspace(float(src_f[0]) * (1.0 - half_bw),
                                       float(src_f[0]) * (1.0 + half_bw),
-                                      DEFAULT_BROADBAND_N_FREQUENCIES))
+                                      n_bins))
 
 
 def time_series_band(source_waveform, sample_rate, *,
@@ -561,7 +660,7 @@ def time_series_band(source_waveform, sample_rate, *,
     notice's head to the estimate's own notice it is appended to.
     ``record_knob`` (the engine knob that fixes the record the run returns,
     :meth:`~uacpy.models.base.PropagationModel._record_knob`: OASP's and
-    OASSP's ``n_time_samples``, RAM's ``record_duration``) is named in
+    OASSP's ``n_time_samples``) is named in
     place of the record this Δf would make, which is not the run's, and
     no ``output_duration=`` remedy is named, which does not change such a
     record. ``None`` frequencies, and no notice, for a pulse of fewer than

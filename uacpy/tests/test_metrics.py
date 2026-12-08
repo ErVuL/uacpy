@@ -279,8 +279,36 @@ class TestTlMetricsPreCheckTheUnit:
 
     @pytest.mark.parametrize('metric', [tl_rmse, tl_max_error, tl_bias])
     def test_a_non_dB_pair_raises_a_typed_error(self, metric):
-        with pytest.raises(ConfigurationError, match="not dB"):
+        with pytest.raises(ConfigurationError) as excinfo:
             metric(_probability_field(0.4), _probability_field(0.6))
+        assert excinfo.value.code == 'field.no_level'
+        assert excinfo.value.parameter == 'kind'
+
+    @staticmethod
+    def _grid(data, **quantity):
+        return Field(data=np.full((2, 3), data),
+                     coords={'depth': np.array([10.0, 20.0]),
+                             'range': np.array([100.0, 200.0, 300.0])},
+                     **quantity)
+
+    @pytest.mark.parametrize('metric', [tl_rmse, tl_max_error, tl_bias])
+    def test_a_complex_pair_with_no_dB_form_raises_the_fields_refusal(
+            self, metric):
+        """Whether a field has a dB form is the Field's rule: a complex
+        impedance has none, and the metric says so by that rule's code."""
+        z = self._grid(1.5e6 + 0j, kind='specific_impedance_radial')
+        with pytest.raises(ConfigurationError) as excinfo:
+            metric(z, z)
+        assert excinfo.value.code == 'field.no_level'
+        assert excinfo.value.parameter == 'kind'
+        assert str(excinfo.value).startswith(f'{metric.__name__}, field: ')
+
+    def test_a_real_pair_whose_kind_has_a_level_is_compared_in_dB(self):
+        """A real velocity has a dB form (its level re 1 nm/s), so two of
+        them compare as any other pair of dB views."""
+        slow = self._grid(1e-6, kind='velocity_vertical')
+        fast = self._grid(1e-5, kind='velocity_vertical')
+        assert tl_rmse(fast, slow) == pytest.approx(20.0)
 
     @pytest.mark.parametrize('metric', [tl_rmse, tl_max_error, tl_bias])
     def test_the_error_names_the_offending_argument(self, metric):
@@ -304,8 +332,7 @@ class TestTlMetricsPreCheckTheUnit:
         assert tl_rmse(complex_field, _uniform_tl_field(60.0)) == pytest.approx(0.0)
 
 
-# ── The no-energy marker is no data, not a 600 dB loss ───────────────────────
-# One exactly-zero cell in 50 used to turn a 0.83 dB agreement into 75 dB.
+# ── A no-energy cell (an infinite loss) is left out of every metric ──────────
 
 def _complex_pair(zero_col=None):
     depths = np.array([10.0, 20.0])
@@ -336,10 +363,10 @@ class TestNoEnergyCellsAreLeftOutOfEveryMetric:
 
     def test_a_deep_real_null_is_kept(self):
         a, b = _complex_pair()
-        b.data[0, 3] = 1e-15            # 300 dB of real loss, not the marker
+        b.data[0, 3] = 1e-15            # 300 dB of real loss, kept
         assert tl_max_error(a, b) > 200.0
 
-    def test_shared_ranges_leaves_the_marker_out_too(self):
+    def test_shared_ranges_leaves_a_no_energy_cell_out_too(self):
         from uacpy.core.results.metrics import tl_rmse_on_shared_ranges
         a, b = _complex_pair()
         clean = tl_rmse_on_shared_ranges(a, b, depth=10.0)
@@ -348,43 +375,43 @@ class TestNoEnergyCellsAreLeftOutOfEveryMetric:
             got = tl_rmse_on_shared_ranges(a2, b2, depth=10.0)
         assert got == pytest.approx(clean, abs=0.05)
 
-    def test_shared_ranges_counts_only_the_marker_cells_it_reads(self):
-        """A marker outside the shared span is never read, so the notice
-        does not count it; one inside is."""
+    def test_shared_ranges_counts_only_the_no_energy_cells_it_reads(self):
+        """A no-energy cell outside the shared span is never read, so the
+        notice does not count it; one inside is."""
         import warnings
         from uacpy.core.results.metrics import tl_rmse_on_shared_ranges
         r_a, r_b = np.linspace(0.0, 1e4, 11), np.linspace(5e3, 1e4, 6)
         tl_a, tl_b = np.full(11, 60.0), np.full(6, 61.0)
-        tl_a[0] = 600.0
+        tl_a[0] = np.inf
         with warnings.catch_warnings():
             warnings.simplefilter('error')
             assert tl_rmse_on_shared_ranges(
                 (r_a, tl_a), (r_b, tl_b)) == pytest.approx(1.0)
-        tl_a[7] = 600.0
+        tl_a[7] = np.inf
         with pytest.warns(UserWarning, match=r": 1 cell\(s\) where a field "
                                              r"reports no energy"):
             tl_rmse_on_shared_ranges((r_a, tl_a), (r_b, tl_b))
 
     def test_a_refined_curve_counts_only_the_samples_on_the_shared_axis(self):
         """On a 1 km axis against a 500 m one, np.interp reads the fine
-        curve on the shared points only: a marker between two of them is
-        never read, one on a shared point is; past the shared span's end the
+        curve on the shared points only: a no-energy cell between two of
+        them is never read, one on a shared point is; past the shared span's end the
         coarse curve's next sample is never read either."""
         import warnings
         from uacpy.core.results.metrics import tl_rmse_on_shared_ranges
         coarse, fine = np.linspace(0.0, 1e4, 11), np.linspace(0.0, 1e4, 21)
         tl_coarse, tl_fine = np.full(11, 60.0), np.full(21, 61.0)
-        tl_fine[3] = 600.0                    # 1.5 km, between shared points
+        tl_fine[3] = np.inf                   # 1.5 km, between shared points
         with warnings.catch_warnings():
             warnings.simplefilter('error')
             assert tl_rmse_on_shared_ranges(
                 (coarse, tl_coarse), (fine, tl_fine)) == pytest.approx(1.0)
-        tl_fine[4] = 600.0                    # 2 km, a shared point
+        tl_fine[4] = np.inf                   # 2 km, a shared point
         with pytest.warns(UserWarning, match=r": 1 cell\(s\) where a field "
                                              r"reports no energy"):
             tl_rmse_on_shared_ranges((coarse, tl_coarse), (fine, tl_fine))
         short = np.linspace(0.0, 5e3, 11)     # 500 m to 5 km: span ends there
-        tl_coarse[6] = 600.0                  # 6 km, past the shared span
+        tl_coarse[6] = np.inf                 # 6 km, past the shared span
         with warnings.catch_warnings():
             warnings.simplefilter('error')
             assert tl_rmse_on_shared_ranges(
@@ -613,8 +640,8 @@ class TestMetricsOnPlainDbArrays:
         assert tl_rmse([60.0, 62.0], [60.0, 58.0]) == \
             pytest.approx(np.sqrt(8.0))
 
-    def test_nan_and_the_no_energy_marker_are_left_out_of_arrays(self):
-        tl = np.array([60.0, np.nan, 600.0, 70.0])
+    def test_nan_and_a_no_energy_cell_are_left_out_of_arrays(self):
+        tl = np.array([60.0, np.nan, np.inf, 70.0])
         ref = np.array([61.0, 50.0, 60.0, 71.0])
         with pytest.warns(UserWarning, match="1 cell"):
             assert tl_rmse(tl, ref) == pytest.approx(1.0)
@@ -730,8 +757,8 @@ class TestTheDifferenceMapIsAField:
         assert other.frequencies is None and other.source_depths.size == 0
 
     def test_a_no_energy_cell_has_no_difference(self):
-        """The 600 dB marker is no level: the cell is NaN, as the other
-        metrics leave it out, and the map shows it blank with no warning."""
+        """A loss of +inf is no level: the cell is NaN, as the other metrics
+        leave it out, and the map shows it blank with no warning."""
         a, b = _complex_pair(zero_col=2)
         with warnings.catch_warnings():
             warnings.simplefilter('error')

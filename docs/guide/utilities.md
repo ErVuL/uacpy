@@ -187,9 +187,9 @@ and/or `range` axes (a 2-D grid, or a 1-D cut such as `field.at(depth=50.0)`),
 or two plain dB arrays of one shape (a measured TL curve, a table from another
 code; the windows need Fields). TL is pulled from `.dB`, so it does not matter
 whether a field stores complex pressure or real dB. A NaN cell (no data) and
-a cell no energy reached — the 600 dB no-energy marker of a Bellhop shadow
-zone or an empty modal sum — are dropped rather than propagated, the latter
-counted in a `FallbackWarning`.
+a cell no energy reached — a loss of `+inf`, as in a Bellhop shadow zone or
+an empty modal sum — are dropped rather than propagated, the latter counted
+in a `FallbackWarning`.
 
 The windows take `(min, max)` in metres, inclusive, and default to the whole grid. Use
 them: the near field is where two models disagree for uninteresting reasons.
@@ -326,10 +326,11 @@ Standalone functions, all pure NumPy, no solver involved. They are
 what the rest of the package calls when it needs a number rather than a field,
 and each names the standard or paper it implements. Formulas compute numbers; objects are what models take, plot, save and cite; the object calls the formula.
 
-They are grouped by subject in eleven sub-modules of `uacpy.core.acoustics` —
+They are grouped by subject in twelve sub-modules of `uacpy.core.acoustics` —
 `seawater` (sound speed, density, Doppler), `attenuation` (the volume
 absorption formulas, pH scales, attenuation units), `boundaries` (reflection,
-bottom loss, the Pekeris branch), `bubbles`, `levels` (volts → Pa → dB, SEL,
+bottom loss, the Pekeris branch), `bubbles`, `ducts` (the channel axis, sonic
+layer, critical depth and convergence zone of a sound-speed profile), `levels` (volts → Pa → dB, SEL,
 track exposure), `weighting` (auditory and SEL frequency weighting, the
 exposure thresholds), `wavenumber` (the Hankel transform and its alias
 period), `modal` (a normal-mode sum on arrays), `velocity` (the particle
@@ -339,7 +340,7 @@ them is re-exported from the package, so you reach them all as
 `uacpy.acoustics.<name>` (or `from uacpy.acoustics import <name>`) and never
 name a sub-module.
 
-`velocity` holds three functions on plain arrays. `particle_velocity(pressure,
+`velocity` holds eight functions on plain arrays. `particle_velocity(pressure,
 *, depths, ranges, frequency, density, medium=None)` returns `(v_r, v_z)` in
 m/s of a complex pressure on a `(…, depth, range)` grid, `v = (i/(ωρ))·∇p`,
 `v_r` positive away from the source and `v_z` positive down: the gradient is a
@@ -353,6 +354,9 @@ whole number is refused too (`velocity.medium_labels`).
 `complex_intensity(pressure, velocity)` is `½·p·conj(v)`, the active
 intensity its real part and the reactive its imaginary part, and
 `instantaneous_intensity(pressure, velocity)` is `p(t)·v(t)` of real traces.
+The length, the angles and the energy densities of a vector are methods of
+the `VectorField` that holds it (`norm`, `declination`, `azimuth`,
+`energy_density`).
 `Field.particle_velocity` wraps the first with the media, the densities and
 the engine checks a model's field allows
 ([results §6c](results.md#6c-particle-velocity-vector-sensor-output-and-intensity)).
@@ -537,8 +541,8 @@ positioning, and for little else.
 | `bubble_sound_speed(void_fraction, water_sound_speed=None, gas_sound_speed=340, gas_density_ratio=1000)` | Wood's two-phase speed (Medwin & Clay Eq. 8.3.39; low-frequency limit); the gas defaults are uacpy guidance |
 | `scholte_wave_speed(sound_speed, shear_speed, density, *, water_sound_speed=1500, water_density=1.027)` | Speed (m/s) of the Scholte wave, the interface wave a liquid carries on a solid (Jensen et al. §8.5.4; between two solids it is a Stoneley wave, not solved here): the root of Brekhovskikh & Lysanov Eq. 3.4.29, slower than the shear wave and the liquid. The solid and the water are named as on `reflection_coeff` (Jensen et al. §4.10.1: 1500 m/s water on sand of 1800/600 m/s gives `k_r` 0.24 m⁻¹ at 20 Hz). Arrays broadcast; `nan` where `shear_speed = 0` or `shear_speed ≥ (√3/2)·sound_speed`, which no solid has (Garrett §4.2.3); `water_density=0` gives the Rayleigh wave. The derived `c_low` of the wavenumber engines counts it |
 | `pekeris_root(gamma2)` | The Pekeris branch of `sqrt`, enforcing decay in the half-space |
-| `resample_along_axis(values, coords, new_coords, *, axis=-1, method='linear', dB=False)` | One axis of any array resampled onto `new_coords` (linear, nearest or cubic; complex as real and imaginary parts; past either end the end sample, as `numpy.interp`), every other axis carried; a scalar `new_coords` removes the axis — `Field.eval` on plain arrays. `dB=True` reads the values as dB levels or losses: next to the ±600 dB no-energy marker the energy is interpolated (the marker as zero) and a cubic interpolation is refused |
-| `resample_depth_range(values, depths, ranges, new_depths, new_ranges, *, method='linear', axis=(-2, -1), dB=False)` | A `(depth, range)` grid of any array resampled onto another (linear, nearest or cubic; complex as real and imaginary parts; `NaN` outside the grid or where a `NaN` sample enters the stencil), every other axis carried — `Field.resample_to` on plain arrays, without its quarter-wavelength check. `dB=True` reads the values as dB levels or losses: where the ±600 dB no-energy marker enters the stencil the energy is interpolated (the marker as zero) and a cubic interpolation is refused |
+| `resample_along_axis(values, coords, new_coords, *, axis=-1, method='linear', dB=False)` | One axis of any array resampled onto `new_coords` (linear, nearest or cubic; complex as real and imaginary parts; past either end the end sample, as `numpy.interp`), every other axis carried; a scalar `new_coords` removes the axis — `Field.eval` on plain arrays. `dB=True` reads the values as dB levels or losses: next to a no-energy cell (±inf dB) the energy is interpolated (that cell as zero energy) and a cubic interpolation is refused |
+| `resample_depth_range(values, depths, ranges, new_depths, new_ranges, *, method='linear', axis=(-2, -1), dB=False)` | A `(depth, range)` grid of any array resampled onto another (linear, nearest or cubic; complex as real and imaginary parts; `NaN` outside the grid or where a `NaN` sample enters the stencil), every other axis carried — `Field.resample_to` on plain arrays, without its quarter-wavelength check. `dB=True` reads the values as dB levels or losses: where a no-energy cell (±inf dB) enters the stencil the energy is interpolated (that cell as zero energy) and a cubic interpolation is refused |
 
 Every density here is in **g/cm³**, the unit of the seabed carriers and of the
 geoacoustic file formats every model writes: `density()` returns the
@@ -558,20 +562,19 @@ number consistent with `bottom_loss_curve`, negate the log:
 |---|---|
 | `pressure_from_recording(x, sensitivity_dB, gain_dB, volt_params=None, x_scale='counts')` | Recorded volts (or ADC counts, or `read_wav`'s fractions with `x_scale='read_wav'`) → **pascals**, given hydrophone sensitivity in dB re 1 V/µPa and preamp gain in dB |
 | `recording_from_pressure(p, sensitivity_dB, gain_dB, volt_params=None, x_scale='counts')` | The inverse: **pascals** → the volts the recorder reads (or ADC counts with `volt_params`, or `read_wav`/`write_wav` fractions with `x_scale='read_wav'`), unrounded and unclipped |
-| `spl(x, ref=REFERENCE_PRESSURE_WATER, *, axis=None, floor=PRESSURE_FLOOR**2, complex_record=None)` | A pressure time series in Pa → mean SPL in dB re `ref` (default 1 µPa, written in Pa as `1e-6`). `axis=-1` gives one level per record of a block |
-| `peak_level(x, ref=…, *, axis=None, floor=…, complex_record=None)` | The same record → **peak** SPL, `20·log10(max\|x\|/ref)` |
-| `sound_exposure_level(pressure, sample_rate, ref=…, *, axis=-1, floor=…, complex_record=None, weighting=None)` | A record → **SEL**, `10·log10(Σp²/fs/ref²)` in dB re 1 µPa²·s; the rate, as on `Field.sound_exposure_level` (a value below 1 Hz is refused as a sample interval). `weighting=` gives the frequency-weighted SEL — a hearing group, your own `W(f)` function or a `(f, W_dB)` table ([results §6b](results.md#6b-weighted-accumulated-and-moving-source-exposure)) |
-| `cumulative_sound_exposure_level(pressure, sample_rate, ref=…, *, step=1.0, reset=None, weighting=None, axis=-1, floor=…, complex_record=None)` | a `CumulativeExposure` `(times, levels_dB)` (it unpacks as the two arrays; `.plot(criterion_dB=…)` draws it): the SEL accumulated at the end of every `step` seconds, restarting every `reset` seconds; its last value is `sound_exposure_level`'s. Reads a `np.memmap` one block at a time |
-| `track_exposure(sel_dB, ranges, positions, *, closest_approach, along=None, axis=-1, event_duration=None, per_event=False)` | The cumulative SEL of events along a straight line: the energy sum of one event's SEL at each event's distance `√(d² + (x_i − a)²)`; `along=` gives the plan view. For a continuous source, `sel_dB` is a received level and `event_duration=` the seconds each event lasts (each event's SEL is that level plus `10·log10(event_duration / 1 s)`). Next to a no-energy cell (−600 dB) the energy is interpolated, and the marker stays −600. `per_event=True` returns each event's SEL (the summands) on a trailing event axis. `Field.track_exposure` wraps it |
+| `spl(x, ref=REFERENCE_PRESSURE_WATER, *, axis=None, complex_record=None)` | A pressure time series in Pa → mean SPL in dB re `ref` (default 1 µPa, written in Pa as `1e-6`). `axis=-1` gives one level per record of a block |
+| `peak_level(x, ref=…, *, axis=None, complex_record=None)` | The same record → **peak** SPL, `20·log10(max\|x\|/ref)` |
+| `sound_exposure_level(pressure, sample_rate, ref=…, *, axis=-1, complex_record=None, weighting=None)` | A record → **SEL**, `10·log10(Σp²/fs/ref²)` in dB re 1 µPa²·s; the rate, as on `Field.sound_exposure_level` (a value below 1 Hz is refused as a sample interval). `weighting=` gives the frequency-weighted SEL — a hearing group, your own `W(f)` function or a `(f, W_dB)` table ([results §6b](results.md#6b-weighted-accumulated-and-moving-source-exposure)) |
+| `cumulative_sound_exposure_level(pressure, sample_rate, ref=…, *, step=1.0, reset=None, weighting=None, axis=-1, complex_record=None)` | a `CumulativeExposure` `(times, levels_dB)` (it unpacks as the two arrays; `.plot(criterion_dB=…)` draws it): the SEL accumulated at the end of every `step` seconds, restarting every `reset` seconds; its last value is `sound_exposure_level`'s. Reads a `np.memmap` one block at a time |
+| `track_exposure(sel_dB, ranges, positions, *, closest_approach, along=None, axis=-1, event_duration=None, per_event=False)` | The cumulative SEL of events along a straight line: the energy sum of one event's SEL at each event's distance `√(d² + (x_i − a)²)`; `along=` gives the plan view. For a continuous source, `sel_dB` is a received level and `event_duration=` the seconds each event lasts (each event's SEL is that level plus `10·log10(event_duration / 1 s)`). Next to a no-energy cell (`-inf`) the energy is interpolated, and a cell every event misses stays `-inf`. `per_event=True` returns each event's SEL (the summands) on a trailing event axis. `Field.track_exposure` wraps it |
 | `weighted_pressure(pressure, sample_rate, weighting, *, axis=-1, complex_record=None)` | The frequency-weighted pressure `p_w(t)`, time-aligned (a zero-phase spectral filter) |
 | `frequency_weighting(frequency, weighting)` | `W(f)` in dB of any accepted weighting on your grid; `-inf` where it carries no weight |
 | `auditory_weighting(frequency, group)` | The Southall et al. (2019) weighting of one hearing group, the curve a group name stands for; also exported by `uacpy.noise` with the [noise guide](noise.md)'s spectrum helpers |
-| `power_to_dB(power, ref=1e-6, *, floor=PRESSURE_FLOOR**2)` | A **squared** quantity (PSD, mean-square pressure, an f-k spectrum) → dB re `ref` |
-| `sum_levels_dB(*levels_dB, axis=None)` | The **incoherent** (power) sum of dB levels — the separate arguments, or one array's levels along `axis` (`sum_levels_dB([L1, L2, L3])` without `axis` is the three levels unchanged), `10·log10(Σ10^(L/10))`, through `logaddexp` so a very loud term cannot overflow and a `-inf` term adds nothing; two equal levels give +3.01 dB. The sum of no-energy markers stays the marker, and a NaN level sums to NaN |
-| `integrate_psd(psd, frequencies, freq_min=None, freq_max=None, *, axis=-1)` | The power a one-sided PSD carries in a band, `∫ psd df` (Pa²/Hz → Pa²), with the band edges spliced into the grid; a band reaching past the spectrum is refused. An N-D `psd` (a spectrogram, a PSD per depth) gives one power per spectrum along `axis` |
-| `band_level(level_density_dB, frequencies, freq_min=None, freq_max=None, *, axis=-1)` | The band level of a level density, `10·log10 ∫ 10^(L/10) df`, one per spectrum along `axis`; an empty band is `-inf`, and a band fed only by the no-energy marker (a silent record's −600 dB/Hz) is the marker. `WenzNoise.band_level`, `WenzNoise.decidecade_levels`, `weighted_level` and `band_levels` all integrate through it |
-| `received_level_dB(source_level_dB, tl_dB)` | The sonar-equation propagation term `SL - TL` (dB re 1 µPa²); a no-energy cell (`\|TL\| >= 600`) stays the marker, at -600, instead of becoming a finite `SL - 600`. `Field.at_source_level` is this on a field |
-| `no_energy_mask(levels_dB)` | `True` where a dB value is the **no-energy marker** (±600 dB, `NO_ENERGY_DB`: a cell a model reached with no energy), not a level — the one test every metric and plotter excludes such cells with. A genuine deep null is kept |
+| `power_to_dB(power, ref=1e-6)` | A **squared** quantity (PSD, mean-square pressure, an f-k spectrum) → dB re `ref` |
+| `sum_levels_dB(*levels_dB, axis=None)` | The **incoherent** (power) sum of dB levels — the separate arguments, or one array's levels along `axis` (`sum_levels_dB([L1, L2, L3])` without `axis` is the three levels unchanged), `10·log10(Σ10^(L/10))`, through `logaddexp` so a very loud term cannot overflow and a `-inf` term adds nothing; two equal levels give +3.01 dB. A sum of `-inf` levels alone is `-inf`, and a NaN level sums to NaN |
+| `integrate_psd(psd, frequencies, freq_min=None, freq_max=None, *, axis=-1)` | The power a one-sided PSD carries in a band, `∫ psd df` (Pa²/Hz → Pa²), the bin sum `band_levels` and `sound_exposure` make: each sample one density over the bin between the midpoints to its neighbours (an end bin as wide past the grid as toward its neighbour, none below 0 Hz, a 0 Hz sample in no band), each bin taken by the part of it inside the band; unset, the band is every bin, and a band reaching past the bins is refused, where `band_levels` leaves it `nan`. An N-D `psd` (a spectrogram, a PSD per depth) gives one power per spectrum along `axis` |
+| `band_level(level_density_dB, frequencies, freq_min=None, freq_max=None, *, axis=-1)` | The band level of a level density, `10·log10 ∫ 10^(L/10) df`, one per spectrum along `axis`; a band whose every level is `-inf` (a switched-off source, a silent record) is `-inf`. `WenzNoise.band_level`, `WenzNoise.decidecade_levels` and `weighted_level` integrate through it; `band_levels` makes the same bin sum, and a covered band of zero power is `-inf` there |
+| `received_level_dB(source_level_dB, tl_dB)` | The sonar-equation propagation term `SL - TL` (dB re 1 µPa²); a no-energy cell (`TL = +inf`) reads `-inf`. `Field.at_source_level` is this on a field |
 
 #### Volts → Pa → spectrum → dB
 
@@ -599,9 +602,9 @@ the Pa that comes back out are 120 dB apart, and `pressure_from_recording` carri
 — a hand-rolled `10**(SH/20)` division leaves the level 120 dB high.
 
 `power_to_dB` is the conversion every spectral estimator in the package uses:
-`10·log10(power / ref²)`, with `power / ref²` floored before the log so a
-silent sample gives −600 dB (the no-energy marker) instead of `-inf` — which
-would otherwise poison a downstream `mean` or histogram. Use `spl` for a waveform,
+`10·log10(power / ref²)`; a silent sample gives `-inf` (no energy), without
+a warning, so a `mean` or histogram over levels takes the finite ones
+(`np.isfinite`). Use `spl` for a waveform,
 `power_to_dB` for anything already squared. For standards-based band levels and
 weighting, see [noise](noise.md) and [signal processing](signal.md).
 
@@ -620,16 +623,13 @@ three; unnamed, it is refused, because the two readings give different levels.
 which is the pressure; `|x|²` would be twice it (+3.01 dB). `'baseband'` (the
 complex envelope, `p = Re{x·e^{iω_c t}}`) reads `|x|`: mean square
 `|x|²/2`, i.e. `10·log10(mean|x|²/2 / ref²)`, and peak `|x|`. Its real part
-depends on the carrier phase (116.99, 120.00 or −600 dB for one constant
+depends on the carrier phase (116.99, 120.00 or `-inf` dB for one constant
 envelope), which is why it is not used.
-Their `floor=` bounds the **squared** ratio `p²/ref²`, as on `power_to_dB`;
-`transmission_loss_dB(p, floor=)` is the exception and bounds `|p|` itself,
-which is why its no-energy cap is 600 dB.
 
-All three (and `power_to_dB`) floor a silent record at −600 dB whatever the
-reference, the level view of the 600 dB no-energy marker, rather than
-returning `-inf`: one quiet cell cannot poison a mean taken over a map of
-them, and `no_energy_mask` finds it.
+All three (and `power_to_dB`) give a silent record `-inf` whatever the
+reference, without a warning: no energy, never a level a quiet record could
+read. `transmission_loss_dB` gives a zero pressure `+inf`. `NaN` stays no
+data.
 
 `Field.sound_exposure_level` and `Field.peak_sound_pressure_level` are these
 functions plus a synthesis and the band metadata — the levels themselves are

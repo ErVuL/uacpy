@@ -1,6 +1,7 @@
-"""Every OASES uniformity test reads the one tolerance: an axis
-jittered between the default and a looser constant is refused at 1e-6 and
-accepted once the constant is loosened."""
+"""Every uniformity test of an axis a transform or a deck sweep indexes
+(the OASES decks, RAM's band, a TIME_SERIES band, the synthesis axis) reads
+the one tolerance: an axis jittered between the default and a looser
+constant is refused at 1e-6 and accepted once the constant is loosened."""
 import warnings
 
 import numpy as np
@@ -49,15 +50,48 @@ def _angles(tmp_path):
         angles_deg=_jittered(10.0, 5.0, 6))
 
 
+def _band_call():
+    """A run's carriers whose Source lists a jittered band."""
+    return (uacpy.Environment(name='u', bathymetry=100.0, ssp=1500.0),
+            uacpy.Source(depths=[50.0], frequencies=_jittered(100.0, 10.0, 6)),
+            uacpy.Receiver(depths=[30.0], ranges=[1000.0]))
+
+
+def _ram_band():
+    """mpiramS marches an (fc, Q, T) sweep, which needs a uniform band."""
+    uacpy.RAM(verbose=False).validate_inputs(
+        *_band_call(), run_mode=uacpy.RunMode.BROADBAND)
+
+
+def _time_series_band():
+    """An IFFT synthesis needs a uniform band; the pulse (0.05 s) fits the
+    band's 1/Δf = 0.1 s record."""
+    uacpy.Kraken(verbose=False).validate_inputs(
+        *_band_call(), run_mode=uacpy.RunMode.TIME_SERIES,
+        source_waveform=np.hanning(100), sample_rate=2000.0)
+
+
+def _synthesis_axis():
+    from uacpy.acoustic_signal.channel import uniform_frequency_step
+    uniform_frequency_step(_jittered(100.0, 10.0, 6))
+
+
 SITES = {'frequency sweep': _freq_sweep, 'range axis': _range_axis,
          'linear sweep': _linear_sweep,
-         'log sweep': _log_sweep, 'OASR angles': _angles}
+         'log sweep': _log_sweep, 'OASR angles': _angles,
+         'RAM band': _ram_band, 'TIME_SERIES band': _time_series_band,
+         'synthesis axis': _synthesis_axis}
 #: Each site's refusal code.
 REFUSAL = {'frequency sweep': 'frequencies.not_equispaced',
            'range axis': 'receiver.ranges_not_uniform',
            'linear sweep': 'frequencies.not_equispaced',
            'log sweep': 'frequencies.not_log_spaced',
-           'OASR angles': 'angles.not_uniform'}
+           'OASR angles': 'angles.not_uniform',
+           'RAM band': 'frequencies.not_equispaced',
+           'TIME_SERIES band': 'frequencies.not_equispaced',
+           'synthesis axis': 'frequencies.not_equispaced'}
+#: The sites reached through an engine's run, which builds the engine.
+_ENGINE_SITES = ('RAM band', 'TIME_SERIES band')
 
 
 def _call(site, tmp_path):
@@ -71,7 +105,11 @@ def test_the_tolerance_is_one_part_in_a_million():
     assert _validate.UNIFORM_STEP_RTOL == 1e-6
 
 
-@pytest.mark.parametrize('site, code', sorted(REFUSAL.items()))
+@pytest.mark.parametrize('site, code', [
+    pytest.param(site, code, id=site,
+                 marks=(pytest.mark.requires_binary,)
+                 if site in _ENGINE_SITES else ())
+    for site, code in sorted(REFUSAL.items())])
 def test_each_site_follows_the_one_tolerance(site, code, tmp_path,
                                              monkeypatch):
     with pytest.raises(ConfigurationError) as excinfo:
@@ -82,6 +120,23 @@ def test_each_site_follows_the_one_tolerance(site, code, tmp_path,
 
 
 # ── the one decider ───────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize('axis, uniform', [
+    ([10.0, 20.0, 30.0], True),
+    ([10.0, 20.0], True),
+    ([10.0, 20.0, 31.0], False),
+    ([30.0, 20.0, 10.0], False),
+    ([10.0, 30.0, 20.0], False),
+    ([10.0, 10.0, 10.0], False),
+    ([10.0], False),
+    ([[10.0, 20.0], [30.0, 40.0]], False),
+    ([10.0, float('nan'), 30.0], False),
+])
+def test_one_predicate_says_what_a_uniform_ascending_axis_is(axis, uniform):
+    """At least two values on one axis, a positive first step, and every
+    other step equal to it (``steps_are_uniform``)."""
+    assert _validate.is_uniform_ascending(axis) is uniform
+
 
 class TestOneUniformStepDecider:
     """``steps_are_uniform`` decides "are these axis steps equal" for both

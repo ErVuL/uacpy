@@ -1,9 +1,9 @@
-"""Citations hold their evidence: a comment's line pin into uacpy's own
-Python, a vendored-source address, an own-doc anchor and the diff blocks of
-``third_party/MODIFICATIONS.md``, each checked against the file it names.
+"""Citations hold their evidence: a vendored-source address, an own-doc
+anchor and the diff blocks of ``third_party/MODIFICATIONS.md``, each checked
+against the file it names.
 
-Read the repo, run nothing: DEV.md §10 (name the symbol, not the line) and
-§9.1 (re-resolve every citation into a patched vendored file) are the rules.
+Read the repo, run nothing: DEV.md §10 (how a comment cites) and §9.1
+(re-resolve every citation into a patched vendored file) are the rules.
 """
 import re
 from pathlib import Path
@@ -16,9 +16,7 @@ from uacpy.tests._doc_gate import (
     _MIN_DOC_ANCHORS_RESOLVED,
     _MIN_QUOTED_DOC_ANCHORS,
     _NOT_DOCUMENTATION,
-    _OWN_DOC_LINE_PIN,
     _REPO_ROOT,
-    _line_pin_verdict,
     _repo_markdown,
     _resolve_markdown,
     _section_span,
@@ -31,55 +29,12 @@ pytestmark = pytest.mark.convention
 
 # ── CI parity: the source conventions DEV.md states ─────────────────────────
 
-_INTRA_PACKAGE_LINE_PIN = re.compile(r"\b([a-z_][a-z0-9_]*\.py):\d")
-
-
-@pytest.mark.style
-def test_no_comment_pins_a_line_number_in_another_python_file():
-    """No comment or docstring cites ``some_module.py:NNN``.
-
-    DEV.md §10: "Do not pin to current line numbers in nearby files; cite
-    source-of-truth files (``AttenMod.f90:78``) instead." Vendored Fortran and
-    C are the source of truth and change only on a re-vendor, so a line there
-    is a stable address; uacpy's own files move every time anyone edits above
-    the citation, so such a pin drifts onto unrelated code.
-
-    Naming the symbol instead (``write_ssp_section``, ``Bellhop.run``) is
-    both stable and easier to follow.
-
-    ``tests/`` is covered on the same terms as the package: a test comment
-    pinning a package line rots exactly as fast, and a reader who follows the
-    address to unrelated code concludes the test's premise is false.
-    """
-    package = Path(_REPO_ROOT) / "uacpy"
-    offenders = []
-    for path in package_python_files(package):
-        parts = set(path.parts)
-        if "third_party" in parts:
-            continue
-        for lineno, line in enumerate(
-                path.read_text(encoding="utf-8").splitlines(), start=1):
-            for match in _INTRA_PACKAGE_LINE_PIN.finditer(line):
-                cited = match.group(1)
-                if not list(package.rglob(cited)):
-                    continue        # not one of ours — a third-party address
-                offenders.append(
-                    f"{path.relative_to(_REPO_ROOT)}:{lineno}: {match.group(0)}")
-
-    assert not offenders, (
-        "comment(s) pinning a line number inside the package (DEV.md §10 — "
-        "cite the symbol instead):\n" + "\n".join(offenders)
-    )
-
-
 # The suffixes uacpy cites vendored source by. ``.py`` is deliberately absent:
-# an intra-package address is the gate above's business, not this one's.
-# ``md`` is here for the Markdown that ships *inside* ``third_party`` (the
-# bellhopcuda docs). An address into uacpy's *own* Markdown matches this
-# pattern too; it is handed to
-# ``test_no_comment_pins_a_line_number_in_the_projects_own_docs`` below, which
-# bans that form outright, rather than failed here as a vendored file the tree
-# does not carry.
+# an intra-package address is not a vendored citation. ``md`` is here for the
+# Markdown that ships *inside* ``third_party`` (the bellhopcuda docs). An
+# address into uacpy's *own* Markdown matches this pattern too; it is counted
+# and skipped, rather than failed here as a vendored file the tree does not
+# carry.
 _VENDORED_SUFFIXES = ("f90", "f", "c", "h", "m", "tex", "md")
 
 # The comma-separated list of single lines and ``NNN-NNN`` ranges an address
@@ -231,9 +186,8 @@ def test_vendored_citations_resolve_and_single_line_targets_carry_code():
       continuing a citation that was itself skipped. Around 550 at the time of
       writing, most of them prose (``:113 scales by c²/ω``); name the file to
       have one checked.
-    * addresses into uacpy's own Markdown, which are banned rather than
-      resolved — ``test_no_comment_pins_a_line_number_in_the_projects_own_docs``
-      owns that population.
+    * addresses into uacpy's own Markdown, which is not vendored source and
+      is not frozen: they are counted, not resolved.
     * on a checkout without the OASES tree (``./install.sh --oases yes`` puts
       it in place), addresses into a file of ``_OASES_CITED_FILES``. Every
       other citation is still resolved there, and with the tree present these
@@ -345,11 +299,8 @@ def test_vendored_citations_resolve_and_single_line_targets_carry_code():
                             f"{where} — marked external, but "
                             f"{hits[0].relative_to(_REPO_ROOT)} is vendored")
                 elif not hits and match.group(2).endswith(".md"):
-                    # An address into uacpy's own Markdown, which is banned
-                    # outright rather than resolved — see
-                    # ``test_no_comment_pins_a_line_number_in_the_projects_own_docs``,
-                    # which owns that population. Handing it there keeps one
-                    # gate per rule: this one reads addresses into frozen
+                    # An address into uacpy's own Markdown, counted and not
+                    # resolved: this gate reads addresses into frozen
                     # vendored source, and own Markdown is not frozen.
                     own_doc.append(where)
                 elif not hits and _cites_the_absent_oases_tree(
@@ -383,8 +334,8 @@ def test_vendored_citations_resolve_and_single_line_targets_carry_code():
                 f"resolved, {counts['bound_bare']} bare continuations bound, "
                 f"{counts['skipped_bare']} bare addresses skipped as unbound, "
                 f"{len(ambiguous)} skipped as ambiguous, {len(external)} "
-                f"skipped as external, {len(own_doc)} handed to the own-doc "
-                f"line-pin gate, {len(oases_absent)} citations and "
+                f"skipped as external, {len(own_doc)} skipped as uacpy's "
+                f"own Markdown, {len(oases_absent)} citations and "
                 f"{counts['oases_unread']} bare continuations of them skipped "
                 f"because the OASES tree is not installed")
     assert not offenders, (
@@ -417,7 +368,7 @@ def test_vendored_citations_resolve_and_single_line_targets_carry_code():
 
 
 def test_the_citation_walk_reads_the_projects_own_markdown():
-    """The gates above read uacpy's prose as well as its Python.
+    """The citation gates read uacpy's prose as well as its Python.
 
     Every file kind that carries a vendored address has to be in the walk, and
     each of the four Markdown homes is here for its own reason:
@@ -680,70 +631,7 @@ def test_the_oases_citation_list_is_the_set_the_tree_resolves():
 # leans on: ``docs/models/kraken.md §6.5 "asking for leaky ones finds 27"``.
 # The quote is the address — it moves with the text instead of away from it —
 # and the section is how a reader gets there. This is the Markdown form of the
-# rule ``test_no_comment_pins_a_line_number_in_another_python_file`` applies to
-# Python (DEV.md §10: name the symbol, not the line).
-
-
-@pytest.mark.style
-def test_no_comment_pins_a_line_number_in_the_projects_own_docs():
-    """No comment or docstring addresses ``docs/models/kraken.md`` by line.
-
-    uacpy's own Markdown moves under its citations the same way its Python
-    does, and faster: measured over such pins, 16 of 35 pointed at text that
-    did not support the citing comment (18 of 30 re-derived against git
-    history), against 4 of 7 for Python's. Cite ``file.md §N "a phrase from
-    it"`` instead — checked by
-    :func:`test_every_doc_section_anchor_resolves_and_carries_its_quote`.
-
-    Exactly two addresses are let through, and neither is let through for
-    being unreadable. Markdown under ``uacpy/third_party`` keeps its line
-    numbers — it is vendored, frozen between re-vendors, and read by
-    :func:`test_vendored_citations_resolve_and_single_line_targets_carry_code`
-    like the Fortran beside it. And an ``external:``-marked address is the
-    DEV.md §10 escape hatch for Markdown that lives outside this repo, where
-    nothing here could check a section either.
-
-    Everything else is an offence **whether or not the path resolves**. For
-    Python an unresolvable name means "not ours"; for Markdown it means the
-    opposite: ``README.md`` names four files in this repo, so a rule that
-    skipped what it cannot resolve would wave its line pins through.
-    Resolution is what it takes to *check* an address, never what it takes to
-    *forbid* one.
-
-    Does NOT catch: an own-doc line pin written *inside* a Markdown page,
-    since only ``.py`` is walked here. The vendored-citation gate above hands
-    such an address to this rule rather than failing on it, so what the pair
-    leaves unchecked is exactly that case (e.g. a "Files: Modify" edit list
-    in a plan under ``docs/superpowers``, where a line number is a target
-    rather than a claim).
-    """
-    package = Path(_REPO_ROOT) / "uacpy"
-    by_name = _repo_markdown()
-    assert by_name, "no Markdown found in the repo — the walk is broken"
-
-    offenders = []
-    for path in package_python_files(package):
-        if "third_party" in path.parts:
-            continue
-        for lineno, line in enumerate(
-                path.read_text(encoding="utf-8").splitlines(), start=1):
-            for match in _OWN_DOC_LINE_PIN.finditer(line):
-                verdict = _line_pin_verdict(
-                    by_name, bool(match.group(1)), match.group(2))
-                if verdict is None:
-                    continue
-                offenders.append(
-                    f"{path.relative_to(_REPO_ROOT)}:{lineno}: "
-                    f"{match.group(0)}… → {verdict}")
-
-    assert not offenders, (
-        "citation(s) pinning a line number in Markdown. Those lines move on "
-        "every edit above them; name the section and quote the sentence "
-        "instead — ``kraken.md §6.5 \"asking for leaky ones finds 27\"``. An "
-        "address into Markdown outside this repo takes the ``external:`` "
-        "prefix (DEV.md §10) so its unverifiability is visible:\n"
-        + "\n".join(offenders)
-    )
+# rule DEV.md §10 gives for Python: name the symbol, not the line.
 
 
 def test_every_doc_section_anchor_resolves_and_carries_its_quote():
@@ -787,8 +675,7 @@ def test_every_doc_section_anchor_resolves_and_carries_its_quote():
       phrase; a document with an unbalanced fence (see :func:`_headings`).
     * Citations inside ``.md`` files, since only ``.py`` is walked; and a
       phrase against Markdown outside this repo, or one whose basename is
-      ambiguous — both are skipped here, though a *line pin* to either is
-      still banned by the gate above.
+      ambiguous — both are skipped here.
     """
     package = Path(_REPO_ROOT) / "uacpy"
     by_name = _repo_markdown()

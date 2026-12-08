@@ -77,12 +77,13 @@ class TestSPARCBasic:
             ssp=1500.0,
             bottom=BoundaryProperties(acoustic_type='rigid'),
         )
-        # Smoke test (type/shape/finite only). SPARC time-marching cost grows
-        # steeply with frequency and range, so keep both modest here.
+        # Smoke test (type/shape/finite only). The march costs about
+        # f**3 * r**2, so both stay modest; three depths against four
+        # ranges tell the two axes apart.
         source = Source(depths=50.0, frequencies=30.0)
         receiver = Receiver(
             depths=np.linspace(10, 90, 3),
-            ranges=np.linspace(500, 2500, 4),
+            ranges=np.linspace(100, 400, 4),
         )
 
         sparc = SPARC(verbose=False)
@@ -176,14 +177,14 @@ class TestSPARCRefusesAHalfSpaceBottom:
             bathymetry=100.0, ssp=1500.0, bottom=lb,
         )
         sparc = SPARC(verbose=False, work_dir=tmp_path, cleanup=False)
-        # A near receiver and a short record keep the march short: 300 m
-        # and 0.3 s march 876 m (~20 s); the default window at 1 km is a
-        # 2 s record over 4.84 km (~9 min, near the binary's timeout).
+        # A low frequency, a near receiver and a short record keep the
+        # march short: the test reads only that the run completes and the
+        # deck's media count.
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             res = sparc.run(
                 env,
-                Source(depths=50.0, frequencies=200.0),
+                Source(depths=50.0, frequencies=50.0),
                 Receiver(depths=np.array([50.0]),
                          ranges=np.array([300.0])),
                 output_duration=0.3,
@@ -529,15 +530,19 @@ class TestThePulseBandComesFromTheBaseBandResolver:
         with pytest.raises(ConfigurationError) as exc:
             SPARC(verbose=False, freq_min=20.0, freq_max=150.0
                   ).run_settings(env, source, receiver, **kw)
-        assert exc.value.code == 'band.pinned_beside_source_band'
+        assert exc.value.code == 'band_knob.beside_source_band'
         assert exc.value.parameter == 'freq_min'
         assert 'SPARC(freq_min=20, freq_max=150)' in str(exc.value)
 
-    def test_a_source_band_beside_one_pinned_edge_sets_the_other(self):
+    def test_a_source_band_beside_one_pinned_edge_is_refused(self):
+        """The Source's frequencies are the band: one pinned edge would
+        replace an edge of their span with nothing said."""
         env, source, receiver, kw = self._call([80.0, 120.0])
-        settings = SPARC(verbose=False, freq_max=300.0).run_settings(
-            env, source, receiver, **kw)
-        assert self._band(settings) == (80.0, 300.0)
+        with pytest.raises(ConfigurationError) as exc:
+            SPARC(verbose=False, freq_max=300.0).run_settings(
+                env, source, receiver, **kw)
+        assert exc.value.code == 'band_knob.beside_source_band'
+        assert exc.value.parameter == 'freq_max'
 
     def test_one_pinned_edge_keeps_the_other_derived(self):
         env, source, receiver, kw = self._call()
@@ -547,6 +552,19 @@ class TestThePulseBandComesFromTheBaseBandResolver:
             env, source, receiver, **kw)
         assert self._band(settings) == (derived[0], 300.0)
         assert 'source_waveform' in settings.engine.freq_min_origin
+
+    def test_one_pinned_edge_past_the_derived_one_is_refused(self):
+        """The rule of two pinned edges (``freq_min.not_below_freq_max``),
+        on the band a pinned edge makes with the derived one; the pinned
+        edge is the one named."""
+        env, source, receiver, kw = self._call()
+        derived = self._band(SPARC(verbose=False).run_settings(
+            env, source, receiver, **kw))
+        with pytest.raises(ConfigurationError) as exc:
+            SPARC(verbose=False, freq_min=2.0 * derived[1]).validate_inputs(
+                env, source, receiver, **kw)
+        assert exc.value.code == 'freq_min.not_below_freq_max'
+        assert exc.value.parameter == 'freq_min'
 
     def test_the_padding_of_output_duration_reaches_the_band_not_stsfil(
             self):
@@ -645,12 +663,12 @@ class TestOutputTimeGridContract:
     @pytest.mark.requires_binary
     def test_time_axis_is_uniform_so_the_transfer_function_bridge_runs(self):
         """The .rts labels carry six significant digits (sparc.f90:294), so
-        read verbatim their steps spread by ~0.4 %; the coordinate is the
-        deck's own uniform grid."""
+        read verbatim their steps spread by 0.08 % here; the coordinate is
+        the deck's own uniform grid."""
         env = _rigid_env()
         result = SPARC(verbose=False).run(
-            env, Source(depths=50.0, frequencies=50.0),
-            Receiver(depths=np.array([50.0]), ranges=np.array([1000.0])),
+            env, Source(depths=50.0, frequencies=25.0),
+            Receiver(depths=np.array([50.0]), ranges=np.array([500.0])),
             run_mode=RunMode.TIME_SERIES)
         times = np.asarray(result.coords['time'], dtype=float)
         steps = np.diff(times)
@@ -681,9 +699,9 @@ class TestSPARCLevelIsIndependentOfWaterDensity:
 
     @pytest.mark.requires_binary
     def test_peak_level_moves_less_than_0_01_dB_with_water_density(self):
-        src = Source(depths=50.0, frequencies=50.0)
+        src = Source(depths=50.0, frequencies=25.0)
         rcv = Receiver(depths=np.array([30.0, 70.0]),
-                       ranges=np.array([1000.0]))
+                       ranges=np.array([500.0]))
         peaks = []
         for rho in (1.0, 1.027):
             env = Environment(name='rho', bathymetry=100.0, ssp=1500.0,
@@ -746,9 +764,9 @@ class TestSPARCReceiverDepthAxis:
     def test_requested_depths_are_returned_with_below_mesh_as_nan(self):
         # Two depths in the water, one below the 220 m mesh. The march costs
         # about f**3 * r**2 and the test reads only the depth axis and which
-        # rows are finite, so 25 Hz and ranges to 1 km suffice.
+        # rows are finite, so 25 Hz and ranges to 500 m suffice.
         receiver = Receiver(depths=np.array([50.0, 150.0, 300.0]),
-                            ranges=np.array([500.0, 1000.0]))
+                            ranges=np.array([250.0, 500.0]))
         result = SPARC(verbose=False).run(
             self._env(), Source(depths=50.0, frequencies=25.0), receiver,
             run_mode=RunMode.TIME_SERIES)
@@ -777,9 +795,9 @@ class TestSPARCZeroRangeAgreesAcrossOutputModes:
             name='zero_range', bathymetry=100.0, ssp=1500.0,
             bottom=BoundaryProperties(acoustic_type='rigid'),
         )
-        return (env, Source(depths=25.0, frequencies=50.0),
+        return (env, Source(depths=25.0, frequencies=25.0),
                 Receiver(depths=np.array([30.0, 60.0]),
-                         ranges=np.array([0.0, 500.0, 1000.0])))
+                         ranges=np.array([0.0, 250.0, 500.0])))
 
     @pytest.mark.requires_binary
     @pytest.mark.slow
@@ -814,7 +832,7 @@ class TestSPARCZeroRangeAgreesAcrossOutputModes:
     def test_no_warning_when_every_receiver_is_off_axis(self):
         env, source, _ = self._rig()
         receiver = Receiver(depths=np.array([30.0]),
-                            ranges=np.array([500.0, 1000.0]))
+                            ranges=np.array([250.0, 500.0]))
         with recorded_warnings() as caught:
             result = SPARC(output_mode='R', verbose=False).run(
                 env, source, receiver)
@@ -852,9 +870,9 @@ class TestSPARCHankelNormalisation:
             name='hankel', bathymetry=100.0, ssp=1500.0,
             bottom=BoundaryProperties(acoustic_type='rigid'),
         )
-        return (env, Source(depths=25.0, frequencies=50.0),
+        return (env, Source(depths=25.0, frequencies=25.0),
                 Receiver(depths=np.array([30.0, 60.0]),
-                         ranges=np.array([500.0, 1000.0])))
+                         ranges=np.array([250.0, 500.0])))
 
     @pytest.mark.requires_binary
     @pytest.mark.slow
@@ -911,7 +929,7 @@ class TestSPARCHankelNormalisation:
         # stacked shape is the same whichever axis was stacked onto, so a
         # transposed stack would pass unnoticed.
         receiver = Receiver(depths=np.array([20.0, 40.0, 60.0]),
-                            ranges=np.array([500.0, 1000.0]))
+                            ranges=np.array([250.0, 500.0]))
         n_d = len(receiver.depths)
         n_r = len(receiver.ranges)
         assert n_d != n_r and n_d > 1 and n_r > 1
@@ -972,7 +990,8 @@ class TestSPARCHankelNormalisation:
         from uacpy.io import RtsFile
         from uacpy.io.oalib_reader import read_rts_file
         from uacpy.models.sparc import rts_to_pressure
-        env, source, _ = self._rig()
+        env, _, _ = self._rig()
+        source = Source(depths=25.0, frequencies=50.0)
         receiver = Receiver(depths=np.array([60.0]),
                             ranges=np.array([500.0]))
         kwargs = dict(pulse_type='PN+B', pulse_frequency=50.0)
@@ -1520,9 +1539,23 @@ class TestSparcDeckContracts:
         lines = deck.read_text().splitlines()
         assert lines[lines.index("'PN+B'") + 1] == '0.000000 60.000000'
 
-    def test_negative_f_min_is_refused(self):
-        with pytest.raises(ConfigurationError, match='freq_min >= 0'):
-            SPARC(freq_min=-1.0)
+    @pytest.mark.parametrize('kw, code', [
+        (dict(freq_min=-1.0), 'knob.negative'),
+        (dict(freq_min=float('nan')), 'knob.not_finite'),
+        (dict(freq_min=float('inf')), 'knob.not_finite'),
+        (dict(freq_max=0.0), 'knob.not_positive'),
+        (dict(freq_max=float('nan')), 'knob.not_finite'),
+        (dict(freq_max=float('inf')), 'knob.not_finite'),
+        (dict(freq_min=200.0, freq_max=50.0), 'freq_min.not_below_freq_max'),
+        (dict(freq_min=50.0, freq_max=50.0), 'freq_min.not_below_freq_max'),
+    ])
+    def test_a_band_edge_no_deck_can_carry_is_refused(self, kw, code):
+        """The band edges are read by the rule OASP's are
+        (``models._knobs.band_edges``): a finite ``freq_min`` of at least 0,
+        a positive finite ``freq_max``, and ``freq_min`` below ``freq_max``."""
+        with pytest.raises(ConfigurationError) as excinfo:
+            SPARC(**kw)
+        assert excinfo.value.code == code
 
     def test_positive_march_start_is_refused(self):
         with pytest.raises(ConfigurationError, match='march_start'):
@@ -1667,6 +1700,16 @@ class TestSparcSizesItsMeshPerMediumAtTheBandTop:
     def test_without_a_positive_band_top_the_deck_asks_for_ats_mesh(self):
         assert resolve_n_mesh(self._layered(), 0.0, n_mesh=None) == 0
 
+    def test_the_automatic_count_is_the_toolbox_count(self):
+        """100 m at 2000 m/s and 150 Hz is 149.99999999999997 ``deltaz``
+        as ``misc/ReadEnvironmentMod.f90:103-104`` divides it, so 149 points;
+        ``20 * thickness * f / c`` is exactly 150."""
+        from uacpy.io.oalib_writer import at_mesh_count
+        env = Environment(bathymetry=100.0, ssp=2000.0,
+                          bottom=BoundaryProperties(acoustic_type='rigid'))
+        assert at_mesh_count(100.0, 2000.0, 150.0) == 149
+        assert resolve_n_mesh(env, 150.0, n_mesh=None) == [149]
+
     def test_a_pinned_zero_leaves_the_storage_check_to_the_binary(self):
         """sparc.f90:205-208 sizes AT's automatic mesh and stops on its own
         storage; uacpy sends the 0."""
@@ -1717,7 +1760,7 @@ class TestSparcSizesItsMeshPerMediumAtTheBandTop:
     def test_a_count_per_medium_that_is_not_a_whole_number_is_refused(
             self, bad):
         with pytest.raises(ConfigurationError,
-                           match='SPARC: each n_mesh count'):
+                           match=r'SPARC: n_mesh \(each count\)'):
             SPARC(n_mesh=bad, verbose=False)
 
 
@@ -1961,14 +2004,6 @@ class TestSparcMarchesTheWaveformItIsHanded:
         assert 'source_depth_60m' in paths[1], paths
         for depth in ('30', '60'):
             assert (tmp_path / f'source_depth_{depth}m' / 'STSFIL').exists()
-
-    def test_the_record_end_is_not_a_constructor_knob(self):
-        """``run(output_duration=)`` is the one spelling of the record end,
-        on SPARC as on every TIME_SERIES engine."""
-        import inspect
-        assert 'time_max' not in inspect.signature(SPARC).parameters
-        with pytest.raises(TypeError, match='time_max'):
-            SPARC(time_max=0.5)
 
     def test_a_pinned_pulse_is_kept(self):
         assert SPARC(pulse_type='PN+B', verbose=False).pulse_type == 'PN+B'
@@ -2345,6 +2380,14 @@ class TestSparcRefusesAKnobNoMarchCanUse:
     def test_the_values_at_the_bounds_are_taken(self, kw):
         SPARC(**kw)
 
+    def test_a_fractional_time_sample_count_is_refused_not_truncated(self):
+        # The grid's resolution reads it through int(), which marches 2.5
+        # as 2.
+        with pytest.raises(ConfigurationError) as excinfo:
+            SPARC(n_time_samples=2.5)
+        assert excinfo.value.code == 'knob.not_a_whole_count'
+        assert excinfo.value.parameter == 'n_time_samples'
+
 
 class TestTheTimeMarchSchemeIsTheCallers:
     """SPARC's ``ALPHA BETA V`` (``sparc.f90:161-168``) are the knobs
@@ -2601,10 +2644,12 @@ def test_sparc_refuses_inverted_pulse_band():
     the phase speed is written"), so the binary runs that deck.
     """
     from uacpy.models.sparc import SPARC
-    with pytest.raises(ConfigurationError, match="freq_min < freq_max"):
+    with pytest.raises(ConfigurationError) as excinfo:
         SPARC(freq_min=200.0, freq_max=50.0)
-    with pytest.raises(ConfigurationError, match="freq_min >= 0"):
+    assert excinfo.value.code == 'freq_min.not_below_freq_max'
+    with pytest.raises(ConfigurationError) as excinfo:
         SPARC(freq_min=-1.0)
+    assert excinfo.value.code == 'knob.negative'
     assert SPARC(freq_min=0.0).freq_min == 0.0
 
 

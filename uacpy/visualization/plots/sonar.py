@@ -121,7 +121,7 @@ def plot_sonar_budget(ranges, *, echo_level_dB=None,
     line per component (surface, bottom, volume, and their
     :func:`~uacpy.acoustics.sum_levels_dB` total if it is passed). The
     plotter draws what it is handed: no sum, crossover or signal excess is
-    computed. A sample at the no-energy marker (a TL no energy reached)
+    computed. A sample with no energy (``±inf`` dB, a TL no energy reached)
     breaks its line. The level axis reads "Level (dB)": the terms share one
     band reference, all spectral or all band levels
     (:func:`~uacpy.sonar.noise_background` states the convention), which the

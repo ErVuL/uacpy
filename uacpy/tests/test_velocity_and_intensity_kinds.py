@@ -6,19 +6,23 @@ dB view is a LEVEL re the registry's reference (1 nm/s, 1 pW/m²), not the
 transmission loss a complex pressure Field's is, and the Field methods that
 only mean something on pressure refuse these kinds rather than retag their
 values as a pressure quantity.
+
+The kinds a VectorField method returns (a length, an angle, an energy
+density) keep a plot scale of their own, and the kinds with no level (``ρc·v``
+in pascals, the specific and the characteristic impedance) have no dB form.
 """
+
+import warnings
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
-from uacpy.core.exceptions import ConfigurationError
-from uacpy.core.results import Field
-from uacpy.core.results.quantities import (COMPONENT_KINDS, INTENSITY_KINDS,
-                                           REACTIVE_INTENSITY_KINDS,
-                                           VELOCITY_KINDS, is_loss, label,
-                                           level_dB, quantity)
+from uacpy.core.exceptions import ConfigurationError, NumericsWarning
+from uacpy.core.results import Field, quantities
+from uacpy.core.results.quantities import is_loss, label, level_dB, quantity
 from uacpy.tests._synthetic_fields import _two_path_grid
+from uacpy.tests.test_vector_field import BAND, _derived, _plane_wave
 
 #: The labels every new kind carries, (linear unit label, dB label), spelled
 #: out rather than rebuilt from the words the registry builds them from.
@@ -57,6 +61,7 @@ _LABELS = {
         'z (down) reactive intensity (W/m²)',
         'z (down) reactive intensity level (dB re 1 pW/m²)'),
 }
+_COMPONENT_KINDS = tuple(_LABELS)
 
 _FS = 2000.0
 _BURST = np.sin(2 * np.pi * 200.0 * np.arange(0.0, 0.02, 1 / _FS))
@@ -75,22 +80,76 @@ def _map(data, kind):
                  kind=kind)
 
 
-def test_the_kind_tuples_run_radial_vertical_x_y_z():
-    assert VELOCITY_KINDS == ('velocity_radial', 'velocity_vertical',
-                              'velocity_x', 'velocity_y', 'velocity_z')
-    assert INTENSITY_KINDS == ('intensity_radial', 'intensity_vertical',
-                               'intensity_x', 'intensity_y', 'intensity_z')
-    assert REACTIVE_INTENSITY_KINDS == tuple(
-        f'reactive_{kind}' for kind in INTENSITY_KINDS)
-    assert COMPONENT_KINDS == (VELOCITY_KINDS + INTENSITY_KINDS
-                               + REACTIVE_INTENSITY_KINDS)
-    assert set(COMPONENT_KINDS) == set(_LABELS)
+#: The symbol of each vector family's components, the mathtext a label
+#: names a component by, ``{}`` its axis.
+_SYMBOLS = {'velocity': '$v_{}$', 'intensity': '$I_{}$',
+            'reactive_intensity': '$J_{}$', 'rho_c_velocity': 'ρc·$v_{}$'}
 
 
-@pytest.mark.parametrize('kind', COMPONENT_KINDS)
+def test_a_component_kind_names_its_family_component_and_symbol():
+    # The components of a velocity and an intensity are the fifteen kinds
+    # labelled above, radial, vertical, x, y and z of each family.
+    assert {k for k, q in quantities.QUANTITIES.items()
+            if q.component is not None and q.family in (
+                'velocity', 'intensity', 'reactive_intensity')} == set(_LABELS)
+    for family, symbol in _SYMBOLS.items():
+        for component in ('radial', 'vertical', 'x', 'y', 'z'):
+            q = quantity(f'{family}_{component}')
+            assert (q.family, q.component, q.symbol) == (family, component,
+                                                         symbol)
+    for component in ('radial', 'vertical'):
+        q = quantity(f'specific_impedance_{component}')
+        assert (q.family, q.component, q.symbol) == (
+            'specific_impedance', component, '$Z_{}$')
+    # A vector's length is of its family, with no component.
+    for family in _SYMBOLS:
+        q = quantity(f'{family}_magnitude')
+        assert (q.family, q.component) == (family, None)
+    # Every other kind is its own family, named in a label by p or nothing.
+    for kind in ('pressure', 'level', 'signal_excess', 'impulse_response',
+                 'characteristic_impedance', 'probability_of_detection',
+                 'declination', 'azimuth', 'bearing'):
+        q = quantity(kind)
+        assert (q.family, q.component) == (kind, None)
+    assert quantity('pressure').symbol == 'p'
+    assert quantity('level').symbol is None
+
+
+def test_the_registry_says_how_each_kind_is_drawn():
+    """Which dB views are losses, which linear views keep a colour class
+    and a window of their own, and which kinds draw their magnitude on a
+    log scale with no carrier in their phase: the registry's fields, read
+    by the plotters and by ``is_loss``."""
+    registry = quantities.QUANTITIES
+    assert {k for k, q in registry.items() if q.loss} == {'pressure',
+                                                          'reverberation'}
+    assert all(is_loss(k) == q.loss for k, q in registry.items())
+    unsigned = ('sequential', (0.0, None))
+    assert {k: (q.scale, q.limits) for k, q in registry.items()
+            if q.scale is not None} == {
+        **dict.fromkeys(('velocity_magnitude', 'intensity_magnitude',
+                         'reactive_intensity_magnitude',
+                         'rho_c_velocity_magnitude', 'energy_density',
+                         'potential_energy_density',
+                         'kinetic_energy_density'), unsigned),
+        'declination': ('diverging', (-90.0, 90.0)),
+        'azimuth': ('cyclic', (-180.0, 180.0)),
+        'bearing': ('cyclic', (0.0, 360.0)),
+    }
+    assert {k: q.limits for k, q in registry.items()
+            if q.limits is not None and q.scale is None} == {
+        'probability_of_detection': (0.0, 1.0)}
+    impedances = {'specific_impedance_radial', 'specific_impedance_vertical'}
+    assert {k for k, q in registry.items() if q.log_scale} == impedances
+    assert {k for k, q in registry.items()
+            if not q.carrier_phase} == impedances
+
+
+@pytest.mark.parametrize('kind', _COMPONENT_KINDS)
 def test_every_new_kind_has_a_linear_and_a_dB_label(kind):
     linear_label, dB_label = _LABELS[kind]
-    linear = 'm/s' if kind in VELOCITY_KINDS else 'W/m²'
+    velocity = quantity(kind).family == 'velocity'
+    linear = 'm/s' if velocity else 'W/m²'
     q = quantity(kind)
     assert list(q.units) == [linear, 'dB']
     assert label(kind, linear) == linear_label
@@ -106,8 +165,7 @@ def test_every_new_kind_has_a_linear_and_a_dB_label(kind):
     assert quantity('pressure').long_names['Pa'] == 'acoustic pressure'
     # A level, not a loss: a 1-D cut reads upward and max() is the largest.
     assert not is_loss(kind)
-    assert q.level == ((1e-9, 20.0) if kind in VELOCITY_KINDS
-                       else (1e-12, 10.0))
+    assert q.level == ((1e-9, 20.0) if velocity else (1e-12, 10.0))
 
 
 def test_velocity_dB_is_a_level_re_one_nanometre_per_second():
@@ -130,13 +188,12 @@ def test_intensity_dB_is_a_level_re_one_picowatt_per_square_metre():
         np.testing.assert_allclose(field.dB, [0.0, 0.0, 20.0], atol=1e-9)
 
 
-def test_a_zero_cell_is_the_no_energy_marker_on_a_level():
-    from uacpy.core.acoustics import no_energy_mask
+def test_a_zero_cell_is_minus_infinity_on_a_level():
     for kind in ('velocity_radial', 'intensity_x'):
-        levels = level_dB(kind, np.array([0.0, 1.0]))
-        assert np.isfinite(levels).all()
-        np.testing.assert_array_equal(no_energy_mask(levels), [True, False])
-        assert levels[0] < 0.0
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            levels = level_dB(kind, np.array([0.0, 1.0]))
+        assert levels[0] == -np.inf and np.isfinite(levels[1])
 
 
 def test_a_new_kind_built_without_unit_takes_its_first_unit():
@@ -176,11 +233,22 @@ def test_to_dB_keeps_the_kind_and_max_picks_the_largest_level():
     assert flow.max().pinned == {'depth': 10.0, 'range': 200.0}
 
 
-def test_the_level_view_is_the_modulus_in_dB_whatever_the_reference():
-    field = _map(np.array([[1e-9, 1e-6, 1.0], [1.0, 1.0, 1.0]]) + 0j,
-                 'velocity_radial')
-    np.testing.assert_allclose(field.view('level'),
-                               20 * np.log10(np.abs(field.data)), atol=1e-9)
+def test_the_level_view_is_the_kinds_own_level():
+    """``view('level')`` is the field's dB form, the level re the kind's
+    registered reference: the numbers of ``.dB``, complex or real."""
+    velocity = _map(np.full((2, 3), 1e-6 * (1 + 1j)), 'velocity_radial')
+    np.testing.assert_allclose(velocity.view('level'),
+                               20 * np.log10(np.sqrt(2.0) * 1e-6 / 1e-9),
+                               atol=1e-9)
+    np.testing.assert_array_equal(velocity.view('level'), velocity.dB)
+    intensity = _map(np.full((2, 3), 1e-6 + 0j), 'intensity_radial')
+    np.testing.assert_allclose(intensity.view('level'), 60.0, atol=1e-9)
+    np.testing.assert_array_equal(intensity.view('level'), intensity.dB)
+    # An active intensity is real, its sign the direction of the flow.
+    flow = _map(np.full((2, 3), -1e-6), 'intensity_radial')
+    np.testing.assert_allclose(flow.view('level'), 60.0, atol=1e-9)
+    with pytest.raises(ValueError, match='read-only'):
+        velocity.view('level')[0, 0] = 0.0
 
 
 def test_pressure_dB_is_transmission_loss():
@@ -238,9 +306,9 @@ def test_every_component_kind_meets_the_pressure_only_refusal():
     only in the frequency domain, the spectrum's reactive intensity, the
     time average named as the active intensity it is."""
     grid = _two_path_grid()
-    for kind in COMPONENT_KINDS:
-        velocity = kind in VELOCITY_KINDS
-        reactive = kind in REACTIVE_INTENSITY_KINDS
+    for kind in _COMPONENT_KINDS:
+        velocity = quantity(kind).family == 'velocity'
+        reactive = quantity(kind).family == 'reactive_intensity'
         component = grid.replace(
             kind=kind, unit='m/s' if velocity else 'W/m²',
             data=grid.data if velocity else grid.data.real)
@@ -292,7 +360,7 @@ def test_p_refuses_every_kind_but_pressure_and_names_data():
     kind but ``'pressure'`` raises ``AttributeError``, complex data or not,
     naming the kind and ``.data``, where the component's own values are."""
     grid = _two_path_grid()
-    for kind in COMPONENT_KINDS + ('reverberation',):
+    for kind in _COMPONENT_KINDS + ('reverberation',):
         component = grid.replace(kind=kind,
                                  unit=next(iter(quantity(kind).units)))
         with pytest.raises(AttributeError,
@@ -356,3 +424,227 @@ def test_a_complex_velocity_field_plots_with_its_level_label():
         assert not ax.yaxis_inverted()
     finally:
         plt.close(fig)
+
+
+#: The kinds a VectorField method returns, spelled out:
+#: ``(unit, linear label, dB label or None, level or None)``.
+_DERIVED_LABELS = {
+    'velocity_magnitude': ('m/s', 'Particle velocity magnitude (m/s)',
+                           'Velocity level (dB re 1 nm/s)', (1e-9, 20.0)),
+    'intensity_magnitude': ('W/m²', 'Intensity magnitude (W/m²)',
+                            'Intensity level (dB re 1 pW/m²)',
+                            (1e-12, 10.0)),
+    'reactive_intensity_magnitude': (
+        'W/m²', 'Reactive intensity magnitude (W/m²)',
+        'Reactive intensity level (dB re 1 pW/m²)', (1e-12, 10.0)),
+    'declination': ('deg', 'Declination (deg)', None, None),
+    'azimuth': ('deg', 'Azimuth (deg)', None, None),
+    'bearing': ('deg', 'Bearing (deg)', None, None),
+    'energy_density': ('J/m³', 'Energy density (J/m³)',
+                       'Energy density level (dB re 1 pJ/m³)',
+                       (1e-12, 10.0)),
+    'potential_energy_density': (
+        'J/m³', 'Potential energy density (J/m³)',
+        'Potential energy density level (dB re 1 pJ/m³)', (1e-12, 10.0)),
+    'kinetic_energy_density': (
+        'J/m³', 'Kinetic energy density (J/m³)',
+        'Kinetic energy density level (dB re 1 pJ/m³)', (1e-12, 10.0)),
+}
+
+
+@pytest.mark.parametrize('kind', _DERIVED_LABELS)
+def test_every_derived_kind_has_its_labels(kind):
+    unit, linear_label, dB_label, level = _DERIVED_LABELS[kind]
+    q = quantity(kind)
+    assert list(q.units) == ([unit, 'dB'] if dB_label else [unit])
+    assert label(kind, unit) == linear_label
+    expected = {unit: linear_label}
+    if dB_label:
+        assert label(kind, 'dB') == dB_label
+        expected['dB'] = dB_label
+
+    def long_name(text):
+        name = text.rsplit(' (', 1)[0]
+        return name[:1].lower() + name[1:]
+
+    assert q.long_names == {u: long_name(t) for u, t in expected.items()}
+    assert q.level == level
+    assert not is_loss(kind)
+
+
+def test_an_energy_density_level_is_re_one_picojoule_per_cubic_metre():
+    field = Field(data=np.array([1e-12, 1e-10, 0.0]),
+                  coords={'range': np.array([1.0, 2.0, 3.0])},
+                  kind='energy_density', pinned={'depth': 10.0})
+    np.testing.assert_allclose(field.dB, [0.0, 20.0, -np.inf],
+                               atol=1e-12)
+
+
+def test_an_angle_has_no_dB_view():
+    field = Field(data=np.array([10.0, -20.0, 30.0]),
+                  coords={'range': np.array([1.0, 2.0, 3.0])},
+                  kind='azimuth', pinned={'depth': 10.0})
+    assert field.unit == 'deg'
+    with pytest.raises(AttributeError,
+                       match="kind 'azimuth' has no level in dB"):
+        field.dB
+    with pytest.raises(ConfigurationError) as excinfo:
+        field.to_dB()
+    assert excinfo.value.code == 'field.no_level'
+    assert excinfo.value.parameter == 'kind'
+
+
+def test_a_derived_kind_round_trips_through_its_exports():
+    field = Field(data=np.array([1e-12, 1e-10, 3e-9]),
+                  coords={'range': np.array([1.0, 2.0, 3.0])},
+                  kind='energy_density', pinned={'depth': 10.0})
+    back = Field.from_dict(field.to_dict())
+    assert (back.kind, back.unit) == ('energy_density', 'J/m³')
+    attrs = field.to_xarray().attrs
+    assert attrs['long_name'] == 'energy density'
+    assert attrs['units'] == 'J/m³'
+    angle = field.replace(kind='declination', unit='deg')
+    assert angle.to_xarray().attrs['units'] == 'deg'
+    assert angle.to_xarray().attrs['long_name'] == 'declination'
+
+
+def test_every_derived_kind_meets_the_pressure_only_refusal():
+    grid = _two_path_grid()
+    for kind, (unit, *_) in _DERIVED_LABELS.items():
+        derived = grid.replace(kind=kind, unit=unit, data=np.abs(grid.data))
+        with pytest.raises(ConfigurationError) as excinfo:
+            derived.broadband_loss()
+        assert excinfo.value.code == 'field.not_pressure'
+        assert excinfo.value.parameter == 'kind'
+        assert ('a quantity a VectorField method returns'
+                in excinfo.value.remediation)
+        trace = Field(data=np.cos(np.arange(64.0)),
+                      coords={'time': np.arange(64) / 1000.0},
+                      kind=kind, unit=unit,
+                      pinned={'depth': 10.0, 'range': 150.0})
+        with pytest.raises(ConfigurationError) as excinfo:
+            trace.to_transfer_function()
+        assert excinfo.value.code == 'field.not_pressure'
+        assert excinfo.value.parameter == 'kind'
+
+
+class TestPlotScale:
+    """The linear view of a length, an angle or an energy density keeps a
+    scale of its own."""
+
+    COORDS = {'depth': np.array([10.0, 20.0, 30.0]),
+              'range': np.array([100.0, 200.0])}
+    ANGLES = [[-170, 10], [90, 179], [-5, 0]]
+    LENGTHS = np.array([[1, 2], [3, 4], [5, 6]]) * 1e-12
+
+    def _plot(self, kind, unit, **kw):
+        import matplotlib.pyplot as plt
+        data = self.ANGLES if unit == 'deg' else self.LENGTHS
+        field = Field(data=np.array(data, float), coords=self.COORDS,
+                      kind=kind, unit=unit)
+        fig, ax = field.plot(**kw)
+        mesh = ax.collections[0]
+        out = (mesh.get_cmap().name, mesh.get_clim(),
+               fig.axes[-1].get_ylabel())
+        plt.close(fig)
+        return out
+
+    @pytest.mark.parametrize('kind, unit, cmap, clim', [
+        ('azimuth', 'deg', 'twilight', (-180.0, 180.0)),
+        ('bearing', 'deg', 'twilight', (0.0, 360.0)),
+        ('declination', 'deg', 'RdBu_r', (-90.0, 90.0)),
+        ('intensity_magnitude', 'W/m²', 'viridis', (0.0, 6e-12)),
+        ('energy_density', 'J/m³', 'viridis', (0.0, 6e-12)),
+    ])
+    def test_a_length_angle_or_energy_takes_its_own_scale(self, kind, unit, cmap, clim):
+        name, got, _ = self._plot(kind, unit)
+        assert name == cmap
+        assert got == pytest.approx(clim, rel=1e-12, abs=1e-30)
+
+    def test_a_length_in_dB_is_its_level(self):
+        _, got, label = self._plot('intensity_magnitude', 'W/m²', value='dB')
+        assert label == 'Intensity level (dB re 1 pW/m²)'
+        assert got == pytest.approx((0.0, 10 * np.log10(6)), abs=1e-9)
+
+
+# ── ρc·v and the impedances ────────────────────────────────────────────────
+
+def test_the_new_kinds_are_registered_with_their_units_and_labels():
+    for component in ('radial', 'vertical', 'x', 'y', 'z'):
+        q = quantities.quantity(f'rho_c_velocity_{component}')
+        assert list(q.units) == ['Pa']
+        assert quantities.label(q.name, 'Pa') == f'ρc·v_{component} (Pa)'
+        assert q.level is None and not quantities.is_loss(q.name)
+    for component in ('radial', 'vertical'):
+        q = quantities.quantity(f'specific_impedance_{component}')
+        assert list(q.units) == ['Pa·s/m']
+        assert quantities.label(q.name, 'Pa·s/m') == (
+            f'p/v_{component} (Pa·s/m)')
+    q = quantities.quantity('characteristic_impedance')
+    assert list(q.units) == ['Pa·s/m']
+    assert q.long_names == {'Pa·s/m': 'characteristic impedance'}
+    with pytest.raises(ConfigurationError, match='unknown Field kind'):
+        quantities.quantity('specific_impedance_x')
+
+
+def test_no_pressure_metric_reads_these_quantities_as_a_pressure():
+    q = _derived(frequencies=BAND).in_pressure_units()
+    z = _derived(frequencies=BAND).characteristic_impedance()
+    for field in (q.radial, z, _derived().specific_impedance()['radial']):
+        with pytest.raises(ConfigurationError) as excinfo:
+            field.broadband_loss()
+        assert excinfo.value.code == 'field.not_pressure'
+        assert excinfo.value.parameter == 'kind'
+
+
+def test_the_phase_of_an_impedance_has_no_carrier_to_alias():
+    """p/v is a ratio in which the carrier cancels, so its phase view is not
+    checked against the half wavelength of a grid on which the phase of its
+    pressure and of its velocity are aliased."""
+    vf = _plane_wave()
+    for field in (vf.pressure, vf.radial):
+        with pytest.warns(NumericsWarning, match='half wavelength'):
+            field.check_sampling('phase')
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', NumericsWarning)
+        vf.specific_impedance()['radial'].check_sampling('phase')
+
+
+def test_a_complex_part_of_a_kind_with_no_level_has_no_dB_form():
+    z = _plane_wave().specific_impedance()
+    scaled = _plane_wave().in_pressure_units()
+    for part in (z['radial'], scaled.radial):
+        with pytest.raises(ConfigurationError,
+                           match=r'^Field\.to_dB') as excinfo:
+            part.to_dB()
+        assert excinfo.value.code == 'field.no_level'
+        assert excinfo.value.parameter == 'kind'
+        assert part.kind in str(excinfo.value)
+        assert "plot(value='magnitude')" in excinfo.value.remediation
+
+
+def test_an_impedance_complex_or_real_has_no_dB_form():
+    part = _plane_wave().specific_impedance()['radial']
+    for f in (part, part.replace(data=np.abs(part.data))):
+        with pytest.raises(ConfigurationError) as excinfo:
+            f.to_dB()
+        assert excinfo.value.code == 'field.no_level'
+        assert excinfo.value.parameter == 'kind'
+        # The dB view and a dB plot refuse the same field, and read no
+        # impedance as a transmission loss.
+        with pytest.raises(AttributeError, match='has no level in dB'):
+            f.dB
+        with pytest.raises(ConfigurationError) as excinfo:
+            f.plot(value='dB')
+        assert excinfo.value.code == 'field.no_level'
+        assert excinfo.value.parameter == 'kind'
+        # The level view is that dB form, so it is refused with it.
+        with pytest.raises(ConfigurationError) as excinfo:
+            f.view('level')
+        assert excinfo.value.code == 'field.no_level'
+        assert excinfo.value.parameter == 'kind'
+        assert str(excinfo.value).startswith('Field.view: ')
+        with pytest.raises(ConfigurationError) as excinfo:
+            f.plot(value='level')
+        assert excinfo.value.code == 'field.no_level'
+        assert excinfo.value.parameter == 'kind'

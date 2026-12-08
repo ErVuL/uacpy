@@ -82,8 +82,8 @@ print(f"  {multi!r}")
 for depth in multi.coords['source_depth']:
     one = multi.at(source_depth=depth)
     tl = np.asarray(one.dB)
-    # NaN = no data (r = 0, below the seafloor); 600 dB = no beam reached
-    finite = tl[np.isfinite(tl) & ~uacpy.acoustics.no_energy_mask(tl)]
+    # NaN = no data (r = 0, below the seafloor); +inf = no beam reached
+    finite = tl[np.isfinite(tl)]
     print(f"    source depth {depth:5.1f} m → median TL "
           f"{np.median(finite):.1f} dB")
 

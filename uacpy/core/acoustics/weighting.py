@@ -58,7 +58,7 @@ import numpy as np
 
 from uacpy.core.exceptions import ConfigurationError
 from uacpy.core._validate import (
-    refuse_non_finite_samples, require_positive_finite_scalar)
+    normalize_axis, refuse_non_finite_samples, require_positive_finite_scalar)
 from uacpy.core._weighting_inputs import warn_table_leaves_energy_out
 
 __all__ = ['EXPOSURE_THRESHOLDS', 'HEARING_GROUPS', 'WEIGHTING_PARAMS',
@@ -237,6 +237,8 @@ def frequency_weighting(frequency, weighting):
     ``W(frequency) -> dB``, or a ``(frequencies, W_dB)`` table,
     interpolated linearly in log-frequency. The result is ``-inf`` wherever
     the weighting carries no weight: at DC and below, and outside a table.
+    A weighting that gives NaN or ``+inf`` dB is refused
+    (``weighting.not_a_gain``).
 
     Parameters
     ----------
@@ -268,7 +270,24 @@ def frequency_weighting(frequency, weighting):
 
 def _weighting_dB(weighting, frequency, who):
     """``W(f)`` in dB of any accepted ``weighting`` at positive
-    ``frequency`` (Hz); ``-inf`` where it carries no weight."""
+    ``frequency`` (Hz); ``-inf`` where it carries no weight. NaN and
+    ``+inf`` are no weighting and are refused here, the one place a
+    weighting is evaluated, so no caller meets them."""
+    w = _evaluate_weighting(weighting, frequency, who)
+    not_a_gain = np.isnan(w) | (w == np.inf)
+    if np.any(not_a_gain):
+        raise ConfigurationError(
+            f"{who}: the weighting returned NaN or +inf dB at "
+            f"{int(np.count_nonzero(not_a_gain))} frequencies; a weighting "
+            f"is a finite gain in dB, or -inf where a frequency does not "
+            f"count.", code='weighting.not_a_gain', parameter='weighting')
+    return w
+
+
+def _evaluate_weighting(weighting, frequency, who):
+    """The values of ``weighting`` at positive ``frequency`` (Hz), as
+    given: a hearing group's curve, a function's output or a table
+    interpolated in log-frequency (``-inf`` outside it)."""
     if isinstance(weighting, str):
         _hearing_group(weighting, who)
         return auditory_weighting(frequency, weighting)
@@ -315,15 +334,8 @@ def _weighting_gain(weighting, frequency, who):
     positive = f > 0.0
     if not np.any(positive):
         return gain
-    w = _weighting_dB(weighting, f[positive], who)
-    # -inf is "no weight"; NaN and +inf are not a weighting at all.
-    if np.any(np.isnan(w) | (w == np.inf)):
-        raise ConfigurationError(
-            f"{who}: the weighting returned NaN or +inf dB at "
-            f"{int(np.count_nonzero(np.isnan(w) | (w == np.inf)))} "
-            f"frequencies; a weighting is a finite gain in dB, or -inf "
-            f"where a frequency does not count.")
-    gain[positive] = 10.0 ** (w / 10.0)
+    gain[positive] = 10.0 ** (_weighting_dB(weighting, f[positive], who)
+                              / 10.0)
     return gain
 
 
@@ -489,8 +501,9 @@ def weighted_pressure(pressure, sample_rate, weighting, *, axis=-1,
     who = "weighted_pressure"
     fs = require_positive_finite_scalar(sample_rate, who, "sample_rate",
                                         " Hz")
-    x = np.moveaxis(_real_pressure(np.asarray(pressure), complex_record, who),
-                    axis, -1)
+    x = np.asarray(pressure)
+    axis = normalize_axis(x, axis, who)
+    x = np.moveaxis(_real_pressure(x, complex_record, who), axis, -1)
     if x.size == 0:
         raise ConfigurationError(f"{who}: the record is empty.")
     rows = x.reshape(-1, x.shape[-1])

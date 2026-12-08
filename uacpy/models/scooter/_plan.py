@@ -12,14 +12,14 @@ from uacpy.core.exceptions import (
     NumericsWarning,
     ConfigurationError, FallbackWarning, UnsupportedFeatureError,
 )
-from uacpy.io.oalib_writer import writable_layers
+from uacpy.io.oalib_writer import at_deck_frequency, writable_layers
 from uacpy.models._window import (
     check_pinned_window, steep_path_notice as _steep_path_notice,
 )
 from uacpy.models._band import BAND_MODES
 from uacpy.models._budget import memory_budget
 from uacpy.models._checks import FLUID_SEABED_ROUTES
-from uacpy.models._knobs import positive_finite, whole_count
+from uacpy.models._knobs import positive_finite, whole_counts
 from uacpy.core.run_settings import Notice
 
 
@@ -113,11 +113,7 @@ def check_knobs(*, taper, c_low, c_high, wavenumber_spectrum, n_mesh,
             f"0 <= taper < 0.5; got {taper!r}."
         )
     check_pinned_window('Scooter', c_low=c_low, c_high=c_high)
-    if isinstance(n_mesh, (list, tuple, np.ndarray)):
-        for count in n_mesh:
-            whole_count('Scooter: each n_mesh count', count, 0)
-    elif n_mesh is not None:
-        whole_count('Scooter: n_mesh', n_mesh, 0)
+    whole_counts('Scooter', 'n_mesh', n_mesh, 0)
     positive_finite('Scooter: rmax_factor', rmax_factor, optional=True)
     if wavenumber_spectrum not in _WAVENUMBER_SPECTRA:
         raise ConfigurationError(
@@ -193,30 +189,18 @@ def resolve_rmax_factor(*, rmax_factor) -> Tuple[float, str]:
             f"tests/BroadBand/MunkS.env)")
 
 
-def deck_frequency(source, frequencies):
-    """``freq0``, the frequency line of the deck ``Scooter._write_input``
-    writes for the band ``frequencies`` (``None`` off a band): the one
-    entry of a one-entry band, which
-    :func:`~uacpy.io.oalib_writer.write_scooter_env_file` writes there,
-    else ``source.frequencies[0]``."""
-    if frequencies is not None and np.size(frequencies) == 1:
-        return float(np.atleast_1d(frequencies)[0])
-    return float(np.atleast_1d(np.asarray(source.frequencies,
-                                          dtype=float))[0])
-
-
 def deck_max_frequency(source, frequencies):
     """``freqVec( Nfreq )`` for the deck ``Scooter._write_input`` writes.
 
     ``scooter.f90:67-68`` sizes the wavenumber grid from the *last* entry
     of the frequency vector: the band's highest, the deck carrying the
     band ascending (a one-entry band is the deck's frequency line,
-    :func:`deck_frequency`), else the deck's frequency line
-    ``source.frequencies[0]``.
+    :func:`~uacpy.io.oalib_writer.at_deck_frequency`), else the deck's
+    frequency line.
     """
     if frequencies is not None:
         return float(np.max(frequencies))
-    return deck_frequency(source, None)
+    return at_deck_frequency(source, None)
 
 
 def refuse_too_few_wavenumbers(nk: int, rmax: float, f_deck: float,
@@ -272,7 +256,8 @@ def green_cube_axes(source, receiver,
     The ``.grn`` holds every frequency of a band of two or more entries,
     the deck's ``'B'`` vector (``write_broadband_freqs``), and otherwise
     one: the deck's frequency line, which is a one-entry band's own
-    entry (:func:`deck_frequency`). A per-depth loop launches one source
+    entry (:func:`~uacpy.io.oalib_writer.at_deck_frequency`). A per-depth
+    loop launches one source
     depth at a time.
     """
     n_frequencies = 1

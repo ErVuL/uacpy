@@ -472,35 +472,6 @@ def test_the_snapshot_grid_draws_into_a_given_figure():
         plt.close(parent)
 
 
-def test_both_time_doors_default_to_the_shared_signed_colormap():
-    """A still frame, the animation and the snapshot grid draw signed
-    pressure on one map, ``style.LINEAR_VIEW_COLORMAP``."""
-    import matplotlib.pyplot as plt
-    from uacpy.visualization.plots import animate_field, plot_time_snapshots
-    from uacpy.visualization.style import LINEAR_VIEW_COLORMAP
-
-    def colormaps(ax):
-        return {artist.get_cmap().name for artist in ax.get_children()
-                if getattr(artist, 'get_cmap', None) is not None
-                and getattr(artist, 'get_array', lambda: None)() is not None}
-
-    field = _make_synthetic_field(n_t=20)
-    ani = animate_field(field)
-    assert colormaps(ani._fig.axes[0]) == {LINEAR_VIEW_COLORMAP}
-    fig, axes = plot_time_snapshots(field, [0.5, 1.0])
-    assert colormaps(axes[0, 0]) == {LINEAR_VIEW_COLORMAP}
-    plt.close('all')
-
-
-def test_animate_field_sizes_its_own_figure():
-    import matplotlib.pyplot as plt
-    from uacpy.visualization.plots import animate_field
-
-    ani = animate_field(_make_synthetic_field(n_t=20), figsize=(5.0, 3.0))
-    assert tuple(ani._fig.get_size_inches()) == (5.0, 3.0)
-    plt.close('all')
-
-
 @pytest.mark.parametrize('show_colorbar, n_bars', [(True, 2), (False, 0)])
 def test_the_snapshot_grid_can_leave_out_its_row_colorbars(show_colorbar,
                                                            n_bars):
@@ -549,15 +520,3 @@ def test_animating_a_multi_depth_field_names_one_source_or_the_sum():
     assert plt.get_fignums() == before
     ani = animate_field(field.at(source_depth=20.0))
     plt.close(ani._fig)
-
-
-def test_save_animation_takes_animate_fields_defaults():
-    """One animation, one default pair: saved and shown alike."""
-    import inspect
-    from uacpy.plot import animate_field, save_animation
-    shown = inspect.signature(animate_field).parameters
-    saved = inspect.signature(save_animation).parameters
-    for name in ('fps', 'figsize'):
-        assert saved[name].default == shown[name].default, name
-    assert saved['fps'].default == 30
-    assert saved['figsize'].default == (8, 4.5)

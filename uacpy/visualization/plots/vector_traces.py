@@ -11,9 +11,8 @@ from typing import Optional, Tuple
 import numpy as np
 from matplotlib.ticker import EngFormatter, MaxNLocator
 
-from uacpy.core._validate import require_positive_finite_scalar
 from uacpy.core.exceptions import ConfigurationError
-from uacpy.core.results.vector import _quantity_words
+from uacpy.core.results.vector import _is_north_east_down
 from uacpy.visualization.plots._credits import _draw_result_credit
 from uacpy.visualization.plots._figure import (_ConstrainedFigure,
                                                _grid_figure, _title_or,
@@ -37,10 +36,14 @@ _PLANES = {
     'cylindrical': (('radial', 'vertical', 'Side (r–z)'),),
 }
 
+#: The planes of a vector on north, east and down axes.
+_NED_PLANES = (('x', 'y', 'Top (north–east)'),
+               ('x', 'z', 'Side (north–down)'),
+               ('y', 'z', 'Front (east–down)'))
+
 
 @typed_plot_error
 def plot_vector_traces(vf, ax=None, *, show_hodograph: bool = False,
-                       impedance: Optional[float] = None,
                        title: Optional[str] = None,
                        figsize: Tuple[float, float] = (10, 6)):
     """What a vector sensor records: every part of a
@@ -51,6 +54,14 @@ def plot_vector_traces(vf, ax=None, *, show_hodograph: bool = False,
     sensor, a colour each, named in a legend, for a few. What ``vf.plot()``
     draws of a record of at most four cells.
 
+    Each part is drawn as it holds its values, in its own unit: a velocity
+    in m/s on a value axis of its own beside the pressure's, a velocity in
+    pressure units (:meth:`VectorField.in_pressure_units`, ``ρc·v``) in Pa
+    on the pressure's one value axis. To see the velocity channels on the
+    pressure's scale, plot ``vf.in_pressure_units()`` (Jensen et al.,
+    *Computational Ocean Acoustics*, eq. 10.65 pre-weights them by
+    ``ρ0·c``).
+
     ``show_hodograph=True`` adds the particle motion beside the traces,
     over the whole record (window it first with ``vf.window(time=…)``): in
     the sensor frame three views, the layout of that figure — the top
@@ -59,7 +70,9 @@ def plot_vector_traces(vf, ax=None, *, show_hodograph: bool = False,
     the cylindrical frame the side view (radial across, vertical down)
     alone, an axisymmetric field having no transverse motion. The views
     share one scale and an equal aspect, so a motion's shape is its true
-    one, and an arrow at its largest excursion marks its sense.
+    one, and an arrow at its largest excursion marks its sense. For a
+    ``to_north_east_down`` field the top view is north–east, with x north,
+    y east and z down.
 
     Parameters
     ----------
@@ -73,12 +86,6 @@ def plot_vector_traces(vf, ax=None, *, show_hodograph: bool = False,
     show_hodograph : bool, optional
         Draw the particle-motion views beside the traces. Default
         ``False``.
-    impedance : float, optional
-        A characteristic impedance ``ρc`` (Pa·s/m) the velocity channels
-        are multiplied by, so they read in Pa on the pressure's scale, and
-        a new figure's traces share it (Jensen et al., *Computational Ocean
-        Acoustics*, eq. 10.65 pre-weights them by ``ρ0·c``). A velocity
-        only.
     title : str, optional
         Titles the whole figure. ``None`` titles a figure this plotter
         opens with the coordinates the record is pinned at (``Depth = 50
@@ -93,15 +100,13 @@ def plot_vector_traces(vf, ax=None, *, show_hodograph: bool = False,
         ``vf.parts``, then the views.
     """
     return _plot_vector_traces(vf, ax, who='plot_vector_traces',
-                               show_hodograph=show_hodograph,
-                               impedance=impedance, title=title,
+                               show_hodograph=show_hodograph, title=title,
                                figsize=figsize)
 
 
 @typed_plot_error(who=lambda *args, who, **kwargs: who)
 def _plot_vector_traces(vf, ax=None, *, who: str,
                         show_hodograph: bool = False,
-                        impedance: Optional[float] = None,
                         title: Optional[str] = None,
                         figsize: Tuple[float, float] = (10, 6)):
     """:func:`plot_vector_traces`, its refusals naming ``who``, the call
@@ -114,26 +119,21 @@ def _plot_vector_traces(vf, ax=None, *, who: str,
             remediation="Synthesise them first: vf.to_time_trace(...) for "
                         "one sensor, or vf.synthesize_time_series(...).",
             code='plot.not_traces', parameter='vf')
-    scale = 1.0
-    if impedance is not None:
-        if vf.quantity != 'velocity':
-            raise ConfigurationError(
-                f"{who}: impedance= turns a particle velocity into Pa; "
-                f"this vector is {_quantity_words(vf.quantity)}.",
-                remediation="Drop impedance=.",
-                code='plot.not_velocity', parameter='impedance')
-        scale = require_positive_finite_scalar(impedance, who, 'impedance',
-                                               ' Pa·s/m')
     for name, values in vf.coords.items():
         if values.size == 1 and name != 'time':
             vf = vf.isel(**{name: 0})
+    # A velocity in pressure units reads in Pa as the pressure does, so
+    # every channel is drawn on the pressure's one value axis.
+    in_pa = vf.quantity == 'rho_c_velocity'
     parts = list(vf.parts.items())
     planes = _PLANES[vf.frame] if show_hodograph else ()
+    if planes and _is_north_east_down(vf.orientation):
+        planes = _NED_PLANES
     owns = ax is None
     if owns:
         fig, trace_axes, plane_axes = _trace_figure(
             len(parts), vf.frame if planes else None, figsize, who=who,
-            shared=impedance is not None)
+            shared=in_pa)
     else:
         axes = _panel_axes(ax, len(parts) + len(planes), who,
                            'part' + (' and one per view' if planes else ''),
@@ -149,18 +149,14 @@ def _plot_vector_traces(vf, ax=None, *, who: str,
                else [f'C{k % 10}' for k in range(len(cells))])
 
     def series(part):
-        """The part's samples, one row per cell, scaled to Pa by the
-        impedance for a velocity component."""
-        rows = np.moveaxis(np.asarray(part.view('real'), dtype=float),
+        """The part's samples, one row per cell."""
+        return np.moveaxis(np.asarray(part.view('real'), dtype=float),
                            list(part.coords).index('time'), -1).reshape(
             len(cells), -1)
-        return rows * (scale if part.kind != 'pressure' else 1.0)
 
     def name_of(part):
-        symbol = _value_symbol(part)
-        if impedance is not None and part.kind != 'pressure':
-            return f"ρc·{symbol}", 'Pa'
-        return symbol, part.unit
+        """The part's symbol, from the registry, and its own unit."""
+        return _value_symbol(part, vf.orientation), part.unit
 
     time = first.coords['time']
     for panel, (_, part) in zip(trace_axes, parts):

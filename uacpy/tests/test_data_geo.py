@@ -1,9 +1,13 @@
-"""Tests for the shared geographic helpers (uacpy.data._geo)."""
+"""Tests for the shared geographic helpers (uacpy.data._geo) and the
+geodesy of uacpy.core.geo: coordinate pairs, great-circle waypoints and
+midpoints, the bearing of a transect at a range, dates."""
 
 import numpy as np
 import pytest
 
+import uacpy
 from uacpy.core.exceptions import ConfigurationError
+from uacpy.core.geo import _transect_bearings_deg, geodesic_waypoints
 
 
 @pytest.mark.parametrize('valid, kept', [
@@ -158,8 +162,11 @@ def test_the_great_circle_midpoint_lies_on_the_path():
 
 def test_the_great_circle_midpoint_refuses_antipodal_endpoints():
     from uacpy.core.geo import great_circle_midpoint
-    with pytest.raises(ConfigurationError, match="antipodal"):
+    with pytest.raises(ConfigurationError,
+                       match="^great_circle_midpoint: .*antipodal") as excinfo:
         great_circle_midpoint((10.0, 20.0), (-10.0, -160.0))
+    assert excinfo.value.code == 'transect.antipodal_endpoints'
+    assert excinfo.value.parameter == 'end'
 
 
 def test_as_coordinate_allows_unwrapped_longitude():
@@ -260,8 +267,21 @@ def test_geodesic_waypoints_rejects_antipodal_endpoints():
                  ((45.0, 10.0), (-45.0, -170.0)),
                  ((10.0, 20.0), (-10.0, -160.0))]
     for start, end in antipodal:
-        with pytest.raises(ConfigurationError, match='antipodal'):
+        with pytest.raises(ConfigurationError,
+                           match='^geodesic_waypoints: .*antipodal'
+                           ) as excinfo:
             geodesic_waypoints(start, end, 5)
+        assert excinfo.value.code == 'transect.antipodal_endpoints'
+        assert excinfo.value.parameter == 'end'
+
+
+def test_geodesic_waypoints_refuses_coincident_endpoints():
+    from uacpy.core.geo import geodesic_waypoints
+    with pytest.raises(ConfigurationError,
+                       match='^geodesic_waypoints: .*coincide') as excinfo:
+        geodesic_waypoints((10.0, 20.0), (10.0, 20.0), 5)
+    assert excinfo.value.code == 'transect.coincident_endpoints'
+    assert excinfo.value.parameter == 'end'
 
 
 @pytest.mark.parametrize('bad', [0, 1, -3, 2.5, 2.0, True, '5'])
@@ -306,3 +326,94 @@ def test_parse_date_rejects_bad(bad):
             ConfigurationError,
             match='could not parse date|date is NaT|date must be an ISO-8601'):
         parse_date(bad)
+
+
+# ── the bearing of a transect ──────────────────────────────────────────────
+
+#: The transect of the pins: ~99.9 km east along latitude 45°, where the
+#: meridians converge and the bearing of the great circle changes 0.9°.
+START, END = (45.0, -5.0), (45.0, -3.73)
+
+
+def _length():
+    return uacpy.data.transect_length(START, END)
+
+
+def _initial_bearing(p, q):
+    """The initial great-circle bearing (degrees from north) from ``p`` to
+    ``q``, the textbook spherical form."""
+    lat1, lon1, lat2, lon2 = np.radians([*p, *q])
+    d = lon2 - lon1
+    return np.degrees(np.arctan2(
+        np.sin(d) * np.cos(lat2),
+        np.cos(lat1) * np.sin(lat2)
+        - np.sin(lat1) * np.cos(lat2) * np.cos(d))) % 360.0
+
+
+def test_the_bearing_of_the_pinned_transect_at_its_ends_and_middle():
+    length = _length()
+    start, middle, end = _transect_bearings_deg(
+        START, END, [0.0, length / 2, length])
+    assert start == pytest.approx(89.551, abs=5e-4)
+    assert middle == pytest.approx(90.0, abs=1e-6)
+    assert end == pytest.approx(90.449, abs=5e-4)
+
+
+@pytest.mark.parametrize('start, end', [
+    (START, END),
+    ((10.0, 179.0), (12.0, -178.0)),
+    ((80.0, 0.0), (80.0, 7.0)),
+    ((89.9, 0.0), (89.9, 170.0))],
+    ids=['mid_latitude', 'antimeridian', 'high_latitude', 'near_pole'])
+def test_the_bearing_is_the_reverse_of_the_bearing_back_to_the_start(
+        start, end):
+    """Independent of the tangent-vector form: the bearing at a waypoint is
+    the initial bearing from that waypoint to the start, turned half a
+    circle."""
+    lats, lons, ranges = geodesic_waypoints(start, end, 9)
+    got = _transect_bearings_deg(start, end, ranges[1:])
+    back = [(_initial_bearing((lat, lon), start) + 180.0) % 360.0
+            for lat, lon in zip(lats[1:], lons[1:])]
+    delta = (got - np.array(back) + 180.0) % 360.0 - 180.0
+    np.testing.assert_allclose(delta, 0.0, atol=1e-6)
+    assert _transect_bearings_deg(start, end, 0.0) == pytest.approx(
+        _initial_bearing(start, end), abs=1e-6)
+
+
+def test_at_a_pole_the_bearing_is_measured_against_the_zero_meridian():
+    got = _transect_bearings_deg((80.0, 30.0), (90.0, 30.0),
+                                 [0.0, 1.111949e6])
+    assert got[0] == pytest.approx(0.0, abs=1e-6)
+    assert np.isfinite(got).all() and 0.0 <= got[1] < 360.0
+
+
+@pytest.mark.parametrize('start, end, bearing', [
+    ((10.0, 20.0), (40.0, 20.0), 0.0),
+    ((10.0, 20.0), (-40.0, 20.0), 180.0),
+    ((0.0, 0.0), (0.0, 10.0), 90.0),
+    ((0.0, 0.0), (0.0, -10.0), 270.0)])
+def test_a_meridian_and_the_equator_keep_one_bearing(start, end, bearing):
+    got = _transect_bearings_deg(start, end, np.linspace(0.0, 2e6, 7))
+    np.testing.assert_allclose(got, bearing, atol=1e-9)
+    assert got.min() >= 0.0 and got.max() < 360.0
+
+
+def test_the_bearing_takes_any_shape_and_goes_on_past_the_end():
+    ranges = np.array([[0.0, 5e4], [1e5, 3e5]])
+    got = _transect_bearings_deg(START, END, ranges)
+    assert got.shape == (2, 2)
+    # Past the end of the transect the same great circle goes on, bending
+    # toward the equator-ward side: the bearing keeps increasing.
+    assert got[1, 1] > got[1, 0] > got[0, 0]
+
+
+@pytest.mark.parametrize('end, code', [
+    (START, 'transect.coincident_endpoints'),
+    ((-45.0, 175.0), 'transect.antipodal_endpoints')])
+def test_the_bearing_refuses_endpoints_that_define_no_great_circle(
+        end, code):
+    with pytest.raises(ConfigurationError) as excinfo:
+        _transect_bearings_deg(START, end, [0.0])
+    assert excinfo.value.code == code
+    assert excinfo.value.parameter == 'transect'
+    assert str(excinfo.value).startswith('_transect_bearings_deg:')

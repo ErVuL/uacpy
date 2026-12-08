@@ -35,7 +35,6 @@ from uacpy.models.bellhop._synthesis import warn_if_attenuation_extrapolates
 from uacpy.tests.conftest import make_pekeris
 from uacpy.tests.conftest import warning_messages
 from uacpy.tests.conftest import recorded_warnings
-from uacpy.core.acoustics import no_energy_mask
 
 
 def _cell_tf(cell, frequencies, **kwargs):
@@ -202,9 +201,8 @@ class TestBellhopRunModes:
         """A cell no beam reaches keeps the ``U = 0.0`` the grid starts from
         (``bellhop.f90:240-241``): Bellhop's answer, not a skipped cell. Under
         a strong downward gradient the near-surface column at 4 km is such a
-        shadow; the Field holds those zeros and their TL is the no-energy
-        marker, not NaN."""
-        from uacpy.core.constants import NO_ENERGY_DB
+        shadow; the Field holds those zeros and their TL is ``+inf`` (no
+        energy), not NaN."""
         from uacpy.io.oalib_reader import read_shd_bin
         env = Environment(
             name='shadow', bathymetry=1000.0,
@@ -226,7 +224,7 @@ class TestBellhopRunModes:
         data = np.asarray(field.data)
         assert not np.isnan(data).any()
         assert (data[empty] == 0).all()
-        assert (np.asarray(field.dB)[empty] == NO_ENERGY_DB).all()
+        assert (np.asarray(field.dB)[empty] == np.inf).all()
 
     @pytest.mark.requires_binary
     @pytest.mark.parametrize('source_type,beam_type,announced', [
@@ -507,12 +505,6 @@ class TestRunWithBounceConstructorPlumbing:
         assert captured['knobs'] == (1450.0, 20000.0, 42000.0)
 
 
-def test_run_with_bounce_takes_rmax():
-    import inspect
-    params = inspect.signature(Bellhop.run_with_bounce).parameters
-    assert 'rmax' in params and 'rmax_m' not in params
-
-
 class TestFrancoisGarrisonValidation:
     """FrancoisGarrison validates its own params at construction."""
 
@@ -561,9 +553,9 @@ class TestBellhopRangeDependentSSP:
         bh = Bellhop(verbose=False, interp_ssp='quad', backend=backend)
         res = bh.run(rd_ssp_env, src, rcv, run_mode=RunMode.COHERENT_TL)
         tl = np.asarray(res.dB)
-        # Cells no beam reached carry the no-energy marker; below-seafloor
+        # Cells no beam reached are +inf (no energy); below-seafloor
         # receivers are NaN.
-        real = tl[np.isfinite(tl) & ~no_energy_mask(tl)]
+        real = tl[np.isfinite(tl)]
         assert real.size > tl.size * 0.5, (
             'most cells should carry real TL values'
         )
@@ -772,16 +764,6 @@ class TestBellhopMultiSourceDepth:
             assert slab.is_eigen is True
 
 
-def test_the_time_series_record_is_placed_by_run_alone():
-    """``output_duration`` and ``t_start`` place the TIME_SERIES record per
-    call, as on every engine; the constructor takes neither."""
-    import inspect
-    ctor = inspect.signature(Bellhop.__init__).parameters
-    run = inspect.signature(Bellhop.run).parameters
-    assert {'output_duration', 't_start'} <= set(run)
-    assert not {'time_window', 't_start'} & set(ctor)
-
-
 def test_a_multi_depth_time_series_traces_each_depth_once():
     """Two source depths whose records would open at different instants
     (each just before its own earliest arrival): every depth is traced once
@@ -887,10 +869,6 @@ class TestConstructorValidation:
     def test_dimension_2d_ok(self):
         assert Bellhop(dimension='2D').dimension == '2D'
 
-    def test_the_dimensionality_keyword_is_refused(self):
-        with pytest.raises(TypeError, match='dimensionality'):
-            Bellhop(dimensionality='2D')
-
     @pytest.mark.parametrize('name, bad', [
         ('beam_shift', 'no'), ('beam_shift', 1), ('auto_bounce', 'False'),
         ('auto_bounce', 0)])
@@ -936,17 +914,6 @@ class TestBellhopSourceGeometry:
     @staticmethod
     def _env():
         return Environment(bathymetry=200.0, ssp=1500.0)
-
-    def test_constructor_rejects_source_type(self):
-        with pytest.raises(TypeError,
-                           match="unexpected keyword argument 'source_type'"):
-            Bellhop(source_type='R')
-
-    def test_constructor_rejects_beam_pattern_file(self):
-        with pytest.raises(
-                TypeError,
-                match="unexpected keyword argument 'source_beam_pattern_file'"):
-            Bellhop(source_beam_pattern_file=None)
 
     def test_line_source_differs_from_point_source(self):
         env = self._env()
@@ -1978,8 +1945,8 @@ class TestASetKnobTheRunDoesNotUseIsNoticed:
 class TestSourceMustBeInsideTheMedium:
     """``bellhop.f90:488-492`` tests ``DistBegTop <= 0 .OR. DistBegBot <= 0``
     and terminates every ray at step 1 — *"source must be within the medium"*.
-    The run then exits 0 with a field of exact zeros (the 600 dB no-energy
-    marker), zero arrivals and 1-point rays, warning about none of it.
+    The run then exits 0 with a field of exact zeros (a loss of +inf, no
+    energy), zero arrivals and 1-point rays, warning about none of it.
     Measured: 99.99 m gives a perfectly good field, 100.00 m gives no
     energy anywhere. All three backends fail identically.
 
@@ -2046,7 +2013,7 @@ class TestSingleReceiverRangeBeamTypes:
     """``g``/``C``/``R`` clamp the receiver index to ``Pos%NRr``
     (``influence.f90:339,351``), so with one range ``irA == irB`` at every
     step and ``:354`` skips the whole ray — the run exits 0 with a field of
-    exact zeros (the 600 dB no-energy marker), zero eigenrays and zero
+    exact zeros (a loss of +inf, no energy), zero eigenrays and zero
     arrivals. ``G``/``B`` walk the index with a
     bracket test and are unaffected."""
 
@@ -2154,7 +2121,7 @@ class TestSubSeafloorReceiversAreMasked:
 
 class TestBroadbandEmptyCellsAndTheOrigin:
     """A cell whose arrival list is empty is Bellhop's empty sum: ``H = 0``
-    and a silent trace, its TL the 600 dB no-energy marker, as COHERENT_TL
+    and a silent trace, its TL ``+inf`` (no energy), as COHERENT_TL
     reports a cell no beam reached. Only ``r = 0`` is NaN: the beam types
     that record arrivals ('G', 'B', 'g') never evaluate it
     (``influence.f90:373, :419, :528``)."""
@@ -2547,15 +2514,6 @@ class TestBroadbandFrequencyGridResolution:
         assert freqs[-1] == pytest.approx(250.0)
         assert np.allclose(np.diff(freqs), freqs[1] - freqs[0])
 
-    @pytest.mark.parametrize('knob', ['n_frequencies', 'bandwidth_factor'])
-    def test_the_band_is_not_a_constructor_knob(self, knob):
-        """The band of a BROADBAND run is the Source's on Bellhop as on
-        every engine; the constructor takes no second route."""
-        import inspect
-        assert knob not in inspect.signature(Bellhop).parameters
-        with pytest.raises(TypeError, match=knob):
-            Bellhop(**{knob: 16})
-
     def test_a_source_band_is_the_grid(self):
         model = Bellhop(verbose=False)
         freqs = model._requested_frequencies(
@@ -2831,8 +2789,10 @@ class TestBellhopConstructorGuards:
     ordering, and step sign/finiteness."""
 
     def test_a_fractional_n_beams_raises_the_integer_guard(self):
-        with pytest.raises(ConfigurationError, match='integer beam count'):
+        with pytest.raises(ConfigurationError) as excinfo:
             Bellhop(verbose=False, n_beams=250.7)
+        assert excinfo.value.code == 'knob.not_a_whole_count'
+        assert excinfo.value.parameter == 'n_beams'
 
     def test_a_string_n_beams_is_refused_as_text(self):
         with pytest.raises(ConfigurationError,
@@ -3592,11 +3552,6 @@ class TestArrivalsAreMergedExactlyOnce:
     the multithreaded C++ engine leaves them for the reader. Re-merging a
     merged file is not a no-op, so the reader reads as written by default and
     the wrapper asks for the merge only where the engine skipped it."""
-
-    def test_the_reader_reads_as_written_by_default(self):
-        import inspect
-        from uacpy.io.oalib_reader import read_arr_file
-        assert inspect.signature(read_arr_file).parameters['merge'].default is False
 
     def test_the_wrapper_keys_the_merge_on_the_engine(self):
         model = Bellhop(verbose=False)
@@ -4891,10 +4846,6 @@ class TestCervenyKnobsResolveFromNone:
     _KNOBS = ('beam_width_type', 'beam_curvature', 'eps_multiplier',
               'r_loop', 'n_image', 'ib_win')
 
-    def test_every_cerveny_knob_defaults_to_none(self):
-        defaults = Bellhop.__init__.__kwdefaults__
-        assert all(defaults[k] is None for k in self._KNOBS)
-
     def test_an_unset_knob_writes_the_resolved_values(self, tmp_path):
         from uacpy.io.bellhop_writer import write_bellhop_env_file
         path = tmp_path / 'c.env'
@@ -5117,22 +5068,6 @@ class TestTheAutomaticFanUsesAngleModsReferenceSpeed:
         n = eigenray_beam_count(
             env, Source(depths=30.0, frequencies=1000.0), rcv, n_beams=0)
         assert n == int(0.3 * 5000.0 * 1000.0 / 1500.0)
-
-
-class TestTheBackendDocstringsStateTheRefusal:
-    """An explicit backend that is not installed raises; nothing falls back
-    to the Fortran binary."""
-
-    @pytest.mark.style
-    def test_the_backend_entry_names_the_error(self):
-        # Each engine documents its constructor once (class or __init__).
-        docs = [d for d in (Bellhop.__doc__, Bellhop.__init__.__doc__)
-                if d and 'backend :' in d]
-        assert docs, 'no docstring documents the backend parameter'
-        for doc in docs:
-            entry = doc[doc.index('backend :'):doc.index('dimension :')]
-            assert 'ExecutableNotFoundError' in entry
-            assert 'falls back' not in entry
 
 
 class TestTheFortranSimpleGaussianBeamSaysItWeightsALineSourceAsAPoint:

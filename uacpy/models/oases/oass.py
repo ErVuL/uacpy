@@ -9,7 +9,8 @@ from typing import Dict, Optional, Union
 import numpy as np
 
 from uacpy.models.base import DEFAULT_RUN_TIMEOUT, _host_options
-from uacpy.models._knobs import boolean_knob, whole_count
+from uacpy.core._validate import whole_count
+from uacpy.models._knobs import boolean_knob
 from uacpy.models._spec import ModelSpec
 from uacpy.models._window import (
     c_low_floor_notice, check_pinned_window, refuse_inverted_window,
@@ -496,7 +497,8 @@ def _oass_settings(name: str, mean_settings, projection_notices, *,
     else:
         cmax, c_high_origin = c_high, f'{name}(c_high=…)'
     refuse_inverted_window(name, float(c_low), float(cmax),
-                           c_low=c_low_pinned, c_high=c_high)
+                           c_low=c_low_pinned, c_high=c_high,
+                           c_low_origin=origin, c_high_origin=c_high_origin)
     options = _geometry_options(options, source)
     interface = _oass_interface(env, interface)
     frequency = _require_single_frequency(source)
@@ -770,7 +772,7 @@ class OASS(_ScatteringPostProcessor):
         # OASS reads INTFCE as an INTEGER layer index (unoass21.f:151).
         if interface is not None:
             whole_count('OASS: interface', interface, 1)
-        self.interface = int(interface) if interface is not None else None
+        self.interface = interface
         self.multiple_scattering = boolean_knob('OASS: multiple_scattering',
                                                 multiple_scattering)
         self.mean_field = mean_field

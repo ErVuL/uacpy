@@ -18,9 +18,7 @@ from uacpy.models._launch import (
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.models._band import BAND_MODES
 from uacpy.models._conventions import _source_density, _source_sound_speed
-from uacpy.models._knobs import (
-    boolean_knob, is_whole_number, positive_finite, whole_count,
-)
+from uacpy.models._knobs import boolean_knob, positive_finite, whole_counts
 from uacpy.models._spec import EngineTraits, ModelSpec
 from uacpy.models._stacking import _slabs_of
 from uacpy.core.run_settings import Notice, OutputSpec, RunMode
@@ -28,13 +26,13 @@ from uacpy._log import log_message
 from uacpy.core.results import Field, PhaseReference
 from uacpy.core.results._superposition import (restack_source_depths,
                                                split_source_depths)
-from uacpy.core.constants import NO_ENERGY_DB
 from uacpy.core.exceptions import (
     ConfigurationError, FallbackWarning, ModelExecutionError,
     NumericsWarning, ValidityWarning,
 )
 from uacpy.io._parsers import parse_mode_blocks
 from uacpy.io.oalib_writer import (
+    at_deck_frequency,
     reject_unsupported_ssp_interp,
     reject_biological_edges_under_neighbour_interp,
     single_profile_ssp_interp,
@@ -66,17 +64,14 @@ from uacpy.models.kraken._window import (
     scholte_wave_notice,
     phase_speed_window,
     steep_path_notice,
-    validate_phase_speed_limits,
 )
 from uacpy.core._validate import (
-    require_non_negative, require_strictly_increasing,
+    require_non_negative, require_strictly_increasing, whole_count,
 )
 from uacpy.core.deck_limits import DECK_DEPTH_RESOLUTION
 from uacpy.models._budget import work_dir_is_memory_backed
 from uacpy.models.kraken._grid import (
     _FIELD_MAX_TABULATION_DEPTHS,
-    band_mesh_floor_notice,
-    band_n_mesh,
     build_field_option,
     check_field_tabulation_size,
     merge_depths,
@@ -110,7 +105,7 @@ from uacpy.models.kraken._modes import (
     trapped_phase_speeds,
     zero_mode_stop,
 )
-from uacpy.models._window import profiles_in_reach
+from uacpy.models._window import check_pinned_window, profiles_in_reach
 from uacpy.models.kraken._mode_check import (
     MAX_NAMED_SOLVES,
     acoustic_columns,
@@ -238,7 +233,10 @@ class Kraken(PropagationModel):
       kind, not a kind of its own; see :attr:`Field.kind`). It
       carries no phase, so it cannot feed a time-series synthesis.
       ``mode_coupling='coupled'`` has no incoherent path in ``field.exe``
-      and is rejected.
+      (``KrakenField/field.f90:125-129``) and is rejected on a
+      range-dependent environment; a range-independent one has one
+      profile, evaluated whatever the coupling, so the knob is reported
+      unused (``FallbackWarning``) and the run goes on.
 
     Note that ``run()`` defaults to a field mode (``COHERENT_TL``, or
     ``BROADBAND`` for a Source listing several frequencies) — use
@@ -457,20 +455,19 @@ class Kraken(PropagationModel):
         Total number of mesh points PER MEDIUM used by the finite-difference
         mode solver (AT's ``NMESH`` column on each medium line): one count
         for every medium, or one per medium, water first. A count is the
-        mesh at the deck's frequency line ``source.frequencies[0]``; a band
-        deck solves each frequency ``f`` on that count times ``f / freq0``
-        (``Kraken/kraken.f90:75``, ``Kraken/krakenc.f90:77``). 0 lets AT
-        size the medium at 20 points per wavelength of the deck's frequency
-        line, 10 at least (``misc/ReadEnvironmentMod.f90:101-108``;
+        mesh at the deck's frequency line ``freq0``, the lowest bin of the
+        band a deck carries, listed or derived
+        (:func:`~uacpy.io.oalib_writer.at_deck_frequency`); a band deck
+        solves each frequency ``f`` on that count times ``f / freq0``
+        (``Kraken/kraken.f90:75``, ``Kraken/krakenc.f90:77``), so the count
+        is the least any bin gets. 0 lets AT size the medium at 20 points
+        per wavelength of the deck's frequency line, 10 at least
+        (``misc/ReadEnvironmentMod.f90:101-108``;
         ``doc/EnvironmentalFile.htm``: "If you type 0 for the number of mesh
         points, the code will calculate NMESH automatically"). ``None``
-        (default) is 0, except that on a band deck a medium whose own count
-        would leave fewer than 10 points at the band's lowest frequency is
-        written with the least count that leaves 10 there
-        (``run_settings(...).engine.launches``). A set value is written as
-        given (a range-dependent run takes one count for every medium); 0 on
-        a band deck that leaves a medium under 10 points at its lowest
-        frequency gives a ``NumericsWarning``.
+        (default) is 0. A set value is written as given (a range-dependent
+        run takes one count for every medium; ``run_settings(...).engine.
+        launches`` shows each deck's).
         Note: this is NOT a "points per wavelength" density — it is a total
         point count per medium. On a hard elastic seabed the automatic mesh
         is the coarse end of a converging ladder with holes in it — 100 m of
@@ -936,7 +933,6 @@ class Kraken(PropagationModel):
         self.mode_points_per_meter = mode_points_per_meter
         self.n_segments = n_segments
         self._check_knobs()
-        self.n_modes = None if n_modes is None else int(n_modes)
         self.rmax = float(rmax) if rmax is not None else None
 
         # The resolved kraken.exe path lives in ``self._exe``;
@@ -1083,24 +1079,13 @@ class Kraken(PropagationModel):
         once a run derives it (:func:`_window.phase_speed_window`).
         """
         boolean_knob('Kraken: leaky_modes', self.leaky_modes)
-        n_modes = self.n_modes
-        if n_modes is not None and not is_whole_number(n_modes):
-            raise ConfigurationError(
-                f"Kraken(n_modes={n_modes!r}): the mode cap must be an "
-                f"integer.")
-        if n_modes is not None and n_modes < 1:
-            raise ConfigurationError(
-                f"Kraken(n_modes={n_modes}): the mode cap must be >= 1. "
-                "field.exe treats MLimit <= 0 as zero propagating modes "
-                "(field.f90:68,185), which returns an empty field.")
+        # field.exe treats a mode cap MLimit <= 0 as zero propagating modes
+        # (field.f90:68,185), which returns an empty field.
+        whole_counts('Kraken', 'n_modes', self.n_modes, 1)
         # The deck's NMESH column is a point count per medium, 0 handing the
         # mesh to KRAKEN; a fraction was truncated and a negative count
         # reached the binary's "Mesh is too coarse" stop.
-        if isinstance(self.n_mesh, (list, tuple, np.ndarray)):
-            for count in self.n_mesh:
-                whole_count('Kraken: each n_mesh count', count, 0)
-        elif self.n_mesh is not None:
-            whole_count('Kraken: n_mesh', self.n_mesh, 0)
+        whole_counts('Kraken', 'n_mesh', self.n_mesh, 0)
         positive_finite('Kraken: mode_points_per_meter',
                         self.mode_points_per_meter, optional=True)
         # A range-dependent run needs two profiles
@@ -1176,8 +1161,8 @@ class Kraken(PropagationModel):
                 f"profile, for krakenc to search leaky modes; an explicit "
                 f"c_high={self.c_high} contradicts it. Pass one or the other."
             )
-        validate_phase_speed_limits(pinned_c_high=self.c_high,
-                                    pinned_c_low=self.c_low)
+        check_pinned_window('Kraken', c_low=self.c_low, c_high=self.c_high,
+                            zero_c_low=True)
         if self.backend is not None and self.backend not in ('kraken',
                                                              'krakenc'):
             raise ConfigurationError(
@@ -1453,13 +1438,15 @@ class Kraken(PropagationModel):
         )
 
     def _resolve_field_launch(self, env, source, receiver, *, marched_frequencies, run_mode,
-                              backend, notices):
+                              backend, notices, deck_band=None):
         """One launch of a field run: the modes deck (single- or
         multi-profile) and the field.exe option that sums it, for
         ``source`` (its frequency, or the ``marched_frequencies`` of a ``TopOpt(6)='B'``
         deck) on the evaluable ``receiver``. Appends the notices it finds to
         ``notices``. Returns ``(launch, c_low_origin, c_high_origin,
-        rmax_origin, mode_points_per_meter)``.
+        rmax_origin, mode_points_per_meter)``. A band deck's frequency line
+        is the lowest bin of ``deck_band``, the run's band whose bins
+        ``marched_frequencies`` are (``None``: those bins).
 
         Mode depths span the full ocean + sediment of every profile, and the
         caller's receiver depths join them. kraken.exe tabulates the mode
@@ -1515,8 +1502,8 @@ class Kraken(PropagationModel):
                 key=np.sum),
             memory_backed=work_dir_is_memory_backed(self.scratch_policy())))
 
-        freq0 = float(np.atleast_1d(
-            np.asarray(source.frequencies, dtype=float))[0])
+        freq0 = at_deck_frequency(
+            source, marched_frequencies if deck_band is None else deck_band)
         if segments is not None:
             rmax, rmax_origin = resolve_rmax(receiver,
                                              pinned_rmax=self.rmax)
@@ -1530,17 +1517,6 @@ class Kraken(PropagationModel):
             n_mesh = single_profile_n_mesh(env, self.n_mesh, freq0)
             rmax, rmax_origin = resolve_rmax(
                 receiver, pinned_rmax=self.rmax)
-            if marched_frequencies is not None:
-                lowest = float(np.min(marched_frequencies))
-                band_counts = band_n_mesh(env, deck_frequency=freq0,
-                                          lowest_frequency=lowest)
-                if self.n_mesh is None:
-                    n_mesh = band_counts
-                elif (self._caller_set('n_mesh') and n_mesh == 0
-                      and band_counts != 0):
-                    notices.append(band_mesh_floor_notice(
-                        band_counts, deck_frequency=freq0,
-                        lowest_frequency=lowest, model_name=self.model_name))
             profiles = [env]
         c_low, c_highs, c_low_origin, c_high_origin = \
             phase_speed_window(
@@ -1627,18 +1603,17 @@ class Kraken(PropagationModel):
         )
 
     def _sub_band_launch(self, inputs, band) -> KrakenLaunch:
-        """The launch of the bins ``band`` (Hz) of the run's band, resolved
-        as the run's own: a band deck, or for one bin a narrowband deck at
-        it."""
-        band = np.asarray(band, dtype=float)
-        source = (inputs.source if band.size > 1 else
-                  dataclasses.replace(inputs.source, frequencies=np.array(
-                      [float(band[0])])))
+        """The band deck of the bins ``band`` (Hz) of the run's band, one
+        bin too, resolved as the run's own: its frequency line and its
+        water absorption are the run band's (:func:`_extract.deck_band`)
+        whatever bins were dropped, so no kept bin's mesh depends on
+        them."""
         sub_launch, *_origins = self._resolve_field_launch(
-            inputs.env, source, evaluated_receiver(inputs),
-            marched_frequencies=band if band.size > 1 else None,
+            inputs.env, inputs.source, evaluated_receiver(inputs),
+            marched_frequencies=np.asarray(band, dtype=float),
             run_mode=RunMode.COHERENT_TL,
-            backend=inputs.settings.engine.backend, notices=[])
+            backend=inputs.settings.engine.backend, notices=[],
+            deck_band=inputs.settings.frequencies)
         return sub_launch
 
     def _unsummed_refusal(self, inputs, outcome, launch=None, *, band=None,
@@ -2063,20 +2038,16 @@ class Kraken(PropagationModel):
         run's band once its decks have dropped bins: the band's deck resolved
         as the run's own over every bin of the band no deck dropped
         (:meth:`_sub_band_launch`; held for the blocks after this one,
-        :meth:`_block_launch`), carrying ``block[kept]`` — for one bin a
-        narrowband deck at it. On a band of one deck that is the deck of its
-        bins left; on a band split into blocks every block's deck is that
-        one deck's."""
+        :meth:`_block_launch`), carrying ``block[kept]``, one bin too. On a
+        band of one deck that is the deck of its bins left; on a band split
+        into blocks every block's deck is that one deck's."""
         prepared = inputs.prepared
         kept_set = set(int(j) for j in kept)
         prepared.setdefault('dropped', set()).update(
             float(f) for j, f in enumerate(block) if j not in kept_set)
         band = np.asarray(inputs.settings.frequencies, dtype=float)
         left = band[[float(f) not in prepared['dropped'] for f in band]]
-        if left.size > 1:
-            prepared['band_launch'] = self._sub_band_launch(inputs, left)
-        if len(kept) == 1 or 'band_launch' not in prepared:
-            return self._sub_band_launch(inputs, block[kept])
+        prepared['band_launch'] = self._sub_band_launch(inputs, left)
         return dataclasses.replace(prepared['band_launch'],
                                    marched_frequencies=block[kept])
 
@@ -2378,7 +2349,7 @@ class Kraken(PropagationModel):
     def _warn_empty_sums(self, inputs, tf, exe, frequencies, solved):
         """Name, once, the band bins field.exe summed (``solved``) whose
         field ``tf`` is zero at every receiver: the binary's own answer
-        there, kept as no energy — the PRESSURE_FLOOR in dB views. One
+        there, kept as no energy — a loss of +inf in dB views. One
         cause the modes binary states itself: kraken and krakenc zero an
         eigenvector whose inverse iteration fails (``kraken.f90:665-668``,
         ``krakenc.f90:708-711``) and print the failure to the ``.prt``,
@@ -2394,8 +2365,8 @@ class Kraken(PropagationModel):
             f"{self.model_name}: field.exe's modal sum is zero at every "
             f"receiver at {len(empty)} of {len(frequencies)} band "
             f"frequencies ({listed} Hz), summing the modes "
-            f"{Path(exe).name} kept there; those bins are no energy (the "
-            f"600 dB no-energy floor in dB views). One cause is an "
+            f"{Path(exe).name} kept there; those bins are no energy (a "
+            f"loss of +inf in dB views). One cause is an "
             f"eigenvector the modes binary zeroes when its inverse iteration "
             f"fails (kraken.f90:665-668, krakenc.f90:708-711), named in the "
             f".prt warnings relayed with "
@@ -2519,17 +2490,14 @@ class Kraken(PropagationModel):
                         model_name=self.model_name,
                         provenance=self.model_source)
 
-        # An empty modal sum: field.exe's grid holds no level above the
-        # no-energy floor at any receiver. Tested on TL so it covers both the
-        # complex branches and the real dB INCOHERENT_TL one: an empty sum
-        # saturates at the PRESSURE_FLOOR clamp.
-        tl = np.asarray(field.dB, dtype=float)
-        finite = np.isfinite(tl)
-        if not np.any(tl[finite] < NO_ENERGY_DB):
+        # An empty modal sum: field.exe's grid holds no finite level at any
+        # receiver. Tested on TL so it covers both the complex branches and
+        # the real dB INCOHERENT_TL one: an empty sum is a loss of +inf.
+        if not np.isfinite(np.asarray(field.dB, dtype=float)).any():
             warnings.warn(
-                f"{self.model_name}: field.exe's sum holds no level above the "
-                f"no-energy floor at any receiver: the modes it summed carry "
-                f"nothing there. One cause is an eigenvector the modes "
+                f"{self.model_name}: field.exe's sum holds no finite level at "
+                f"any receiver: the modes it summed carry nothing there (a "
+                f"loss of +inf). One cause is an eigenvector the modes "
                 f"binary zeroes when its inverse iteration fails "
                 f"(kraken.f90:665-668, krakenc.f90:708-711). The "
                 f"modes run's .prt names its warnings (keep it with "

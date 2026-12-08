@@ -22,38 +22,47 @@ from uacpy.core.exceptions import ConfigurationError, NumericsWarning
 from uacpy.core._validate import require_positive_finite_scalar
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.results._base import PhaseReference
-from uacpy.core.results.field import Field, _RECEIVED_SPECTRUM_UNIT
+from uacpy.core.results.field import Field
 
 
-def _refuse_time_domain_native(tf: "Field", who: str) -> None:
-    """Refuse the transform of a time-domain trace that still carries what
-    the synthesis would apply a second time: the received spectrum of a
-    pressure trace (unit ``'Pa·s'``, the source spectrum on it) or the
-    spectrum of a trace synthesised through a band window (its
-    :attr:`~Field.synthesis_window` recorded). The transform of a bare
-    impulse response (unit ``'Pa'``, no window) is ``H`` and goes
-    through."""
-    if tf.phase_reference != 'time_domain_native':
-        return
-    if tf.unit == _RECEIVED_SPECTRUM_UNIT:
-        carried = ("the received spectrum of a pressure trace (unit "
-                   "'Pa·s'): source spectrum × channel transfer function, "
-                   "the source spectrum still on it")
-    elif tf.synthesis_window is not None:
+def _refuse_time_domain_native(tf: "Field", who: str, *,
+                               waveform: bool) -> None:
+    """Refuse a spectrum that is not a transfer function H because it still
+    carries what a synthesis applies, ``field.not_a_transfer_function``: a
+    received spectrum (kind ``'received_spectrum'``, the transform of a
+    pressure trace, the source spectrum on it) or the spectrum of a trace
+    synthesised through a band window (its :attr:`~Field.synthesis_window`
+    recorded). The message is the call's: with a ``waveform`` the synthesis
+    would apply that a second time; without one, the impulse response, the
+    spectrum has none. The transform of a bare impulse response (no window)
+    is ``H`` and goes through."""
+    if tf.kind == 'received_spectrum':
+        carried = ("a received spectrum, the transform of a pressure trace: "
+                   "source spectrum × channel transfer function, the source "
+                   "spectrum still on it")
+        parameter = 'kind'
+    elif (tf.phase_reference == 'time_domain_native'
+          and tf.synthesis_window is not None):
         carried = (f"the spectrum of a trace synthesised through a "
                    f"{tf.synthesis_window!r} band window, the window still "
                    f"on it")
+        parameter = 'synthesis_window'
     else:
         return
+    consequence = ("Synthesising it again would apply that a second time."
+                   if waveform else
+                   "It has no impulse response: its inverse transform is "
+                   "the trace it was transformed from, not h(t).")
     raise ConfigurationError(
-        f"{who}: this field is {carried}. Synthesising it again would apply "
-        f"that a second time.",
+        f"{who}: this field is {carried}, not a transfer function H. "
+        f"{consequence}",
         remediation="Read the time-domain Field itself (a "
                     "RunMode.TIME_SERIES run, or the trace it was "
                     "transformed from), synthesise from the model's "
                     "BROADBAND H(f), or transform an impulse response "
                     "synthesised with window='boxcar' (the default): that "
-                    "transform is H.")
+                    "transform is H.",
+        code='field.not_a_transfer_function', parameter=parameter)
 
 
 def _stamped_speeds(tf: "Field"):
@@ -306,7 +315,7 @@ def _synthesize_time_series(
     lead, n_f = tf.data.shape[:-1], tf.data.shape[-1]
     n_r = lead[-1]
     ranges = np.asarray(tf.coords['range'])
-    _refuse_time_domain_native(tf, who)
+    _refuse_time_domain_native(tf, who, waveform=True)
     source_spectrum, plan = waveform_synthesis_setup(
         np.asarray(tf.coords['frequency'], dtype=float), wf, sample_rate,
         window=window, who=who, exposure=exposure, weighting=weighting,
@@ -394,7 +403,7 @@ def _impulse_response(
     density ``Σ H e^{2πift} Δf`` in 1/s, ``kind='impulse_response'``.
     ``who`` is the public method the caller called, and names every
     diagnostic."""
-    _refuse_time_domain_native(tf, who)
+    _refuse_time_domain_native(tf, who, waveform=False)
     lead, n_f = tf.data.shape[:-1], tf.data.shape[-1]
     ranges = np.asarray(tf.coords['range'])
     freqs = np.asarray(tf.coords['frequency'], dtype=float)

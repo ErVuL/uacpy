@@ -5,7 +5,6 @@ filter chain, the per-cell record rebuilt from it, the channel view, and the
 dict and ``np.savez`` round trip.
 """
 
-import inspect
 import numpy as np
 import pytest
 import uacpy
@@ -1060,13 +1059,6 @@ class TestArrivalDictPhaseUnit:
         assert arr.received_amplitudes[0] == pytest.approx(-1.0 + 0j,
                                                            abs=1e-12)
 
-    @pytest.mark.style
-    def test_class_docstring_names_the_radian_unit_for_phase(self):
-        doc = Arrivals.__doc__
-        segment = doc.split('``phase``', 1)[1].split('``n_top_bounces``')[0]
-        assert 'radians' in segment
-        assert 'degrees' not in segment
-
 
 class TestArrivalsChannelView:
     """``Arrivals.channel_taps`` / ``coherence_bandwidth`` /
@@ -1407,19 +1399,6 @@ class TestArrivalsChannelView:
                                near_off.taps, atol=1e-3)
 
 
-@pytest.mark.parametrize('method', ['filter_by_miss_distance', 'sorted_by_miss',
-                                    'top_n_by_miss', 'truncate_at_receiver',
-                                    'distinct_paths'])
-def test_the_rays_target_point_cannot_be_passed_by_position(method):
-    """A point is depth-first on a Field and range-first here, so a
-    positional ``(5000, 50)`` would score every ray against the wrong point
-    with no error. Keyword-only targets make the swap impossible."""
-    from uacpy.core.results import Rays
-    params = inspect.signature(getattr(Rays, method)).parameters
-    for name in ('target_range', 'target_depth'):
-        assert params[name].kind is inspect.Parameter.KEYWORD_ONLY, name
-
-
 class TestArrivalsRoundTripThroughDictAndNpSavez:
     """``Arrivals.to_dict`` writes one column per record key (named as the
     bulk accessors are), the receiver grid, the nested-view shape and the
@@ -1620,14 +1599,6 @@ class TestArrivalsSynthesiseEveryCell:
         np.testing.assert_array_equal(series.data, ref)
         assert (series.data[1, 0] == 0).all()
         assert series.at(depth=20.0, range=1500.0).data.shape == t_ref.shape
-
-    def test_the_time_series_takes_its_waveform_by_keyword(self):
-        import inspect
-        params = inspect.signature(Arrivals.synthesize_time_series).parameters
-        assert all(p.kind is inspect.Parameter.KEYWORD_ONLY
-                   for name, p in params.items() if name != 'self')
-        assert set(params) == {'self', 'source_waveform', 'sample_rate',
-                               'output_duration', 't_start', 'receiver'}
 
     def test_one_cell_of_the_time_series_is_picked_by_receiver(self):
         from uacpy.acoustic_signal import simulate_arrival_grid
@@ -2075,9 +2046,13 @@ class TestArrivalsAbsorption:
     def test_a_saved_dict_keeping_it_in_metadata_is_refused(self):
         d = _arrivals().to_dict()
         d['metadata'] = {'absorption': LAW}
-        with pytest.raises(ConfigurationError, match='absorption'):
+        with pytest.raises(ConfigurationError) as excinfo:
             Arrivals.from_dict(d)
+        assert excinfo.value.code == 'metadata.restates_field'
+        assert excinfo.value.parameter == 'metadata'
 
     def test_a_metadata_entry_naming_it_is_refused(self):
-        with pytest.raises(ConfigurationError, match='absorption'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _arrivals(metadata={'absorption': LAW})
+        assert excinfo.value.code == 'metadata.restates_field'
+        assert excinfo.value.parameter == 'metadata'

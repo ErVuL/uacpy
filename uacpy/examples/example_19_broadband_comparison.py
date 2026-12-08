@@ -42,7 +42,7 @@ OASP needs OASES (./install.sh --oases yes); without it the example runs
 the other models and says so.
 
 Uses: RunMode.BROADBAND across six models · RunMode.TIME_SERIES (SPARC native,
-Bellhop delay-and-sum with source_waveform=) · RAM(q_factor=, record_duration=, backend=) ·
+Bellhop delay-and-sum with source_waveform=) · RAM(backend=) ·
 Field.to_time_trace · Field.at(frequency=) · Field.remove_delay(sound_speed=) ·
 plot.compare(value='magnitude'/'phase')
 """
@@ -87,19 +87,16 @@ fields = {
         ('Kraken', uacpy.Kraken()),
     )
 }
-# OASP (needs the OASES binaries) builds its own FFT ladder from the
-# constructor's sweep bounds and says so in a notice
+# OASP (needs the OASES binaries) builds its own FFT ladder over the
+# Source's band and says so in a notice
 try:
-    fields['OASP'] = uacpy.OASP(
-        n_time_samples=512, freq_max=float(frequencies[-1]),
-        freq_min=float(frequencies[0])).run(
+    fields['OASP'] = uacpy.OASP().run(
         env, band_source, receiver, run_mode=uacpy.RunMode.BROADBAND)
 except uacpy.ExecutableNotFoundError:
     print("  OASP skipped: OASES executable not found (./install.sh --oases yes)")
 
-# Three RAM backends: the flat surface routes to mpiramS, a flat altimetry line
-# to ramsurf1.5, backend='ramgeo' forces the third; (Q, T) = (2, 1 s) gives
-# fc ± 50 Hz at df = 1 Hz, the grid above
+# Three RAM backends on the same band: the flat surface routes to mpiramS, a
+# flat altimetry line to ramsurf1.5, backend='ramgeo' forces the third
 flat_env = env
 altimetry_env = uacpy.Environment(name='Pekeris-fluid-altimetry',
                                   bathymetry=env.depth, ssp=1500.0,
@@ -109,9 +106,9 @@ for label, ram_env, kwargs in (
         ('RAM (mpiramS)', flat_env, {}),
         ('RAM (ramgeo)', flat_env, {'backend': 'ramgeo'}),
         ('RAM (ramsurf1.5)', altimetry_env, {})):
-    model = uacpy.RAM(q_factor=2.0, record_duration=1.0, **kwargs)
+    model = uacpy.RAM(**kwargs)
     print(f"  {label:18s} → backend {model.select_backend(ram_env)}")
-    fields[label] = model.run(ram_env, source, receiver,
+    fields[label] = model.run(ram_env, band_source, receiver,
                               run_mode=uacpy.RunMode.BROADBAND)
 
 for name, field in fields.items():

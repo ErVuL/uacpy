@@ -38,7 +38,6 @@ import numpy as np
 from uacpy.core.constants import DEFAULT_SOUND_SPEED
 from uacpy.core.exceptions import ConfigurationError, ValidityWarning
 from uacpy.core._warn_frames import USER_FRAME_SKIP
-from uacpy.sonar.sonar_equation import _keep_no_energy_marker
 from uacpy.core._validate import require_positive_finite_scalar
 
 
@@ -180,8 +179,6 @@ def _reverberation(who, beam_name, beam_value, cell_power, ranges,
     zero_range = r == 0.0
     with np.errstate(divide="ignore", invalid="ignore"):
         out = source_level_dB - 2.0 * tl + s + 10.0 * np.log10(cell)
-    # A no-energy TL cell keeps the marker, as the echo path does.
-    out = _keep_no_energy_marker(out, tl)
     return np.where(zero_range, np.nan, out)
 
 
@@ -230,8 +227,7 @@ def boundary_reverberation(
         Sound speed (m/s).
     tl_dB : None, callable, or array
         One-way transmission loss (dB). ``None`` -> spherical spreading. A
-        no-energy cell (the ``PRESSURE_FLOOR`` marker, 600 dB) gives a
-        -600 dB level, the marker carried across.
+        no-energy cell (a loss of ``+inf``) gives a level of ``-inf``.
 
     Returns
     -------
@@ -280,8 +276,7 @@ def volume_reverberation(
         Sound speed (m/s). Default :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`.
     tl_dB : callable or array_like, optional
         One-way transmission loss (dB); ``None`` is spherical spreading. A
-        no-energy cell (the ``PRESSURE_FLOOR`` marker, 600 dB) gives a
-        -600 dB level, the marker carried across.
+        no-energy cell (a loss of ``+inf``) gives a level of ``-inf``.
 
     Returns
     -------

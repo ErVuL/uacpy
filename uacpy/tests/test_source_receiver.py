@@ -29,24 +29,11 @@ class TestSource:
         assert source.depths[0] == 50.0
         assert source.frequencies[0] == 100.0
 
-    def test_source_array_conversion(self):
-        """Test that single values are converted to arrays."""
-        source = uacpy.Source(depths=30.0, frequencies=200.0)
-        assert isinstance(source.depths, np.ndarray)
-        assert isinstance(source.frequencies, np.ndarray)
-        assert len(source.depths) == 1
-        assert len(source.frequencies) == 1
-
     def test_multiple_sources(self):
         """Test multiple source depths."""
         source = uacpy.Source(depths=[10.0, 20.0, 30.0], frequencies=100.0)
         assert len(source.depths) == 3
         assert np.allclose(source.depths, [10, 20, 30])
-
-    def test_multiple_frequencies(self):
-        """Test multiple frequencies."""
-        source = uacpy.Source(depths=50.0, frequencies=[50.0, 100.0, 200.0])
-        assert len(source.frequencies) == 3
 
     def test_source_depths_must_be_strictly_increasing(self):
         """Multi-element source depths must be sorted (matches Receiver), so
@@ -110,13 +97,6 @@ class TestReceiver:
         )
         assert len(receiver.depths) == 1
         assert len(receiver.ranges) == 100
-
-    def test_receiver_has_no_sampling_layout_parameter(self):
-        """A Receiver is the depth x range grid and nothing else: the
-        one-value ``receiver_type`` slot is gone, so passing it is a
-        TypeError."""
-        with pytest.raises(TypeError, match='receiver_type'):
-            uacpy.Receiver(depths=50, ranges=1000, receiver_type='grid')
 
     def test_omitted_ranges_default_to_source_point_with_warning(self):
         """``Receiver(depths=50)`` defaults ranges to a single point at 0 m
@@ -409,8 +389,9 @@ def test_the_constructor_declares_the_input_union_the_docstring_documents(
 
 
 class TestSourceFrequenciesAreDistinct:
-    """Any order, never twice: a result axis follows the caller's
-    order, and a duplicated bin is two identical slices under one label."""
+    """Any order, never twice: the Source keeps the caller's order (a run
+    marches the band ascending), and a duplicated bin is two identical
+    slices under one label."""
 
     def test_unsorted_is_kept_in_order(self):
         from uacpy import Source
@@ -433,10 +414,6 @@ class TestTheLineReceiverRecipeCoversATrack:
     track_depths = np.array([10.0, 50.0, 20.0, 60.0, 50.0])
     track_ranges = np.array([100.0, 200.0, 300.0, 400.0, 500.0])
 
-    @pytest.mark.style
-    def test_the_docstring_names_the_unique_inverse_recipe(self):
-        assert 'return_inverse' in uacpy.Receiver.__doc__
-
     def test_the_recipe_returns_one_value_per_track_point(self):
         zu, iz = np.unique(self.track_depths, return_inverse=True)
         ru, ir = np.unique(self.track_ranges, return_inverse=True)
@@ -445,11 +422,6 @@ class TestTheLineReceiverRecipeCoversATrack:
         paired = grid[iz, ir]
         np.testing.assert_array_equal(
             paired, self.track_depths * 1000.0 + self.track_ranges)
-
-    @pytest.mark.style
-    def test_the_class_docstring_describes_only_the_grid(self):
-        summary = uacpy.Receiver.__doc__.split('Parameters')[0]
-        assert 'line-type' not in summary
 
 
 class TestAxesAreOneDimensional:

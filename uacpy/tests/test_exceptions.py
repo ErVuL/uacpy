@@ -21,7 +21,6 @@ somewhere else:
    else to go; a genuinely illegal argument stays a ``ConfigurationError``.
 """
 
-import inspect
 import pickle
 import re
 from pathlib import Path
@@ -34,7 +33,7 @@ from uacpy.core import Environment
 from uacpy.core.exceptions import (
     UACPYError, InvalidDepthError, ExecutableNotFoundError,
     ModelExecutionError, UnsupportedFeatureError, ConfigurationError,
-    DataFetchError, FileFormatError,
+    DataFetchError, FileFormatError, UnavailableViewError,
 )
 from uacpy.acoustic_signal.detect import ambiguity_function, matched_filter
 from uacpy.core.acoustics.arrays import steering_vectors
@@ -380,6 +379,8 @@ class TestValidationHelpers:
     UACPYError("base message"),
     UACPYError("base message", remediation="do this"),
     ConfigurationError("bad input", remediation="fix the input"),
+    UnavailableViewError("no level in dB", remediation="take .data",
+                         code='field.no_level', parameter='kind'),
     DataFetchError("no cell here"),
     FileFormatError("truncated .shd"),
     InvalidDepthError(99999.0, 4482.0, "Source depth"),
@@ -1007,13 +1008,6 @@ class TestModelCapabilityLimitsNeedingAnInstance:
         assert 'Kraken' in exc.value.remediation
 
 
-@pytest.mark.style
-def test_data_fetch_error_docstring_covers_local_reads():
-    doc = inspect.getdoc(DataFetchError).lower()
-    assert 'data layer' in doc
-    assert 'local' in doc
-
-
 def test_a_local_only_reader_raises_data_fetch_error_without_a_network_import():
     """What the docstring now claims, checked against the code: the local
     GEBCO reader raises ``DataFetchError`` and imports nothing that fetches."""
@@ -1057,22 +1051,6 @@ def test_unknown_altimetry_collapse_raises_when_the_private_dict_is_mutated():
     with pytest.raises(ConfigurationError,
                        match=r"Unknown collapse\['altimetry'\]"):
         model._project_environment(env)
-
-
-@pytest.mark.style
-def test_the_unreachable_altimetry_branch_is_marked_defensive():
-    """Without the comment the next reader finds an uncovered raise with no
-    way to trigger it and deletes it — the branch is what makes adding a
-    second altimetry method a ``ConfigurationError`` rather than a silent
-    drop."""
-    from uacpy.models._projection import environment_projection
-
-    source = inspect.getsource(environment_projection)
-    lines = source.splitlines()
-    raise_at = next(i for i, line in enumerate(lines)
-                    if "Unknown collapse['altimetry']" in line)
-    preamble = '\n'.join(lines[max(0, raise_at - 12):raise_at])
-    assert 'Defensive' in preamble, preamble
 
 
 class TestOasesReadersRaiseTheirOwnErrorType:

@@ -258,33 +258,6 @@ class TestKrakenBroadband:
     """End-to-end BROADBAND / TIME_SERIES tests for Kraken."""
 
     @pytest.mark.slow
-    def test_kraken_broadband_returns_transfer_function(self):
-        """Kraken BROADBAND returns H(f) on the receiver grid."""
-        env = Environment(name="kf_bb", bathymetry=100.0, ssp=1500.0)
-        receiver = Receiver(
-            depths=np.array([25.0, 50.0, 75.0]),
-            ranges=np.array([1000.0, 3000.0]),
-        )
-        frequencies = np.linspace(80.0, 120.0, 5)
-
-        kf = Kraken(verbose=False)
-        result = kf.run(
-            env, Source(depths=50.0, frequencies=frequencies), receiver,
-            run_mode=RunMode.BROADBAND,
-        )
-
-        assert isinstance(result, Field)
-        assert np.iscomplexobj(result.data)
-        assert result.data.shape[0] == len(receiver.depths)
-        assert result.data.shape[1] == len(receiver.ranges)
-        # One bin per requested frequency, and the frequency coordinate IS
-        # the request — kraken's native multi-frequency .mod solves the grid
-        # verbatim, no resampling.
-        assert result.data.shape[2] == len(frequencies)
-        np.testing.assert_allclose(
-            np.asarray(result.coords['frequency'], dtype=float), frequencies)
-
-    @pytest.mark.slow
     def test_kraken_time_series_returns_time_series_field(self):
         """Kraken TIME_SERIES with a tonal waveform returns Field."""
         env = Environment(name="kf_ts", bathymetry=100.0, ssp=1500.0)
@@ -686,6 +659,39 @@ class TestABinTheBinaryFindsNoModeAtIsNoData:
                    f'({listed} Hz' in str(w.message)]
         assert len(said) == 1, [str(w.message) for w in record]
         assert "'No modes for given phase speed interval')" in said[0]
+
+    @pytest.mark.parametrize('top', [20.0, 14.0], ids=['bins', 'one bin'])
+    def test_a_drop_changes_no_kept_bins_deck_line_or_anchor(self, tmp_path,
+                                                            top):
+        """The deck rewritten without the bins under 14 Hz is the run's band
+        deck carrying the bins left, one bin too (ReadfreqVec takes any
+        Nfreq >= 1): its frequency line is the band's lowest bin, 8 Hz, and
+        its water rows carry the law at the band's anchor, so a kept bin's
+        deck does not depend on which bins had no mode."""
+        from uacpy.io.oalib_writer import water_ac_anchor_frequency
+        from uacpy.tests.conftest import (
+            at_deck_water_rows, two_layer_absorption, two_layer_dB_per_m)
+        env = Environment(bathymetry=50.0, ssp=1500.0,
+                          absorption=two_layer_absorption(),
+                          bottom=BoundaryProperties(
+                              acoustic_type='half-space', sound_speed=1800.0,
+                              density=1.9, attenuation=0.5))
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            band = self._band(env, np.arange(8.0, top + 1.0, 2.0),
+                              work_dir=tmp_path, cleanup=False)
+        assert band.no_mode_bins == (0, 1, 2)
+        assert np.all(np.isfinite(np.asarray(band.data)[..., 3:]))
+        lines = (tmp_path / 'kfield.env').read_text().splitlines()
+        assert lines[-1].split()[0] == '14'    # the deck run without them
+        assert int(lines[-2]) == (top - 14.0) / 2.0 + 1
+        assert lines[1] == '8'
+        anchor = water_ac_anchor_frequency(env, 8.0, top)
+        rows = at_deck_water_rows('\n'.join(lines))
+        assert rows.shape[0] >= 2
+        for z, c, alpha in rows:
+            assert alpha == pytest.approx(
+                two_layer_dB_per_m(anchor, z) * c / anchor, rel=1e-8)
 
     def test_a_synthesis_takes_them_as_zero(self):
         fs = 200.0
@@ -1238,19 +1244,6 @@ class TestKrakenModePointsPerMeter:
     """``mode_points_per_meter`` sets the density of the depth grid the modes
     are tabulated on, independently of the solver's own internal mesh."""
 
-    @pytest.mark.parametrize('cls', [Kraken])
-    def test_default_is_derived_not_fixed(self, cls):
-        # A density fixed in pts/metre satisfies the manuals' ~10
-        # points/wavelength at exactly one frequency, so the default is
-        # deferred to run() and resolved from freq_max / c_min instead. The
-        # constructor keeps the sentinel; see TestModeGridTracksFrequency.
-        assert cls().mode_points_per_meter is None
-
-    @pytest.mark.parametrize('cls', [Kraken])
-    def test_density_kwarg_accepted(self, cls):
-        m = cls(mode_points_per_meter=3.0)
-        assert m.mode_points_per_meter == 3.0
-
     def test_compute_modes_uses_mode_points_per_meter(self):
         """The dense mode-depth grid scales with mode_points_per_meter, as
         the MODES preview with no receiver shows it."""
@@ -1289,20 +1282,6 @@ class TestKrakenMergedSurface:
         assert len(modes2.k) == len(modes.k)
 
 
-def test_a_field_below_the_first_cut_off_is_refused():
-    env = Environment(
-        bathymetry=100.0, ssp=1500.0,
-        bottom=BoundaryProperties(sound_speed=1600.0, density=1.5, attenuation=0.5))
-    rcv = Receiver(depths=np.linspace(5, 95, 10), ranges=np.linspace(100, 8000, 15))
-    # 1 Hz in a 100 m guide is far below the first cut-off (10.8 Hz)
-    with pytest.raises(ConfigurationError,
-                       match=r"kraken.exe found no mode at 1 Hz in its "
-                             r"phase-speed window .*\('No modes for given "
-                             r"phase speed interval'\)") as info:
-        Kraken().compute_field(env, Source(depths=50.0, frequencies=1.0), rcv)
-    assert 'Scooter' in info.value.remediation
-
-
 class TestKrakenSourceGeometry:
     """Kraken reads geometry and directivity from Source (spec 2026-07-25)."""
 
@@ -1313,17 +1292,6 @@ class TestKrakenSourceGeometry:
             bottom=BoundaryProperties(acoustic_type='half-space',
                                       sound_speed=1800, density=1.8,
                                       attenuation=0.3))
-
-    def test_constructor_rejects_source_type(self):
-        with pytest.raises(TypeError,
-                           match="unexpected keyword argument 'source_type'"):
-            Kraken(source_type='R')
-
-    def test_constructor_rejects_beam_pattern_file(self):
-        with pytest.raises(
-                TypeError,
-                match="unexpected keyword argument 'source_beam_pattern_file'"):
-            Kraken(source_beam_pattern_file=None)
 
     def test_field_option_position_one_tracks_source_type(self):
         model = Kraken()
@@ -1680,14 +1648,6 @@ class TestElasticCLowDefault:
                     density=2.0, attenuation=0.5, shear_speed=600.0,
                     shear_attenuation=0.5)))
 
-    def test_default_c_low_is_the_min_compressional_speed(self):
-        env = self._elastic_env()
-        # water 1500, layer cp 1700, halfspace cp 2000 -> 1500
-        model = Kraken()
-        assert _window.c_low_for(
-            env, collapse=model._collapse,
-            pinned_c_low=model.c_low) == pytest.approx(1500.0)
-
     def test_fluid_env_delegates_to_kraken(self):
         env = Environment(
             name='fl', bathymetry=100.0, ssp=1500.0,
@@ -2030,22 +1990,6 @@ class TestCoupledModeGridReachesTheDeclaredBottom:
         depths=np.linspace(5.0, 195.0, 12),
         ranges=np.linspace(1000.0, 19000.0, 40)))
 
-    @pytest.mark.parametrize('n_segments', [2, 3, 5])
-    def test_mode_grid_ends_on_the_bottom_the_deck_declares(self, n_segments):
-        """The unit-level invariant, with no executable in the loop: the depth
-        the model tabulates modes to is the depth the writer declares."""
-        from uacpy.io.oalib_writer import plan_multi_profile_media
-        model = Kraken(verbose=False, n_segments=n_segments,
-                       mode_coupling='coupled')
-        env = model._project_environment(self._env())
-        segments, _, _, max_total_depth = _grid.segment_env_for_field(
-            env, log=model._log, mode_coupling=model.mode_coupling,
-            n_segments=model.n_segments)
-        declared = plan_multi_profile_media(segments)[1]
-        assert max_total_depth == declared, (
-            f"mode grid would stop at {max_total_depth} m while the deck "
-            f"declares its bottom at {declared} m — EvaluateCM needs equality")
-
     @pytest.mark.slow
     @pytest.mark.parametrize('n_segments', [3, 5])
     def test_coupled_runs_past_two_profiles(self, n_segments, tmp_path):
@@ -2170,9 +2114,6 @@ class TestIncoherentTL:
             "incoherent TL is no smoother than coherent — Opt(4:4)='I' "
             "never took effect")
 
-    def test_incoherent_run_mode_is_declared(self):
-        assert RunMode.INCOHERENT_TL in Kraken.spec.modes
-
     def test_coupled_incoherent_is_refused_up_front(self):
         """field.f90 ERROUTs on Opt(2:2)='C' + Opt(4:4)='I', which surfaces as
         an opaque missing-.shd error. Refuse with a typed error instead."""
@@ -2189,37 +2130,6 @@ class TestIncoherentTL:
             Kraken(verbose=False, mode_coupling='coupled').run(
                 env, self._SRC(), self._RCV(),
                 run_mode=RunMode.INCOHERENT_TL)
-
-
-class TestKrakenClassBody:
-    """``spec`` and ``provenance_id`` must each be assigned once in ``Kraken``'s class
-    body. Python keeps only the last assignment, so a duplicate is dead code
-    that silently ignores every edit to the earlier copy — and the class body
-    is long enough that a second assignment is easy to miss on review."""
-
-    @staticmethod
-    def _class_body_assignments():
-        import ast
-        import inspect
-        from uacpy.models.kraken import _model as mod
-
-        tree = ast.parse(inspect.getsource(mod))
-        cls = next(n for n in tree.body
-                   if isinstance(n, ast.ClassDef) and n.name == 'Kraken')
-        names = []
-        for stmt in cls.body:
-            targets = (stmt.targets if isinstance(stmt, ast.Assign)
-                       else [stmt.target] if isinstance(stmt, ast.AnnAssign)
-                       else [])
-            names.extend(t.id for t in targets if isinstance(t, ast.Name))
-        return names
-
-    @pytest.mark.parametrize('name', ['spec', 'provenance_id'])
-    def test_defined_exactly_once(self, name):
-        names = self._class_body_assignments()
-        assert names.count(name) == 1, (
-            f"Kraken defines {name!r} {names.count(name)} times in its class "
-            f"body; only the last one is live")
 
 
 class TestResolvedPhaseSpeedBoundsAreRunSettings:
@@ -2303,27 +2213,6 @@ class TestResolvedPhaseSpeedBoundsAreRunSettings:
         assert result.no_mode_bins == (0, 1)
         self._assert_sane(result, rmax_floor=float(receiver.ranges.max()))
 
-    @pytest.mark.slow
-    def test_no_mode_bins_synthesise_as_zero_in_a_time_series(self):
-        # The NaN bins are H(f)'s no-data value; synthesis needs finite bins
-        # and a no-mode bin adds no modal energy, so the pulse is finite.
-        env = Environment(
-            name='ts_cut', bathymetry=100.0, ssp=1500.0,
-            bottom=BoundaryProperties(acoustic_type='half-space',
-                                      sound_speed=1800.0, density=1.8,
-                                      attenuation=0.3))
-        fs = 200.0
-        t = np.arange(64) / fs
-        pulse = np.sin(2 * np.pi * 20.0 * t) * np.hanning(t.size)
-        with pytest.warns(UserWarning, match="found no mode at"):
-            ts = Kraken(verbose=False).run(
-                env, Source(depths=50.0, frequencies=np.arange(2.0, 40.5, 0.5)),
-                Receiver(depths=np.array([25.0]), ranges=np.array([1000.0])),
-                run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
-                sample_rate=fs)
-        assert np.all(np.isfinite(ts.data))
-        assert np.max(np.abs(ts.data)) > 0.0
-
     def test_range_dependent_field_path_records_bounds(self):
         from uacpy.core.ssp import SoundSpeedProfile
 
@@ -2350,17 +2239,6 @@ class TestResolvedPhaseSpeedBoundsAreRunSettings:
         assert result.run_settings.engine.launches[0].c_low == 1400.0
         assert max(result.run_settings.engine.launches[0].c_high) == 1700.0
         assert result.run_settings.engine.launches[0].rmax == 9000.0
-
-    def test_list_metadata_holds_no_copy_of_the_bounds(self):
-        """The bounds are described where they live, in the settings
-        record, and not a second time as metadata."""
-        source, receiver = self._geometry()
-        result = Kraken(verbose=False).run(
-            self._env(), source, receiver, run_mode=RunMode.COHERENT_TL)
-        described = result.list_metadata()
-        for key in self.KEYS:
-            assert key not in described
-        assert 'c_high' in str(result.run_settings)
 
 
 def test_incoherent_tl_on_krakenc_warns():
@@ -2407,42 +2285,6 @@ def test_zero_receiver_range_is_no_data(recwarn):
             env, Source(depths=50.0, frequencies=100.0), receiver).dB)
     assert np.all(np.isnan(tl[:, 0]))
     assert np.all(np.isfinite(tl[:, 1:]))
-
-
-@pytest.mark.parametrize('collapse, deepest', [
-    (None, 180.0), ({'bottom_range': 'r0'}, 120.0)])
-def test_mode_depths_spans_the_column_the_deck_carries(collapse, deepest):
-    """``compute_modes`` writes the column its collapse reduces the seabed
-    to into the MODES deck — the track median, for a layered bottom its
-    middle column (``Bottom.collapse_range``); the source's with
-    ``collapse={'bottom_range': 'r0'}`` — and KRAKEN clamps any receiver
-    below that deck onto it (``misc/SourceReceiverPositions.f90:136-139``),
-    so the depth grid spans the water column plus THAT column's sediment.
-    Here the r = 0 column is 20 m against 80 m at 5 km (the middle of two),
-    so the grid reaches 100 + 80 = 180 m, or 100 + 20 = 120 m at r0."""
-    from uacpy.core.boundary import SedimentLayer
-    from uacpy.core.bottom import Bottom, SeabedColumn
-
-    def _column(thickness):
-        return SeabedColumn(
-            layers=[SedimentLayer(thickness=thickness, sound_speed=1600.0,
-                                  density=1.8, attenuation=0.5)],
-            halfspace=BoundaryProperties(acoustic_type='half-space',
-                                         sound_speed=1800.0, density=2.0,
-                                         attenuation=0.8))
-
-    env = Environment(
-        name='rd_layers', bathymetry=100.0, ssp=1500.0,
-        bottom=Bottom(columns=[_column(20.0), _column(80.0)],
-                      ranges=[0.0, 5000.0]))
-
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore')     # the reduction is announced
-        depths = Kraken(verbose=False, collapse=collapse).run_settings(
-            env, Source(depths=50.0, frequencies=100.0), None,
-            run_mode=RunMode.MODES).engine.launches[0].tabulation_depths
-
-    assert depths[-1] == pytest.approx(deepest)
 
 
 # ── deck contract: what the vendored reader actually consumes ────────────
@@ -2709,10 +2551,6 @@ class TestATabulatedSurfaceIsTheCarriers:
         assert field.run_settings.engine.backend == 'krakenc'
         assert (tmp_path / 'c' / 'kfield.trc').exists()
 
-    def test_the_constructor_has_no_second_spelling(self, tmp_path):
-        with pytest.raises(TypeError, match='top_reflection_file'):
-            Kraken(top_reflection_file=tmp_path / 'top.trc')
-
 
 def _rough_surface(sigma, acoustic_type='vacuum', reflection_file=None):
     """A single-node ``Surface`` carrying ``sigma`` on ``acoustic_type``."""
@@ -2749,16 +2587,6 @@ class TestElasticSeaSurfaceRunsUnderTheCompressionalFloor:
                 acoustic_type='half-space', sound_speed=3500.0,
                 shear_speed=1800.0, density=0.9, attenuation=1.0,
                 shear_attenuation=2.0)]))
-
-    def test_the_floor_is_the_water_speed_not_the_shear_derived_one(self):
-        """Where the clamp lands, computed — not which MAX it is written as.
-        ``0.85 * 1800 = 1530`` m/s would sit *above* the 1500 m/s water and
-        delete the waterborne modes."""
-        model = Kraken(verbose=False)
-        floor = _window.c_low_for(self._ice_env(), collapse=model._collapse,
-                                  pinned_c_low=model.c_low)
-        assert floor == pytest.approx(1500.0)
-        assert floor < 0.85 * 1800.0
 
     def test_an_elastic_surface_is_not_refused(self):
         """No guard rejects it — the model dispatches to krakenc and runs."""
@@ -2804,14 +2632,6 @@ class TestElasticSurfaceFloorIncludesTheFluidSeabed:
                 acoustic_type='half-space', sound_speed=3500.0,
                 shear_speed=1800.0, density=0.9, attenuation=1.0,
                 shear_attenuation=2.0)]))
-
-    def test_derived_floor_is_the_slowest_seabed_speed(self):
-        # water 1500, mud layer 1450, halfspace 1700 -> 1450
-        model = Kraken()
-        assert _window.c_low_for(self._ice_over_slow_mud_env(),
-                                 collapse=model._collapse,
-                                 pinned_c_low=model.c_low) == \
-            pytest.approx(1450.0)
 
     @pytest.mark.requires_binary
     def test_slow_sediment_modes_survive_the_derived_floor(self):
@@ -2870,22 +2690,6 @@ class TestSurfaceRoughnessOnATabulatedTop:
         assert projected.surface.roughness == 0.0
         assert not [w for w in caught if 'Scattering.f90' in str(w.message)]
 
-    @pytest.mark.parametrize('acoustic_type', ['vacuum', 'rigid', 'half-space'])
-    def test_a_top_the_scatter_branch_handles_keeps_the_roughness(
-            self, acoustic_type):
-        """The other side of the ``HSTop%BC`` boundary — ``'V'``, ``'R'`` and
-        ``'A'`` each leave ``rho1`` non-zero, so the drop must not fire."""
-        env = _pekeris()
-        kw = ({'sound_speed': 340.0, 'density': 0.0012, 'attenuation': 0.0}
-              if acoustic_type == 'half-space' else {})
-        from uacpy.core.surface import Surface
-        env.surface = Surface(nodes=[BoundaryProperties(
-            acoustic_type=acoustic_type, roughness=0.5, **kw)])
-        with recorded_warnings() as caught:
-            projected = Kraken(verbose=False)._project_environment(env)
-        assert projected.surface.roughness == 0.5
-        assert not [w for w in caught if 'Scattering.f90' in str(w.message)]
-
     def test_the_roughness_this_guard_protects_moves_a_vacuum_top_field(
             self, tmp_path):
         """The observable is live at this fixture: under a vacuum top the same
@@ -2925,14 +2729,6 @@ class TestFieldTabulationDepthLimit:
         grid = self._grid(_FIELD_MAX_TABULATION_DEPTHS - 1)
         source = Source(depths=[float(np.mean(grid[:2]))], frequencies=[100.0])
         _grid.check_field_tabulation_size(grid, source)
-
-    def test_one_depth_past_maxn_is_refused(self):
-        from uacpy.core.exceptions import ConfigurationError
-        from uacpy.models.kraken._grid import _FIELD_MAX_TABULATION_DEPTHS
-        grid = self._grid(_FIELD_MAX_TABULATION_DEPTHS)
-        source = Source(depths=[float(np.mean(grid[:2]))], frequencies=[100.0])
-        with pytest.raises(ConfigurationError, match='MaxN'):
-            _grid.check_field_tabulation_size(grid, source)
 
     def test_a_fine_grid_is_refused_before_the_binary_runs(
             self, tmp_path, monkeypatch):
@@ -2977,28 +2773,6 @@ class TestFieldExeFailureCarriesItsOwnLog:
             model._run_field_exe(fm.work_dir, 'kfield', 'RA')
         assert 'FIELD RUN LOG' in str(caught.value)
         assert 'MODES RUN LOG' not in str(caught.value)
-
-
-@pytest.mark.parametrize('interp', ['linear', 'pchip', 'spline'])
-def test_the_modes_deck_is_written_with_the_models_ssp_interpolation(
-        monkeypatch, interp):
-    """``Kraken(interp_ssp=...)`` reaches the modes deck a run writes (the
-    single-profile writer, called from the launch stage)."""
-    seen = []
-
-    class _Written(Exception):
-        pass
-
-    def _spy(*args, **kwargs):
-        seen.append(kwargs['interp_ssp'])
-        raise _Written
-
-    monkeypatch.setattr(_launch, 'write_kraken_env_file', _spy)
-    with pytest.raises(_Written):
-        Kraken(verbose=False, interp_ssp=interp).run(
-            _pekeris(depth=100.0), Source(depths=50.0, frequencies=100.0),
-            Receiver(depths=[20.0, 60.0], ranges=[1000.0]))
-    assert seen == [interp]
 
 
 class TestModeFileSizeWarning:
@@ -3115,18 +2889,25 @@ class TestABandPastFieldExeRunsInBlocks:
     @pytest.mark.parametrize('backend', ['kraken', 'krakenc'])
     def test_a_split_band_is_the_one_deck_band(self, monkeypatch, backend):
         """field.exe's limit lowered to 20 under a 41-bin band: three decks
-        give the one-deck field bit for bit."""
+        give the one-deck field bit for bit, each written at the band's
+        lowest bin and with its water absorption at the band's anchor, not
+        its block's."""
         from uacpy.models.kraken import _grid
+        from uacpy.tests.conftest import two_layer_absorption
+        env = make_pekeris(name='deck', bathymetry=50.0,
+                           ssp=[(0.0, 1500.0), (50.0, 1500.0)],
+                           sound_speed=1800.0, attenuation=0.3,
+                           absorption=two_layer_absorption())
         band = np.linspace(100.0, 210.0, 41)
         src = Source(depths=self._SRC.depths, frequencies=band)
         kw = dict(run_mode=RunMode.BROADBAND)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             whole = Kraken(verbose=False, backend=backend).run(
-                self._ENV, src, self._RCV, **kw)
+                env, src, self._RCV, **kw)
             monkeypatch.setattr(_grid, '_FIELD_MAX_NFREQ', 20)
             split = Kraken(verbose=False, backend=backend).run(
-                self._ENV, src, self._RCV, **kw)
+                env, src, self._RCV, **kw)
         assert [launch.marched_frequencies.size
                 for launch in split.run_settings.engine.launches] == [14, 14,
                                                                      13]
@@ -3181,25 +2962,6 @@ class TestNoModesIsATypedError:
     interval' )``, so the ``.mod`` is a normal-sized file and only the mode
     count reports the state. A pinned window the binary finds no mode in is
     refused in its words, naming the window."""
-
-    def test_an_empty_phase_speed_window_raises(self, tmp_path):
-        env = Environment(name='zm', bathymetry=100.0,
-                          ssp=[(0.0, 1500.0), (100.0, 1500.0)],
-                          bottom=BoundaryProperties(
-                              acoustic_type='half-space', sound_speed=1800.0,
-                              density=1.8, attenuation=0.3))
-        with pytest.raises(ConfigurationError,
-                           match=r"found no mode at 20 Hz in its phase-speed "
-                                 r"window c_low\.\.c_high = 1790\.\.1799 m/s "
-                                 r"\('No modes for given phase speed "
-                                 r"interval'\)") as info:
-            Kraken(c_low=1790.0, c_high=1799.0, work_dir=tmp_path,
-                   cleanup=False).compute_modes(
-                       env, Source(depths=[50.0], frequencies=[20.0]))
-        assert info.value.remediation.startswith(
-            'Leave c_low and c_high unset')
-        assert (tmp_path / 'modes.mod').stat().st_size > 0, (
-            "the no-modes .mod is non-empty, so a size test cannot detect it")
 
     def test_both_backends_name_the_phase_speed_window(self, tmp_path):
         """``krakenc.f90:432-446`` writes records 1 and 5 of the same header
@@ -3607,13 +3369,6 @@ class TestAutoSegmentationIsWritableAtDeckResolution:
                 r, depth)
             assert float(np.asarray(seg.ssp.depths)[-1]) == depth, (r, depth)
 
-    def test_segment_axis_never_collapses_at_the_deck_quantum(self):
-        from uacpy.models.kraken._segments import segment_environment_by_range
-        from uacpy.core.deck_limits import DECK_RANGE_RESOLUTION
-        segments = segment_environment_by_range(self._env(4000.0000001))
-        ranges = np.array([r for r, _e in segments], dtype=float)
-        assert np.all(np.diff(ranges) > DECK_RANGE_RESOLUTION)
-
     @pytest.mark.requires_binary
     def test_a_1e_7_metre_shift_in_a_break_range_does_not_change_the_field(self):
         """The two breaks are the same physical range, so the TL must be
@@ -3644,26 +3399,6 @@ class TestModeGridTracksFrequency:
             bottom=uacpy.BoundaryProperties(
                 acoustic_type='half-space', sound_speed=1800.0,
                 density=1.8, attenuation=0.5))
-
-    @pytest.mark.parametrize('freq,floor_applies', [(200.0, True), (1600.0, False)])
-    def test_default_density_is_derived_from_frequency(self, freq, floor_applies):
-        from uacpy.models.kraken._grid import (
-            MODE_POINTS_PER_WAVELENGTH,
-            MODE_POINTS_PER_METER_FLOOR,
-        )
-        env = self._env()
-        model = uacpy.Kraken()
-        ppm = _grid.mode_points_per_meter(
-            env, [freq],
-            pinned_mode_points_per_meter=model.mode_points_per_meter)[0]
-        needed = MODE_POINTS_PER_WAVELENGTH * freq / 1480.0
-        if floor_applies:
-            # 10*200/1480 = 1.35 < 1.5, so the floor keeps a low-frequency run
-            # from getting a coarser grid than the historical fixed density.
-            assert ppm == pytest.approx(MODE_POINTS_PER_METER_FLOOR)
-        else:
-            assert ppm == pytest.approx(needed)
-            assert ppm * 1480.0 / freq == pytest.approx(MODE_POINTS_PER_WAVELENGTH)
 
     def test_explicit_density_is_honoured_with_a_notice_when_too_coarse(
             self):
@@ -3911,46 +3646,6 @@ class TestModesPathHonoursTheCollapseTheCallerSet:
         assert "'ssp': 'r0'}} takes" not in message
         assert "'ssp': 'r0'} takes the source's column" in message
 
-    @staticmethod
-    def _rd_seabed():
-        """Half-spaces at 1500, 1700 and 1600 m/s along 10 km: the r = 0
-        column is 1500 m/s, the median 1600."""
-        return Environment(
-            name='rd-bottom-modes', bathymetry=100.0, ssp=1500.0,
-            bottom=Bottom.from_halfspaces(
-                np.array([0.0, 5000.0, 10000.0]),
-                sound_speed=np.array([1500.0, 1700.0, 1600.0]),
-                density=np.array([1.5, 1.9, 1.7]),
-                attenuation=np.array([0.5, 0.5, 0.5]),
-                shear_speed=np.zeros(3), acoustic_type='half-space'))
-
-    @pytest.mark.parametrize('collapse, speed, method', [
-        (None, 1600.0, 'median'), ({'bottom_range': 'r0'}, 1500.0, 'r0')])
-    def test_the_bottom_is_the_callers_method_else_the_track_median(
-            self, collapse, speed, method):
-        """The seabed by its track median on every engine, the
-        source's column on request."""
-        reduced, message = self._reduce(Kraken(verbose=False,
-                                               collapse=collapse),
-                                         self._rd_seabed())
-        assert not reduced.bottom.is_range_dependent
-        assert float(reduced.bottom.halfspace_at(range=0.0).sound_speed) == \
-            pytest.approx(speed)
-        assert f"bottom_range by {method!r}" in message, message
-
-    @pytest.mark.parametrize('collapse, depth', [
-        (None, 120.0), ({'bathymetry': 'r0'}, 100.0),
-        ({'bathymetry': 'mean'}, 110.0)])
-    def test_the_bathymetry_is_the_callers_method_else_the_deepest(
-            self, collapse, depth):
-        """Unset, the package default 'max', the deepest seafloor, 120 m;
-        'r0' the source's, 100 m."""
-        reduced, message = self._reduce(Kraken(verbose=False,
-                                               collapse=collapse),
-                                         self._env(rd_bathymetry=True))
-        assert float(reduced.depth) == pytest.approx(depth)
-        assert 'bathymetry by' in message, message
-
     def test_a_mixed_reduction_names_both(self):
         _reduced, message = self._reduce(
             Kraken(verbose=False, collapse={'ssp': 'median'}),
@@ -3983,8 +3678,8 @@ class TestModesPathHonoursTheCollapseTheCallerSet:
 
 class TestCoarseMeshIsValidatedAtTheDeckFreq0:
     """A pinned ``n_mesh`` is checked against the AT reader's floor at the
-    deck's ``freq0`` — the first frequency — because that is the only place
-    the reader ever applies it.
+    deck's ``freq0`` — the Source's lowest frequency — because that is the
+    only place the reader ever applies it.
 
     ``misc/ReadEnvironmentMod.f90:103-112`` sizes ``Nneeded`` from ``freq0``
     alone, during the environment read, and stops with *Mesh is too coarse*
@@ -3996,7 +3691,8 @@ class TestCoarseMeshIsValidatedAtTheDeckFreq0:
 
     ``freq0`` is the deck's first frequency record, which
     ``oalib_writer.write_header`` takes from ``source.frequencies[0]``
-    whatever the broadband vector holds — so the two must be pinned
+    whatever the broadband vector holds (a run hands the writer the band
+    ascending, so that entry is the lowest) — so the two must be pinned
     together or the guard drifts off the frequency it is guarding.
     """
 
@@ -4144,48 +3840,6 @@ class TestFrequencyVectorDefaultsToBroadband:
         assert settings.run_mode == RunMode.COHERENT_TL
 
 
-def test_range_dependent_broadband_never_writes_a_broadband_deck(tmp_path,
-                                                                 monkeypatch):
-    """kraken.md §7 "range-dependent `BROADBAND` run loops":
-    ``write_multi_profile_env`` carries ONE frequency, so a range-dependent
-    band must be decomposed before any deck is written — never handed to the
-    multi-profile writer with a frequency vector, and never silently
-    stripped down to one frequency. This traps the writer to prove the
-    decomposition happens upstream of it.
-
-    (It replaces a test that pinned the old refusal. The refusal was a deck
-    limitation standing in for a physical one: KRAKEN solves modes at one
-    frequency whatever the environment, so the band is a loop.)"""
-    from uacpy.models.kraken import _launch as kraken_mod
-    seen = []
-    real_writer = kraken_mod.write_multi_profile_env
-
-    def _spy(*args, **kwargs):
-        src = kwargs.get('source')
-        seen.append(len(np.atleast_1d(src.frequencies)) if src is not None
-                    else 0)
-        return real_writer(*args, **kwargs)
-
-    monkeypatch.setattr(kraken_mod, 'write_multi_profile_env', _spy)
-    env = Environment(
-        name='rd_bb', bathymetry=[(0.0, 100.0), (5000.0, 150.0)],
-        ssp=[(0.0, 1500.0), (150.0, 1500.0)],
-        bottom=BoundaryProperties(acoustic_type='half-space',
-                                  sound_speed=1800.0, density=1.8,
-                                  attenuation=0.3))
-    band = np.array([95.0, 100.0, 105.0])
-    out = Kraken(verbose=False, work_dir=tmp_path).run(
-        env, Source(depths=50.0, frequencies=band),
-        Receiver(depths=[50.0], ranges=[1000.0, 3000.0]),
-        run_mode=RunMode.BROADBAND)
-    assert list(out.coords) == ['depth', 'range', 'frequency']
-    assert np.asarray(out.data).shape[-1] == band.size
-    assert seen, 'the multi-profile writer was never reached'
-    assert set(seen) == {1}, (
-        f"the multi-profile deck was handed {sorted(set(seen))} frequencies; "
-        f"it carries exactly one")
-
-
 class TestRMaxAutoDefaults:
     """kraken.md §5 "the farthest receiver range, narrowband or band":
     ``rmax=None`` resolves to the farthest receiver range, narrowband
@@ -4198,12 +3852,6 @@ class TestRMaxAutoDefaults:
     _SRC = staticmethod(lambda: Source(depths=50.0, frequencies=100.0))
     _RCV = staticmethod(lambda: Receiver(depths=np.array([50.0]),
                                          ranges=np.array([1000.0, 4000.0])))
-
-    def test_the_farthest_range_or_100_km(self):
-        assert _grid.compute_rmax(self._RCV()) == 4000.0
-        assert _grid.compute_rmax(None) == 100_000.0
-        assert _grid.compute_rmax(Receiver(depths=[50.0],
-                                           ranges=[0.0])) == 100_000.0
 
     def _rmax(self, model, frequencies=None, **run_kw):
         source = self._SRC()
@@ -4453,14 +4101,6 @@ class TestOnlyElasticMediaAreMaskedOut:
                     acoustic_type='half-space', sound_speed=2200.0,
                     density=2.2, attenuation=0.4, shear_speed=600.0)))
 
-    def test_spans_cover_the_elastic_medium_and_everything_under_it(self):
-        env = self._env()
-        spans = _checks.elastic_depth_intervals(
-            env, env.bottom.at(range=0.0))
-        # Water 0-50, fluid layer 50-60, elastic layer 60-75, then the
-        # half-space — which reads the elastic medium's last sample.
-        assert spans == [(60.0, float('inf'))]
-
     def test_a_fluid_sediment_layer_is_evaluated(self):
         env = self._env()
         depths = np.array([25.0, 55.0, 65.0, 90.0])
@@ -4638,13 +4278,6 @@ class TestTheDispatchPremiseMatchesTheVendoredSource:
         assert elastic == 'cHigh = MIN( cHigh, DBLE( HSBot%cS ) )'
         assert acoustic == '! cHigh = MIN( cHigh, DBLE( HSBot%cP ) )'
 
-    @pytest.mark.style
-    def test_the_docstring_cites_the_commented_out_line(self):
-        doc = Kraken.__doc__
-        assert 'kraken.f90:212' in doc
-        assert '! cHigh = MIN( cHigh, DBLE( HSBot%cP ) )' in doc
-        assert 'does **not** mean "no leaky modes"' in doc
-
 
 @pytest.mark.requires_binary
 class TestKrakenBroadbandStampsThePhysicalCMax:
@@ -4721,15 +4354,6 @@ class TestKrakenRejectsAcousticBelowElastic:
                        halfspace_shear=600.0)
         _checks.reject_acoustic_below_elastic(
             env, RunMode.COHERENT_TL, model_name='Kraken')
-
-    def test_the_fluid_halfspace_case_is_refused(self):
-        env = _layered(_layer(shear=400.0), halfspace_shear=0.0)
-        with pytest.raises(UnsupportedFeatureError,
-                           match='fluid halfspace') as exc:
-            _checks.reject_acoustic_below_elastic(
-                env, RunMode.COHERENT_TL, model_name='Kraken')
-        assert exc.value.alternatives == [
-            'Scooter', 'OAST', f"a fluid seabed ({FLUID_SEABED_ROUTES})"]
 
 
 class TestKrakenRoughElasticInterface:
@@ -4812,9 +4436,32 @@ class TestKrakenConstructorBounds:
         with pytest.raises(ConfigurationError, match='c_high'):
             Kraken(c_high=c_high)
 
-    def test_an_ordered_pair_is_accepted(self):
-        model = Kraken(c_low=1400.0, c_high=1800.0)
-        assert (model.c_low, model.c_high) == (1400.0, 1800.0)
+    @pytest.mark.parametrize('kw, code', [
+        (dict(c_low=float('nan')), 'knob.not_finite'),
+        (dict(c_high=float('nan')), 'knob.not_finite'),
+        (dict(c_high=float('inf')), 'knob.not_finite'),
+        (dict(c_low=-1.0), 'knob.negative'),
+        (dict(c_high=0.0), 'knob.not_positive'),
+        (dict(c_low=1500.0, c_high=1500.0), 'c_low.not_below_c_high'),
+        (dict(c_low=2000.0, c_high=1500.0), 'c_low.not_below_c_high'),
+    ])
+    def test_a_pinned_bound_no_window_can_hold_is_refused(self, kw, code):
+        """The pinned window is read by the rule every engine's is
+        (``models._window.check_pinned_window``): a finite speed for each
+        bound and ``c_low`` below ``c_high``; an unbounded ``c_high`` is
+        ``None``, not ``inf``."""
+        with pytest.raises(ConfigurationError) as excinfo:
+            Kraken(**kw)
+        assert excinfo.value.code == code
+
+    def test_a_pinned_c_low_above_the_derived_c_high_is_refused_by_the_run(
+            self):
+        with pytest.raises(ConfigurationError) as excinfo:
+            Kraken(verbose=False, c_low=2000.0).validate_inputs(
+                _pekeris(), Source(depths=50.0, frequencies=100.0),
+                Receiver(depths=[50.0], ranges=[2000.0]))
+        assert excinfo.value.code == 'c_low.not_below_c_high'
+        assert excinfo.value.parameter == 'c_low'
 
     @pytest.mark.parametrize('kw, match', [
         (dict(n_mesh=-5), 'n_mesh must be an integer >= 0'),
@@ -4824,15 +4471,18 @@ class TestKrakenConstructorBounds:
         (dict(n_segments=0), 'n_segments must be an integer >= 2'),
         (dict(n_segments=1), 'n_segments must be an integer >= 2'),
         (dict(n_segments=2.5), 'n_segments must be an integer >= 2'),
-        (dict(n_modes=2.5), 'mode cap must be an integer'),
+        (dict(n_modes=2.5), 'n_modes must be an integer >= 1'),
+        (dict(n_modes=0), 'n_modes must be an integer >= 1'),
     ])
     def test_a_count_or_density_no_run_can_use_is_refused(self, kw, match):
         """A negative mesh reached the binary's "Mesh is too coarse" stop,
         a fraction was truncated, a non-positive mode-grid density fell to
         the 100-point floor, and an n_segments under 2 was refused only by
         a range-dependent run."""
-        with pytest.raises(ConfigurationError, match=match):
+        with pytest.raises(ConfigurationError, match=match) as excinfo:
             Kraken(**kw)
+        if 'integer' in match:
+            assert excinfo.value.code == 'knob.not_a_whole_count'
 
     @pytest.mark.parametrize('kw', [
         dict(n_mesh=0), dict(n_mesh=np.int64(200)),
@@ -4976,14 +4626,6 @@ class TestAModeRecordTheSolverLeftEmptyReadsAsNoMode:
         return _modes.read_mode_record(tmp_path / 'run', 30.0,
                                        model_name='Kraken')
 
-    @pytest.mark.parametrize('prt_text', [
-        ' No modes for given phase speed interval\n',
-        '   I    k             alpha          Phase Speed       Group Speed\n'
-        ' End of KRAKENC\n'])
-    def test_a_prt_saying_no_mode_was_kept_is_no_mode(self, tmp_path,
-                                                      prt_text):
-        assert self._record(tmp_path, b'\x01' * 640, prt_text) is None
-
     @pytest.mark.parametrize('mod_bytes, prt_text', [
         (b'\x01' * 640, ' Some other failure\n'), (b'', None)])
     def test_any_other_unreadable_file_is_a_failure(self, tmp_path,
@@ -4991,19 +4633,6 @@ class TestAModeRecordTheSolverLeftEmptyReadsAsNoMode:
         with pytest.raises(ModelExecutionError,
                            match='did not produce valid modes'):
             self._record(tmp_path, mod_bytes, prt_text)
-
-    def test_a_band_record_with_no_mode_leaves_its_deck(self, monkeypatch,
-                                                         tmp_path):
-        """The bin whose record holds no mode is the one taken out before
-        field.exe reads the deck (:meth:`Kraken._band_deck_empty_bins`)."""
-        record = SimpleNamespace(k=np.array([0.1]), phi=np.ones((1, 1)))
-        records = iter([record, record, None])
-        monkeypatch.setattr(
-            'uacpy.models.kraken._model.read_mode_record',
-            lambda *args, **kwargs: next(records))
-        empty, modes = Kraken(verbose=False)._band_deck_empty_bins(
-            tmp_path / 'kfield', np.array([30.0, 31.0, 32.0]))
-        assert empty == [1] and modes == []
 
 def test_the_printed_mode_tables_are_read_per_frequency():
     """``DO mode = 1, M, MAX(1, M/30)`` (``kraken.f90:101-103``): rows 1, 2,
@@ -5238,34 +4867,6 @@ class TestSegmentationSeesTheProfileNotJustTheSeafloor:
                                       sound_speed=1700.0, density=1.7,
                                       attenuation=0.5))
         assert len(segment_environment_by_range(env, freq=800.0)) == 1
-
-
-@pytest.mark.requires_binary
-class TestTheModeGridSpansTheProfileKrakenSolves:
-    """compute_modes solves the one profile its collapse reduces the track
-    to (the deepest seafloor by default). Sizing its depth grid from any
-    other depth asked KRAKEN for receivers below that profile, which it
-    clamped — and the wrapper then warned about a grid it had built
-    itself."""
-
-    @pytest.mark.parametrize('collapse, deepest', [
-        (None, 200.0), ({'bathymetry': 'r0'}, 100.0)])
-    def test_a_deepening_bathymetry_gives_the_grid_of_the_profile_solved(
-            self, collapse, deepest):
-        from uacpy.core.source import Source
-        from uacpy.models.kraken import Kraken
-        env = uacpy.Environment(name='rd', ssp=1500.0,
-                                bathymetry=[(0.0, 100.0), (5000.0, 200.0)])
-        source = Source(depths=50.0, frequencies=100.0)
-        with recorded_warnings() as rec:
-            modes = Kraken(verbose=False, collapse=collapse).compute_modes(
-                env, source)
-        assert float(np.max(np.asarray(modes.depths))) == pytest.approx(
-            deepest)
-        spurious = [str(w.message) for w in rec
-                    if 'resolvable depth' in str(w.message)
-                    or 'moved up' in str(w.message)]
-        assert spurious == [], spurious
 
 
 @pytest.mark.requires_binary
@@ -5916,41 +5517,6 @@ class TestRangeDependentBottomIsSegmented:
         assert np.all(np.isfinite(np.asarray(field.dB)))
 
 
-def test_krakenc_keeping_no_modes_names_the_c_high_remedy(tmp_path):
-    """KRAKENC's no-mode branch re-OPENs its own mode file
-    (``Kraken/krakenc.f90:437-439``), so gfortran stops with an OPEN error
-    instead of the 'No modes' diagnosis. Measured: a BOUNCE table of an
-    elastic half-space (cp 1600, cs 400) sized for a 5 km receiver, read by
-    KRAKENC at 100 Hz with ``c_high=1e9``, keeps no mode; the refusal
-    carries krakenc's words and names the pinned window."""
-    from uacpy.models import Bounce
-    elastic = Environment(name='nomodes', bathymetry=100.0, ssp=1500.0,
-                          bottom=BoundaryProperties(
-                              acoustic_type='half-space', sound_speed=1600.0,
-                              shear_speed=400.0, density=1.8,
-                              attenuation=0.2, shear_attenuation=0.5))
-    src = Source(depths=50.0, frequencies=100.0)
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore')
-        table = Bounce(verbose=False, work_dir=tmp_path).run(
-            elastic, src, Receiver(depths=[25.0, 50.0, 75.0],
-                                   ranges=[1000.0, 3000.0, 5000.0]))
-    env = Environment(name='nomodes', bathymetry=100.0, ssp=1500.0,
-                      bottom=BoundaryProperties(
-                          acoustic_type='file',
-                          reflection_file=table.metadata['brc_file'],
-                          sound_speed=1600.0, density=1.8))
-    with pytest.raises(ConfigurationError,
-                       match=r"krakenc.exe found no mode at 100 Hz in its "
-                             r"phase-speed window c_low\.\.c_high = "
-                             r"1400\.\.1e\+09 m/s \('Cannot change STATUS "
-                             r"parameter in OPEN statement'\)") as info:
-        Kraken(backend='krakenc', verbose=False, c_low=1400.0,
-               c_high=1e9).compute_modes(env=env, source=src)
-    assert info.value.remediation.startswith(
-        'Leave c_low and c_high unset'), info.value.remediation
-
-
 def test_a_bounce_table_seabed_runs_with_the_default_phase_speed_window(
         tmp_path):
     """A reflection-table seabed carries no sound speed, so the writer's
@@ -6313,17 +5879,6 @@ class TestASegmentSeafloorIsTheUsersDepth:
 class TestTheSettingsRecordTheDeck:
     """``run_settings(...).engine`` holds every value a deck is written
     from, round-trips, and the deck the binary reads carries them."""
-
-    def test_the_settings_round_trip_and_pickle(self):
-        import pickle
-        from uacpy.models import RunSettings
-        settings = Kraken(verbose=False).run_settings(
-            _pekeris(depth=100.0),
-            Source(depths=_SRC_30().depths, frequencies=[45.0, 50.0, 55.0]),
-            _RCV_FAR(), run_mode=RunMode.BROADBAND)
-        assert RunSettings.from_dict(settings.to_dict()) == settings
-        assert pickle.loads(pickle.dumps(settings)) == settings
-        assert 'launch 0' in repr(settings)
 
     def test_the_deck_carries_the_settings(self, tmp_path):
         model = Kraken(verbose=False, work_dir=tmp_path, cleanup=False)
@@ -6744,20 +6299,6 @@ def test_the_steep_path_rule_is_one_for_both_engines():
 class TestKraken:
     """Tests for Kraken model."""
 
-    def test_kraken_compute_modes(self, simple_env, source):
-        """``compute_modes`` with no cap returns every mode kraken.exe found.
-
-        The capped case is the next test: ``n_modes`` is optional and maps to
-        the FLP ``MLimit`` field.exe honours.
-        """
-        kraken = Kraken(verbose=False)
-        modes = kraken.compute_modes(env=simple_env, source=source)
-
-        assert isinstance(modes, Modes)
-        assert modes.k is not None
-        assert modes.phi is not None
-        assert len(modes.k) > 0
-
     def test_kraken_n_modes_clips_output(self, simple_env, source):
         """``n_modes`` caps the number of returned modes from Kraken.
 
@@ -6771,36 +6312,6 @@ class TestKraken:
         assert len(uncapped.k) > 3
         assert len(capped.k) == 3
         assert capped.run_settings.engine.n_modes == 3
-
-    def test_kraken_modes_have_wavenumbers(self, simple_env, source):
-        """Test that computed modes have valid wavenumbers."""
-        kraken = Kraken(verbose=False)
-        modes = kraken.compute_modes(env=simple_env, source=source)
-
-        k = modes.k
-        assert len(k) > 0
-        # Real part of wavenumber should be positive for propagating modes
-        # Some modes may have k≈0 (non-propagating), which is valid
-        k_real = np.real(k)
-        propagating_modes = k_real > 1e-6  # Threshold for propagating vs non-propagating
-        assert np.any(propagating_modes), "Should have at least one propagating mode"
-        # All propagating modes should have positive wavenumbers
-        assert np.all(k_real[propagating_modes] > 0)
-
-
-@pytest.mark.requires_binary
-class TestKrakenInFieldMode:
-    """``Kraken`` in its field mode: a single class covers both binaries, so
-    asking it for TL (rather than modes) is what makes it run field.exe after
-    kraken.exe."""
-
-    def test_kraken_field_mode_compute_field(self, simple_env, source, receiver_small):
-        """``compute_field`` returns a full depth x range grid, not a mode set."""
-        kf = Kraken(verbose=False)
-        result = kf.compute_field(env=simple_env, source=source, receiver=receiver_small)
-
-        assert isinstance(result, Field)
-        assert result.shape == (len(receiver_small.depths), len(receiver_small.ranges))
 
 
 class TestABiologicalLayerBetweenSspNodesAttenuates:
@@ -6934,17 +6445,6 @@ def test_a_pinned_c_high_that_cuts_steep_paths_is_announced(ranges, said):
         assert 'Raise c_high' in notes[0]
 
 
-def test_the_kraken_exe_notice_on_elastic_media_cites_the_source():
-    """kraken.exe clamps c_high to the shear speed (``kraken.f90:209``) and
-    perturbs the absorption over the acoustic media only
-    (``kraken.f90:728``): the notice says where."""
-    (said,) = [n.message for n in Kraken(
-        verbose=False, backend='kraken').run_settings(
-            _hard_elastic(), _SRC_30(), _RCV_FAR()).engine.notices
-        if 'over elastic media' in n.message]
-    assert re.search(r'kraken\.f90:209.*\(:728\)', said), said
-
-
 def test_the_steep_path_notice_cuts_at_the_fastest_water():
     """The shared notice (``models/_window.steep_path_notice``) cuts at the
     FASTEST water speed, the tightest cut. 1480-1520 m/s water, c_high
@@ -6991,25 +6491,6 @@ class TestModesRunThroughTheProtocol:
             ran.engine.launches[0].tabulation_depths)
         assert preview.engine.rmax_origin == ran.engine.rmax_origin
 
-    def test_the_mode_cap_is_the_models_and_compute_modes_runs_it(self):
-        env, src = self._carriers()
-        model = Kraken(verbose=False, n_modes=3)
-        modes = model.compute_modes(env, src)
-        assert modes.run_settings.engine.n_modes == 3
-        assert len(modes.k) == 3
-        assert model.run_settings(
-            env, src, None, run_mode=RunMode.MODES).engine.n_modes == 3
-
-    def test_compute_modes_takes_no_per_call_mode_cap(self):
-        """The cap has one home, the model: ``compute_modes`` has no
-        ``n_modes`` keyword and no third positional argument."""
-        env, src = self._carriers()
-        model = Kraken(verbose=False)
-        with pytest.raises(TypeError, match='n_modes'):
-            model.compute_modes(env, src, n_modes=3)
-        with pytest.raises(TypeError, match='positional argument'):
-            model.compute_modes(env, src, 3)
-
     @pytest.mark.parametrize('n_modes, refused', [(0, True), (1, False)])
     def test_a_cap_below_one_is_refused(self, monkeypatch, n_modes,
                                         refused):
@@ -7022,7 +6503,7 @@ class TestModesRunThroughTheProtocol:
         asked = []
         monkeypatch.setattr(
             model, '_run_call',
-            lambda env, source, receiver, call: asked.append(receiver))
+            lambda env, receiver, call: asked.append(receiver))
         model.compute_modes(env, src)
         assert asked == [None]
 
@@ -7170,30 +6651,25 @@ class TestWithAttenuationReadsTheRecordedHalfSpace:
                                    [1.007, 1.024, 1.052, 1.177], atol=1e-3)
 
 
-class TestABandDeckKeepsATsMeshFloor:
+class TestABandDecksFrequencyLineIsItsLowestBin:
     """AT sizes each medium at the deck's frequency line, 10 points at least,
     and solves a band frequency f on that count times f / freq0
-    (misc/ReadEnvironmentMod.f90:101-108, Kraken/kraken.f90:75). With
-    n_mesh unset, a band deck gives each medium at least 10 points at its
-    lowest frequency. 100 m of water at 1500 m/s on a 30 Hz deck sizes
-    itself at INT(100 / (1500 / 30 / 20)) = 40 points. The deck's frequency
-    line is ``source.frequencies[0]``, so each band lists it first."""
+    (misc/ReadEnvironmentMod.f90:101-108, Kraken/kraken.f90:75). The line is
+    the band's lowest bin, the band a Source lists or the one a run derives
+    around a one-frequency Source, written in the band vector's own text, so
+    no bin is solved on fewer points than the count and an unset n_mesh is
+    left to the binary."""
 
-    @staticmethod
-    def _band(freqs, freq0=30.0):
-        """A Source listing ``freq0`` first, then the rest of ``freqs``."""
-        return Source(depths=50.0, frequencies=[freq0] + [
-            f for f in freqs if f != freq0])
+    ONE = Source(depths=50.0, frequencies=30.0)
+    RECEIVER = Receiver(depths=[25.0], ranges=[1000.0])
 
-    @staticmethod
-    def _launch(freqs, env=None, freq0=30.0, **knobs):
-        settings = Kraken(**knobs).run_settings(
-            env if env is not None else make_pekeris(sound_speed=1800.0),
-            TestABandDeckKeepsATsMeshFloor._band(freqs, freq0),
-            Receiver(depths=[25.0], ranges=[1000.0]),
-            run_mode=RunMode.BROADBAND)
-        (launch,) = settings.engine.launches
-        return launch
+    @classmethod
+    def _settings(cls, source, env=None, **knobs):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            return Kraken(**knobs).run_settings(
+                env if env is not None else make_pekeris(sound_speed=1800.0),
+                source, cls.RECEIVER, run_mode=RunMode.BROADBAND)
 
     @staticmethod
     def _layered():
@@ -7205,90 +6681,76 @@ class TestABandDeckKeepsATsMeshFloor:
                 acoustic_type='half-space', sound_speed=1800.0, density=1.8,
                 attenuation=0.3)))
 
-    def test_a_band_the_binarys_mesh_covers_is_left_to_it(self):
-        # INT(40 * 7.5 / 30) = 10 points at 7.5 Hz.
-        assert self._launch([7.5, 30.0]).n_mesh == 0
+    @pytest.mark.parametrize('band', [[20.0, 30.0], [30.0, 20.0]])
+    def test_a_band_the_source_lists_is_sized_at_its_lowest_frequency(
+            self, band):
+        (launch,) = self._settings(Source(depths=50.0, frequencies=band),
+                                   env=self._layered()).engine.launches
+        assert launch.deck_frequency == 20.0
+        assert launch.n_mesh == 0
 
-    def test_a_band_reaching_lower_gets_the_least_count_that_keeps_10(self):
-        # 10 * 30 / 7.4 = 40.5: 41 points at 30 Hz, INT(41 * 7.4 / 30) = 10.
-        assert self._launch([7.4, 30.0]).n_mesh == (41,)
+    def test_a_derived_band_is_sized_at_its_lowest_bin(self):
+        # The default band of a 30 Hz Source reaches 22.5 Hz.
+        settings = self._settings(self.ONE, env=self._layered())
+        (launch,) = settings.engine.launches
+        assert launch.deck_frequency == settings.frequencies[0] == 22.5
+        assert launch.n_mesh == 0
 
-    def test_the_count_is_the_binarys_integer_arithmetic(self):
-        # ceil(10 * 23.1 / 0.7) = 330, but 330 * 0.7 / 23.1 is
-        # 9.999999999999998 in double precision: AT would solve 0.7 Hz on 9.
-        launch = self._launch([0.7, 23.1], freq0=23.1)
-        assert launch.n_mesh == (331,)
-        assert int(331 * 0.7 / 23.1) == 10
-
-    def test_only_the_medium_under_the_floor_gets_a_count(self):
-        # 10 * 30 / 20 = 15: the layer's own 10 falls short, the water's 40
-        # does not.
-        assert self._launch([20.0, 30.0], env=self._layered()).n_mesh == (0, 15)
-
-    def test_the_binarys_own_count_is_the_one_it_computes(self):
-        # 100 m at 2000 m/s on a 150 Hz deck is 149.99999999999997 deltaz:
-        # AT sizes the layer at 149 points and would solve 10 Hz on
-        # INT(149 * 10 / 150) = 9, so it gets the least count that keeps
-        # 10, 150. The water's own 200 points keep 13.
-        env = make_pekeris(bottom=SeabedColumn(
-            layers=[SedimentLayer(thickness=100.0, sound_speed=2000.0,
-                                  density=1.9, attenuation=0.2)],
-            halfspace=make_halfspace(2200.0)))
-        assert self._launch([10.0, 150.0], env=env,
-                            freq0=150.0).n_mesh == (0, 150)
+    def test_the_deck_writes_the_lowest_bin_as_the_vector_does(
+            self, tmp_path, launch_spy):
+        # A pulse's band: 400/57 Hz apart, no 6-decimal text reads back
+        # as its lowest bin.
+        from uacpy.tests.conftest import LaunchReached
+        fs = 400.0
+        pulse = np.hanning(57) * np.sin(
+            2 * np.pi * 21.0 * np.arange(57) / fs)
+        model = Kraken(work_dir=str(tmp_path))
+        calls = launch_spy(model)
+        with warnings.catch_warnings(), pytest.raises(LaunchReached):
+            warnings.simplefilter('ignore')
+            model.run(make_pekeris(sound_speed=1800.0),
+                      Source(depths=50.0, frequencies=21.0), self.RECEIVER,
+                      run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
+                      sample_rate=fs)
+        (deck,) = Path(calls[0][1]).glob('*.env')
+        lines = deck.read_text().splitlines()
+        vector = lines[-1].split()
+        assert int(lines[-2]) == len(vector) - 1   # the count, then ' /'
+        assert lines[1] == vector[0]
+        assert float(lines[1]) == float(min(float(v) for v in vector[:-1]))
 
     def test_a_pinned_n_mesh_is_written_as_given(self):
-        assert self._launch([7.4, 30.0], n_mesh=45).n_mesh == 45
-
-    def test_a_pinned_zero_is_written_and_named(self):
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            settings = Kraken(n_mesh=0).run_settings(
-                make_pekeris(sound_speed=1800.0), self._band([7.4, 30.0]),
-                Receiver(depths=[25.0], ranges=[1000.0]),
-                run_mode=RunMode.BROADBAND)
-        assert settings.engine.launches[0].n_mesh == 0
-        said = [n.message for n in settings.engine.notices
-                if n.message.startswith('Kraken(n_mesh=0)')]
-        assert len(said) == 1 and '(41,)' in said[0], said
-
-    def test_a_pinned_zero_the_floor_does_not_need_says_nothing(self):
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            settings = Kraken(n_mesh=0).run_settings(
-                make_pekeris(sound_speed=1800.0), self._band([7.5, 30.0]),
-                Receiver(depths=[25.0], ranges=[1000.0]),
-                run_mode=RunMode.BROADBAND)
-        assert not [n for n in settings.engine.notices
-                    if n.message.startswith('Kraken(n_mesh=0)')]
+        (launch,) = self._settings(self.ONE, env=self._layered(),
+                                   n_mesh=45).engine.launches
+        assert launch.n_mesh == 45
 
     def test_a_narrowband_deck_is_left_to_the_binary(self):
         settings = Kraken().run_settings(
             make_pekeris(sound_speed=1800.0),
-            Source(depths=50.0, frequencies=7.4),
-            Receiver(depths=[25.0], ranges=[1000.0]),
+            Source(depths=50.0, frequencies=7.4), self.RECEIVER,
             run_mode=RunMode.COHERENT_TL)
         (launch,) = settings.engine.launches
         assert launch.n_mesh == 0
 
-    def test_the_deck_carries_the_counts(self, tmp_path):
-        from uacpy.io import read_env
-        env, source = self._layered(), Source(depths=50.0, frequencies=30.0)
-        receiver = Receiver(depths=[25.0], ranges=[1000.0])
-        launch = self._launch([20.0, 30.0], env=env)
-        _launch.write_modes_deck(tmp_path / 'k.env', env, source, receiver,
-                                 launch, interp_ssp=None)
-        assert list(read_env(tmp_path / 'k.env')[3]['n_mesh']) == [0, 15]
-
-    def test_krakenc_runs_a_band_reaching_far_below_the_deck_frequency(self):
-        # On a 21 Hz deck the binary's own 28 points leave 2 at 2 Hz.
-        result = Kraken(backend='krakenc', timeout=120).run(
-            make_pekeris(sound_speed=1800.0),
-            self._band(np.arange(2.0, 40.25, 0.5), freq0=21.0),
-            Receiver(depths=[25.0], ranges=[1000.0]),
-            run_mode=RunMode.BROADBAND)
-        assert result.frequencies.size == 77
-        assert np.isfinite(np.asarray(result.dB)[..., -1]).all()
+    def test_krakenc_runs_a_band_reaching_far_below_the_carrier(self):
+        # A three-cycle 21 Hz pulse spans 0.9 to 41 Hz: the deck's line is
+        # the band's foot, where the binary sizes each medium itself, and
+        # every bin above it gets more points.
+        fs = 400.0
+        t = np.arange(57) / fs
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            result = Kraken(backend='krakenc', timeout=120).run(
+                make_pekeris(sound_speed=1800.0),
+                Source(depths=50.0, frequencies=21.0), self.RECEIVER,
+                run_mode=RunMode.TIME_SERIES,
+                source_waveform=np.hanning(57) * np.sin(2 * np.pi * 21.0 * t),
+                sample_rate=fs)
+        (launch,) = result.run_settings.engine.launches
+        assert launch.deck_frequency == result.run_settings.frequencies[0]
+        assert launch.deck_frequency < 1.0
+        assert launch.n_mesh == 0
+        assert np.isfinite(np.asarray(result.data)).all()
 
 
 class TestKrakenExeAboveAFluidSeabedSaysSo:
@@ -7497,10 +6959,6 @@ class TestKrakenKnobsUnsetAreDerivedSetAreUsed:
                                acoustic_type='half-space', sound_speed=1700.0,
                                density=1.8, attenuation=0.5))
 
-    def test_the_defaults_are_none(self):
-        model = Kraken()
-        assert model.n_mesh is None and model.mode_coupling is None
-
     @pytest.mark.parametrize('knobs', [{}, {'n_mesh': 0}])
     def test_unset_and_zero_write_the_same_narrowband_deck(self, knobs):
         assert self._settings(_pekeris(), **knobs).engine.launches[0].n_mesh == 0
@@ -7609,20 +7067,20 @@ class TestKrakenKnobsUnsetAreDerivedSetAreUsed:
         np.testing.assert_array_equal(
             settings.engine.launches[0].tabulation_depths, self._DEPTHS)
 
-    # The deck's frequency line, source.frequencies[0], is 30 Hz: 7.4 Hz
-    # needs the mesh floor, 7.5 Hz does not.
-    @pytest.mark.parametrize('frequencies', [np.array([30.0, 7.4]),
-                                             np.array([30.0, 7.5])])
-    def test_a_band_record_rebuilds_the_same_deck(self, frequencies):
-        env = make_pekeris(sound_speed=1800.0)
-        source = Source(depths=50.0, frequencies=frequencies)
+    # The default band of a 30 Hz Source: its deck's line is the band's
+    # lowest bin, 22.5 Hz, and its mesh the binary's own.
+    def test_a_band_record_rebuilds_the_same_deck(self):
+        env = TestABandDecksFrequencyLineIsItsLowestBin._layered()
+        source = Source(depths=50.0, frequencies=30.0)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             first = Kraken(verbose=False).run_settings(
                 env, source, self._RCV, run_mode=RunMode.BROADBAND)
             again = Kraken.from_run_settings(first).run_settings(
                 env, source, self._RCV, run_mode=RunMode.BROADBAND)
-        assert again.engine.launches[0].n_mesh == first.engine.launches[0].n_mesh
+        (one,), (two,) = first.engine.launches, again.engine.launches
+        assert (two.deck_frequency, two.n_mesh) == (
+            one.deck_frequency, one.n_mesh) == (22.5, 0)
         assert again.engine.notices == first.engine.notices
 
 

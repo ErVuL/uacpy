@@ -7,9 +7,9 @@ import numpy as np
 from typing import Optional, Tuple
 from uacpy.core.run_settings import Notice
 from uacpy.core.boundary import BoundaryType
-from uacpy.core.exceptions import ConfigurationError, ValidityWarning
+from uacpy.core.exceptions import ValidityWarning
 from uacpy.models._window import (
-    C_HIGH_FACTOR, resolve_phase_speed_bounds,
+    C_HIGH_FACTOR, refuse_inverted_window, resolve_phase_speed_bounds,
     c_low_floor_notice as _c_low_floor_notice,
     scholte_wave_notice as _scholte_wave_notice,
     steep_path_notice as _steep_path_notice,
@@ -111,35 +111,6 @@ def _slowest_compressional_speed(env) -> float:
     return min(speeds)
 
 
-def validate_phase_speed_limits(*, pinned_c_high, pinned_c_low):
-    """Check ``0 <= c_low < c_high`` for whichever bound is set.
-
-    ``c_high`` is checked on its own as well as against ``c_low``: with
-    ``c_low=None`` the writer derives the lower bound from the SSP and
-    the bottom, so a non-positive ``c_high`` would otherwise sail past
-    every check here and die inside the Fortran with an empty spectrum.
-    ``leaky_modes=True`` derives ``c_high`` per profile and refuses a pinned
-    one beside it (``Kraken._check_knobs``), so ``pinned_c_high`` is
-    ``None`` then.
-    """
-    cl = pinned_c_low
-    ch = pinned_c_high
-    if cl is not None and cl < 0:
-        raise ConfigurationError(
-            f"c_low must be >= 0, got {cl}."
-        )
-    if ch is not None and ch <= 0:
-        raise ConfigurationError(
-            f"c_high must be > 0, got {ch}: it is the top of the phase-"
-            f"speed window kraken searches for modes, and no mode has a "
-            f"non-positive phase speed."
-        )
-    if cl is not None and ch is not None and ch <= cl:
-        raise ConfigurationError(
-            f"c_high ({ch}) must be strictly greater than c_low ({cl})"
-        )
-
-
 def phase_speed_window(env, profiles, *, backend: str,
                         coupled: bool, collapse, leaky_modes, log,
                         pinned_c_high, pinned_c_low):
@@ -202,15 +173,11 @@ def phase_speed_window(env, profiles, *, backend: str,
                                         pinned_c_high=pinned_c_high)
         c_highs.append(c_high)
         origins.append(origin)
-    for c_high in c_highs:
-        if not c_low < c_high:
-            raise ConfigurationError(
-                f"Kraken phase-speed window requires c_low < c_high: "
-                f"c_low = {c_low:.1f} m/s ({c_low_origin}) is at or "
-                f"above c_high = {c_high:.1f} m/s.",
-                remediation="Widen the pinned bound, or leave both "
-                            "unset to derive the window from the SSP and "
-                            "the seabed.")
+    for c_high, origin in zip(c_highs, origins):
+        refuse_inverted_window('Kraken', c_low, c_high, c_low=pinned_c_low,
+                               c_high=pinned_c_high,
+                               c_low_origin=c_low_origin,
+                               c_high_origin=origin)
     if pinned_c_high is None and not leaky_modes and len(c_highs) == 1:
         log(
             f"c_high auto-derived from env.ssp + bottom = "

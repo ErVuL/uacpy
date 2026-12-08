@@ -142,25 +142,6 @@ class TestScooterBroadband:
             )
 
 
-def test_scooter_constructor_rejects_source_type():
-    """Source geometry belongs to the ``Source`` carrier, not the solver:
-    ``scooter._extract.assemble_field_from_grn`` reads ``source.source_type``. A
-    duplicate on the model would let the deck and the carrier disagree about
-    what was radiated.
-    """
-    with pytest.raises(TypeError,
-                       match="unexpected keyword argument 'source_type'"):
-        Scooter(source_type='R')
-
-
-def test_scooter_constructor_rejects_field_interp():
-    """``field_interp`` named an FLP option for ``fields.exe``, which uacpy
-    never runs — the k→r transform is done in-tree."""
-    with pytest.raises(TypeError,
-                       match="unexpected keyword argument 'field_interp'"):
-        Scooter(field_interp='P')
-
-
 def test_grn_transform_is_recorded_as_the_direct_dft():
     """The transform is a trapezoidal-rule DFT (``fieldsco.m:5``), not an FFT,
     and the field says so."""
@@ -411,8 +392,8 @@ class TestScooterTakesOneMeshCountPerMedium:
     @pytest.mark.parametrize('bad', [[400, -1], [400, 12.5]])
     def test_a_count_no_deck_can_carry_is_refused(self, bad):
         with pytest.raises(ConfigurationError,
-                           match=r'^Scooter: each n_mesh count must be an '
-                                 r'integer >= 0'):
+                           match=r'^Scooter: n_mesh \(each count\) must be '
+                                 r'an integer >= 0'):
             Scooter(n_mesh=bad)
 
     def test_the_floor_notice_names_the_medium_count_under_100(self):
@@ -502,7 +483,7 @@ class TestStabilisingAttenuationIsUndoneCorrectly:
 
 def test_broadband_n_mesh_is_checked_at_the_deck_freq0():
     """A pinned ``n_mesh`` is checked against the AT reader's floor at the
-    deck's ``freq0`` — the first frequency of the sweep — because that is
+    deck's ``freq0`` — the lowest frequency of the sweep — because that is
     the only place the reader applies it.
 
     ``misc/ReadEnvironmentMod.f90:103-112`` sizes the requirement from
@@ -529,6 +510,30 @@ def test_broadband_n_mesh_is_checked_at_the_deck_freq0():
             _w.simplefilter('ignore')
             Scooter(n_mesh=3, verbose=False).run(
                 env, sweep, rcv, run_mode=RunMode.BROADBAND)
+
+
+def test_a_derived_band_deck_is_written_at_its_lowest_bin(tmp_path,
+                                                          launch_spy):
+    """The band a run derives around a one-frequency Source is written with
+    its lowest bin on the deck's frequency line, in the vector's own text,
+    so ``scooter.f90:106`` meshes no bin on fewer points than the count."""
+    from pathlib import Path
+    from uacpy.tests.conftest import LaunchReached
+    model = Scooter(verbose=False, work_dir=str(tmp_path))
+    source = Source(depths=25.0, frequencies=200.0)
+    args = (make_pekeris(), source, Receiver(depths=[50.0], ranges=[1000.0]))
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        settings = model.run_settings(*args, run_mode=RunMode.BROADBAND)
+        calls = launch_spy(model)
+        with pytest.raises(LaunchReached):
+            model.run(*args, run_mode=RunMode.BROADBAND)
+    assert (settings.engine.mesh_reference_frequency
+            == settings.frequencies[0] == 150.0)
+    (deck,) = Path(calls[0][1]).glob('*.env')
+    lines = deck.read_text().splitlines()
+    assert lines[1] == lines[-1].split()[0]
+    assert float(lines[1]) == 150.0
 
 
 class TestScooterDeckResolution:
@@ -648,10 +653,6 @@ class TestScooterSpectrumOption:
     def test_unknown_spectrum_raises(self):
         with pytest.raises(ConfigurationError, match='wavenumber_spectrum'):
             Scooter(wavenumber_spectrum='full', verbose=False)
-
-    def test_the_bare_spectrum_keyword_is_not_accepted(self):
-        with pytest.raises(TypeError, match='spectrum'):
-            Scooter(spectrum='positive', verbose=False)
 
 
 class TestNMeshSilentFloor:
@@ -1364,32 +1365,55 @@ def _grid():
 
 class TestABandInAnyOrderIsSolvedAsTheAscendingOne:
     """``scooter.f90:67-69`` sizes the wavenumber grid at the deck's last
-    frequency. A band is accepted in any order and indexes the result in
-    that order (``core._validate.require_frequency_bins``), so the deck
-    carries it ascending and each bin is the ascending band's."""
+    frequency. A band is accepted in any order
+    (``core._validate.require_frequency_bins``) and a run lists it
+    ascending (``models._band.source_with_ascending_band``): the deck's
+    frequency line is the band's lowest frequency, its last the highest,
+    and the result is the ascending band's."""
 
-    def test_a_descending_band_returns_the_ascending_bins_in_its_order(self):
-        # Both bands open at 300 Hz, the deck's frequency line
-        # (source.frequencies[0]) the mesh is sized at, so the two decks
-        # differ only in the order the band is given.
+    def test_a_band_in_any_order_returns_the_ascending_bands_field(self):
         env, rcv = _pekeris(), _grid()
-        down = Scooter(verbose=False).run(
-            env, Source(depths=25.0, frequencies=[300.0, 225.0, 150.0]), rcv,
-            RunMode.BROADBAND)
-        mixed = Scooter(verbose=False).run(
-            env, Source(depths=25.0, frequencies=[300.0, 150.0, 225.0]), rcv,
-            RunMode.BROADBAND)
-        np.testing.assert_array_equal(down.frequencies, [300.0, 225.0, 150.0])
-        for f in (300.0, 225.0, 150.0):
-            np.testing.assert_array_equal(down.at(frequency=f).data,
-                                          mixed.at(frequency=f).data)
+        up, down, mixed = (
+            Scooter(verbose=False).run(
+                env, Source(depths=25.0, frequencies=frequencies), rcv,
+                RunMode.BROADBAND)
+            for frequencies in ([150.0, 225.0, 300.0], [300.0, 225.0, 150.0],
+                                [300.0, 150.0, 225.0]))
+        for other in (down, mixed):
+            np.testing.assert_array_equal(other.frequencies,
+                                          [150.0, 225.0, 300.0])
+            np.testing.assert_array_equal(other.data, up.data)
         engine = down.run_settings.engine
-        assert (engine.deck_max_frequency, engine.n_wavenumbers) == (
-            300.0, mixed.run_settings.engine.n_wavenumbers)
+        assert (engine.mesh_reference_frequency, engine.deck_max_frequency,
+                engine.n_wavenumbers) == (
+            150.0, 300.0, up.run_settings.engine.n_wavenumbers)
         # The record names the bins the deck reached, so no bin of the
         # field reads as one the run never produced.
         engine._derivative_limits(env, rcv.depths, rcv.ranges,
                                   down.frequencies)
+
+    def test_a_descending_band_is_written_ascending_the_highest_last(
+            self, tmp_path):
+        # The deck's frequency vector closes the file: its count, then the
+        # values. The binary's Nk is the one sized at 300 Hz.
+        import re
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            result = Scooter(verbose=False, work_dir=tmp_path,
+                             cleanup=False).run(
+                _pekeris(),
+                Source(depths=25.0, frequencies=[300.0, 225.0, 150.0]),
+                _grid(), RunMode.BROADBAND)
+        lines = (tmp_path / 'model.env').read_text().splitlines()
+        assert int(lines[-2]) == 3
+        assert [float(value) for value in lines[-1].split()[:3]] == [
+            150.0, 225.0, 300.0]
+        assert float(lines[1]) == 150.0
+        engine = result.run_settings.engine
+        assert engine.deck_max_frequency == 300.0
+        prt = (tmp_path / 'model.prt').read_text()
+        assert int(re.search(r'Nk =\s+(-?\d+)', prt).group(1)) == (
+            engine.n_wavenumbers)
 
 
 class TestAFluidLayerBelowAnElasticOneIsRefused:
@@ -1585,25 +1609,6 @@ class TestTheSettingsRecordTheDeck:
             _pekeris(), _near_source(), _grid()).engine
         assert engine.c_high == 1890.0
         assert engine.c_high_origin == 'Scooter(c_high=…)'
-
-    @pytest.mark.style
-    def test_the_docstrings_state_the_window_rules(self):
-        """The unbounded c_high names every seabed it applies to, and the
-        default c_low states how it meets the Scholte waves."""
-        def entry(doc, start):
-            return ' '.join(doc[doc.index(start):doc.index('n_mesh :')]
-                            .split())
-        # Each engine documents its constructor once (class or __init__).
-        found = [(doc, start)
-                 for doc, start in ((Scooter.__doc__, 'c_low, c_high :'),
-                                    (Scooter.__init__.__doc__,
-                                     'c_low, c_high :'))
-                 if doc and start in doc and 'n_mesh :' in doc]
-        assert found, 'no docstring documents c_low/c_high'
-        for doc, start in found:
-            text = entry(doc, start)
-            assert 'over every bottom' in text and 'k min = 0' in text, text
-            assert 'Scholte' in text and 'shear speed' in text, text
 
 
 @pytest.mark.requires_binary

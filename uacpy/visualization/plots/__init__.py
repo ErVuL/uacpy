@@ -63,7 +63,7 @@ from uacpy.visualization.plots.vector_traces import (  # noqa: F401
     _plot_vector_traces,
 )
 from uacpy.visualization.plots.environment import (
-    plot_environment, plot_ssp, plot_range_profile,
+    plot_environment, plot_ssp, plot_ssp_diagnostics, plot_range_profile,
     plot_bottom_properties, plot_absorption,
 )
 from uacpy.visualization.plots.maps import (
@@ -196,6 +196,7 @@ __all__ = [
     'plot_carrier',
     'plot_environment',
     'plot_ssp',
+    'plot_ssp_diagnostics',
     'plot_range_profile',
     'plot_transfer_function',
     'plot_impulse_response',

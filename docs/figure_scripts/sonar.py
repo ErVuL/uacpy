@@ -42,12 +42,12 @@ DT_ACTIVE = sonar.detection_threshold_energy(
     0.5, 1e-4, bandwidth=100.0, integration_time=0.5)
 
 # ── Two passive budgets. Every level shares one band reference (dB re 1 µPa²
-# per Hz here), which is what makes the differences meaningful.
-PASSIVE_DEEP = dict(source_level_dB=125.0, noise_level_dB=65.0,
-                    directivity_index_dB=15.0,
+# per Hz here), which is what makes the differences meaningful. The target's
+# radiated level is set on the Source of each run, whose TL field carries it.
+SL_DEEP, SL_SHELF = 125.0, 110.0
+PASSIVE_DEEP = dict(noise_level_dB=65.0, directivity_index_dB=15.0,
                     detection_threshold_dB=DT_PASSIVE)
-PASSIVE_SHELF = dict(source_level_dB=110.0, noise_level_dB=75.0,
-                     directivity_index_dB=15.0,
+PASSIVE_SHELF = dict(noise_level_dB=75.0, directivity_index_dB=15.0,
                      detection_threshold_dB=DT_PASSIVE)
 
 SIGMA_DB = 5.6          # Dyer's saturated-multipath signal-excess fluctuation
@@ -74,6 +74,7 @@ CAND_RANGES = np.linspace(500.0, 5000.0, 226)
 def _passive_deep():
     """Deep-water Bellhop TL turned into a passive signal-excess field."""
     env, source, receiver = deep_water()
+    source.source_level_dB = SL_DEEP
     # backend='fortran' keeps the P_D / SE=0 contours byte-stable across
     # rebuilds: the parallel cxx/cuda backends sum TL contributions in
     # thread-completion order, and the ULP-level differences move contour
@@ -91,6 +92,7 @@ def _passive_shelf():
     smooth. Nothing in :mod:`uacpy.sonar` cares which model produced the TL.
     """
     env, source, receiver = shallow_water()
+    source.source_level_dB = SL_SHELF
     tl = Kraken().run(env, source, receiver, run_mode=RunMode.INCOHERENT_TL)
     return env, tl, sonar.passive_signal_excess_field(tl, **PASSIVE_SHELF)
 
@@ -165,7 +167,7 @@ def signal_excess_field():
 def detection_range():
     """The figure of merit as a TL budget, and the range profile it implies."""
     env, _, se = _passive_shelf()
-    fom = sonar.figure_of_merit(**PASSIVE_SHELF)
+    fom = sonar.figure_of_merit(SL_SHELF, **PASSIVE_SHELF)
     cut = se.at(depth=CUT_DEPTH)
     r_det = sonar.detection_ranges_field(cut)
 
@@ -270,6 +272,7 @@ def active_budget():
     level buys nothing at all.
     """
     env, source, _ = shallow_water()
+    source.source_level_dB = ACTIVE_SL
     receiver = uacpy.Receiver(depths=np.linspace(1.0, 99.0, 60),
                               ranges=np.linspace(200.0, 30_000.0, 300))
     tl_field = Kraken().run(env, source, receiver,
@@ -290,10 +293,10 @@ def active_budget():
         pulse_length=PULSE_LENGTH, horizontal_beamwidth=BEAMWIDTH,
         tl_dB=tl_bottom)
 
-    # The same budget over the whole TL field, so its range cut is a Field
-    # the line plotters draw.
-    budget = dict(source_level_dB=ACTIVE_SL, target_strength_dB=ts,
-                  noise_level_dB=ACTIVE_NL, directivity_index_dB=DIRECTIVITY,
+    # The same budget over the whole TL field, which carries the projector's
+    # level, so its range cut is a Field the line plotters draw.
+    budget = dict(target_strength_dB=ts, noise_level_dB=ACTIVE_NL,
+                  directivity_index_dB=DIRECTIVITY,
                   detection_threshold_dB=DT_ACTIVE)
     se_noise = sonar.active_signal_excess_field(tl_field, **budget)
     se_both = sonar.active_signal_excess_field(

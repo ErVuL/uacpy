@@ -994,8 +994,10 @@ class WenzNoise(Exportable):
         points per decade inside the band (at least 33), so the result does
         not depend on the frequencies the spectrum was built on, and it keeps
         the spectrum's slope that the flat ``NL + 10·log10(w)`` shortcut
-        drops. The integral is :func:`uacpy.core.acoustics.band_level`'s, and a
-        silent component's band is ``-inf``.
+        drops. The integral is :func:`uacpy.core.acoustics.band_level`'s bin
+        sum over ``[freq_min, freq_max]``, the grid's end samples taking the
+        half of their bins inside the band, and a silent component's band is
+        ``-inf``.
 
         ``component`` is ``'total'`` (default) or one of ``'wind'``,
         ``'shipping'``, ``'rain'``, ``'thermal'``, ``'turbulence'``.
@@ -1016,7 +1018,7 @@ class WenzNoise(Exportable):
         levels = sum_levels_dB(*(
             _eval_submodel(self._submodels[name], name, f, self._params)
             for name in names))
-        return band_level(levels, f)
+        return band_level(levels, f, freq_min, freq_max)
 
     def decidecade_levels(self, freq_min, freq_max, *, component='total'):
         """Decidecade band levels (dB re 1 µPa²) of the bands overlapping

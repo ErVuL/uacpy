@@ -98,9 +98,11 @@ def _ram_bb(env, src, rcv):
     # Padé order 6 on this pinned 2 m step: at the default 8 mpiramS's root
     # finder can fail to converge on a bin of the band (epade.f90:296-301, a
     # typed error), and which bin, if any, follows the build's arithmetic.
-    return RAM(verbose=False, q_factor=2.0, record_duration=4.0, dr=2.0, dz=0.25,
-               n_pade=6).run(
-        env, src, rcv, run_mode=RunMode.BROADBAND,
+    # The band at 0.25 Hz, the bins the tolerances below were measured on.
+    return RAM(verbose=False, dr=2.0, dz=0.25, n_pade=6).run(
+        env, Source(depths=src.depths,
+                    frequencies=np.linspace(F_LO, F_HI, 2 * N_FREQ - 1)), rcv,
+        run_mode=RunMode.BROADBAND,
     )
 
 

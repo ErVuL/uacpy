@@ -6,7 +6,7 @@ import numbers
 import warnings
 
 import numpy as np
-from typing import List, Tuple, Optional, Union
+from typing import TYPE_CHECKING, List, Tuple, Optional, Union
 from dataclasses import replace as _replace_fields
 
 from uacpy.core._repr import axis, build, extent
@@ -21,8 +21,8 @@ from uacpy.core._grid import (
 )
 from uacpy.core._validate import (
     real_array_or_none, refuse_depth_above_the_surface, refuse_two_columns,
-    scalar_or_none, require_positive, require_real_array, require_real_scalar,
-    require_non_negative, require_strictly_increasing,
+    scalar_or_none, require_finite, require_positive, require_real_array,
+    require_real_scalar, require_non_negative, require_strictly_increasing,
     warn_speed_typed_in_km_per_s, water_pairs, water_property,
 )
 from uacpy.core.collapse import RANGE_COLLAPSE_METHODS, _method_list
@@ -32,6 +32,9 @@ from uacpy.core._carrier import (
     DeepCopyMixin, RevalidateOnAssignMixin, carrier,
 )
 from uacpy.core._export import CarrierExport
+
+if TYPE_CHECKING:
+    from uacpy.core.acoustics.ducts import SSPDiagnostics
 
 __all__ = [
     'SoundSpeedProfile',
@@ -391,6 +394,66 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
             c, z, float(x), method, axis=0, name='depth',
             who="SoundSpeedProfile.sound_speed_at")[0] for x in held])
 
+    def diagnostics(
+        self, *, range: Optional[float] = None,
+        seafloor_depth: Optional[float] = None,
+    ) -> 'SSPDiagnostics':
+        """Channel diagnostics of the profile: axis, sonic layer, surface-duct
+        cutoff, critical depth, depth excess and convergence-zone range.
+
+        The method reads one column and hands it to
+        :func:`uacpy.core.acoustics.ssp_diagnostics`; see that function for the
+        definitions and the limits of validity. A range-dependent profile has
+        one set of diagnostics per column, so ``range`` is required and the
+        column read is the interpolated one, as :meth:`eval` gives it. A
+        range-independent profile has one column, which every range reads, as
+        in :meth:`sound_speed_at`; a ``range`` given is checked on every
+        profile alike.
+
+        Parameters
+        ----------
+        range : float, optional
+            Range (m) of the column read, one finite number; required on a
+            range-dependent profile.
+        seafloor_depth : float, optional
+            Seafloor depth (m) at that range; the profile is read only down to
+            it. Default: the profile's last depth.
+
+        Returns
+        -------
+        SSPDiagnostics
+
+        Raises
+        ------
+        ConfigurationError
+            ``range`` that is not one real number (``value.not_a_number``)
+            or not finite (``value.not_finite``), or missing on a
+            range-dependent profile (``ssp.range_not_pinned``), each with
+            ``parameter='range'``; a column or ``seafloor_depth``
+            :func:`uacpy.core.acoustics.ssp_diagnostics` refuses, under this
+            method's name.
+        """
+        from uacpy.core.acoustics.ducts import _ssp_diagnostics
+        who = 'SoundSpeedProfile.diagnostics'
+        if range is not None:
+            range = require_real_scalar(range, f"{who}: range", hint='m',
+                                        parameter='range')
+            require_finite(range, f"{who}: range", hint='m',
+                           parameter='range')
+        if self.is_range_dependent:
+            if range is None:
+                raise ConfigurationError(
+                    f"{who}: a range-dependent profile has one set of "
+                    f"diagnostics per column ({self.n_ranges} range "
+                    f"columns); pass range=….",
+                    code='ssp.range_not_pinned', parameter='range')
+            column = self.eval(range=range)
+        else:
+            column = self
+        return _ssp_diagnostics(
+            column.depths, column.sound_speed[:, 0],
+            seafloor_depth=seafloor_depth, who=who)
+
     def _replace(self, **changes) -> 'SoundSpeedProfile':
         """A copy through the constructor with ``changes`` applied.
 
@@ -413,8 +476,8 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
                 f"SoundSpeedProfile.{who}: a depth-only slice of a "
                 f"range-dependent profile is ambiguous ({self.n_ranges} range "
                 f"columns). Pin the range too ({who}(depth=…, range=…)) or "
-                f"collapse the range axis first (collapse_range('r0'|'mean'|…))."
-            )
+                f"collapse the range axis first (collapse_range('r0'|'mean'|…)).",
+                code='ssp.range_not_pinned', parameter='range')
 
     def isel(
         self, *, depth: Optional[int] = None, range: Optional[int] = None,

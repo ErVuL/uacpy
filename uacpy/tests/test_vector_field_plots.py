@@ -3,7 +3,10 @@ books draw these quantities: one level map per part, particle-velocity
 vectors at phase snapshots (Fahy, *Sound Intensity*, Fig. 3.11), intensity
 vectors and power-flux streamlines over a level map (Fahy Figs 4.13-4.16,
 10.15), and a vector sensor's stacked traces beside their hodographs
-(Akal & Berkson, *Ocean Seismo-Acoustics*, p.630, Fig. 2)."""
+(Akal & Berkson, *Ocean Seismo-Acoustics*, p.630, Fig. 2). The views name
+the axes of a vector in north, east and down, draw the traces in pascals by
+the medium the vector records, and draw a specific impedance as magnitude
+beside phase."""
 
 import warnings
 
@@ -15,68 +18,18 @@ from matplotlib.patches import FancyArrowPatch
 from matplotlib.quiver import Quiver
 
 import uacpy
-from uacpy.analytic import free_field
 from uacpy.core.exceptions import ConfigurationError
 from uacpy.core.results import VectorField
-
-#: The free field's medium: water at 1500 m/s and 1000 kg/m³.
-_C, _RHO = 1500.0, 1000.0
-#: The source the free fields are radiated from.
-_SOURCE_DEPTH = 50.0
-#: The traces' rate and burst: a 20 ms burst of 100 Hz over 80-120 Hz.
-_FS = 2000.0
-_BURST = np.sin(2 * np.pi * 100.0 * np.arange(0.0, 0.02, 1 / _FS))
+from uacpy.plot import plot_vector_field, plot_vector_traces
+from uacpy.tests.test_vector_field import (
+    BAND, _BURST, _FS, _SOURCE_DEPTH, _band, _derived, _env_and_ned,
+    _on_transect, _spherical, _trace, _traces, _velocity)
 
 
 @pytest.fixture(autouse=True)
 def _close_figures():
     yield
     plt.close('all')
-
-
-def _velocity(frequencies=(200.0,), depths=np.linspace(5.0, 95.0, 19),
-              ranges=np.linspace(20.0, 400.0, 20)):
-    """The free field of a source at 50 m and its exact particle velocity,
-    ``v_R = p/(ρc)·(1 + 1/(ikR))`` along the outward direction (Butler &
-    Sherman, *Transducers and Arrays for Underwater Sound*, §13.3.5, in
-    uacpy's ``exp(+iωt)``), projected on range (radial, away from the
-    source) and on depth (vertical, down): energy flows away from the
-    source, down below it and up above it."""
-    source = uacpy.Source(depths=[_SOURCE_DEPTH],
-                          frequencies=list(frequencies))
-    p = free_field(source, uacpy.Receiver(depths=depths, ranges=ranges),
-                   sound_speed=_C)
-    dz = p.coords['depth'][:, None] - _SOURCE_DEPTH
-    r = p.coords['range'][None, :]
-    frequency = frequencies[0]
-    if 'frequency' in p.coords:
-        dz, r = dz[..., None], r[..., None]
-        frequency = p.coords['frequency']
-    big_r = np.hypot(dz, r)
-    k = 2 * np.pi * frequency / _C
-    v = p.data / (_RHO * _C) * (1 + 1 / (1j * k * big_r))
-    return VectorField({
-        'pressure': p,
-        'radial': p.replace(data=v * r / big_r, kind='velocity_radial',
-                            unit='m/s'),
-        'vertical': p.replace(data=v * dz / big_r, kind='velocity_vertical',
-                              unit='m/s')}, frame='cylindrical')
-
-
-def _band():
-    """The free field over 80-120 Hz (Δf = 5 Hz) on 5 × 5 cells about
-    (50 m, 1000 m)."""
-    return _velocity(frequencies=np.arange(80.0, 122.5, 5.0),
-                     depths=np.linspace(30.0, 70.0, 5),
-                     ranges=np.linspace(900.0, 1100.0, 5))
-
-
-def _trace(vector):
-    """What a vector sensor at (50 m, 1000 m) receives of the burst."""
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore')
-        return vector.to_time_trace(depth=50.0, range=1000.0,
-                                    source_waveform=_BURST, sample_rate=_FS)
 
 
 def _quiver(ax) -> Quiver:
@@ -206,7 +159,7 @@ def test_velocity_arrows_point_the_way_the_particles_move():
 
 @pytest.mark.parametrize('arrow_scale, power, law', [
     ('fourth_root', 0.25, '1/4'), ('sqrt', 0.5, '1/2'),
-    ('linear', 1.0, '|I|$')])
+    ('linear', 1.0, '|$I$|,')])
 def test_arrow_lengths_follow_the_fourth_root_of_the_magnitude(
         arrow_scale, power, law):
     """Fahy draws intensity maps at a length ∝ |I|^¼, so a field over
@@ -630,11 +583,6 @@ def test_a_refused_keyword_is_named_with_what_reads_it():
         assert cause in str(excinfo.value), (cause, str(excinfo.value))
         if 'plot_intensity' not in cause:
             assert 'plot_intensity' not in str(excinfo.value)
-    with pytest.raises(ConfigurationError) as excinfo:
-        uacpy.plot.plot_vector_traces(_trace(_band()).intensity(),
-                                      impedance=1.5e6)
-    assert excinfo.value.code == 'plot.not_velocity'
-    assert 'is an intensity' in str(excinfo.value)
     assert not plt.get_fignums()
 
 
@@ -711,21 +659,6 @@ def test_traces_with_hodographs_draw_one_plane_in_the_cylindrical_frame():
     assert plane.yaxis_inverted()
     fig, axes = uacpy.plot.plot_vector_traces(trace)
     assert len(axes) == 3
-
-
-def test_impedance_draws_the_velocity_in_pascals():
-    """``ρc·v`` beside ``p`` (Jensen et al., *Computational Ocean
-    Acoustics*, eq. 10.65): on one scale, a plane wave's channels match."""
-    trace = _trace(_band())
-    fig, axes = uacpy.plot.plot_vector_traces(trace, impedance=_RHO * _C)
-    assert [a.get_ylabel() for a in axes] == [
-        'p (Pa)', 'ρc·$v_r$ (Pa)', 'ρc·$v_z$ (Pa)']
-    np.testing.assert_allclose(axes[1].lines[0].get_ydata(),
-                               trace.radial.data * _RHO * _C)
-    assert axes[0].get_shared_y_axes().joined(axes[0], axes[1])
-    with pytest.raises(ConfigurationError) as excinfo:
-        uacpy.plot.plot_vector_traces(trace, impedance=-1.0)
-    assert excinfo.value.code == 'value.not_positive'
 
 
 # ── dispatch and refusals ──────────────────────────────────────────────────
@@ -813,3 +746,273 @@ def test_each_view_refuses_what_it_cannot_draw(call, code):
             call()
     assert excinfo.value.code == code
     assert not plt.get_fignums()
+
+
+# ── north, east and down ───────────────────────────────────────────────────
+
+def _in_water(vf):
+    """``vf`` recording the free fields' medium: water of 1 g/cm³ and
+    1500 m/s."""
+    return VectorField(dict(vf.parts), frame=vf.frame, average=vf.average,
+                       orientation=vf.orientation, density=1.0,
+                       sound_speed=1500.0)
+
+
+def test_the_level_maps_draw_every_part_of_a_spectrum():
+    spectrum = _on_transect(_velocity()).to_north_east_down()
+    fig, axes = uacpy.plot.plot_vector_field(spectrum)
+    assert [a.get_title() for a in axes] == [
+        'Acoustic pressure', 'North particle velocity',
+        'East particle velocity', 'Down particle velocity']
+    assert all(a.collections for a in axes)
+    plt.close(fig)
+    fig, axes = uacpy.plot.plot_vector_field(spectrum, style='levels')
+    assert len(axes) == 4
+
+
+@pytest.mark.parametrize('draw', [
+    lambda vf: uacpy.plot.plot_vector_field(vf, style='arrows'),
+    lambda vf: uacpy.plot.plot_intensity(vf.intensity()),
+    lambda vf: uacpy.plot.plot_intensity(vf.intensity(), style='arrows'),
+])
+def test_the_arrow_plots_refuse_a_vector_in_north_east_down(draw):
+    _, ned = _env_and_ned()
+    with pytest.raises(ConfigurationError) as excinfo:
+        draw(ned)
+    assert excinfo.value.code == 'plot.sensor_frame'
+    assert excinfo.value.parameter == 'vf'
+    assert 'to_north_east_down()' in str(excinfo.value)
+    assert 'to_sensor_axes()' in str(excinfo.value)
+    assert not plt.get_fignums()
+
+
+def test_the_traces_of_a_vector_in_north_east_down_draw_with_hodographs():
+    traces = _trace(_on_transect(_band()).to_north_east_down())
+    fig, axes = uacpy.plot.plot_vector_traces(traces)
+    assert len(axes) == 4
+    plt.close(fig)
+    fig, axes = uacpy.plot.plot_vector_traces(traces, show_hodograph=True)
+    assert [a.get_title() for a in axes[4:]] == [
+        'Top (north–east)', 'Side (north–down)', 'Front (east–down)']
+    np.testing.assert_array_equal(axes[5].lines[0].get_xdata(),
+                                  traces.x.data)
+    np.testing.assert_array_equal(axes[5].lines[0].get_ydata(),
+                                  traces.z.data)
+
+
+def test_plot_draws_the_vector_and_the_fields_derived_from_it():
+    _, ned = _env_and_ned()
+    intensity = ned.intensity()
+    drawn = {
+        'vector': (ned, 4),
+        'intensity': (intensity, 3),
+    }
+    for vector, panels in drawn.values():
+        fig, axes = vector.plot()
+        assert len(axes) == panels
+        plt.close(fig)
+    for field in (ned.norm(), intensity.azimuth(), intensity.declination(),
+                  _in_water(ned).energy_density()):
+        fig, _ = field.plot()
+        plt.close(fig)
+
+
+def test_the_angle_maps_of_a_vector_in_north_east_down_use_the_linear_view():
+    """On north, east, down axes the azimuth is a compass bearing, so its
+    cyclic map spans [0, 360) as the bearing does."""
+    _, ned = _env_and_ned()
+    intensity = ned.intensity()
+    expected = {'azimuth': ('twilight', (0.0, 360.0)),
+                'declination': ('RdBu_r', (-90.0, 90.0))}
+    for name, (cmap, limits) in expected.items():
+        fig, axes = getattr(intensity, name)().plot()
+        mesh = [c for c in axes.collections + axes.images
+                if hasattr(c, 'get_cmap')]
+        assert [(m.get_cmap().name, m.get_clim()) for m in mesh] == [
+            (cmap, limits)]
+        plt.close(fig)
+
+
+def test_the_traces_of_a_vector_in_north_east_down_draw_as_one_sensor():
+    traces = _trace(_on_transect(_band()).to_north_east_down())
+    fig, axes = traces.plot()
+    assert len(axes) == 4
+    plt.close(fig)
+    for field in (traces.norm(), _in_water(traces).energy_density()):
+        fig, _ = field.plot()
+        plt.close(fig)
+    fig, _ = traces.intensity().plot()
+    plt.close(fig)
+
+
+# ── north, east and down: the names of the axes ────────────────────────────
+
+def _texts(fig):
+    """Every title and axis label drawn on ``fig``."""
+    found = []
+    for ax in fig.axes:
+        found += [ax.get_title(), ax.get_xlabel(), ax.get_ylabel()]
+    return found
+
+
+def _every_colorbar_label(fig):
+    """The label of every colourbar of ``fig``, panel by panel."""
+    return [bar.ax.get_ylabel() or bar.ax.get_xlabel()
+            for ax in fig.axes for artist in (*ax.collections, *ax.images)
+            if (bar := getattr(artist, 'colorbar', None)) is not None]
+
+
+def _levels(vector):
+    fig, _ = uacpy.plot.plot_vector_field(vector, style='levels')
+    titles = [ax.get_title() for ax in fig.axes if ax.get_title()]
+    return fig, titles[-3:], _every_colorbar_label(fig)[-3:]
+
+
+@pytest.mark.parametrize('quantity', [
+    'velocity', 'intensity', 'reactive_intensity'])
+def test_the_level_panels_of_a_north_east_down_vector_are_titled_by_axis(
+        quantity):
+    vf = _velocity()
+
+    def derive(vector):
+        return {'velocity': lambda: vector,
+                'intensity': vector.intensity,
+                'reactive_intensity': vector.reactive_intensity}[quantity]()
+
+    fig, titles, bars = _levels(derive(_on_transect(vf).to_north_east_down()))
+    for texts in (titles, bars):
+        assert all(text.startswith(word) for text, word in zip(
+            texts, ('North', 'East', 'Down')))
+    plt.close(fig)
+    fig, titles, bars = _levels(derive(vf.to_sensor_axes(30.0)))
+    assert all(t.startswith(w) for t, w in zip(titles, ('X', 'Y', 'Z')))
+    assert all(b.startswith(w) for b, w in zip(
+        bars, ('x ', 'y ', 'z (down) ')))
+
+
+def test_the_level_titles_of_a_north_east_down_velocity_are_exactly_named():
+    fig, titles, bars = _levels(_on_transect(_velocity()).to_north_east_down())
+    assert titles == ['North particle velocity', 'East particle velocity',
+                      'Down particle velocity']
+    assert bars == ['North velocity level (dB re 1 nm/s)',
+                    'East velocity level (dB re 1 nm/s)',
+                    'Down velocity level (dB re 1 nm/s)']
+
+
+@pytest.mark.parametrize('turn', [
+    lambda v: v,
+    lambda v: v.rotate_axes(yaw_deg=10.0).rotate_axes(yaw_deg=-10.0)],
+    ids=['north_east_down', 'turned_and_back'])
+def test_the_traces_and_hodographs_of_a_north_east_down_vector_are_named(
+        turn):
+    ned = turn(_trace(_on_transect(_band()).to_north_east_down()))
+    fig, _ = uacpy.plot.plot_vector_traces(ned, show_hodograph=True)
+    texts = _texts(fig)
+    for symbol in ('$v_N$', '$v_E$', '$v_D$'):
+        assert any(symbol in t for t in texts), symbol
+    for title in ('Top (north–east)', 'Side (north–down)',
+                  'Front (east–down)'):
+        assert title in texts
+    assert not any('$v_x$' in t or 'Top (x–y)' in t for t in texts)
+
+
+def test_the_traces_of_an_intensity_of_a_north_east_down_vector_are_named():
+    traces = _trace(_on_transect(_band()).to_north_east_down()).intensity()
+    fig, _ = uacpy.plot.plot_vector_traces(traces)
+    texts = _texts(fig)
+    for symbol in ('$I_N$', '$I_E$', '$I_D$'):
+        assert any(symbol in t for t in texts), symbol
+
+
+def test_every_other_orientation_keeps_the_x_y_z_labels():
+    for vf in (_trace(_band().to_sensor_axes(30.0)),
+               _trace(_band().to_sensor_axes(0.0))):
+        fig, _ = uacpy.plot.plot_vector_traces(vf, show_hodograph=True)
+        texts = _texts(fig)
+        assert any('$v_x$' in t for t in texts)
+        assert 'Top (x–y)' in texts
+        assert not any('$v_N$' in t for t in texts)
+        plt.close(fig)
+
+
+def test_a_tilted_vector_keeps_the_x_y_z_labels():
+    for rotate in (lambda v: v.to_north_east_down(),
+                   lambda v: v.to_sensor_axes(30.0)):
+        vf = _trace(rotate(_on_transect(_band())).rotate_axes(pitch_deg=10.0))
+        fig, _ = uacpy.plot.plot_vector_traces(vf, show_hodograph=True)
+        texts = [t for ax in fig.axes for t in (
+            ax.get_title(), ax.get_xlabel(), ax.get_ylabel())]
+        assert any('$v_x$' in t for t in texts)
+        assert 'Top (x–y)' in texts
+        assert not any('$v_N$' in t for t in texts)
+        plt.close(fig)
+
+
+# ── the units the traces are drawn in ──────────────────────────────────────
+
+def _sensor():
+    """The traces of a sensor at 3 km and 40 m, which records the medium
+    around it."""
+    return _traces(_derived(frequencies=BAND)).at(range=3000.0, depth=40.0)
+
+
+def test_the_traces_draw_what_the_parts_hold():
+    """A velocity is drawn in m/s, on a value axis of its own beside the
+    pressure's, whatever medium it records; a velocity in pressure units
+    in Pa, on the pressure's one value axis."""
+    sensor = _sensor()
+    fig, axes = plot_vector_traces(sensor)
+    assert [a.get_ylabel() for a in axes] == [
+        'p (Pa)', '$v_r$ (m/s)', '$v_z$ (m/s)']
+    np.testing.assert_array_equal(axes[1].lines[0].get_ydata(),
+                                  sensor.radial.view('real').squeeze())
+    assert not axes[0].get_shared_y_axes().joined(axes[0], axes[1])
+    plt.close(fig)
+    q = sensor.in_pressure_units()
+    fig, axes = plot_vector_traces(q)
+    assert [a.get_ylabel() for a in axes] == [
+        'p (Pa)', 'ρc·$v_r$ (Pa)', 'ρc·$v_z$ (Pa)']
+    np.testing.assert_array_equal(axes[1].lines[0].get_ydata(),
+                                  q.radial.view('real').squeeze())
+    assert all(axes[0].get_shared_y_axes().joined(axes[0], panel)
+               for panel in axes[1:])
+
+
+def test_the_traces_and_hodographs_name_each_part_in_its_own_unit():
+    sensor = _sensor()
+    fig, axes = sensor.plot()
+    assert axes[1].get_ylabel() == '$v_r$ (m/s)'
+    plt.close(fig)
+    fig, axes = plot_vector_traces(sensor, show_hodograph=True)
+    assert axes[3].get_xlabel() == '$v_r$ (m/s)'
+    plt.close(fig)
+    ned = sensor.to_north_east_down()
+    fig, axes = plot_vector_traces(ned)
+    assert [a.get_ylabel() for a in axes[1:]] == [
+        '$v_N$ (m/s)', '$v_E$ (m/s)', '$v_D$ (m/s)']
+    plt.close(fig)
+    fig, axes = plot_vector_traces(ned.in_pressure_units())
+    assert [a.get_ylabel() for a in axes[1:]] == [
+        'ρc·$v_N$ (Pa)', 'ρc·$v_E$ (Pa)', 'ρc·$v_D$ (Pa)']
+
+
+# ── a velocity in pressure units ───────────────────────────────────────────
+
+def test_a_velocity_in_pressure_units_is_drawn_as_level_maps():
+    q = _derived().in_pressure_units()
+    fig, axes = q.plot()
+    assert len(axes) == 3
+    plt.close(fig)
+    with pytest.raises(ConfigurationError) as excinfo:
+        uacpy.plot.plot_intensity(q)
+    assert excinfo.value.code == 'plot.not_an_intensity'
+    assert excinfo.value.parameter == 'iv'
+
+
+def test_the_levels_figure_of_a_velocity_keeps_its_three_panels():
+    vs = _spherical(50.0, np.linspace(10.0, 90.0, 12),
+                    np.linspace(20.0, 400.0, 30))
+    fig, axes = plot_vector_field(vs, style='levels')
+    assert [a.get_title() for a in axes] == [
+        'Acoustic pressure', 'Radial particle velocity',
+        'Vertical (down) particle velocity']

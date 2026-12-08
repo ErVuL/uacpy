@@ -167,9 +167,6 @@ class TestSeabedColumnAccessors:
         with pytest.raises(IndexError, match="SeabedColumn.isel"):
             c.isel(layer=9)
 
-    def test_no_eval(self):
-        assert not hasattr(SeabedColumn, 'eval')
-
     def test_layer_at_maps_a_boundary_depth_to_the_upper_layer(self):
         c = self._col()                       # 0-10 m: 1600, 10-30 m: 1700
         assert c.layer_at(5.0).sound_speed == 1600

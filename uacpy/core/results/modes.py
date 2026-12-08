@@ -287,7 +287,8 @@ class Modes(Result):
                 f"the mode set's media table, not metadata.",
                 remediation="Pass media=MediaTable("
                             + ", ".join(f"{self._METADATA_MEDIA[t]}=..."
-                                        for t in carried) + ").")
+                                        for t in carried) + ").",
+                code='metadata.restates_field', parameter='metadata')
         if media is not None and not isinstance(media, MediaTable):
             raise ConfigurationError(
                 f"Modes: media={media!r} is not a MediaTable.",

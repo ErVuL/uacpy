@@ -179,22 +179,69 @@ def test_every_oases_deck_refusal_carries_a_code():
     assert not missing, 'a refusal without code=:\n  ' + '\n  '.join(missing)
 
 
-def test_the_code_sweep_reads_a_call_and_a_class_default():
-    tree = ast.parse(
-        "class AError(Exception):\n"
-        "    code = 'a.default'\n"
-        "class BError(Exception):\n"
-        "    code: str = None\n"
-        "def f(code):\n"
-        "    raise AError('m', code='a.b')\n"
-        "def g(code):\n"
-        "    raise x.BError('m', code=code)\n"
-        "def h():\n"
-        "    raise ValueError('m', code='not.ours')\n")
-    found = [(cls, getattr(value, 'value', None), line)
-             for cls, value, line in _codes_in(tree, {'AError', 'BError'})]
-    assert sorted(found, key=lambda item: item[2]) == [
-        ('AError', 'a.default', 2), ('AError', 'a.b', 6), ('BError', None, 8)]
+# ── the codes in DOCUMENTATION.md ───────────────────────────────────────────
+
+_DOCUMENTATION = _PACKAGE.parent / 'DOCUMENTATION.md'
+_BACKTICKED_CODE = re.compile(r'`([^`\s]+)`')
+
+
+def _package_codes():
+    """Every code a package exception class can carry: the literals of
+    :func:`_codes_in` (the test above refuses a code that is not one)."""
+    trees = _package_trees()
+    error_names = {node.name for _, tree in trees for node in ast.walk(tree)
+                   if isinstance(node, ast.ClassDef)
+                   and node.name.endswith('Error')}
+    return {value.value for _, tree in trees
+            for _, value, _ in _codes_in(tree, error_names)}
+
+
+def _documented_codes(text):
+    """The codes in backticks in the first cell of a row of a
+    ``| Code | Refused |`` table of ``text``."""
+    codes, in_table = set(), False
+    for line in text.splitlines():
+        if line.strip() == '| Code | Refused |':
+            in_table = True
+        elif not line.startswith('|'):
+            in_table = False
+        elif in_table and line.count('|') >= 3:
+            first_cell = line.split('|')[1]
+            codes.update(token for token in _BACKTICKED_CODE.findall(first_cell)
+                         if _CODE_FORMAT.fullmatch(token))
+    return codes
+
+
+def _documentation_code_problems(text):
+    package, documented = _package_codes(), _documented_codes(text)
+    problems = []
+    if package - documented:
+        problems.append(
+            'refusal codes with no row in a `| Code | Refused |` table of '
+            'DOCUMENTATION.md: ' + ', '.join(sorted(package - documented))
+            + '. Add one row each to the table of the section that '
+              'documents the raising function (or start one there, headed '
+              '`| Code | Refused |`); the raising call is the code= '
+              'argument in the package source.')
+    if documented - package:
+        problems.append(
+            'rows of DOCUMENTATION.md for codes the package no longer '
+            'raises: ' + ', '.join(sorted(documented - package))
+            + '. Delete the row, or correct the code.')
+    return problems
+
+
+def test_every_refusal_code_has_a_row_in_the_documentation():
+    """Each code the package can raise is in backticks in the first cell of
+    a ``| Code | Refused |`` row of ``DOCUMENTATION.md``, and each such row
+    names a code the package raises."""
+    if not _DOCUMENTATION.is_file():
+        pytest.skip('DOCUMENTATION.md is not present')
+    text = _DOCUMENTATION.read_text(encoding='utf-8')
+    # A parser that stopped reading the tables would pass the reverse check.
+    assert len(_documented_codes(text)) >= 40
+    problems = _documentation_code_problems(text)
+    assert not problems, '\n'.join(problems)
 
 
 # ── the shared validators ───────────────────────────────────────────────────
@@ -216,6 +263,10 @@ _VALIDATE_REFUSALS = [
      'index.not_whole', 'layer'),
     (lambda: _validate.require_whole_count(0, 'f', 'sps', 'samples'),
      'count.not_whole', 'sps'),
+    (lambda: _validate.whole_count('n_stability', 2.5, 1),
+     'knob.not_a_whole_count', 'n_stability'),
+    (lambda: _validate.whole_count('Kraken: each n_mesh count', 0, 1),
+     'knob.not_a_whole_count', None),
     (lambda: _validate.require_real_scalar(True, 'X'),
      'value.not_a_number', None),
     (lambda: _validate.require_real_scalar('5', 'f: dz', parameter='dz'),
@@ -250,6 +301,8 @@ _VALIDATE_REFUSALS = [
         np.inf, 'f', 'sample_rate'), 'value.not_finite', 'sample_rate'),
     (lambda: _validate.require_positive_finite_scalar(
         np.nan, 'f', 'sample_rate'), 'value.not_finite', 'sample_rate'),
+    (lambda: _validate.require_probability([0.5, np.nan], 'f', 'pf'),
+     'probability.out_of_range', 'pf'),
     (lambda: _validate.require_generator(7, 'f'),
      'rng.not_a_generator', 'rng'),
     (lambda: _validate.refuse_non_finite_samples(
@@ -332,12 +385,13 @@ _KNOB_REFUSALS = [
      'knob.not_finite', 'freq_min'),
     (lambda: _knobs.non_negative_finite('OASP: freq_min (Hz)', 'x'),
      'knob.not_a_number', 'freq_min'),
+    (lambda: _knobs.band_edges('SPARC', 200.0, 50.0, why='w'),
+     'freq_min.not_below_freq_max', 'freq_min'),
+    (lambda: _knobs.band_edges('OASP', None, 0.0, why='w',
+                               unset_freq_min=0.0),
+     'knob.not_positive', 'freq_max'),
     (lambda: _knobs.boolean_knob('Kraken: leaky_modes', 'no'),
      'knob.not_boolean', 'leaky_modes'),
-    (lambda: _knobs.whole_count('n_stability', 2.5, 1),
-     'knob.not_a_whole_count', 'n_stability'),
-    (lambda: _knobs.whole_count('Kraken: each n_mesh count', 0, 1),
-     'knob.not_a_whole_count', None),
     (lambda: _knobs.refuse_unknown_knob(_Carrier(c_high=None), 'c_hig'),
      'knob.unknown', 'c_hig'),
 ]
@@ -486,9 +540,9 @@ def test_the_positive_guards_give_one_scalar_one_problem(value, problem):
     with pytest.raises(ConfigurationError,
                        match=r'^x must be positive and finite; got '):
         _knobs.positive_finite('x', value)
+    # The pulse-rate check is the scalar guard, naming the run.
     with pytest.raises(ConfigurationError,
-                       match='sample_rate must be a positive finite number '
-                             'of Hz; got '):
+                       match=r'^Kraken\.run\(run_mode=TIME_SERIES\): '):
         _checks.require_timeseries_signal('Kraken', _TIME_SERIES,
                                           np.ones(8), value)
 

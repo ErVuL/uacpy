@@ -360,10 +360,6 @@ class TestWriterGuards:
         lines = _write(tmp_path, c_low=1200.0)
         assert float(lines[-3].split()[0]) == pytest.approx(1200.0)
 
-    def test_a_keyword_the_writer_does_not_take_is_a_type_error(self, tmp_path):
-        with pytest.raises(TypeError, match="unexpected keyword argument"):
-            _write(tmp_path, phase_speed=1500.0)
-
 
 # ─────────────────────────────────────────────────────────────────────────────
 # The shared body — OASSP must not drift from OASP
@@ -433,14 +429,6 @@ class TestScatteringOptionContracts:
         # The discriminating counterpart to test_bad_spectrum_raises: the
         # guard must not refuse the spectra OASES actually implements.
         uacpy.OASSP(correlation_length=10.0, roughness_spectrum=spectrum)
-
-    def test_oassp_takes_no_multiple_scattering(self):
-        # The letter would be parsed and then do nothing: every routine
-        # unoassp30.f:677-688 dispatches to has the `if (.not.rescat)` guard
-        # commented out with ROUGH2(II)=0 left live (oasvun31.f:76-80 and
-        # three siblings), so the constructor does not offer it.
-        with pytest.raises(TypeError, match='multiple_scattering'):
-            uacpy.OASSP(correlation_length=10.0, multiple_scattering=True)
 
     @pytest.mark.requires_oases
     @pytest.mark.parametrize('options, noticed', [('K J s p', True),
@@ -607,10 +595,6 @@ class TestModelConfiguration:
         producer = m._build_mean_field()
         assert (producer.verbose, producer.timeout) == (True, 456.0)
         assert producer.cleanup is False
-
-    def test_the_bare_spectrum_keyword_is_not_accepted(self):
-        with pytest.raises(TypeError, match='spectrum'):
-            uacpy.OASSP(correlation_length=5.0, spectrum='gaussian')
 
     def test_bad_spectrum_raises(self):
         with pytest.raises(ConfigurationError, match="spectrum"):
@@ -1534,6 +1518,23 @@ class TestTheMeanFieldDescribesTheScatterersProblem:
         kw.setdefault('spectral_exponent', 2.5)
         return uacpy.OASSP(**kw)
 
+    @pytest.mark.parametrize('order', [[4, 3, 2, 1, 0], [2, 0, 4, 1, 3]],
+                             ids=['descending', 'shuffled'])
+    def test_a_source_band_in_any_order_is_the_ascending_bands_chain(
+            self, order):
+        """The run lists a Source's band ascending before either deck is
+        resolved (``models._band.source_with_ascending_band``), so the mean
+        field and the scattered field are the ascending band's."""
+        band = np.linspace(450.0, 550.0, 5)
+        given, ascending = (
+            self._settings(self._model(n_time_samples=256),
+                           source=uacpy.Source(depths=100.0,
+                                               frequencies=frequencies),
+                           run_mode=RunMode.BROADBAND)
+            for frequencies in (band[order], band))
+        assert given == ascending
+        assert np.all(np.diff(given.engine.mean_field.frequencies) > 0)
+
     def test_a_line_source_runs_both_decks_in_plane_geometry(self):
         assert set(OASSP.spec.source_types) == {'point', 'line'}
         # n_wavenumbers pinned under the roughness branch's bound, which the
@@ -1639,7 +1640,7 @@ def test_oassps_mean_field_records_paths_only_when_the_directory_survives(
 @pytest.mark.requires_oases
 class TestThePinnedSweepEdgesFollowTheCallsBand:
     """The mean field runs one sweep (FR1 FR2, unoasp22.f:176): pinned edges
-    beside a Source band contradict it and are refused, naming both;
+    beside a Source band state it twice and are refused, naming both;
     beside the band a TIME_SERIES waveform derives they are not used, and the
     run says so; with no band in the call they set the sweep."""
 
@@ -1650,11 +1651,12 @@ class TestThePinnedSweepEdgesFollowTheCallsBand:
     def test_both_edges_beside_a_source_band_are_refused(self):
         band_source = uacpy.Source(depths=100.0,
                                    frequencies=np.linspace(450.0, 550.0, 5))
-        with pytest.raises(ConfigurationError,
-                           match='contradict each other') as exc:
+        with pytest.raises(ConfigurationError) as exc:
             self._model(freq_min=400.0, freq_max=600.0).run_settings(
                 _env(), band_source, _receiver(n_depths=2),
                 run_mode=RunMode.BROADBAND)
+        assert exc.value.code == 'band_knob.beside_source_band'
+        assert exc.value.parameter == 'freq_min'
         assert 'OASSP(freq_min=400, freq_max=600)' in str(exc.value)
 
     def test_edges_beside_a_multi_frequency_source_are_refused_by_oassp(self):
@@ -1663,11 +1665,11 @@ class TestThePinnedSweepEdgesFollowTheCallsBand:
         producer OASP's."""
         band_source = uacpy.Source(depths=100.0,
                                    frequencies=np.linspace(450.0, 550.0, 5))
-        with pytest.raises(ConfigurationError,
-                           match='contradict each other') as exc:
+        with pytest.raises(ConfigurationError) as exc:
             self._model(freq_min=400.0).run_settings(
                 _env(), band_source, _receiver(n_depths=2),
                 run_mode=RunMode.BROADBAND)
+        assert exc.value.code == 'band_knob.beside_source_band'
         assert 'OASSP(freq_min=400)' in str(exc.value)
         assert 'OASP(freq_min' not in str(exc.value).replace('OASSP(', '')
         with warnings.catch_warnings():

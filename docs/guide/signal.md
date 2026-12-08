@@ -31,7 +31,7 @@ processing are in [`sonar.md`](sonar.md).
 | give me a signal | `generate` | chirps, tone bursts, Ricker/Gaussian/N-wave, the SPARC pulse library; m-sequences and BPSK; PSD-to-time-series realisation, band-limited noise (SNR mixing is `uacpy.comms.awgn`) |
 | measure this signal | `spectral`, `cqt`, `timefreq`, `bands`, `spectrum_at` | `welch`, `constant_q`, `sound_exposure` and a `probabilistic_` twin of each; the constant-Q transform and spectrogram; Hilbert, spectrogram, wavelet, Wigner-Ville, cepstrum; decidecade (ISO 18405) band edges and levels; the phasor of a tone in a record |
 | what does this array see | `beamforming`, `gathers` | beamforming and steering vectors (see [`arrays.md`](arrays.md)), plus the f-k, tau-p and Radon gather transforms, **the f-k inverse and the tau-p / Radon adjoints** — the ones that take a receiver spacing `dx` |
-| is my transmission in there | `detect` | matched filter, pulse compression, processing gain, ambiguity |
+| is my transmission in there | `detect` | matched filter, pulse compression, processing gain, ambiguity, CFAR normalisation |
 | what did the channel do to it | `frf`, `channel`, `delay_profile`, `dispersion` | frequency-response estimation (`frf_welch`, `etfe`, `periodic_etfe`, `lsfir`, and `FRF` to configure one), impulse response and received-signal simulation, delay spread and coherence bandwidth, modal group speeds and waveguide warping |
 
 You will not type those names: every public name is re-exported from
@@ -215,7 +215,7 @@ utilities guide.
 | `decidecade_bands(freq_min, freq_max)` | `(lower, centers, upper)` of every IEC 61260-1 base-10 band overlapping the range, `0 < freq_min <= freq_max`; `decidecade_bands(f, f)` is the band holding `f` (every band bounded by `f` when `f` is a band edge) | Hz |
 | `octave_bands(freq_min, freq_max, *, base=10)` | the same for the IEC 61260-1 octaves, every third decidecade (`base=2`: exact octaves) | Hz |
 | `standard_bands(freq_min, freq_max, *, band_type='decidecade', sample_rate=None, n_bands=None)` | `(lower, centers, upper)`: the bands `sound_exposure` reports that range on | Hz |
-| `band_levels(psd, frequencies, *, band_type='decidecade', freq_min=None, freq_max=None, ref=1e-6, axis=-1)` | `BandLevels(centers, levels_dB)` on the `band_type` ladder — unset, every band overlapping the grid (the two end bands normally `NaN`, partly outside it); `freq_min`/`freq_max` select the bands `sound_exposure` reports that span on — carrying `.lower`, `.upper`, `.band_type`, `.ref`; `psd` may hold one spectrum per channel (frequency along `axis`, the last by default as `welch` returns them), and `levels_dB` then holds one band row per channel, bands last; `.plot()` draws it (`.plot(channel=i)` for one row of a multichannel result); a density estimate gives its own, `welch(x, fs).band_levels(band_type=, freq_min=, freq_max=, ref=)` (another scaling refused) | dB re `ref²` |
+| `band_levels(psd, frequencies, *, band_type='decidecade', freq_min=None, freq_max=None, ref=1e-6, axis=-1)` | `BandLevels(centers, levels_dB)` on the `band_type` ladder, the bins of a PSD estimate summed into each band as `sound_exposure` sums them — unset, every band overlapping the grid (one reaching past the grid's bins is `NaN`); `freq_min`/`freq_max` select the bands `sound_exposure` reports that span on — carrying `.lower`, `.upper`, `.band_type`, `.ref`; `psd` may hold one spectrum per channel (frequency along `axis`, the last by default as `welch` returns them), and `levels_dB` then holds one band row per channel, bands last; `.plot()` draws it (`.plot(channel=i)` for one row of a multichannel result); a density estimate gives its own, `welch(x, fs).band_levels(band_type=, freq_min=, freq_max=, ref=)` (another scaling refused) | dB re `ref²` |
 
 `welch`'s unset `nperseg` takes 8192 samples (uacpy guidance: about 1 Hz bins
 at an 8 kHz rate), or the whole record when that is shorter; a given `nperseg`
@@ -278,7 +278,7 @@ against −93.7 dB with `detrend=False` (spectrogram, worst frame: −59.6 again
 remove. `axis=` names the time axis
 of a multichannel record, and the result carries frequency last (one spectrum
 per channel). Left unset it is the last axis, as in scipy — except that an
-array shaped like `read_wav`'s `(n_samples, n_channels)` is refused rather than
+array shaped like `read_wav`'s `(n_samples, n_channels)` is refused (`axis.ambiguous`) rather than
 transformed across its channels (48 000 two-bin "spectra" for a 3-channel
 second at 48 kHz); pass `axis=0` for it. `spectrogram`, `constant_q` and
 `sound_exposure` take the same `axis=`; `sound_exposure` returns one band row
@@ -296,10 +296,10 @@ ref)` in dB re `ref²` (1 µPa by default; dB re 1 µPa²/Hz for a density), so
 `est.level_dB()` replaces a hand-written `10 * np.log10(est.power / 1e-6**2)`
 and its ref-versus-ref² slip. A `SpectrogramResult` and a
 `CQSpectrogramResult` have the same method; an `STFTResult` holds complex
-coefficients, not a power, and has none. `est.band_levels()` integrates a
-density estimate into the standard bands, `band_levels(est.power,
+coefficients, not a power, and has none. `est.band_levels()` sums the bins of
+a density estimate into the standard bands, `band_levels(est.power,
 est.frequencies)` in one call (`band_type=`, `ref=` passed on); a per-bin
-`scaling='spectrum'` estimate is refused, since integrating it would count
+`scaling='spectrum'` estimate is refused, since the sum would count
 each bin's power again by its width.
 
 The histogram estimators draw themselves the same way:
@@ -389,9 +389,14 @@ proportion to the overlap, so a band integrates exactly its own width. Raising
 `nperseg` to about `10·sample_rate/2.3` (4.3 s of record) resolves them, at the
 cost of time resolution.
 
-Because the bins are weighted by overlap, `sound_exposure` and
-`band_levels` (a PSD integrated over the exact band edges) measure
-the same band widths. Counting whole bins instead — each bin in the band its
+`band_levels` sums the bins of a PSD estimate by the same rule, so the two
+measure the same band widths: a band spectrum made from FFT lines takes each
+line's constant density by the part of the line inside the band (Randall,
+"Spectral Analysis and Correlation" §4, in Havelock, Kuwano and Vorländer,
+*Handbook of Signal Processing in Acoustics*). It is the one rule by which
+the package integrates a spectral density: `acoustics.integrate_psd`,
+`acoustics.band_level` and `noise.weighted_level` sum the bins of a model
+curve the same way. Counting whole bins instead — each bin in the band its
 centre falls in — measures the 10 Hz band (2.31 Hz wide) over 3 bins, +1.14 dB
 on a flat spectrum, and the 16 Hz band (3.66 Hz) over 3 bins, −0.86 dB; the
 weights remove that. What remains between the two on one record is the
@@ -428,12 +433,13 @@ so a column integrates (`pdf[:, i].sum() * level_step_dB == 1`) and cumulates
 as it stands; a frequency with no level inside the window is a `NaN` column,
 and the plot draws empty bins blank. A silent segment (digital silence, a
 zero-padded gap, a duty-cycled recorder's blank) has no level: `power_to_dB`
-gives it the −600 dB no-energy marker, and averaged in, one silent second in
-100 s would move `mean_dB` by about −7 dB and `std_dB` from ~6 to ~68 dB. So
-the marker is left out of `pdf`, `mean_dB` and `std_dB` wherever the population
-carries energy, with one `FallbackWarning` counting the levels left out; a
-frequency that is silent in every segment keeps the marker as its `mean_dB`.
-`.percentiles(q)` keeps it too, below every level. Both go through user-level functions on plain
+gives it `-inf` (no energy), and averaged in, one silent second would make
+`mean_dB` `-inf`. So a silent level is left out of `pdf`, `mean_dB` and
+`std_dB` wherever the population carries energy, with one `FallbackWarning`
+counting the levels left out; a frequency that is silent in every segment
+has `mean_dB = -inf` and `std_dB = 0`. `.percentiles(q)` keeps a silent
+level, below every level: a percentile whose lower order statistic is
+silent is `-inf`. Both go through user-level functions on plain
 arrays: `level_histogram(levels_dB, level_edges_dB, *, axis=0)` returns
 `(pdf, mean_dB, std_dB)`, the histogram every `probabilistic_*` estimator
 builds, and `level_percentiles(levels_dB, q, *, axis=0)` returns the
@@ -513,39 +519,28 @@ density level are different quantities and are only equal in a 1 Hz band.**
 The 316 Hz bar is the one visible departure from the smooth trend: that is the
 tonal, whose energy is confined to one band and so survives integration intact.
 
-The end bands come back `nan`, and no amount of widening will change that. The
-band set is generated *from the grid you supply* — `band_levels`
-takes your grid's smallest positive and largest frequency and asks for every
-decidecade band that **overlaps** that span. Overlapping, not contained: so
-unless an endpoint happens to land exactly on a band edge, the outermost band on
-each side reaches past the support, and a partial integral is not a band level.
-Those two bands are returned as `nan`, deliberately without a warning: it
-would fire on every well-formed call. Mask them with `np.isfinite(levels)`.
+The two end bands come back `nan` here. The band set is generated *from the
+grid you supply* — `band_levels` takes your grid's smallest positive and
+largest frequency and asks for every decidecade band that **overlaps** that
+span. Overlapping, not contained: the outermost band on each side reaches past
+the grid's bins, which end half a bin beyond the first and the last sample,
+and a partial sum is not a band level. Such a band is returned as `nan`,
+deliberately without a warning: it would fire on every well-formed call. Mask
+it with `np.isfinite(levels)`.
 
-**"Slice generously" is not a remedy, because widening the grid moves the two
-`nan` bands outward without ever removing them.** Widening this page's
-20 Hz–11 kHz support by a decade at each end, three times over, gives 28, 48, 68
-and 88 bands — and **exactly two `nan`, at the first and last position, every
-time**. Across 300 randomly drawn grids the count was 2 every time. The two
-useful responses are to **trim**: `centers[1:-1]`, `levels[1:-1]` leaves 26
-finite bands here, from 25.1 Hz to 7.94 kHz; or, when you need a *specific* band
-set complete, to supply support running one decidecade past the outermost band
-you want and then drop the `nan` entries — that recipe delivered every requested
-band finite on all eight band ranges tried.
+To get a complete set, name its span: `band_levels(..., freq_min=25.0,
+freq_max=8000.0)` returns the 26 bands from 25.1 Hz to 7.94 kHz here, all
+finite, the bands `sound_exposure` reports on that span. A wider crop only
+moves the end bands outward. An end band is covered when the grid's end sample
+lies within half a bin of the band's outer edge: the last band normally is
+not, and stays `nan`; the first is where the bands are narrower than half a
+bin, and always on a spectrum that keeps its 0 Hz sample, whose first band
+lies inside the bin above 0 Hz.
 
-The exception is that "unless": if both endpoints land *exactly* on decidecade
-band edges, nothing overhangs and no band is `nan`. `decidecade_bands(100, 1000)` returns 11 bands
-spanning 89.1251–1122.0185 Hz, and a PSD on exactly that span yields 11 bands
-and zero `nan`. Do not build on it, though — it is knife-edge. Alignment held
-for 5 of 8 band ranges tried; the other 3 pulled in a neighbouring band on each
-side through floating-point round-off in the overlap test, and those came back
-`nan`. Perturbing an aligned endpoint by one part in 10¹² was enough to bring
-the `nan` back. Trim the ends instead.
-
-`band_levels` also warns, once, if any band straddled fewer than two
-PSD grid points; such a band's level rests almost entirely on its interpolated
-band edges rather than on integrated data. If you see that warning, your PSD
-grid is too coarse at the bottom of the band set — raise `nperseg`.
+`band_levels` also warns, once, if any band holds fewer than two PSD samples;
+such a band's level is a share of one or two bins rather than a sum over its
+own. If you see that warning, your PSD grid is too coarse at the bottom of the
+band set — raise `nperseg`.
 
 ---
 
@@ -1233,6 +1228,9 @@ a test that checks only angles will not see it.
 | `pulse_compression(received, replica, sample_rate, *, normalize=True, axis=None)` | `(lags, compressed)` | the same, with a delay axis in seconds |
 | `processing_gain_dB(bandwidth, duration)` | float, dB | `10·log10(B·T)`; `bandwidth` is the **waveform's** bandwidth, not the receiver's, so a CW pulse (`B ≈ 1/T`) correctly returns 0 dB |
 | `ambiguity_function(waveform, sample_rate, *, doppler_shifts=None, n_doppler_shifts=None)` | `AmbiguityResult(delays, doppler_shifts, amplitude)` | narrowband `\|χ(τ, ν)\|`, normalised to 1 at the origin; unset, 101 shifts over ±`sample_rate/20` (uacpy guidance); `n_doppler_shifts` given with `doppler_shifts` gets a `FallbackWarning` |
+| `cfar_normalize(intensity, *, n_training, n_guard=0, method='cell_averaging', rank=None, axis=None)` | ndarray, the shape of `intensity` | `Y/λ̂`: each cell over the background estimated from `n_training/2` cells either side of it, outside `n_guard` guard cells a side; NaN where the window does not fit; `intensity` is `np.abs(z)**2`, not complex. [CFAR in the sonar guide](sonar.md#cfar-normalising-by-the-background) |
+| `cfar_threshold(pf, *, n_independent, method='cell_averaging', rank=None)` | float | the linear threshold `h` on that statistic for a false-alarm probability, in exponential noise, from `n_independent` independent training cells (the equivalent count of an oversampled window, not `n_training`); compare `cfar_normalize(...) > h`. [CFAR in the sonar guide](sonar.md#cfar-normalising-by-the-background) |
+| `cfar_loss_dB(pd, pf, *, n_independent, method='cell_averaging', rank=None)` | float, dB | the SNR a CFAR normaliser costs against a known background, for a Gaussian-fluctuating signal, one pulse. [CFAR in the sonar guide](sonar.md#cfar-normalising-by-the-background) |
 
 `normalize=True` divides by the replica energy, so a perfectly matched
 unit-amplitude echo compresses to unit peak. Feed both arguments as analytic

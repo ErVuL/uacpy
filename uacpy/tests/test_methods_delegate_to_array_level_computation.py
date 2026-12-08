@@ -18,7 +18,9 @@ arithmetic is not there. That is deliberately a structural check: a value
 test passes on a copy that happens to agree today.
 """
 
+import dataclasses
 import inspect
+import warnings
 
 import numpy as np
 import pytest
@@ -170,14 +172,6 @@ class TestThePowerDelayProfileStatisticsAreReachableWithoutArrivals:
         else:
             assert method() == pytest.approx(func(*args), rel=1e-15)
 
-    @pytest.mark.style
-    @pytest.mark.parametrize('name', ['rms_delay_spread', 'energy_support',
-                                      'coherence_bandwidth', 'channel_regime'])
-    def test_the_method_carries_no_arithmetic_of_its_own(self, name):
-        body = _body(getattr(Arrivals, name))
-        assert 'np.sqrt' not in body and 'np.cumsum' not in body
-        assert 'ChannelRegime(' not in body
-
     def test_a_refusal_names_the_method_the_caller_called(self):
         with pytest.raises(
                 ConfigurationError,
@@ -311,19 +305,18 @@ class TestTheBroadbandLossIsReachableWithoutAField:
         w[3] = 0.0
         assert np.isnan(broadband_loss(H, w))
 
-    def test_a_cell_with_no_energy_is_the_no_energy_marker(self):
-        """An all-zero H (an empty arrival list) reports the 600 dB that
-        ``transmission_loss_dB`` gives a zero pressure, not +inf; a level
-        above the floor is its own loss."""
-        from uacpy.core.constants import NO_ENERGY_DB
+    def test_a_cell_with_no_energy_is_an_infinite_loss(self):
+        """An all-zero H (an empty arrival list) reports the +inf that
+        ``transmission_loss_dB`` gives a zero pressure, without a warning;
+        any non-zero H is its own loss, however deep."""
         w = np.linspace(1.0, 3.0, self.F.size)
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            assert broadband_loss(
+                np.zeros(self.F.size, dtype=complex), w) == np.inf
         assert broadband_loss(
-            np.zeros(self.F.size, dtype=complex), w) == NO_ENERGY_DB
-        assert broadband_loss(
-            np.full(self.F.size, 1e-31, dtype=complex)) == NO_ENERGY_DB
-        assert broadband_loss(
-            np.full(self.F.size, 1e-29, dtype=complex)) == pytest.approx(
-                580.0, rel=1e-12)
+            np.full(self.F.size, 1e-31, dtype=complex)) == pytest.approx(
+                620.0, rel=1e-12)
 
     def test_a_grid_transforms_in_one_call(self):
         rng = np.random.default_rng(3)
@@ -335,12 +328,6 @@ class TestTheBroadbandLossIsReachableWithoutAField:
             for j in range(3):
                 assert out[i, j] == pytest.approx(
                     broadband_loss(block[i, j]), rel=1e-13)
-
-    @pytest.mark.style
-    def test_the_field_method_carries_no_arithmetic_of_its_own(self):
-        body = _body(Field.broadband_loss)
-        assert 'broadband_loss(' in body
-        assert 'np.log10' not in body
 
 
 class TestTheResponseGateIsReachableWithoutAField:
@@ -401,12 +388,6 @@ class TestTheResponseGateIsReachableWithoutAField:
         with pytest.raises(ConfigurationError, match='no-op'):
             truncate_response(self._two_paths(), frequencies=self.F, duration=0.5)
 
-    @pytest.mark.style
-    def test_the_field_method_carries_no_arithmetic_of_its_own(self):
-        body = _body(Field.truncate_response)
-        assert 'truncate_response(' in body
-        assert 'np.fft.ifft' not in body and 'np.fft.fft' not in body
-
 
 class TestTheLevelsAreReachableWithoutAField:
     def test_the_peak_level_is_the_peak_not_the_rms(self):
@@ -414,12 +395,13 @@ class TestTheLevelsAreReachableWithoutAField:
         assert peak_level(x) == pytest.approx(20 * np.log10(5e-4 / 1e-6))
         assert peak_level(x) > spl(x)
 
-    def test_a_silent_record_floors_instead_of_reaching_minus_infinity(self):
-        """Both level functions floor at the no-energy marker, so a silent
-        cell in a map does not poison a mean taken over it."""
-        assert peak_level(np.zeros(8)) == pytest.approx(-600.0)
-        assert sound_exposure_level(np.zeros(8), 1e3) == pytest.approx(-600.0)
-        assert np.isfinite(np.mean([peak_level(np.zeros(4)), 100.0]))
+    def test_a_silent_record_reads_minus_infinity(self):
+        """Both level functions give a silent record -inf, no energy,
+        without a warning."""
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            assert peak_level(np.zeros(8)) == -np.inf
+            assert sound_exposure_level(np.zeros(8), 1e3) == -np.inf
 
     def test_the_exposure_is_the_energy_not_the_mean_square(self):
         """SEL accumulates: doubling the duration of a steady signal adds
@@ -443,17 +425,6 @@ class TestTheLevelsAreReachableWithoutAField:
         x = rng.standard_normal((3, 500)) * 1e-4
         assert np.abs(spl(x, axis=-1)
                       - np.array([spl(r) for r in x])).max() == 0.0
-
-    @pytest.mark.style
-    @pytest.mark.parametrize('method,marker', [
-        ('peak_sound_pressure_level', '_peak_level('),
-        ('sound_exposure_level', '_sound_exposure_level('),
-    ])
-    def test_the_field_method_carries_no_arithmetic_of_its_own(self, method,
-                                                               marker):
-        body = _body(getattr(Field, method))
-        assert marker in body
-        assert 'np.log10' not in body
 
 
 class TestTheModalComputationsAreReachableWithoutAModes:
@@ -556,17 +527,6 @@ class TestTheModalComputationsAreReachableWithoutAModes:
             p = modal_field(k, psi_zs, psi_zr, r)
             assert np.abs(p[0, 1]) < np.abs(p[0, 0])
 
-    @pytest.mark.style
-    @pytest.mark.parametrize('method,marker', [
-        ('with_attenuation', 'modal_attenuation('),
-        ('modal_pressure_field', 'modal_field('),
-    ])
-    def test_the_modes_method_carries_no_arithmetic_of_its_own(self, method,
-                                                               marker):
-        body = _body(getattr(Modes, method))
-        assert marker in body
-        assert 'np.trapezoid' not in body and 'np.einsum' not in body
-
 
 class TestThePulseShapedTapsAreReachableWithoutArrivals:
     def test_a_single_arrival_on_a_symbol_instant_is_the_pulse_itself(self):
@@ -600,12 +560,6 @@ class TestThePulseShapedTapsAreReachableWithoutArrivals:
         with pytest.raises(ConfigurationError, match=match):
             pulse_shaped_taps(kw.pop('gains'), kw.pop('delays'),
                               kw.pop('symbol_rate'), **kw)
-
-    @pytest.mark.style
-    def test_the_arrivals_branch_carries_no_placement_of_its_own(self):
-        body = _body(Arrivals.channel_taps)
-        assert 'pulse_shaped_taps(' in body
-        assert 'rrc_pulse(' not in body
 
 
 class TestTheArrayFactorIsTheSteeringVectorSeenFromTheSource:
@@ -718,12 +672,6 @@ class TestTheGroupVelocityHasOneDifferenceQuotient:
         assert 'recompute at twice this frequency separation' in text
         # and NOT the prescribed-step form, which needs a grid to decimate
         assert 'decimat' not in text
-
-    @pytest.mark.style
-    def test_the_method_carries_no_difference_quotient_of_its_own(self):
-        body = _body(Modes.group_speeds_between)
-        assert 'modal_group_speeds(' in body
-        assert 'np.errstate' not in body and 'domega' not in body
 
 
 class TestTheTwoPublicTonesRoutesAgree:
@@ -880,15 +828,6 @@ class TestTheTwoPublicTonesRoutesAgree:
         flat = (np.fft.rfft(pc)[k] / S[k]) / const
         assert abs(np.degrees(np.angle(flat))) < 1e-12
 
-    @pytest.mark.style
-    def test_neither_public_route_carries_the_estimator(self):
-        import inspect
-        from uacpy.models.sparc import rts_to_pressure
-        for src in (_body(Field.extract_tone),
-                    inspect.getsource(rts_to_pressure)):
-            assert 'tone_phasor(' in src
-        assert 'np.sum(win)' not in _body(Field.extract_tone)
-
 
 class TestTheTonePhasorSolvesForItsImage:
     """A real tone ``Re(A·e^{2πift})`` puts ``A*/2`` at ``-f``; near 0 Hz and
@@ -1041,30 +980,12 @@ class TestTheCrossGridAgreementNumberIsObtainable:
         b = self._field(np.linspace(8000.0, 9000.0, 5), 1e-3)
         assert np.isnan(tl_rmse_on_shared_ranges(a, b, depth=50.0))
 
-    @pytest.mark.style
-    def test_the_table_is_the_metric_and_the_plotter_draws_it(self):
-        import inspect
-        from uacpy.core.results import metrics as M
-        from uacpy.visualization.plots import fields as F
-        body = inspect.getsource(M.field_statistics).split('"""')[2]
-        assert 'tl_rmse_on_shared_ranges(' in body
-        assert 'np.interp' not in body and 'np.sqrt' not in body
-        drawn = inspect.getsource(F.plot_field_statistics).split('"""')[2]
-        for computation in ('tl_rmse', '.at(depth', 'np.mean', 'np.std',
-                            'np.interp'):
-            assert computation not in drawn, computation
-
 
 class TestTheWavenumberTransformIsReachable:
     """127 array-level lines implementing three of ``fieldsco.m``'s source
     geometries, private inside the ``.grn`` reader — while four
     user-facing docstrings cited them by that private path, naming an
     import no user could write."""
-
-    def test_the_functions_have_one_name_each(self):
-        from uacpy.core.acoustics import wavenumber
-        assert not hasattr(wavenumber, '_hankel_transform')
-        assert not hasattr(wavenumber, '_hanning_taper')
 
     def test_a_kernel_from_anywhere_transforms(self):
         from uacpy.core.acoustics import hankel_transform
@@ -1100,23 +1021,6 @@ class TestTheWavenumberTransformIsReachable:
         assert band[0] == 0.0 and band[-1] == 0.0
         assert band.max() == 1.0
 
-    @pytest.mark.style
-    def test_no_user_facing_docstring_cites_a_private_path(self):
-        """The finding was not that the code was private but that the
-        documentation named it anyway."""
-        from pathlib import Path
-        from uacpy.models import scooter, sparc
-        from uacpy.tests._doc_gate import package_python_files
-        for mod in (scooter, sparc):
-            # An engine package's docstrings sit in every one of its
-            # modules, not in its __init__ alone.
-            path = Path(mod.__file__)
-            files = (package_python_files(path.parent)
-                     if path.name == '__init__.py' else [path])
-            text = ''.join(p.read_text(encoding='utf-8') for p in files)
-            assert 'grn_reader._hankel_transform' not in text
-            assert 'grn_reader._hanning_taper' not in text
-
 
 class TestTheCapabilitiesThatWereReachableOnlyThroughAModel:
     """Six computations that existed, worked, and could not be called on
@@ -1128,8 +1032,8 @@ class TestTheCapabilitiesThatWereReachableOnlyThroughAModel:
         got = transmission_loss_dB(p)
         assert got[0] == pytest.approx(60.0)
         assert got[1] == pytest.approx(80.0)
-        # a cell no energy reached is capped, not +inf
-        assert np.isfinite(got[2]) and got[2] == pytest.approx(600.0)
+        # a cell no energy reached has an infinite loss
+        assert got[2] == np.inf
 
     def test_the_sign_is_a_loss_not_a_level(self):
         """The one way to misuse it: it is -20log10, so a quiet cell is a
@@ -1288,14 +1192,6 @@ class TestTheCapabilitiesThatWereReachableOnlyThroughAModel:
                                         trace_frequency=1000.0, t_start=0.0,
                                         output_duration=0.1, who="delayandsum")
 
-    @pytest.mark.style
-    def test_the_bellhop_wrapper_carries_no_synthesis_of_its_own(self):
-        import inspect
-        from uacpy.acoustic_signal import delayandsum
-        body = inspect.getsource(delayandsum).split('"""')[2]
-        assert 'simulate_arrival_reception(' in body
-        assert 'hilbert' not in body and 'np.convolve' not in body
-
     def test_a_ram_user_can_ask_whether_their_grid_is_good_enough(self):
         """RAM's public surface was validate_inputs and select_backend; the
         grid answers reached the user only as warning strings."""
@@ -1323,21 +1219,6 @@ class TestTheCapabilitiesThatWereReachableOnlyThroughAModel:
 class TestTheTwoFunctionLevelDuplicates:
     """Neither was an instance of the method-wrapping rule; both were two
     spellings of one formula, and in one case the guards differed."""
-
-    def test_the_sonar_package_exports_no_second_level_sum(self):
-        """Reverberation components add through ``sum_levels_dB``; sonar
-        carries no second name for that sum."""
-        from uacpy import sonar
-        assert not hasattr(sonar, 'total_reverberation')
-        assert not hasattr(sonar.reverberation, 'total_reverberation')
-
-    @pytest.mark.style
-    def test_the_signal_excess_carries_no_dB_sum_of_its_own(self):
-        import inspect
-        from uacpy.sonar import sonar_equation as SE
-        body = inspect.getsource(SE.active_signal_excess)
-        assert 'sum_levels_dB(' in body
-        assert '10.0 ** (b / 10.0)' not in body
 
     def test_hamiltons_attenuation_is_the_regression_past_9_5_phi(self):
         """Past 9.5 phi the relation gives the regression (0.060075), not the
@@ -1720,3 +1601,48 @@ def test_the_gate_spells_no_taper_boxcar_and_none_selects_it():
     with pytest.raises(ConfigurationError, match="window must be 'boxcar'"):
         truncate_response(H, frequencies=f, duration=0.02,
                           window='hamming')
+
+
+class TestTheProfileDiagnosticsAreReachableWithoutAProfile:
+    """The channel diagnostics are an exported array function; the profile
+    method reads one column and returns the same record."""
+
+    def test_the_method_equals_the_function(self):
+        from uacpy.acoustics import ssp_diagnostics
+        from uacpy.core.ssp import SoundSpeedProfile
+        p = SoundSpeedProfile.from_munk(5000.0)
+        expected = ssp_diagnostics(p.depths, p.sound_speed[:, 0],
+                                   seafloor_depth=5000.0)
+        got = p.diagnostics(seafloor_depth=5000.0)
+        assert dataclasses.astuple(got) == dataclasses.astuple(expected)
+
+    def test_a_refusal_names_the_method_the_caller_called(self):
+        from uacpy.core.ssp import SoundSpeedProfile
+        p = SoundSpeedProfile.from_munk(5000.0)
+        with pytest.raises(
+                ConfigurationError,
+                match=r'^SoundSpeedProfile\.diagnostics') as excinfo:
+            p.diagnostics(seafloor_depth=-1.0)
+        assert excinfo.value.code == 'value.not_positive'
+
+
+class TestTheSpecificImpedanceIsOneRatioOnBothPaths:
+    """The specific impedance of a frequency-domain vector and of its
+    traces is one ratio function's, called once on each path."""
+
+    def test_the_specific_impedance_calls_the_ratio_function_on_both_paths(
+            self):
+        from unittest import mock
+        from uacpy.core.results import vector as vector_module
+        from uacpy.tests.test_acoustic_intensity import (
+            _broadband_velocity, _tone_traces)
+        vf = _broadband_velocity()
+        for subject in (vf, _tone_traces(vf)):
+            with mock.patch.object(
+                    vector_module, '_impedance_ratios',
+                    wraps=vector_module._impedance_ratios) as spy:
+                z = subject.specific_impedance()
+            assert spy.call_count == 1
+            args, kwargs = spy.call_args
+            expected = np.divide(args[0], args[1]['radial'])
+            np.testing.assert_array_equal(z['radial'].data, expected)

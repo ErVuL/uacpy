@@ -16,6 +16,7 @@ __all__ = [
     'UnsupportedFeatureError',
     'ConfigurationError',
     'MissingFileError',
+    'UnavailableViewError',
     'DataFetchError',
     'FileFormatError',
     'OutputContractError',
@@ -379,6 +380,19 @@ class MissingFileError(ConfigurationError, FileNotFoundError):
     ``except FileNotFoundError`` and ``except OSError`` written the standard
     Python way catch it too."""
     code = 'file.missing'
+
+
+class UnavailableViewError(ConfigurationError, AttributeError):
+    """Raised when a result is asked for a view of its values that it does
+    not have: the dB form of a field with none (a time trace, a kind with no
+    level and no dB unit, real data in a linear unit), wherever that form is
+    read (``Field.dB``, ``Field.to_dB``, ``Field.view``, a plot's
+    ``value=``), or the transmission loss ``Field.tl`` of a field that holds
+    none. The request is the caller's to change, so it is a
+    :class:`ConfigurationError`; it is also an :class:`AttributeError`, so a
+    view read as an attribute behaves as a missing attribute does:
+    ``hasattr(field, 'dB')`` is ``False`` for a field with no dB form."""
+    pass
 
 
 class DataFetchError(UACPYError):

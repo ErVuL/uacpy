@@ -22,7 +22,7 @@ from uacpy.core.exceptions import (
 )
 from uacpy.io.oases_writer import (
     write_oast_input,
-    refuse_non_power_of_two_wavenumbers, oases_frequency_sweep,
+    check_n_wavenumbers, oases_frequency_sweep,
     refuse_unusable_integration_window, oases_source_layer_speed,
     check_oast_deck_inputs, oases_option_letters,
 )
@@ -31,7 +31,7 @@ from uacpy.models.base import DEFAULT_RUN_TIMEOUT, _host_options
 from uacpy.models.oases._programs import (
     _OASES_TRAITS, _SCTOUT_BARE_FORT46, _geometry_options,
     _oases_binary, _reject_plane_geometry_letter_on_a_point_source,
-    _check_n_wavenumbers_knob, _offset_ignored_notice, _pinned_count_note,
+    _offset_ignored_notice, _pinned_count_note,
     _reject_unreadable_oast_options, resolve_integration_window,
     resolve_phase_speed_window,
 )
@@ -800,9 +800,9 @@ class OAST(OASES):
     def _check_knobs(self) -> None:
         """Refuse a constructor knob no run could use (a switch that is
         not True, False or None, :func:`~uacpy.models._knobs.boolean_knob`;
-        :func:`_check_oast_knobs`, a wavenumber count that is not a power
-        of two, :func:`~uacpy.io.oases_writer.
-        refuse_non_power_of_two_wavenumbers`, and a pinned phase-speed
+        :func:`_check_oast_knobs`, a wavenumber count no deck can carry,
+        :func:`~uacpy.io.oases_writer.check_n_wavenumbers` with OAST's
+        power-of-two rule, and a pinned phase-speed
         window that is not positive or not ordered,
         :func:`~uacpy.models._window.check_pinned_window`). Run at
         construction and again by every
@@ -811,9 +811,7 @@ class OAST(OASES):
         for name in ('compute_contour', 'compute_depth_average',
                      'complex_contour'):
             boolean_knob(f'OAST: {name}', getattr(self, name), optional=True)
-        _check_n_wavenumbers_knob(self.n_wavenumbers)
-        if self.n_wavenumbers is not None:
-            refuse_non_power_of_two_wavenumbers('OAST', self.n_wavenumbers)
+        check_n_wavenumbers('OAST', self.n_wavenumbers, power_of_two=True)
         check_pinned_window('OAST', c_low=self.c_low, c_high=self.c_high)
         refuse_unusable_integration_window('OAST', self.integration_window,
                                            self.n_wavenumbers)

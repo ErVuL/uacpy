@@ -61,14 +61,27 @@ def launch_of(inputs) -> KrakenLaunch:
 
 def deck_source(inputs, launch: KrakenLaunch) -> Source:
     """The source the decks of ``launch`` are written for: the call's,
-    or — for a band solved bin by bin, and a band's one propagating bin
-    — the call's source at the bin's frequency."""
+    or — for a band solved bin by bin — the call's source at the bin's
+    frequency."""
     if (inputs.settings.engine.route in _BAND_ROUTES
             and launch.marched_frequencies is None):
         return dataclasses.replace(
             inputs.source,
             frequencies=np.array([launch.deck_frequency]))
     return inputs.source
+
+
+def deck_band(inputs, launch: KrakenLaunch):
+    """The band whose bins the deck of ``launch`` carries: the run's
+    resolved band, which sets its frequency line and the absorption anchor
+    of its SSP rows, so every band deck of one run — its blocks past
+    field.exe's limit, and the decks rewritten once bins with no mode are
+    dropped — is written as that band's one deck, and a kept bin's deck
+    does not depend on which other bins were dropped; ``None`` for a
+    narrowband deck (no ``marched_frequencies``)."""
+    if launch.marched_frequencies is None:
+        return None
+    return np.asarray(inputs.settings.frequencies, dtype=float)
 
 
 def evaluated_receiver(inputs) -> Receiver:

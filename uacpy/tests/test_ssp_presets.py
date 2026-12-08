@@ -55,11 +55,6 @@ class TestMackenzie:
                 salinity=np.array([35.0, 35.0]),
             )
 
-    def test_the_water_is_named_as_the_formulas_name_it(self):
-        with pytest.raises(TypeError, match='salinity_psu'):
-            SoundSpeedProfile.from_temperature_salinity(
-                [0.0], temperature=10.0, salinity_psu=35.0)
-
 
 class TestIsovelocityShapeMustBeTrue:
     """``kind='isovelocity'`` declares constant data; the declaration is

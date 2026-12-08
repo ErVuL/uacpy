@@ -48,9 +48,12 @@ v_r = (i / (ωρ)) · ∂p/∂r        positive away from the source
 v_z = (i / (ωρ)) · ∂p/∂z        positive DOWN, like the depth axis
 ```
 
-A sensor's frame has x and y horizontal and z down, right-handed with x north and y east. The bearing β
+The frame is the sensor's own axes: x and y horizontal and z down, right-handed. The bearing β
 is the direction of horizontal propagation, source to sensor, measured from the sensor's x axis toward its
-y axis, so with x north it is the compass bearing from the source to the sensor:
+y axis. When x points north (y east) it is the compass bearing from the source to the sensor; a sensor
+whose x axis points at compass heading h takes β = bearing − h. `to_sensor_axes` applies only this horizontal
+rotation. The pitch and roll of a tilted sensor are given as `orientation=('north_east_down', heading, pitch, roll)`
+or applied with `rotate_axes(...)` (below, and the guide's "A tilted sensor: yaw, pitch and roll").
 
 ```text
 v_x = v_r · cos β,    v_y = v_r · sin β,    v_z(sensor) = v_z
@@ -58,6 +61,114 @@ v_x = v_r · cos β,    v_y = v_r · sin β,    v_z(sensor) = v_z
 
 Every sample is scaled by the same real factor, so the rotation applies to complex spectra and real traces
 alike; a level in dB has no sign to project and is refused.
+
+## North, east, down (`VectorField.to_north_east_down`)
+
+A transect `start` to `end` is a great circle of the sphere of radius `R` (`EARTH_RADIUS`). With `a` the
+unit vector of `start` and `t = (b − a·cos Ω)/sin Ω` the unit tangent at `a` toward `end` (`b` the unit
+vector of `end`, `Ω` the central angle), the point at range `r` is `a·cos θ + t·sin θ`, `θ = r/R`, and
+its direction of travel `T = −a·sin θ + t·cos θ`. The bearing `B(r)` is the angle of `T` from the local
+north toward the local east, `atan2(T·E, T·N)`. The meridians converge, so `B` changes along the path
+(for 45.0°N, 5.0°W to 3.73°W it runs 89.551°, 90.000°, 90.449° from the start to the end). Each range
+of a 2-D field is then the rotation of "Components, signs and a sensor's axes" with its own bearing, `v_north = v_r·cos B(r)`,
+`v_east = v_r·sin B(r)`, `v_down = v_z`: the source sits at the transect's start, and nothing of the sensor's
+own heading, pitch or roll is applied.
+
+A vector already on sensor axes is turned again, not rebuilt from the radial part. Per cell the propagation is
+at the angle `α` from the x axis toward y (`B(r)` on north–east–down axes, `β` after `to_sensor_axes(β)`), and
+the new x axis, with the propagation at `α'`, sits at `φ = α − α'` from the old one: `x' = x·cos φ + y·sin φ`,
+`y' = −x·sin φ + y·cos φ`, `z' = z`. A cylindrical vector is the case `α = 0`, `y = 0`, and the rotations compose.
+
+### A sensor's attitude (`VectorField.rotate_axes`)
+
+The sensor's axes are x forward, y starboard, z down. The attitude is three angles in the IMU (aerospace)
+order, each about an axis the previous one has moved: yaw `ψ` about z (x turns toward y), pitch `θ` about the new
+y (positive nose up) and roll `φ` about the new x (positive with the starboard side down), the intrinsic
+z–y′–x″ sequence (Goldstein, Poole & Safko, *Classical Mechanics*, §4.4, p.173, and App. A, p.622, the xyz
+convention, Eqs. A.10xyz and A.11xyz, give the order and the matrices; Lurton, *An Introduction to Underwater
+Acoustics*, §8.4.2.5, p.310, says only that an attitude sensor gives heading, pitch and roll). Goldstein does not
+fix the directions of the axes or the signs; they follow from the right-hand rule on x forward, y starboard,
+z down. With
+
+```text
+Rz(ψ) = [[cψ, −sψ, 0], [sψ, cψ, 0], [0, 0, 1]]
+Ry(θ) = [[cθ, 0, sθ], [0, 1, 0], [−sθ, 0, cθ]]
+Rx(φ) = [[1, 0, 0], [0, cφ, −sφ], [0, sφ, cφ]]
+```
+
+the matrix from the tilted axes to the axes the angles are measured from is `C = Rz(ψ)·Ry(θ)·Rx(φ)`, and a
+vector's new components are `Cᵀ·v`. (Goldstein's `A`, the matrix of components from old to new axes, is this
+`Cᵀ`; Goldstein's xyz convention names yaw `φ` and roll `ψ`, the reverse of the symbols here.) A horizontal
+vector along the old x axis, seen by a sensor pitched by `θ`, has the components `(cos θ, 0, sin θ)`, a
+declination of `+θ` at zero roll (with roll `φ` it is `(cos θ, sin θ·sin φ, sin θ·cos φ)`); the sensor's own
+x axis has `−θ`, so pitch and `declination()` have opposite positive senses (sonar texts measure depression
+angles positive downward, as `declination()` does: Jackson & Richardson, *High-Frequency Seafloor Acoustics*,
+App. G, p.505).
+
+The seakeeping frame of naval architecture is x forward, y port, z up (*Principles of Naval Architecture*,
+Vol. III, Fig. 37, p.29). Its roll equals this page's; its pitch is positive bow down and its yaw positive bow to
+port, the negatives of these. The two frames differ by a half turn about x, so for data in that frame negate pitch
+and yaw.
+
+Tilting axes already tilted multiplies the matrices, `C_total = C_current·C(ψ, θ, φ)`, in that order, and the
+angles of the product are `ψ = atan2(C₂₁, C₁₁)`, `θ = −asin(C₃₁)` and `φ = atan2(C₃₂, C₃₃)` (1-based indices).
+Near a pitch of ±90° the entries `C₃₂`, `C₃₃`, `C₁₁` and `C₂₁` are all small and these formulas lose accuracy, so
+uacpy takes `ψ` from the first column, forms `N = Rz(ψ)ᵀ·C = Ry(θ)·Rx(φ)` and reads `θ = atan2(−N₃₁, N₁₁)` and
+`φ = atan2(−N₂₃, N₂₂)`, whose entries are not small. Two yaws add, as `Rz` commutes with itself. At a pitch of ±90°
+(the gimbal) `Rz(ψ)·Ry(±90°)·Rx(φ)` depends on `ψ ∓ φ` alone, so the angles are not unique: uacpy records `φ = 0`
+and the difference or sum in `ψ`, an equivalent attitude, not the one that was composed. The vector's components
+do not depend on the choice.
+
+The attitude is relative to a reference: north, east, down, or the propagation axes of each cell (x along
+the horizontal propagation, at the compass bearing `B(r)`). A vector with a reference is taken to north, east,
+down by `v = C·v_body` (and, from the propagation, by one further turn `Rz(B(r))`). A bearing `β` after
+`to_sensor_axes(β)` is the propagation reference with `ψ = −β`.
+
+## Beamforming one vector sensor (the recipe of the results guide)
+
+One sensor measures four channels in its own axes. The velocity channels are multiplied by the
+characteristic impedance to bring them to pascals (Jensen et al., *Computational Ocean Acoustics*, §10.8,
+Eq. 10.65), with `ρ` in kg/m³ (uacpy's densities are g/cm³, so `ρ = 1000 · env.water_density`) and `c` and
+`ρ` those at the sensor:
+
+```text
+d = [p, ρc·v_x, ρc·v_y, ρc·v_z]
+```
+
+A `VectorField` records `ρ` and `c` at each sensor cell, and `in_pressure_units()` forms `ρc·v` with them;
+`|p| / |ρc·v|` is `√(e_p/e_k)`, one for a plane wave on any axes (Fahy, *Sound Intensity*, §4.4, p.55): a
+necessary check, not a sufficient one. The ratio `p/v` of the field itself equals `ρc` only for a plane
+progressive wave along that component (Cochran, *Introduction to Sonar Transducer Design*, §1.3.4,
+Eq. 1.3-12, p.28); in a waveguide one mode gives `ρω/k_rn`, which differs from `ρc` (Fahy, §3.7.3, p.41;
+derived from Jensen et al., Eqs. 5.13–5.14, p.359, with Euler's equation), and where `v = 0` it is inf or NaN.
+
+For a plane wave travelling along the unit vector `k̂`, the momentum equation gives `ρc·v = p·k̂`, whatever
+the time convention. The direction from the sensor toward the source is `u_s = −k̂`, so `d = p·[1, −u_s]`.
+A look direction toward the source in the sensor's axes (x, y horizontal, z down) is
+
+```text
+u(β, δ) = (cos δ cos β, cos δ sin β, sin δ)
+```
+
+with the azimuth `β` from x toward y and the declination `δ` from the horizontal, positive down. The weights
+`w = [a, −(1 − a)·u]` give the beam
+
+```text
+b = w·d = p · (a + (1 − a)·cos ψ)
+```
+
+where `ψ` is the angle between `u` and `u_s`: the sum of an omnidirectional channel and a dipole steered by
+`u`, the first-order family of Butler & Sherman, *Transducers and Arrays for Underwater Sound*, §6.5.6,
+p.343-344, written `P(ψ) = (1 + A·cos ψ)/(1 + A)` with `A = (1 − a)/a`. A point sensor needs no delay, and the
+weights do not depend on frequency, so the same sum applies to the complex amplitudes of every bin and to real
+traces. In isotropic noise the covariance of `d` is `diag(1, 1/3, 1/3, 1/3)` (Jensen et al. p.771), which gives
+the directivity `D = 3(1 + A)² / (3 + A²)`, the `B = 0` case of Butler & Sherman's formula, and `DI = 10·log10 D`.
+Jensen et al.'s replica (Eq. 10.67) is the cardioid up to its `1/√2` normalisation.
+
+The frame is that of `to_sensor_axes`: the radial direction, away from the source, lies at
+`β = bearing_deg`, so the source is seen at the azimuth `(bearing_deg + 180°) mod 360°`, and at the declination
+`atan((z_source − z_sensor) / range)`, positive for a source below the sensor. A sensor's self-noise on the
+velocity channels lowers the DI (Jensen et al. p.771), and a modelled field has none.
 
 ## One angular frequency per bin, and the traces (`VectorField.synthesize_time_series`)
 
@@ -77,6 +188,13 @@ engine with a `BROADBAND` mode gives it through synthesis.
 A delay `remove_delay` took out, `H·exp(+2πif·τ(r))` with `τ` depending on range, would add the derivative
 of its own phase to `∂/∂r`. The derivation therefore puts the delay back before the gradient and takes the
 same delay out of the velocity afterwards, so the pressure and the velocity carry one removed delay.
+
+An impedance is defined per frequency (Frisk, *Ocean and Seabed Acoustics*, §2.6, p.40). For a transient,
+`p(t)/v(t)` sample by sample has no meaning, except in the far field of a plane wave, where `u = p/ρc` holds
+for the whole pulse (Medwin & Clay, *Fundamentals of Acoustical Oceanography*, §3.1.2, Eq. 3.1.5, p.95). The
+way to read an impedance from a transient is the spectrum of one arrival, gated in time: the ratio of the
+`rfft` of its pressure to that of its velocity, in which the source waveform cancels
+(`VectorField.specific_impedance` of traces).
 
 ## Complex, active and reactive intensity (`VectorField.intensity`)
 
@@ -136,12 +254,58 @@ source in a rigid duct show how much more legible a band-averaged intensity is t
 terms, `½·Re(p₁·v₂* + p₂·v₁*)`, which no sum of their own intensities contains. The velocity, linear in
 the pressure, adds coherently, and the intensity is taken of the sum.
 
+## Length, direction and energy density
+
+The **length** of a vector of components `cₖ` is `√(Σ|cₖ|²)`; it does not change when the axes turn, so a
+cylindrical vector and its sensor-axes form have one length. The active and the reactive intensity are two
+vectors, and `|I|` and `|J|` point different ways unless every pressure–velocity phase difference is π/4
+(Fahy, *Sound Intensity*, §4.6.1, Eq. 4.35, p.62–63), so each has a length of its own. The length is taken
+**after** an average: the length of a band's mean flow is not the mean of the lengths. For a complex velocity
+`⟨|v(t)|²⟩ = ½Σ|vₖ|²`, so its length is `√2` times the RMS speed, and the tip of the vector traces an
+ellipse over a cycle (Fahy, §3.7.3; §4.6.2, p.67).
+
+The two **angles** of a real vector with a sensor's components `(x, y)` and a vertical `z`, positive down:
+
+```text
+declination = degrees(arctan2(z, √(x² + y²)))     in [−90, 90], positive down from the horizontal
+azimuth     = degrees(arctan2(y, x))              in (−180, 180], from x toward y; −180 is returned as 180
+```
+
+On north, east, down axes the azimuth from north toward east is a compass bearing, and it is returned in
+[0, 360), as every bearing uacpy stores is.
+
+A cylindrical vector's horizontal part is its radial component, of which only the modulus counts. A vector
+with no horizontal part has no azimuth, and a zero vector no direction: both give NaN. Fahy writes the
+horizontal direction of the active and of the reactive intensity as `tan⁻¹(I_y/I_x)` and `tan⁻¹(J_y/J_x)`
+(§4.6.1, p.64), and `J` is normal to the surfaces of uniform mean-square pressure (p.68, Fig. 4.9). For two
+orthogonal plane waves `I` lies at 45° when `A = B`, and the axis of `J` at −45° whatever `A/B`, its arrow
+turning with `sin k(x − y)` (p.64). The source of an active flow lies opposite it, at `(azimuth + 180°) mod 360°` and
+`−declination` (Zotter & Frank, *Ambisonics*, §A.6.2, p.210). A complex vector has no one direction, so these
+are taken of a real vector such as an intensity.
+
+The **energy densities** of complex amplitudes (peak phasors) are the cycle means
+
+```text
+e_p = |p|² / (4ρc²),        e_k = ρ · Σ|vₖ|² / 4,        e = e_p + e_k
+```
+
+(Fahy, Eq. 4.48, p.67) and of real traces the instantaneous `p²/(2ρc²)` and `ρΣvₖ²/2` (Zotter & Frank,
+§A.6.2, p.210; Kim, *Sound Propagation: An Impedance Based Approach*, Eq. 5.1, p.292). A plane wave splits
+its energy equally between the two (Rossing (ed.), *Springer Handbook of Acoustics*, Eq. 3.277, p.78), and in
+general `∇·J = 2ω(e_p − e_k)` (Fahy, Eq. 4.48, p.67–68). With a reflection of coefficient `R`,
+`Ī = (A²/2ρc)(1 − R²)` and `ē = (A²/2ρc²)(1 + R²)`, so the speed of energy transport `Ī/ē` is
+`c(1 − R²)/(1 + R²)`, at most `c` (Fahy, §4.6.2, p.69). Per component, `I_r² + J_r² = 4c²·e_p·e_k,r`
+(Fahy, p.179). `ρ` and `c` are those the vector recorded at each cell, the water's or each seabed layer's own. The formulas are a
+fluid's: in an elastic cell they leave out the shear energy.
+
 ## Units and level references
 
 | Quantity | Linear unit | Level |
 |---|---|---|
 | particle velocity | m/s | `20·log10(\|v\| / 1 nm/s)` (Jacobsen & Juhl, §4.3; some fish audiograms are given in it, Erbe & Thomas, *Exploring Animal Behavior Through Sound*, vol. 1, §10.2) |
 | intensity, active or reactive | W/m² | `10·log10(\|I\| / 1 pW/m²)` (Kim, *Sound Propagation: An Impedance Based Approach*, Table 2.5, after ANSI S1.8 and ISO 1683) |
+| energy density | J/m³ | `10·log10(e / 1 pJ/m³)` (Kim, Table 2.5, p.112, after ISO 1683:1983) |
+| declination, azimuth, bearing | degrees | none |
 
 The two references are consistent with the underwater pressure reference: a plane wave of 1.5 mPa RMS in
 water of impedance 1.5 MPa·s/m moves the water at `1.5e-3 / 1.5e6 = 1e-9` m/s and carries
@@ -154,10 +318,14 @@ intensity is quadratic, which is why the amplitude convention of `½·p·v*` is 
 
 ## Media and boundaries: a difference never spans two media
 
-Across a fluid–fluid interface the pressure and the normal particle velocity are continuous, and so
-`∂p/∂z = −iωρ·v_z` jumps by the density ratio (Jensen et al., §4.2.5; §5.12.2,
-eq. 5.290). A difference taken across the interface would mix two slopes, so the derivation uses, at each
-cell and along each axis, only samples in the cell's own medium, at their own range:
+Across a fluid–fluid interface the pressure and the normal particle velocity
+are continuous (Rossing (ed.), *Springer Handbook of Acoustics*, §3.3.7, Eq.
+3.110, p.59–60), and so `∂p/∂z = −iωρ·v_z` jumps by the density ratio (Jensen
+et al., §4.2.5; §5.12.2, eq. 5.290). Euler's equation with p continuous along
+the interface makes ρ·v along the interface (ρ·v_radial on a horizontal
+seafloor) continuous; v·n is continuous. A difference taken across the
+interface would mix two slopes, so the derivation uses, at each cell and along
+each axis, only samples in the cell's own medium, at their own range:
 
 - **central**, where the nearest samples on both sides are in the cell's medium: the three-point
   second-order difference, any spacing;
@@ -315,7 +483,7 @@ each part is also drawn as a level map, as any `Field` is (`plot_vector_field(st
 
 | Quantity | View | Source |
 |---|---|---|
-| active intensity | vectors on a grid over a level map, arrow length compressed (∝ \|I\|^¼ or \|I\|^½, or linear in level over 20–25 dB); `plot_intensity`, `arrow_scale=` | Fahy, Figs 4.13–4.16, 4.24, 9.2, 10.8–10.12; Williams, Figs 5.14, 5.16; Rossing, Figs 25.21, 25.23 |
+| active intensity | vectors on a grid over a level map, arrow length compressed (∝ \|I\|^¼ or \|I\|^½, or linear in level over 20–25 dB); `plot_intensity`, `arrow_scale=` | Fahy, Figs 4.13–4.16, 4.24, 9.2, 10.8–10.12; Williams, Figs 5.14, 5.16; Rossing (ed.), *Springer Handbook of Acoustics*, Figs 25.21, 25.23 |
 | power flow | streamlines over the vectors; `plot_intensity(style='streamlines')` | Fahy, Fig. 10.15 |
 | reactive intensity | vectors; `plot_intensity` of a reactive vector | Fahy, Figs 4.13b, 4.22 |
 | particle velocity of a harmonic field | the instantaneous vectors at phase snapshots, eight panels 45° apart, length ∝ \|v\|^¼; `plot_vector_field(style='arrows', phase_deg=…)` | Fahy, Fig. 3.11 |

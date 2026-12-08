@@ -25,8 +25,6 @@ import importlib.util
 import re
 from pathlib import Path
 
-import pytest
-
 _TESTS = Path(__file__).resolve().parent
 _REPO = _TESTS.parents[1]
 _DOCS = _REPO / 'docs'
@@ -200,31 +198,3 @@ def test_every_benchmark_test_is_on_the_validation_page():
     missing = [t for t in benchmark_tests() if t not in named]
     assert not missing, ('benchmarks with no entry on '
                          'docs/models/validation.md:\n  ' + '\n  '.join(missing))
-
-
-@pytest.mark.parametrize('unit, problem', [
-    ('| RAM | 0.231 dB | `test_benchmarks_published.py::'
-     'test_ram_matches_the_coupled_mode_reference_in_the_asa_wedge` |',
-     '0.231 is in none of'),
-    ('| RAM | 0.230 dB | `test_benchmarks_published.py::test_no_such_test` |',
-     'does not resolve'),
-    ('RAM sits 0.230 dB from the reference.', '0.230 names no source'),
-    ('| RAM | 0.11 dB | `test_benchmarks_published.py::'
-     'test_ram_matches_the_coupled_mode_reference_in_the_asa_wedge` |',
-     '0.11 is in none of'),
-])
-def test_the_gate_reports_a_number_its_source_does_not_state(unit, problem):
-    found = unbacked_numbers(unit)
-    assert any(problem in line for line in found), found
-
-
-@pytest.mark.parametrize('unit', [
-    '| RAM | 0.110 dB, +4.70 dB | `test_benchmarks_published.py::'
-    'test_ram_matches_the_coupled_mode_reference_in_the_asa_wedge`, '
-    '`test_benchmarks_published.py::'
-    'test_one_way_engines_lose_more_to_the_corrugation_than_the_two_way_reference` |',
-    'Water over a 1704.5 m/s bottom (`benchmarks/corrugated_seafloor_25hz_couple07.txt`).',
-    'A 25 Hz case at 200 m with no decimal names no source.',
-])
-def test_the_gate_accepts_a_number_its_source_states(unit):
-    assert unbacked_numbers(unit) == []

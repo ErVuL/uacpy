@@ -234,7 +234,8 @@ def _coerce_metadata(value) -> Dict[str, Any]:
             remediation="Set each as the environment's own setting ("
                         + ", ".join(f"{keyword[name]}=..." for name in carried)
                         + ", a constructor keyword or an assignment) and "
-                        "leave it out of metadata.")
+                        "leave it out of metadata.",
+            code='metadata.restates_field', parameter='metadata')
     return _copy.deepcopy(dict(value))
 
 

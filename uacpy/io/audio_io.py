@@ -32,7 +32,6 @@ the encodings the writer emits, in a plain or a ``WAVE_FORMAT_EXTENSIBLE``
 header, so a recorder's own 24-bit or multichannel file reads too.
 """
 
-import numbers
 import struct
 import sys
 import warnings
@@ -44,7 +43,7 @@ import numpy as np
 
 from uacpy.core._export import ExportRecord
 from uacpy.io._fortran_records import path_with_default_suffix
-from uacpy.core._validate import _MAX_CHANNELS_GUESSED
+from uacpy.core._validate import _MAX_CHANNELS_GUESSED, whole_number_or_none
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.exceptions import (
     ConfigurationError, FallbackWarning, FileFormatError, IOWarning,
@@ -493,10 +492,8 @@ _BLOCK_SAMPLES = 1 << 16
 
 def _frame_count(value, name: str, limit: int, hint: str) -> int:
     """``value`` as a whole number of frames in ``[0, limit]``."""
-    number = (float(value) if isinstance(value, numbers.Real)
-              and not isinstance(value, bool) else float('nan'))
-    if not (np.isfinite(number) and number.is_integer()
-            and 0 <= number <= limit):
+    number = whole_number_or_none(value)
+    if number is None or not 0 <= number <= limit:
         raise ConfigurationError(
             f"read_wav: {name}={value!r} is not a whole number of frames "
             f"in [0, {limit}]; {hint}.",
@@ -504,7 +501,7 @@ def _frame_count(value, name: str, limit: int, hint: str) -> int:
                         "int(round(t * sample_rate)) for a time t in "
                         "seconds; read_wav_info(path).n_frames is the "
                         "file's length.")
-    return int(number)
+    return number
 
 
 def _read_into(handle, target: memoryview) -> None:

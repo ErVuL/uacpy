@@ -10,7 +10,6 @@ on a record pair or a block of measurements.
 
 from __future__ import annotations
 
-import numbers
 import warnings
 from collections import namedtuple
 
@@ -26,7 +25,8 @@ from uacpy.core.exceptions import (
 )
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core._repr import SettingsRepr
-from uacpy.core._validate import require_positive_finite_scalar
+from uacpy.core._validate import (
+    normalize_axis, require_positive_finite_scalar, require_whole_count)
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -312,16 +312,9 @@ def _paired_block(x, y, measurements_axis, who):
             f"shapes {x.shape} and {y.shape}.",
             remediation="Pass x and y as 2-D blocks, or leave "
                         "measurements_axis unset for one record pair.")
-    if (isinstance(measurements_axis, bool)
-            or not isinstance(measurements_axis, numbers.Integral)
-            or not -2 <= measurements_axis <= 1):
-        raise ConfigurationError(
-            f"{who}: measurements_axis={measurements_axis!r} is not an axis "
-            f"of a 2-D block.",
-            remediation="Pass 0 when the rows are the measurements, 1 when "
-                        "the columns are.")
-    x = np.moveaxis(x, measurements_axis, 0)
-    y = np.moveaxis(y, measurements_axis, 0)
+    axis = normalize_axis(x, measurements_axis, who, 'measurements_axis')
+    x = np.moveaxis(x, axis, 0)
+    y = np.moveaxis(y, axis, 0)
     if x.shape[0] != y.shape[0]:
         raise ConfigurationError(
             f"{who}: x and y must have the same number of measurements; "
@@ -892,16 +885,7 @@ def _whole_period(period, who):
     """``period`` as an ``int`` of samples, refused unless it is a real
     whole number of at least 1: a ``bool``, a string or 2.5 is not a period,
     and truncating one would average over a period nobody asked for."""
-    is_number = (isinstance(period, numbers.Real)
-                 and not isinstance(period, bool))
-    value = float(period) if is_number else float("nan")
-    if not (np.isfinite(value) and value >= 1 and value.is_integer()):
-        raise ConfigurationError(
-            f"{who}: period={period!r} is not a whole number of samples "
-            f"of at least 1.",
-            remediation="Pass the excitation's period in samples as a "
-                        "positive integer.")
-    return int(value)
+    return require_whole_count(period, who, "period", "samples")
 
 
 class FRF(SettingsRepr):

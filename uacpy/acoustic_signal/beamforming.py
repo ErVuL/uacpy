@@ -24,10 +24,11 @@ from uacpy.core._beamforming import (
     MVDR_DIAGONAL_LOADING, loaded_inverse, quadratic_form, snapshot_covariance,
 )
 from uacpy.acoustic_signal._results import PlottedResult, ResultTuple
-from uacpy.core._export import join_complex
+from uacpy.core._export import encode_attrs, join_complex
 from uacpy.core.acoustics.arrays import steering_vectors
 from uacpy.core._validate import (
-    require_finite_signal, require_positive_finite_scalar, require_real_scalar,
+    normalize_axis, require_finite_signal, require_positive_finite_scalar,
+    require_real_scalar,
 )
 from uacpy.acoustic_signal._windows import _default_noverlap, _fk_tapers
 
@@ -133,13 +134,7 @@ def snapshots(data, sample_rate, frequency, *, nperseg, noverlap=None,
         raise ConfigurationError(
             f"snapshots: data must be 2-D (n_samples, n_elements); got "
             f"shape {d.shape}.")
-    try:
-        d = np.moveaxis(d, int(axis), 0)
-    except (np.exceptions.AxisError, TypeError, ValueError) as exc:
-        raise ConfigurationError(
-            f"snapshots: axis={axis!r} is not an axis of the 2-D record "
-            f"shaped {d.shape}; pass 0 for (n_samples, n_elements) or 1 for "
-            f"(n_elements, n_samples).") from exc
+    d = np.moveaxis(d, normalize_axis(d, axis, "snapshots"), 0)
     nt, nx = d.shape
     fs = require_positive_finite_scalar(sample_rate, "snapshots",
                                         "sample_rate", " Hz")
@@ -558,18 +553,41 @@ class BeamformedField(PlottedResult, _BeamformedFields):
 
     ``grid_coords`` names the grid: a dict holding one 1-D coordinate array
     per grid axis, in axis order (the frequency axis of a band is
-    ``frequencies``), when :func:`beamform_field` was given it, ``None``
-    otherwise. It rides as an attribute, survives pickling and copying, and
-    takes no part in equality.
+    ``frequencies``), when :func:`beamform_field` had it (a Field's grid
+    coordinates, or ``grid_coords=`` beside an array), ``None`` otherwise.
+
+    ``source_level_dB`` is the source level (dB re 1 µPa² m²) of the
+    pressure Field beamformed, ``None`` when it carried none, when an array
+    was beamformed, or a received spectrum, which already carries the
+    source; :meth:`snr_dB` reads it.
+
+    ``kind`` is what was beamformed: the kind of the Field, ``'pressure'``
+    or ``'received_spectrum'`` (the transform of received traces, in Pa·s),
+    and ``'pressure'`` for an array, which :func:`beamform_field` reads as
+    complex pressure; ``sample_rate`` is a received spectrum's, the
+    sample rate (Hz) of the record it was transformed from, ``None``
+    otherwise. The beam of a received spectrum is not a transfer function:
+    :meth:`snr_dB` refuses it, and :meth:`to_time_trace` hands it to
+    :meth:`~uacpy.Field.to_time_trace`'s route as that kind, which refuses
+    it (``field.not_a_transfer_function``).
+
+    They ride as attributes, survive pickling, copying and saving, and
+    take no part in equality.
     """
 
-    _attrs = ("grid_coords",)
+    _attrs = ("grid_coords", "source_level_dB", "kind", "sample_rate")
 
     def __new__(cls, response, angles_deg, element_power, frequencies, *,
-                grid_coords=None):
+                grid_coords=None, source_level_dB=None, kind='pressure',
+                sample_rate=None):
         self = super().__new__(cls, response, angles_deg, element_power,
                                frequencies)
         self.grid_coords = grid_coords
+        self.source_level_dB = (None if source_level_dB is None
+                                else float(source_level_dB))
+        self.kind = str(kind)
+        self.sample_rate = (None if sample_rate is None
+                            else float(sample_rate))
         return self
 
     @property
@@ -597,7 +615,7 @@ class BeamformedField(PlottedResult, _BeamformedFields):
         # A point with no beam (NaN power) has no winning angle.
         return np.where(np.isnan(power).any(axis=0), np.nan, angle)
 
-    def snr_dB(self, source_level_dB, noise_level_dB):
+    def snr_dB(self, noise_level_dB, source_level_dB=None):
         """Signal-to-noise ratio (dB) per look angle and grid point:
         ``20·log10|response| + source_level_dB - noise_level_dB``, with
         ``response`` read as the beam output of a transfer function from a
@@ -607,8 +625,6 @@ class BeamformedField(PlottedResult, _BeamformedFields):
 
         Parameters
         ----------
-        source_level_dB : float
-            Source level in dB re 1 µPa² m².
         noise_level_dB : float
             **Per-element, wideband** noise level in dB at the receiver (dB
             re 1 µPa², already integrated over the signal bandwidth). The
@@ -618,13 +634,49 @@ class BeamformedField(PlottedResult, _BeamformedFields):
             ``10·log10`` of the integration bandwidth in Hz first. Pass ``0``
             with ``source_level_dB=0`` to read the receive level of a 0-dB
             source.
+        source_level_dB : float, optional
+            Source level in dB re 1 µPa² m²; ``None`` is the one this result
+            carries (:attr:`source_level_dB`, the beamformed Field's).
+            Refused when neither states one (code
+            ``field.no_source_level``).
 
         Returns
         -------
         ndarray
             The SNR in dB, the shape of ``response``; ``-inf`` where the
             beam output is zero.
+
+        Raises
+        ------
+        ConfigurationError
+            The beam of a received spectrum (``kind='received_spectrum'``,
+            code ``field.not_a_transfer_function``): its response is a
+            spectrum density in Pa·s, the source already on it, which has
+            no SNR against a noise level in dB re 1 µPa² until it is
+            integrated over a band.
         """
+        if self.kind == 'received_spectrum':
+            raise ConfigurationError(
+                "BeamformedField.snr_dB: this is the beam of a received "
+                "spectrum, not of a transfer function: its response is a "
+                "spectrum density in Pa·s with the source already on it, "
+                "and a density has no SNR against a noise level in dB re "
+                "1 µPa² until it is integrated over a band.",
+                remediation="Beamform the transfer function H(f) the run "
+                            "returned, with the source level set on its "
+                            "Source or passed as source_level_dB=.",
+                code='field.not_a_transfer_function', parameter='kind')
+        if source_level_dB is None:
+            source_level_dB = self.source_level_dB
+        if source_level_dB is None:
+            raise ConfigurationError(
+                "BeamformedField.snr_dB: no source level: the beamformed "
+                "pressure carried none (an array, or a Field run without "
+                "one) and none was given here.",
+                remediation="Pass source_level_dB=, or set "
+                            "Source(source_level_dB=...) on the run and "
+                            "beamform its Field.",
+                code='field.no_source_level', parameter='source_level_dB')
         for name, level in (("source_level_dB", source_level_dB),
                             ("noise_level_dB", noise_level_dB)):
             if not (np.ndim(level) == 0 and np.isfinite(level)):
@@ -689,8 +741,12 @@ class BeamformedField(PlottedResult, _BeamformedFields):
                 for name, values in (self.grid_coords or {}).items()}
 
     def _export_attrs(self):
-        # grid_coords, the one attribute, travels as the grid's coordinates.
-        return {}
+        # grid_coords travels as the grid's coordinates, not an attribute.
+        attrs = {}
+        encode_attrs({"source_level_dB": self.source_level_dB,
+                      "kind": self.kind, "sample_rate": self.sample_rate},
+                     attrs, who="BeamformedField.to_xarray")
+        return attrs
 
     @classmethod
     def from_xarray(cls, obj):
@@ -719,6 +775,10 @@ class BeamformedField(PlottedResult, _BeamformedFields):
         and the source convolution are not a second implementation of them.
         Returns a :class:`~uacpy.Field` over ``time`` with the separation
         pinned as its ``range``; a beam has no depth, so none is pinned.
+        The cell is of this beam's :attr:`kind`, with its
+        :attr:`sample_rate`, so the beam of a received spectrum is refused
+        there, with or without ``source_waveform``
+        (``field.not_a_transfer_function``).
 
         ``range`` is the source-to-array separation in metres, keyword-only
         like :meth:`Field.to_time_trace`'s, and it is required
@@ -760,16 +820,20 @@ class BeamformedField(PlottedResult, _BeamformedFields):
             )
         idx = int(np.argmin(np.abs(np.asarray(self.angles_deg, dtype=float)
                                    - float(angle_deg))))
+        # The beam's own kind and record rate, so the route refuses a beam
+        # that is no transfer function as it refuses the Field; the
+        # ``sample_rate`` argument is the trace's.
         beam = Field(data=np.asarray(self.response)[idx],
                      coords={'frequency': np.asarray(self.frequencies,
                                                      dtype=float)},
-                     pinned={'range': float(range)})
-        return beam._cell_time_trace(sample_rate,
-                                     source_waveform=source_waveform,
-                                     window=window, t_start=t_start, who=who)
+                     pinned={'range': float(range)}, kind=self.kind,
+                     sample_rate=self.sample_rate)
+        return beam._time_trace(sample_rate, depth=None, range=None,
+                                source_waveform=source_waveform,
+                                window=window, t_start=t_start, who=who)
 
 
-def beamform_field(pressure, positions, angles_deg, frequency, *,
+def beamform_field(pressure, angles_deg, *, positions=None, frequency=None,
                    sound_speed: float = DEFAULT_SOUND_SPEED,
                    weights=None, grid_coords=None) -> BeamformedField:
     """Conventional beamformer over every point of a field.
@@ -788,15 +852,34 @@ def beamform_field(pressure, positions, angles_deg, frequency, *,
         and comes back unchanged behind the angle axis. A complex pressure
         :class:`~uacpy.Field` is read as a vertical array: its ``depth``
         axis holds the elements, its other axes are the grid in their order
-        (their coordinates the ``grid_coords`` unless given), and its
+        (their coordinates the result's ``grid_coords``), and its
         ``frequency`` axis, when it has one, goes last — so a model run at
-        the array's receivers goes in whole.
-    positions : array_like
-        Element positions (m), one per element of ``pressure``'s first axis.
+        the array's receivers goes in whole, and states its own
+        ``positions``, ``grid_coords`` and ``frequency``; its ``kind``
+        and its ``source_level_dB`` ride on the result, where
+        :meth:`BeamformedField.snr_dB` reads the level. A received
+        spectrum (kind ``'received_spectrum'``, the transform of received
+        traces) is beamformed too, the beam of each bin as for a pressure;
+        it hands on its ``sample_rate`` and no source level, since the
+        source is already on it, and its beam, not a transfer function, is
+        refused by ``snr_dB`` and ``to_time_trace``. A Field with a
+        ``source_depth`` axis of several sources beside its ``depth`` axis
+        is refused as ambiguous: pass one source,
+        ``field.at(source_depth=...)``, for a receiver array, or, for a
+        reciprocity array (sources at the element depths), the array
+        ``field.p`` with ``positions=``.
     angles_deg : array_like
         Look angles to scan, in degrees from broadside.
-    frequency : float or array_like
-        One frequency, or a whole band. Given a band, the LAST axis of
+    positions : array_like, optional
+        Element positions (m), one per element of ``pressure``'s first axis.
+        Required with an array. A Field's are its ``depth`` axis, and this
+        is refused beside one (code ``positions.restates_field``).
+    frequency : float or array_like, optional
+        One frequency, or a whole band. Required with an array. A Field's is
+        its ``frequency`` axis (a band), else the frequency it is pinned to
+        or the one its ``frequencies`` names, and this is refused beside a
+        Field that states one (code ``frequency.restates_field``); a Field
+        that states none takes it from here. Given a band, the LAST axis of
         ``pressure`` is taken as the frequency axis — the shape a
         ``RunMode.BROADBAND`` run returns — and **each bin is steered at its
         own frequency**. That is not a refinement: a beam delay is a
@@ -819,16 +902,20 @@ def beamform_field(pressure, positions, angles_deg, frequency, *,
         One 1-D coordinate array per grid axis, in axis order, e.g.
         ``{'depth': z, 'range': r}`` for ``(n_elements, n_depths,
         n_ranges)``; the frequency axis of a band is not a grid axis. Carried
-        on the result as ``BeamformedField.grid_coords``.
+        on the result as ``BeamformedField.grid_coords``. With an array
+        only: a Field's grid axes carry their coordinates, and this is
+        refused beside one (code ``grid_coords.restates_field``).
 
     Returns
     -------
     BeamformedField
         ``response`` (complex) ``(n_angles, *grid)``, ``angles_deg``,
         ``element_power`` ``(*grid,)`` and ``frequencies``, with
-        ``grid_coords`` as an attribute; with ``.power``, ``.best``,
-        ``.best_angle_deg``, ``.array_gain()`` and — for a band —
-        ``.to_time_trace()``.
+        ``grid_coords``, ``source_level_dB`` and ``sample_rate`` (a
+        Field's, ``None`` for an array) and ``kind`` (a Field's,
+        ``'pressure'`` for an array) as attributes; with ``.power``,
+        ``.best``, ``.best_angle_deg``, ``.array_gain()`` and — for a band
+        — ``.to_time_trace()``.
 
     Examples
     --------
@@ -838,17 +925,40 @@ def beamform_field(pressure, positions, angles_deg, frequency, *,
     >>> import numpy as np
     >>> positions = 0.5 * np.arange(16)
     >>> p = np.exp(-2j * np.pi * positions * np.sin(np.radians(20.0)))
-    >>> beams = beamform_field(p[:, None], positions,
-    ...                        np.linspace(-60.0, 60.0, 121), 1500.0)
+    >>> beams = beamform_field(p[:, None], np.linspace(-60.0, 60.0, 121),
+    ...                        positions=positions, frequency=1500.0)
     >>> float(beams.best_angle_deg[0]), round(float(beams.array_gain()[0]), 2)
     (20.0, 12.04)
     """
     # Deferred, as BeamformedField.to_time_trace's: a Field is the result
     # layer's carrier, read here only when one is handed in.
     from uacpy.core.results import Field
+    source_level_dB = sample_rate = None
+    kind = 'pressure'
     if isinstance(pressure, Field):
-        pressure, grid_coords = _field_element_block(pressure, frequency,
-                                                     grid_coords)
+        kind = pressure.kind
+        # A received spectrum carries the source already, so it hands on
+        # no source level, and its record's rate rides with its kind.
+        if kind == 'received_spectrum':
+            sample_rate = pressure.sample_rate
+        else:
+            source_level_dB = pressure.source_level_dB
+        pressure, positions, frequency, grid_coords = _field_element_block(
+            pressure, positions, frequency, grid_coords)
+    elif positions is None:
+        raise ConfigurationError(
+            "beamform_field: an array of pressure carries no element "
+            "positions, so positions= is required.",
+            remediation="Pass positions=, one position (m) per element of "
+                        "the first axis; a Field states its own.",
+            code='positions.missing', parameter='positions')
+    elif frequency is None:
+        raise ConfigurationError(
+            "beamform_field: an array of pressure carries no frequency, so "
+            "frequency= is required.",
+            remediation="Pass frequency= in Hz: one value, or the band of "
+                        "the last axis; a Field states its own.",
+            code='frequency.missing', parameter='frequency')
     p = np.asarray(pressure)
     if p.dtype == object or p.size == 0:
         # Refuses an empty or non-numeric pressure in the shared words.
@@ -930,15 +1040,24 @@ def beamform_field(pressure, positions, angles_deg, frequency, *,
             f"their beams and element power are NaN.",
             ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP)
     return BeamformedField(resp, angles, element_power,
-                           freqs, grid_coords=grid_coords)
+                           freqs, grid_coords=grid_coords,
+                           source_level_dB=source_level_dB, kind=kind,
+                           sample_rate=sample_rate)
 
 
-def _field_element_block(field, frequency, grid_coords):
-    """A pressure Field as :func:`beamform_field`'s array, ``depth`` (the
-    elements) first and ``frequency`` last, with the grid axes' coordinates
-    as ``grid_coords`` unless given; refused when it holds no phase, no
-    depth axis, or a band other than ``frequency``."""
-    if field.kind != 'pressure' or not field.is_complex:
+def _field_element_block(field, positions, frequency, grid_coords):
+    """A pressure Field or a received spectrum as :func:`beamform_field`'s
+    ``(pressure, positions, frequency, grid_coords)``: ``depth`` (the
+    elements) first and ``frequency`` last, the positions its depths, the
+    frequency the one it states (``Field._stated_frequency``), the grid
+    axes' coordinates as ``grid_coords``. Refused when it holds no phase or no depth axis, when
+    it also holds a ``source_depth`` axis of several sources (which axis is
+    the array is then ambiguous), when the call states again what the Field
+    states (``positions`` and ``grid_coords`` always, ``frequency`` when the
+    Field states one), and when neither the Field nor the call states a
+    frequency."""
+    if field.kind not in ('pressure', 'received_spectrum') or not (
+            field.is_complex):
         raise ConfigurationError(
             f"beamform_field: the Field holds {field.kind!r} "
             f"({field.data.dtype}), and a beam sums complex pressure: the "
@@ -953,25 +1072,64 @@ def _field_element_block(field, frequency, grid_coords):
             f"elements on the depth axis, and this one has axes {axes}.",
             remediation="Pass the complex array with the element axis "
                         "first for another geometry.")
+    sources = np.size(field.coords.get('source_depth', ()))
+    if sources > 1:
+        # A reciprocity run (sources at the element depths, receivers over
+        # a plane) and a receiver array lit by several sources have the
+        # same axes; only the caller knows which axis holds the elements.
+        raise ConfigurationError(
+            f"beamform_field: this Field has a source_depth axis of "
+            f"{sources} sources beside its depth axis, so the array is "
+            f"ambiguous: receivers on its depth axis, or, by reciprocity, "
+            f"sources at the element depths over a plane of receivers.",
+            remediation="For a receiver array, beamform one source: "
+                        "field.at(source_depth=...). For a reciprocity "
+                        "array, pass field.p (source_depth axis first) with "
+                        "positions= its source depths and frequency=.",
+            code='axis.ambiguous', parameter='pressure')
+    # What the Field states is not stated again, even at the same value:
+    # the Field is the one record of where and at what frequency its
+    # pressure was computed.
+    if positions is not None:
+        raise ConfigurationError(
+            "beamform_field: positions= beside a Field, whose elements are "
+            "at the depths of its depth axis.",
+            remediation="Leave positions= out, or pass the complex array "
+                        "(element axis first) with the positions to steer "
+                        "at.",
+            code='positions.restates_field', parameter='positions')
+    if grid_coords is not None:
+        raise ConfigurationError(
+            "beamform_field: grid_coords= beside a Field, whose grid axes "
+            "carry their own coordinates.",
+            remediation="Leave grid_coords= out, or pass the complex array "
+                        "(element axis first) with the grid's coordinates.",
+            code='grid_coords.restates_field', parameter='grid_coords')
+    depths = np.asarray(field.coords['depth'], dtype=float)
+    own = field._stated_frequency()
+    if own is None and frequency is None:
+        raise ConfigurationError(
+            "beamform_field: the Field states no frequency (no frequency "
+            "axis, none pinned, and not one in its frequencies, or a time "
+            "trace, whose frequencies are the band it was synthesised "
+            "from), so frequency= is required.",
+            remediation="Pass frequency= in Hz, the one the pressure was "
+                        "computed at.",
+            code='frequency.missing', parameter='frequency')
+    if own is not None and frequency is not None:
+        raise ConfigurationError(
+            "beamform_field: frequency= beside a Field that states its "
+            "frequency (a frequency axis, a pinned frequency, or the one "
+            "its frequencies names).",
+            remediation="Leave frequency= out; it is for a Field that "
+                        "states none.",
+            code='frequency.restates_field', parameter='frequency')
     grid = [a for a in axes if a not in ('depth', 'frequency')]
     order = ['depth'] + grid + (['frequency'] if 'frequency' in axes else [])
-    if 'frequency' in axes:
-        band = np.asarray(field.coords['frequency'], dtype=float)
-        given = np.atleast_1d(np.asarray(frequency, dtype=float))
-        if given.shape != band.shape or not np.allclose(given, band,
-                                                        rtol=1e-12, atol=0):
-            raise ConfigurationError(
-                f"beamform_field: the Field's frequency axis holds "
-                f"{band.size} bins ({band.min():g}-{band.max():g} Hz), and "
-                f"frequency= gives {given.size} "
-                f"({given.min():g}-{given.max():g} Hz); each bin is steered "
-                f"at its own frequency, so they must be the same.",
-                remediation="Pass frequency=field.coords['frequency'].")
     data = np.transpose(np.asarray(field.data),
                         [axes.index(a) for a in order])
-    if grid_coords is None:
-        grid_coords = {a: np.asarray(field.coords[a]) for a in grid}
-    return data, grid_coords
+    grid_coords = {a: np.asarray(field.coords[a]) for a in grid}
+    return data, depths, (frequency if own is None else own), grid_coords
 
 
 def _checked_grid_coords(grid_coords, grid_shape, band: bool) -> dict:

@@ -7,7 +7,7 @@ import inspect
 import numpy as np
 import matplotlib.collections as _mcoll
 import matplotlib.pyplot as plt
-from matplotlib.colors import ListedColormap
+from matplotlib.colors import ListedColormap, LogNorm
 from typing import Optional, Sequence, Tuple
 
 from uacpy.core.bathymetry import mask_below_seafloor
@@ -15,17 +15,16 @@ from uacpy.core.environment import Environment
 from uacpy.core.exceptions import (
     ConfigurationError, NumericsWarning,
 )
-from uacpy.core.acoustics.levels import no_energy_mask
 from uacpy.core.results.metrics import same_grid
 from uacpy.core.results import Field, Result
 from uacpy.core.results._superposition import split_source_depths
-from uacpy.core.results.quantities import label as quantity_label
+from uacpy.core.results.quantities import (
+    is_loss, label as quantity_label, quantity)
 from uacpy.core.units import m_to_km
 from uacpy.visualization.style import (cmap_for_field, reversed_cmap,
                                       LINEAR_VIEW_COLORMAP,
                                       NO_ENERGY_COLOR, PHASE_COLORMAP,
                                       PROBABILITY_COLORMAP,
-                                      PROBABILITY_LIMITS,
                                       FIELD_SPREAD_COLORMAP,
                                       FIELD_SPREAD_EMPTY_COLOR,
                                       DETECTED_COLOR)
@@ -50,8 +49,8 @@ from uacpy.visualization.plots._values import (_coord_axis, _coord_label,
                                                _default_value,
                                                _ENVELOPE_DYNAMIC_RANGE_DB,
                                                _ENVELOPE_VALUES,
-                                               _envelope_view, _is_loss_view,
-                                               _is_source_spectrum_product,
+                                               _envelope_view, _is_dB_form,
+                                               _is_loss_view,
                                                _loss_limits_beside,
                                                _loss_map_title,
                                                _no_energy_as_gap,
@@ -99,8 +98,11 @@ _CONTOUR_UNIT = {'dB': ' dB', 'level': ' dB', 'phase': ' rad'}
 
 # ``value`` modes that render a dB view of the quantity, and so take its dB
 # colormap (``cmap_for_field(kind, dB=True)``). Every other mode is a linear
-# view: 'real'/'imag' share one signed colormap (``style.LINEAR_VIEW_COLORMAP``)
-# and 'magnitude' takes the ordered map 'level' takes.
+# view: 'real' takes ``cmap_for_field(kind, dB=False)``, one signed colormap
+# (``style.LINEAR_VIEW_COLORMAP``) but for a kind the registry gives a scale
+# class (an angle, a vector length, an energy density:
+# ``style.LINEAR_VIEW_COLORMAPS``), 'imag', signed whatever the quantity, the
+# signed one, and 'magnitude' the ordered map 'level' takes.
 # ``plot_field`` and ``compare_models`` both key on this, so one field renders
 # the same through either entry point.
 _DB_VALUES = ('dB', 'level')
@@ -198,7 +200,10 @@ def plot_field(
         sediment (the field the bottom transmits) stays visible. Given
         without ``env``, it is refused.
     value : str
-        ``'dB'``, ``'level'`` (``20·log10|H|``), ``'magnitude'``, ``'phase'``,
+        ``'dB'``, ``'level'`` (the dB view counted up, so that more is
+        louder: ``20·log10|H|`` of a pressure, whose dB view is its loss,
+        and the dB view itself of a kind whose dB is a level, a velocity or
+        an intensity), ``'magnitude'``, ``'phase'``,
         ``'real'``, ``'imag'``; on one time trace (a Field over ``'time'``
         alone) also ``'envelope'`` (``|analytic signal|``,
         :func:`uacpy.acoustic_signal.envelope`) and ``'envelope_dB'`` (the
@@ -218,16 +223,18 @@ def plot_field(
         take no part; **signal excess** (and a ``kind='difference'``
         residual) takes a window symmetric about its 0 dB boundary; a
         **probability** takes a fixed [0, 1]; and everything else,
-        including reverberation and ``value='level'``, spans its levels.
+        including reverberation and a pressure's ``value='level'``, spans
+        its levels. The ``'level'`` view of a kind whose dB view is a level
+        is that dB view, and takes its window.
         Maps drawn to be compared need one scale: :func:`compare_models`
         and :func:`shared_colorbar` give loss maps the window that holds
         each one's own, or pass the same limits to each. A level past the
         window takes the window's end colour
         and the colorbar ends in an arrow on that side. On a dB view a cell
-        the model reported no energy for (the 600 dB marker,
-        :func:`~uacpy.core.acoustics.levels.no_energy_mask`) is no level: it
-        is drawn in ``style.NO_ENERGY_COLOR`` (grey) and takes no part in the
-        limits or the contours; a NaN cell is left blank.
+        the model reported no energy for (a loss of ``+inf``, a level of
+        ``-inf``) is no level: it is drawn in ``style.NO_ENERGY_COLOR``
+        (grey) and takes no part in the limits or the contours; a NaN cell
+        is left blank.
     cmap : str, optional
         Override the default colormap (2-D heatmap only).
     title : str, optional
@@ -627,7 +634,7 @@ def _plot_field_1d(
             invert_yaxis_once(ax)
         if value == 'envelope_dB':
             ax.set_ylim(-_ENVELOPE_DYNAMIC_RANGE_DB, None)
-    marked = (field.kind == 'signal_excess' and value == 'dB'
+    marked = (field.kind == 'signal_excess' and _is_dB_form(field, value)
               and axis_name == 'range')
     if marked:
         _mark_detection(ax, np.asarray(coord, dtype=float), vals,
@@ -800,14 +807,14 @@ def _mesh_with_singleton_bands(ax, x_plot, x_name, y_plot, y_name, Z, env,
 
 def _split_no_energy(Z):
     """``(levels, marked)``: the dB array ``Z`` as floats with its no-energy
-    marker cells (:func:`no_energy_mask`) set to NaN, and the boolean mask of
-    those cells, ``None`` when there are none.
+    cells (``±inf``) set to NaN, and the boolean mask of those cells,
+    ``None`` when there are none.
 
-    The marker is not a level, so it takes no colour of the value scale, no
+    Such a cell is not a level, so it takes no colour of the value scale, no
     part in the colour limits and no part in a contour line;
     :func:`_draw_no_energy_cells` paints those cells in their own colour."""
     levels = np.array(np.ma.filled(Z, np.nan), dtype=float)
-    marked = no_energy_mask(levels)
+    marked = np.isinf(levels)
     if not marked.any():
         return levels, None
     levels[marked] = np.nan
@@ -816,7 +823,7 @@ def _split_no_energy(Z):
 
 def _drawn_levels(field, value, *, who):
     """The numbers the ``value`` heatmap of ``field`` colours, as floats: the
-    view :func:`_value_array` returns, with the no-energy marker out of a dB
+    view :func:`_value_array` returns, with the no-energy cells out of a dB
     view (:func:`_split_no_energy`)."""
     arr = _value_array(field, value, who=who)[0]
     if value in _DB_VALUES:
@@ -868,8 +875,8 @@ def _signal_excess_title(field) -> str:
 def _symmetric_span(datasets):
     """``(-max|x|, +max|x|)`` pooled over every array in ``datasets``, or
     ``(None, None)`` when none of them holds a finite non-zero sample. A
-    no-energy marker cell (:func:`no_energy_mask`) is not a level and takes
-    no part in the window.
+    no-energy cell (``±inf``) is not a level and takes no part in the
+    window.
 
     ``np.abs()`` rather than a float cast: a signal-excess field is normally
     real dB, but the cast warns and discards the imaginary part on the complex
@@ -877,7 +884,7 @@ def _symmetric_span(datasets):
     span = 0.0
     for data in datasets:
         mag = np.abs(np.asarray(data))
-        levels = mag[np.isfinite(mag) & ~no_energy_mask(mag)]
+        levels = mag[np.isfinite(mag)]
         if levels.size:
             span = max(span, float(levels.max()))
     return (-span, span) if span > 0.0 else (None, None)
@@ -894,7 +901,7 @@ def _is_loss_map(field, value) -> bool:
     map — the dB view of a pressure field — whose colour limits are fitted
     to the levels drawn (:func:`_loss_limits`) and whose title names its
     frequency and source (:func:`_loss_map_title`)."""
-    return (value == 'dB' and field.kind == 'pressure'
+    return (_is_loss_view(field, value) and field.kind == 'pressure'
             and not _is_time_domain(field))
 
 
@@ -934,6 +941,16 @@ def _limits_with_clim(who, vmin, vmax, mpl_kw):
     return lo, hi
 
 
+def _ordered_colormap(field, *, loss: bool) -> str:
+    """The ordered colour map of a view of ``field`` that is a loss
+    (``loss``, less is louder) or a level or modulus (more is louder): the
+    map registered for the kind's dB view, turned over when the view runs
+    the other way than that dB view does, so the loud end of one field is
+    one colour in every view."""
+    cmap = cmap_for_field(field.kind, dB=True)
+    return cmap if loss == is_loss(field.kind) else reversed_cmap(cmap)
+
+
 def _value_style(field, value):
     """``(cmap, vmin, vmax)`` — the colormap and any **fixed** colour limits the
     2-D view of ``value`` carries, ``None`` where the mode leaves the choice to
@@ -945,11 +962,18 @@ def _value_style(field, value):
     cyclic and takes ``twilight``, and on a non-cyclic map -π and +π — the same
     phase — land at opposite ends of the scale, so the wrap where the phase
     rolls over reads as a discontinuity in the field."""
+    spec = quantity(field.kind)
+    if value == 'real' and spec.scale is not None:
+        # An angle or an unsigned length or energy keeps the map of its
+        # scale class and the window of its domain; the top of an unsigned
+        # one comes from the data (None).
+        return (cmap_for_field(field.kind, dB=False),
+                *(spec.limits or (None, None)))
     if _is_time_domain(field):
         # Real time-domain pressure → diverging map centred at 0. Its limits
         # come from the record's own RMS, so they are not fixed here.
         return LINEAR_VIEW_COLORMAP, None, None
-    if value == 'dB':
+    if _is_dB_form(field, value):
         # A loss map (:func:`_is_loss_map`) and every dB quantity with no
         # window of its own leave the limits to the levels drawn.
         if field.kind in ('signal_excess', 'difference'):
@@ -965,21 +989,24 @@ def _value_style(field, value):
             lo, hi = _symmetric_span([field.data])
         else:
             lo, hi = (None, None)
-        return cmap_for_field(field.kind, dB=True), lo, hi
+        # A received spectrum's dB view is its level, not a loss.
+        return (_ordered_colormap(field, loss=_is_loss_view(field, 'dB')),
+                lo, hi)
     if value == 'phase':
         return PHASE_COLORMAP, -np.pi, np.pi
     if value in ('level', 'magnitude'):
-        # A dB view of |H|, so larger is LOUDER — the opposite of the loss
-        # the dB colormap is built for. Under the unreversed map the loudest
-        # water is dark blue at -20 dB while the same cell reads dark red
-        # through ``dB``, against style.py's convention that low TL (loud,
-        # near) is red.
+        # A loss turned over (the level view of a pressure, 20·log10|H|) or
+        # a modulus, so larger is LOUDER — the opposite of the loss
+        # a pressure's dB colormap is built for. Under the unreversed map
+        # the loudest water is dark blue at -20 dB while the same cell reads
+        # dark red through ``dB``, against style.py's convention that low TL
+        # (loud, near) is red. A kind whose dB view is itself a level (a
+        # velocity) keeps that view's map.
         # The linear modulus is the same unsigned quantity on a linear scale,
         # so it takes the same ordered map. A signed diverging map would put
         # its neutral white at half the peak, a level that marks nothing, and
         # spend its blue half on the quietest water.
-        return (reversed_cmap(cmap_for_field(field.kind, dB=True)),
-                None, None)
+        return _ordered_colormap(field, loss=False), None, None
     if not field.is_complex and field.unit == '1':
         # A real, dimensionless quantity is a probability: bounded [0, 1] and
         # unsigned. The signed linear map below would put the whole field in
@@ -987,10 +1014,27 @@ def _value_style(field, value):
         # its neutral white sitting at P_D = 0 — where the dedicated
         # plot_detection_probability draws it green-to-red on a fixed
         # [0, 1]; this map and window give one picture through both doors.
-        return PROBABILITY_COLORMAP, *PROBABILITY_LIMITS
-    # 'real' / 'imag' are signed linear views, which share one diverging
-    # colormap whatever the quantity.
-    return cmap_for_field(field.kind, dB=False), None, None
+        return PROBABILITY_COLORMAP, *spec.limits
+    # 'real' of a signed quantity and every 'imag', an imaginary part being
+    # signed whatever the quantity: one diverging colormap.
+    return LINEAR_VIEW_COLORMAP, None, None
+
+
+def _impedance_norm(Z, vmin, vmax):
+    """The logarithmic colour norm of a specific-impedance magnitude: the
+    2nd and 98th percentiles of its finite, positive cells, each replaced by
+    the caller's ``vmin`` / ``vmax`` where given. ``None`` where there is no
+    positive cell or no window to span, and the linear view stands."""
+    cells = np.asarray(np.ma.filled(Z, np.nan), dtype=float)
+    cells = cells[np.isfinite(cells) & (cells > 0)]
+    if cells.size == 0:
+        return None
+    low, high = np.percentile(cells, (2, 98))
+    lo = low if vmin is None else vmin
+    hi = high if vmax is None else vmax
+    if not 0 < lo < hi:
+        return None
+    return LogNorm(vmin=lo, vmax=hi)
 
 
 def _plot_field_2d(
@@ -1006,7 +1050,7 @@ def _plot_field_2d(
     Z = arr
     no_energy = None
     if value in _DB_VALUES:
-        # The no-energy marker leaves the value mesh (NaN) and is painted in
+        # A no-energy cell leaves the value mesh (NaN) and is painted in
         # its own colour below; it is not a level of either dB view.
         Z, no_energy = _split_no_energy(Z)
 
@@ -1023,6 +1067,7 @@ def _plot_field_2d(
         vmin = style_vmin
     if vmax is None:
         vmax = style_vmax
+    given = (vmin, vmax)
     if is_time_domain:
         # Clip to ±RMS so silence between arrivals doesn't wash out the
         # wavefront — peaks saturate, which is the intent for a moveout
@@ -1047,14 +1092,13 @@ def _plot_field_2d(
             vmin, vmax, [_levels_in_view(Z, field, env, seabed)])
         fitted = free and vmin is not None
     elif value in _DB_VALUES and (vmin is None or vmax is None):
-        # The limits span the levels the model computed. The no-energy marker
-        # (600 dB on a loss view, -600 on a level view) is already out of
-        # ``Z``: left in, it would stretch the bar to it and pack every real
-        # level into a tenth of the scale. Removing the marker by its
-        # predicate rather than by a percentile keeps a genuine deep null,
-        # which is the feature the view exists to show: on a 1/r field with
-        # one marked cell and a real -70 dB null, the bar spans 70 dB, where
-        # the 1st percentile cuts the null off at -80 dB.
+        # The limits span the finite levels the model computed: a no-energy
+        # cell (+inf on a loss view, -inf on a level view) is no level to
+        # span. Leaving it out by its value rather than by a percentile
+        # keeps a genuine deep null, which is the feature the view exists to
+        # show: on a 1/r field with one silent cell and a real -70 dB null,
+        # the bar spans 70 dB, where the 1st percentile cuts the null off at
+        # -80 dB.
         levels = Z[np.isfinite(Z)]
         if levels.size:
             vmin = float(levels.min()) if vmin is None else vmin
@@ -1068,9 +1112,9 @@ def _plot_field_2d(
         # everything under its loudest cell — that is what a linear scale
         # is — and no robust statistic helps: on a 1/r field the 99th
         # percentile IS the maximum (measured), and a lower one clips the
-        # near field the view exists to show. The no-energy marker cannot
-        # reach here: it is ``PRESSURE_FLOOR`` (1e-30), a tiny number, so it
-        # never sets ``span``. For dynamic range, read the dB views.
+        # near field the view exists to show. A cell no energy reached is a
+        # zero here, which never sets ``span``. For dynamic range, read the
+        # dB views.
         finite = np.abs(Z[np.isfinite(Z)])
         span = float(finite.max()) if finite.size else 1.0
         if span <= 0:
@@ -1078,6 +1122,16 @@ def _plot_field_2d(
         lo = 0.0 if value == 'magnitude' else -span
         vmin = lo if vmin is None else vmin
         vmax = span if vmax is None else vmax
+    log_norm = None
+    if (value == 'magnitude' and 'norm' not in mpl_kw
+            and quantity(field.kind).log_scale):
+        # A kind the registry draws on a log scale (p/v) runs over decades:
+        # a logarithmic scale on the bulk of the cells shows the structure a
+        # linear one, set by its largest cells, flattens.
+        log_norm = _impedance_norm(Z, *given)
+        if log_norm is not None:
+            vmin = vmax = None
+            mpl_kw['norm'] = log_norm
 
     fig, ax = fig_ax(ax, figsize)
 
@@ -1307,7 +1361,7 @@ def draw_contours(ax, field, levels, *, value=None, label=None,
     second model's map. The field is read as :func:`plot_field` reads it: its
     length-1 axes dropped, ``value`` its default view (the dB view of a
     pressure or signal-excess field, the values of a detection probability),
-    the no-energy marker no part of a line, the first axis on y and the
+    a no-energy cell no part of a line, the first axis on y and the
     second on x, a range axis in km. A level outside the field's range has no
     line and is reported in one warning. The field's model joins the
     figure's credit footnote.
@@ -1451,8 +1505,8 @@ def plot_signal_excess(
             f"coords; got {list(field.coords)} — slice with .at(...) first."
         )
 
-    # The levels the budget computed: a no-energy cell carries the marker
-    # (-600 dB), which takes no part in the window or the contours.
+    # The levels the budget computed: a no-energy cell (-inf) takes no part
+    # in the window or the contours.
     levels, _ = _split_no_energy(field.data)
     if vmax is None:
         # The same symmetric window ``field.plot()`` takes for this kind
@@ -1598,11 +1652,12 @@ def plot_detection_probability(
     # plot_field's (depth, range) heatmap, so the two doors draw one field
     # with the same mesh, colours, overlays and colorbar.
     Z = np.asarray(field.data, dtype=float)
+    vmin, vmax = quantity(field.kind).limits or (None, None)
     fig, ax = _plot_field_2d(
         field, Z, 'Probability of detection', ['depth', 'range'], ax=ax,
         env=env, source=source, receiver=receiver,
         receiver_depth_every=depth_every, receiver_range_every=range_every,
-        vmin=PROBABILITY_LIMITS[0], vmax=PROBABILITY_LIMITS[1],
+        vmin=vmin, vmax=vmax,
         cmap=cmap,
         value='real', title=_title_or(title, f"{auto} — {pin}" if pin else auto),
         figsize=figsize, show_colorbar=show_colorbar,
@@ -1677,7 +1732,7 @@ def plot_track_exposure(
     events are ticks on it. Each cell spans half a spacing either side of
     its own distance, so when the closest approach lies further from the
     track the strip around the line is blank: nothing was computed there. A
-    cell no event reached (the no-energy marker) is grey and takes no part
+    cell no event reached (no energy, ``-inf``) is grey and takes no part
     in the colour limits or the contours; a level past ``vmin`` / ``vmax``
     takes the window's end colour and the colorbar ends in an arrow on that
     side.
@@ -1705,7 +1760,7 @@ def plot_track_exposure(
         reported and not drawn.
     cmap, vmin, vmax : optional
         Colour map and limits; the colour limits default to the computed
-        levels' (the no-energy marker excluded).
+        levels' (the no-energy cells excluded).
     show_colorbar : bool, optional
         Draw the colorbar. Default True.
     title : str, optional
@@ -1743,7 +1798,7 @@ def plot_track_exposure(
             f"chosen; got {list(field.coords)}.")
     along_km = m_to_km(np.asarray(field.coords['along'], dtype=float))
     off_km = m_to_km(np.asarray(field.coords['range'], dtype=float))
-    # The no-energy marker is not a level: it leaves the colour scale and the
+    # A no-energy cell is not a level: it leaves the colour scale and the
     # contours (NaN) and is painted grey, as on the field maps.
     values, no_energy = _split_no_energy(field.data)       # (along, range)
     marked = (np.zeros(values.shape) if no_energy is None
@@ -2187,7 +2242,8 @@ def compare_models(
     if value is None:
         value = _default_value(ref)
     style_cmap, style_vmin, style_vmax = _value_style(ref, value)
-    if (value == 'dB' and ref.kind in ('signal_excess', 'difference')
+    if (_is_dB_form(ref, value)
+            and ref.kind in ('signal_excess', 'difference')
             and not _is_time_domain(ref)):
         # _value_style sizes the symmetric window of a signed dB kind (signal
         # excess, a difference) from the one field it is handed, which here is
@@ -2244,9 +2300,9 @@ def compare_models(
             # the quiet end of its ordered colormap.
             lo, hi = 0.0, float(np.max(finite)) or 1.0
         else:
-            # A dB view: the no-energy marker is out of ``pooled``
+            # A dB view: the no-energy cells are out of ``pooled``
             # (``_drawn_levels``), exactly as in plot_field — left in, one
-            # zero cell pulls the shared bar out to -600 dB.
+            # zero cell would make the shared bar infinite.
             levels = finite
             lo, hi = float(np.min(levels)), float(np.max(levels))
             if hi <= lo:                       # a constant field has no range
@@ -2884,8 +2940,12 @@ def plot_transfer_function(field, ax=None, *, title=None, label=None,
     convention :func:`plot_frf` draws a measured FRF in, with its null
     floor, figure size and title rule, so the two share one pair of axes
     (``label=`` names each overlay). A sample the model reported no energy
-    for (the no-energy marker) is a gap in the line, as on every Field
-    line.
+    for (``±inf`` dB) is a gap in the line, as on every Field
+    line. The top panel is the field's ``'level'`` view
+    (:meth:`~uacpy.core.results.Field.view`): the spectrum of a kind with a
+    level of its own (a particle velocity) reads re that kind's reference,
+    and one with no dB form (a specific impedance) is refused
+    (``field.no_level``).
 
     Reduce-then-plot: pass a field already sliced to one ``(depth,
     range)`` cell (``plot_transfer_function(H.at(depth=…, range=…))``); a
@@ -2958,11 +3018,13 @@ def plot_transfer_function(field, ax=None, *, title=None, label=None,
         fig = ax_mag.figure
     span = (NULL_FLOOR_DB if dynamic_range_dB is None else
             _checked_dynamic_range_dB(who, dynamic_range_dB))
-    caption = ('Received spectrum' if _is_source_spectrum_product(spec)
-               else 'Frequency response')
+    # A received spectrum is captioned by its registry name; any other
+    # spectrum the plot takes is a transfer function.
+    caption = ('Frequency response' if spec.kind != 'received_spectrum'
+               else quantity(spec.kind).long_names[spec.unit].capitalize())
     pin = _pinned_subtitle(spec)
     # The field's own level view (its unit and reference in the label), the
-    # no-energy marker a gap, a null on the floor ``span`` under the peak;
+    # no-energy sample a gap, a null on the floor ``span`` under the peak;
     # then plot_frf's picture.
     level, level_label = _value_array(spec, 'level', who=who)
     level = _no_energy_as_gap(np.asarray(level).ravel())

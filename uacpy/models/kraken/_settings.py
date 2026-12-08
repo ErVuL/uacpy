@@ -109,7 +109,9 @@ class KrakenLaunch(FrozenRecord):
     ----------
     deck_frequency : float
         The modes deck's header frequency ``freq0`` (Hz): the frequency of a
-        narrowband solve, and the one AT checks the mesh floor at.
+        narrowband solve, or the lowest bin of a band deck
+        (:func:`~uacpy.io.oalib_writer.at_deck_frequency`), and the one AT
+        checks the mesh floor at.
     marched_frequencies : ndarray or None
         The frequency vector of a ``TopOpt(6)='B'`` deck (one ``.mod`` block
         per frequency), ``None`` on a narrowband deck.
@@ -129,9 +131,7 @@ class KrakenLaunch(FrozenRecord):
     n_mesh : int or tuple of int
         The ``NG`` mesh count written on every medium line (0: the binary
         sizes each medium at ``deck_frequency``), or one count per medium,
-        water first, on a band deck where a medium's own count would leave
-        fewer than AT's 10 points at the band's lowest frequency
-        (:func:`~uacpy.models.kraken._grid.band_n_mesh`).
+        water first, as the caller set it.
     field_option : str or None
         ``field.exe``'s four-letter option (source geometry, coupling, beam
         pattern, coherence); ``None`` when no field is summed.

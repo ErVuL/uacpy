@@ -36,7 +36,7 @@ namespace.
 | `mvdr(covariance, weights, *, diagonal_loading=1e-2, normalize=None)` | covariance + manifold | Capon power per row; `normalize='max'` scales it to peak at 1; NaN where it is undefined |
 | `music_spectrum(covariance, weights, n_sources, *, normalize=None)` | covariance + manifold + model order | pseudospectrum per angle; `weights` rows are scaled to unit norm and laid out as `bartlett`'s (`(..., N)`, or `(F, ..., N)` against an `(F, N, N)` stack); `normalize='max'` peaks it at 1 as on `mvdr`; a row of zeros (a replica bank's shadow cell) is NaN, as on `mvdr` |
 | `shading_taper(n_elements, window='hann')` | element count, any `scipy.signal.get_window` spec | RMS-normalised amplitude weights |
-| `beamform_field(pressure, positions, angles_deg, frequency, *, sound_speed=1500.0, weights=None, grid_coords=None)` | `(n_elements, *grid)` pressure, or a complex pressure `Field` whole (its `depth` axis the elements, its other axes the grid with their coordinates, a `frequency` axis last); `frequency` scalar **or band**; optional per-element shading `weights`; `grid_coords`, one 1-D array per grid axis (e.g. `{'depth': z, 'range': r}`), rides on the result as `.grid_coords` | `BeamformedField(response, angles_deg, element_power, frequencies)`; `.snr_dB(source_level_dB, noise_level_dB)` levels it in dB |
+| `beamform_field(pressure, angles_deg, *, positions=None, frequency=None, sound_speed=1500.0, weights=None, grid_coords=None)` | `(n_elements, *grid)` pressure with its `positions` and `frequency` (both required with an array), or a complex pressure `Field` whole (its `depth` axis the elements, its other axes the grid with their coordinates, a `frequency` axis last), which states its positions, grid coordinates and frequency itself, so the call does not state them again (one with several source depths is refused, `axis.ambiguous`: `.at(source_depth=...)` for a receiver array, `.p` with `positions=` for a reciprocity one), or a received spectrum the same way; `frequency` scalar **or band**; optional per-element shading `weights`; with an array, `grid_coords`, one 1-D array per grid axis (e.g. `{'depth': z, 'range': r}`), rides on the result as `.grid_coords` | `BeamformedField(response, angles_deg, element_power, frequencies)`, with `kind` (a Field's, `'pressure'` for an array) and a Field's `source_level_dB` (a received spectrum's `sample_rate` and no source level); `.snr_dB(noise_level_dB, source_level_dB=None)` levels it in dB |
 | `realised_array_gain(response, element_power)` | a beam output `(n_angles, *grid)` and the mean element power `(*grid,)` | best beam over mean element (dB), what `BeamformedField.array_gain()` returns |
 | `plane_wave_array_gain(weights)` | element shading | scalar AG (dB) on a broadside plane wave (the matched one for a real taper) |
 | `matched_replica_gain(pressure)` | `(n_elements, *grid)` pressure | the `10log10(N)` ceiling, per point |
@@ -292,14 +292,22 @@ measurements — a modelled field along a receiver array, or a block of measured
 snapshots:
 
 ```python
-scan = beamform_field(pressure, positions, np.arange(-90, 91), frequency,
-                      sound_speed=1500.0)
-snr = scan.snr_dB(150.0, 60.0)   # (n_angles, n_cols) dB: SL 150, NL 60
+scan = beamform_field(pressure, np.arange(-90, 91), positions=positions,
+                      frequency=frequency, sound_speed=1500.0)
+snr = scan.snr_dB(60.0, source_level_dB=150.0)   # (n_angles, n_cols) dB: NL 60, SL 150
 scan.angles_deg                  # the scan angles used
 snr.max()                        # the peak over the whole thing
 ```
 
-The two levels have no default: the SNR is only as right as they are.
+The noise level has no default: the SNR is only as right as it is. The source
+level defaults to the one the beamformed `Field` carries (`Source(source_level_dB=...)`
+on the run); an array carries none, and with no level stated either way
+`snr_dB` is refused (`field.no_source_level`). A received spectrum (the
+`to_transfer_function()` of received traces) is beamformed too, but its beam
+is a spectrum density in Pa·s with the source already on it, not the beam of
+a transfer function: it has no SNR against a noise level in dB re 1 µPa²
+until it is integrated over a band, so `snr_dB` refuses it, and
+`to_time_trace` too (`field.not_a_transfer_function`).
 
 `snr_dB` computes `20·log10|eᴴ·p| + source_level_dB − noise_level_dB` per
 column, the level of the Acoustics Toolbox's `Matlab/beamform.m`, so with both
@@ -326,15 +334,29 @@ receiver = uacpy.Receiver(depths=array_depths,
                           ranges=np.linspace(500.0, 3000.0, 6))
 p = Bellhop(n_beams=3000).run(env, source, receiver)
 
-snr = beamform_field(p, array_depths, np.arange(-90.0, 90.1, 1.0),
-                     1500.0).snr_dB(0.0, 0.0)
+snr = beamform_field(p, np.arange(-90.0, 90.1, 1.0)).snr_dB(
+    0.0, source_level_dB=0.0)
 snr.shape                                           # (181, 6) — one beam fan per range
 ```
 
 The Field goes in whole: its `depth` axis holds the elements and its `range`
-axis is the grid, whose coordinates ride on the result as `.grid_coords`. Its
+axis is the grid, whose coordinates ride on the result as `.grid_coords`. It
+states the element positions (its depths), its grid coordinates and its
+frequency itself, so the call names none of them: `positions=`,
+`grid_coords=`, and `frequency=` beside a Field that states one, are refused
+whatever their value (`positions.restates_field`, `grid_coords.restates_field`,
+`frequency.restates_field`), so that the Field stays the one record of where
+and at what frequency its pressure was computed; `frequency=` supplies the
+frequency of a Field that states none. Its source level, when the run set one,
+rides on the result for `snr_dB`. Its
 complex array `p.p` — a read-only view onto the result's own buffer, which
-matmul is perfectly happy with — goes in as well, element axis first. [OASN](../models/oases.md) goes further and hands you an
+matmul is perfectly happy with — goes in as well, element axis first, with
+`positions=` and `frequency=` beside it, which an array does not carry. A
+Field with several source depths beside its `depth` axis is refused
+(`axis.ambiguous`): its elements could be the receivers or, by reciprocity,
+the sources. Beamform one source, `p.at(source_depth=...)`, for a receiver
+array; for a reciprocity array pass `p.p` (the `source_depth` axis first) with
+`positions=` its source depths and `frequency=`. [OASN](../models/oases.md) goes further and hands you an
 array **covariance** computed from a full seismo-acoustic model, as a
 `Covariance` result with its own `.bartlett()` / `.mvdr()` against a replica
 bank — the same two functions over replica rows instead of plane-wave
@@ -394,9 +416,10 @@ element, ready for the pressure-only functions of this page
 (`beamform_field`, `bartlett`, `mvdr` over rows of element weights) or a
 vector-sensor manifold of your own. Jensen et al. pre-weight the velocity
 channels by `ρ0·c` so that they share the pressure's units (*Computational
-Ocean Acoustics*, §10.8, eq. 10.65); `plot_vector_traces(xyz.at(depth=44.0),
-impedance=ρc)` draws one element's channels so, and the same factor scales
-the arrays above.
+Ocean Acoustics*, §10.8, eq. 10.65); `xyz.in_pressure_units()` does it with
+the medium the vector recorded, `plot_vector_traces(xyz.at(depth=44.0))`
+draws one element's channels so, and the same factor scales the arrays
+above.
 
 ## 3a. Beamforming a whole field
 
@@ -405,8 +428,8 @@ modelled field", and needs the beam power itself and the look angle that won.
 `beamform_field` carries every grid axis through and returns both:
 
 ```python
-scan = beamform_field(pressure, element_depths, angles, freq,
-                      weights=shading_taper(n, 'hann'))
+scan = beamform_field(pressure, angles, positions=element_depths,
+                      frequency=freq, weights=shading_taper(n, 'hann'))
 scan.power         # (n_angles, *grid) — every grid axis carried through
 scan.best          # winning beam at each point: a scanning detector's output
 scan.best_angle_deg    # where it was looking
@@ -424,7 +447,7 @@ an array whose ceiling is `10log10(N)`.
 
 Pass a frequency **array** and the last axis of `pressure` is the frequency
 axis — the shape a `RunMode.BROADBAND` run returns — and every bin is steered
-at its own frequency. That is not a nicety: a beam delay is a
+at its own frequency; a broadband `Field` brings its band with it. That is not a nicety: a beam delay is a
 frequency-dependent phase, so a single steering vector at the band centre
 mis-steers both edges.
 
@@ -433,14 +456,15 @@ own **reception** can be synthesised — what this array, steered this way,
 actually hears from that source radiating that signal:
 
     H = Kraken().run(env, source, array, run_mode=RunMode.BROADBAND)
-    beams = beamform_field(H.data[:, 0, :], element_depths, angles,
-                           H.coords['frequency'], weights=taper)
+    beams = beamform_field(H.at(range=5000.0), angles, weights=taper)
     y = beams.to_time_trace(-10.0, range=5000.0, sample_rate=fs,
                             source_waveform=pulse, t_start=3.2)
 
 `to_time_trace` hands the beam to `Field.to_time_trace`, so the window, time
 base and waveform convolution are the package's own; without
-`source_waveform` it is the beam's impulse response. The trace
+`source_waveform` it is the beam's impulse response. The beam goes as the
+kind it was formed from, so the beam of a received spectrum is refused there,
+with or without `source_waveform` (`field.not_a_transfer_function`). The trace
 comes back as a `Field` over `time` with the separation pinned as its `range`
 (a beam has no depth, so none is pinned). Set `t_start`: the
 default window is anchored on a nominal sound speed, and a faster path
@@ -927,7 +951,8 @@ The conventional panel is built with `beamform_field` and power-averaged over
 the block:
 
 ```python
-snr = beamform_field(block, positions, scan, FREQ).snr_dB(0.0, 0.0)
+snr = beamform_field(block, scan, positions=positions,
+                     frequency=FREQ).snr_dB(0.0, source_level_dB=0.0)
 column = 10.0 * np.log10(np.mean(10.0 ** (snr / 10.0), axis=1))
 ```
 

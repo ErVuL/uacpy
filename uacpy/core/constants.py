@@ -1,9 +1,9 @@
 """
 The physics reference every layer of uacpy reads.
 
-The reference sea water every default describes, the no-energy floor and its
-dB marker, the dB reference pressures and the neper-to-dB factor. A constant
-with a narrower owner lives with it: deck-format limits in
+The reference sea water every default describes, the dB reference pressures
+and the neper-to-dB factor. A constant with a narrower owner lives with it:
+deck-format limits in
 :mod:`uacpy.core.deck_limits`, the boundary types in :mod:`uacpy.core.boundary`,
 the Earth radius in :mod:`uacpy.core.geo`,
 model defaults in ``uacpy.models._defaults``, Acoustics-Toolbox letters in
@@ -16,7 +16,6 @@ __all__ = [
     'REFERENCE_TEMPERATURE', 'REFERENCE_SALINITY', 'REFERENCE_DEPTH',
     'REFERENCE_PH', 'PH_MIN', 'PH_MAX', 'DEFAULT_SOUND_SPEED',
     'DEFAULT_WATER_DENSITY',
-    'PRESSURE_FLOOR', 'NO_ENERGY_DB',
     'REFERENCE_PRESSURE_WATER', 'REFERENCE_PRESSURE_AIR', 'NEPER_TO_DB',
     'STANDARD_GRAVITY', 'STANDARD_ATMOSPHERE',
 ]
@@ -50,20 +49,6 @@ DEFAULT_SOUND_SPEED = 1500.0
 # multiplied by to become an absolute density — so a default run sees
 # exactly the published ratio.
 DEFAULT_WATER_DENSITY = 1.027
-
-# Floor applied whenever we take 20*log10(|p|), and the single no-energy level
-# uacpy reports: 1e-30 lands at 600 dB of loss, far past anything a real
-# field reaches, so a cell carrying no energy is never mistakable for one
-# that does. Wrappers leave such a sample at zero and
-# let this floor speak for it rather than writing a level of their own.
-PRESSURE_FLOOR = 1e-30
-
-# dB — where PRESSURE_FLOOR lands on a dB axis, 600. A level of this
-# magnitude is the no-energy MARKER, not a level: nothing a model computes
-# reaches it. Read by magnitude, because a loss view puts the marker at +600
-# and a level view (-TL) at -600. ``core.acoustics.no_energy_mask`` is the
-# one predicate every metric and plotter tests it with.
-NO_ENERGY_DB = abs(20.0 * math.log10(PRESSURE_FLOOR))
 
 # SPL reference pressures for dB conversion (levels are dB re ref²).
 # Underwater acoustics references 1 µPa; in-air references 20 µPa.

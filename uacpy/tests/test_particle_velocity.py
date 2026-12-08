@@ -8,6 +8,8 @@ the cell's medium, one-sided second order at a medium edge, two-point
 first order where only one neighbour is left, NaN where none is), the
 warning the public function gives for a first-order cell, the stencil
 record the field-level derivation reads, and the two intensity products.
+The length, the angles and the energy densities of a vector are
+``VectorField`` methods, pinned in ``test_vector_field.py``.
 
 ``TestDerivation`` pins :meth:`Field.particle_velocity`: what it refuses,
 the media and density it reads off the environment cell by cell, the
@@ -24,8 +26,8 @@ import pytest
 from scipy.special import hankel2
 
 import uacpy
-from uacpy.acoustics import (
-    complex_intensity, instantaneous_intensity, particle_velocity)
+from uacpy.acoustics import (complex_intensity, instantaneous_intensity,
+                              particle_velocity)
 from uacpy.analytic import free_field, ideal_waveguide, lloyd_mirror, pekeris
 from uacpy.core.acoustics.velocity import _particle_velocity
 from uacpy.core.exceptions import ConfigurationError, NumericsWarning
@@ -531,9 +533,11 @@ def _elastic_floor(depth):
 _REFUSALS = [
     pytest.param(lambda: (_time_trace(), _deep_water(), None),
                  'velocity.time_domain', 'coords', id='a real time trace'),
-    pytest.param(lambda: (_broadband().replace(unit='Pa·s'), _deep_water(),
-                          None),
-                 'velocity.received_spectrum', 'unit',
+    pytest.param(lambda: (_broadband().replace(kind='received_spectrum',
+                                               unit='Pa·s',
+                                               sample_rate=1000.0),
+                          _deep_water(), None),
+                 'velocity.received_spectrum', 'kind',
                  id='a received spectrum'),
     pytest.param(lambda: (_broadband().to_dB(), _deep_water(), None),
                  'velocity.no_phase', 'data', id='a TL map'),
@@ -1238,3 +1242,32 @@ class TestClosedForms:
         cosine = (vs.vertical.data / (vs.pressure.data / (RHO * C)))[:, 0]
         expected = np.array([-50.0, 50.0]) / np.hypot(50.0, 300.0)
         np.testing.assert_allclose(cosine.real, expected, rtol=1e-2)
+
+    def test_a_cardioid_from_the_velocity_peaks_toward_the_source(self):
+        """The beamforming recipe of the results guide: with
+        d = [p, ρc·v_x, ρc·v_y, ρc·v_z] and the weights [1/2, -u/2], the
+        scan peaks at the source's azimuth (the radial direction's bearing
+        plus 180°) and declination (positive down), so the sign of the
+        velocity derivation is pinned by where the beam points."""
+        frequency, bearing = 1000.0, 35.0
+        sensors = uacpy.Receiver(depths=[50.0], ranges=[300.0])
+        grid, _ = _stencil_grid(sensors, frequency)
+        H = free_field(_source(depths=(100.0,), frequencies=(frequency,)),
+                       grid, sound_speed=C)
+
+        vs = H.particle_velocity(_deep_water(), receiver=sensors)
+
+        xyz = vs.to_sensor_axes(bearing_deg=bearing)
+        d = np.array([xyz.pressure.data.item(),
+                      *(RHO * C * part.data.item()
+                        for part in (xyz.x, xyz.y, xyz.z))])
+        azimuth = np.radians(np.arange(0.0, 360.0))[:, None]
+        declination = np.radians(np.arange(-90.0, 91.0))[None, :]
+        look = np.stack([np.cos(declination) * np.cos(azimuth),
+                         np.cos(declination) * np.sin(azimuth),
+                         np.sin(declination) + 0.0 * azimuth], axis=-1)
+        power = np.abs(0.5 * d[0] - 0.5 * (look @ d[1:])) ** 2
+        peak_az, peak_dec = np.unravel_index(np.argmax(power), power.shape)
+
+        assert peak_az == (bearing + 180.0) % 360.0
+        assert abs((peak_dec - 90) - np.degrees(np.arctan2(50.0, 300.0))) <= 1.0

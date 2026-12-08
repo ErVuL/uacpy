@@ -65,8 +65,8 @@ from numpy.lib.stride_tricks import sliding_window_view
 from scipy.signal import windows as _sig_windows
 
 from uacpy.core._export import CarrierExport
-from uacpy.core._repr import FieldsRepr
 from uacpy.core.constants import DEFAULT_SOUND_SPEED
+from uacpy.core._repr import FieldsRepr
 from uacpy.core.exceptions import (
     ConfigurationError, FallbackWarning, IOWarning, NumericsWarning,
 )
@@ -115,9 +115,6 @@ _TUKEY_RATIO = 0.05
 _ML_SCALE_STEPS = 21
 _ML_OFFSET_STEP = 3
 _ML_FINE_OFFSETS = 3
-# m/s: the reference sound speed both external:doppler.c:108 and
-# external:chips_alignment.c:143 hard-code.
-_DOPPLER_C0 = 1540.0
 
 # GO-CFAR preamble detector (CMRE chips_alignment + go_cfar, batch form). Values
 # read from the janus-c reference: external:defaults.h:63,
@@ -613,11 +610,13 @@ def _resample(x, scale):
 
     Linear interpolation, not :func:`~uacpy.comms.compensate_doppler`'s FFT
     resample, for the Doppler step: the two decode as well as each other.
-    Measured with :func:`_estimate_doppler` supplying ``scale``, on exactly
-    Doppler-shifted packets at 48 kHz, -12, -9 and -6 dB in-band SNR, -5 to
-    +5 m/s, 16 seeds (528 records, each decoded by both): 263 CRC-valid and
-    correct decodes here against 268 for the FFT resample, 12 records decoded
-    by this one only and 17 by the FFT only (two-sided sign test p = 0.46).
+    Measured with :func:`_estimate_doppler` supplying ``scale``, on packets
+    of the default window at 48 kHz, each exactly Doppler-shifted by
+    ``a = v/1540`` and searched at ``sound_speed=1540``, -12, -9 and -6 dB
+    in-band SNR, -5 to +5 m/s, 16 seeds (528 records, each decoded by both):
+    336 CRC-valid and correct decodes here against 338 for the FFT resample,
+    2 records decoded by this one only and 4 by the FFT only (two-sided sign
+    test p = 0.69).
     """
     if scale == 1.0:
         return x
@@ -657,7 +656,8 @@ def _column_samples(chip_duration, sample_rate):
     return int(round(chip_duration * sample_rate / _CHIP_OVERSAMPLING))
 
 
-def _chips_alignment(x, sample_rate, freq_min, fsw, fh, chip_duration, max_speed):
+def _chips_alignment(x, sample_rate, freq_min, fsw, fh, chip_duration, max_speed,
+                     sound_speed):
     """CMRE chips-alignment detection statistic (Goertzel bank, batch form).
 
     For every quarter-chip column, a Hamming-windowed single-bin DFT (Goertzel) is
@@ -669,7 +669,7 @@ def _chips_alignment(x, sample_rate, freq_min, fsw, fh, chip_duration, max_speed
     hstep = _column_samples(chip_duration, sample_rate)
     tones = _preamble_tones(fh, freq_min, fsw)
     # Goertzel window length, from CMRE external:chips_alignment.c:143-144
-    # (``_DOPPLER_C0`` is that file's hard-coded 1540 m/s). At
+    # (which hard-codes 1540 m/s where this reads ``sound_speed``). At
     # ``max_speed = 0`` it reduces to exactly one chip, ``cd*sample_rate``; widening the
     # Doppler search, or moving to a band with higher tones, shortens it below
     # a chip so the window still fits within one Doppler-scaled chip. The floor
@@ -682,8 +682,9 @@ def _chips_alignment(x, sample_rate, freq_min, fsw, fh, chip_duration, max_speed
     # there (~44 Hz of tone drift over a chip against a ~800 Hz Hamming
     # main lobe), a marginal difference that every detection statistic
     # nevertheless depends on.
-    gf = int(np.floor(sample_rate * (_DOPPLER_C0 * chip_duration)
-                      / ((chip_duration * float(tones.max()) + 1) * max_speed + _DOPPLER_C0)))
+    gf = int(np.floor(sample_rate * (sound_speed * chip_duration)
+                      / ((chip_duration * float(tones.max()) + 1) * max_speed
+                         + sound_speed)))
     gf = max(gf, int(0.75 * chip))
     if x.size < gf + hstep:
         return None, hstep
@@ -766,12 +767,14 @@ def _go_cfar(stat, chip_duration):
     return first + int(np.argmax(stat[first:min(first + spread, n)])), True
 
 
-def _detect(x, sample_rate, freq_min, fsw, fh, chip_duration, max_speed):
+def _detect(x, sample_rate, freq_min, fsw, fh, chip_duration, max_speed,
+            sound_speed):
     """``(start, statistic, crossed)``: the preamble start sample in ``x``
     (assumed already at the canonical rate), the chips-alignment statistic,
     and whether GO-CFAR crossed its threshold (``False``: the argmax
     fallback placed the start)."""
-    stat, hstep = _chips_alignment(x, sample_rate, freq_min, fsw, fh, chip_duration, max_speed)
+    stat, hstep = _chips_alignment(x, sample_rate, freq_min, fsw, fh,
+                                   chip_duration, max_speed, sound_speed)
     if stat is None:
         return None, stat, False
     m0, crossed = _go_cfar(stat, chip_duration)
@@ -807,14 +810,14 @@ def _near_bounds(guess, n, sample_rate, chip_duration):
 
 
 def _detect_near(x, guess, sample_rate, freq_min, fsw, fh, chip_duration,
-                 max_speed):
+                 max_speed, sound_speed):
     """:func:`_detect` on the stretch of ``x`` around sample ``guess`` that
     :func:`_near_bounds` gives, returning the start in ``x``'s own samples
     (``None`` when not found) — so a long recording is not scanned a second
     time."""
     lo, hi = _near_bounds(guess, x.size, sample_rate, chip_duration)
     start = _detect(x[lo:hi], sample_rate, freq_min, fsw, fh, chip_duration,
-                    max_speed)[0]
+                    max_speed, sound_speed)[0]
     return None if start is None else lo + start
 
 
@@ -856,7 +859,8 @@ class JanusDetection(PlottedResult,
 
 
 def janus_detect(waveform, sample_rate, fc=FC_INITIAL, bandwidth=BW_INITIAL,
-                 chip_duration=None, hop_sequence=None, doppler_max_speed=None):
+                 chip_duration=None, hop_sequence=None, doppler_max_speed=None,
+                 sound_speed=None):
     """Locate the 32-chip preamble (CMRE GO-CFAR). Returns a
     :class:`JanusDetection` ``(start, statistic)`` carrying the statistic's
     time axis ``times`` and ``detected``.
@@ -895,6 +899,13 @@ def janus_detect(waveform, sample_rate, fc=FC_INITIAL, bandwidth=BW_INITIAL,
         non-negative. It shortens the detector's Goertzel window as well as
         bounding the Doppler estimate; 0 disables the Doppler compensation.
         Unset, 5 (:data:`DEFAULT_DOPPLER_MAX_SPEED`).
+    sound_speed : float, optional
+        Sound speed (m/s) converting the speed range to a Doppler scale, the
+        one :func:`janus_demodulate` takes. Unset, 1500
+        (:data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`); 1540 reproduces
+        the CMRE janus-c reference, which hard-codes it
+        (``external:chips_alignment.c:143``). Not used (a given one gets a
+        ``FallbackWarning``) when ``doppler_max_speed=0``.
     """
     sample_rate = require_positive_finite_scalar(
         sample_rate, "janus_detect", "sample_rate", " Hz")
@@ -907,11 +918,13 @@ def janus_detect(waveform, sample_rate, fc=FC_INITIAL, bandwidth=BW_INITIAL,
     fh = (FH_SEQUENCE if hop_sequence is None else
           _require_hop_sequence(hop_sequence, "janus_detect"))
     doppler_max_speed = _doppler_max_speed(doppler_max_speed, "janus_detect")
+    sound_speed = _doppler_sound_speed(sound_speed, None, doppler_max_speed,
+                                       "janus_detect")
     fs = float(sample_rate)
     _, fs_c = _canonical_fs(chip_duration, fs)
     xc = _resample(np.asarray(waveform, dtype=float), fs_c / fs)
     start, stat, detected = _detect(xc, fs_c, freq_min, fsw, fh, chip_duration,
-                                    doppler_max_speed)
+                                    doppler_max_speed, sound_speed)
     times = (None if stat is None else
              np.arange(np.size(stat)) * _column_samples(chip_duration, fs_c)
              / fs_c)
@@ -941,25 +954,28 @@ def _estimate_doppler(x, start, freq_min, fsw, fh, chip_duration, sample_rate, m
     closing range.
 
     The start offset is searched because the detector's start carries a bias
-    of about -3.4 samples per m/s at 48 kHz (300 samples per chip), which a
+    of about -3.3 samples per m/s at 48 kHz (300 samples per chip), which a
     scale-only search trades against the scale. The CMRE reference instead
     takes each chip's spectral peak and the median of the per-chip scales
     (``janus_doppler_execute``, ``external:doppler.c:296``, where
     ``gamma = 1 + a``; its chip acceptance hard-codes c = 1540 m/s,
-    ``external:doppler.c:108, 297-298``). Measured on exactly Doppler-shifted
-    packets at 48 kHz with the default ``max_speed`` of 5 m/s:
+    ``external:doppler.c:108, 297-298``). Measured on packets of the default
+    window at 48 kHz, each exactly Doppler-shifted by ``a = v/1540`` and
+    searched at ``sound_speed=1540``, with the default ``max_speed`` of
+    5 m/s:
 
     - at -9 and -6 dB in-band SNR the per-chip median comes out shrunk toward
-      zero, at 14-51 % of the true scale; the slope of this estimate's error
-      against the true speed is -0.002 at -6 dB and +0.001 at +20 dB (the
-      median's: -0.50 at -6 dB);
-    - over -12 to -6 dB and -5 to +5 m/s, 16 seeds, correct decodes are 260
-      here against 197 for the median, out of 528; at v = 0 the two tie (29
-      and 31 of 64 at -9 dB), because shrinking toward zero is shrinking
+      zero, at 19-47 % of the true scale; the slope of this estimate's error
+      against the true speed is -0.013 at -6 dB and +0.003 at +20 dB (the
+      median's: -0.55 at -6 dB);
+    - over -12 to -6 dB and -5 to +5 m/s, 16 seeds, correct decodes are 336
+      here against 274 for the median, out of 528 (159 against 98 of 176 at
+      -9 dB); at v = 0 the two tie within the noise (54 here and 58 for the
+      median, of 64 at -9 dB), because shrinking toward zero is shrinking
       toward the truth there;
     - over -5 to +5 m/s, 8 seeds, at +20 dB the median / p95 speed error is
-      0.042 / 0.14 m/s here, against 0.040 / 0.20 m/s for the median;
-    - it costs 57 ms against 5 ms, about 15 % of a whole decode.
+      0.011 / 0.076 m/s here, against 0.046 / 0.21 m/s for the median;
+    - it costs 52 ms against 5 ms, about 14 % of a whole decode.
     """
     a_max = max_speed / sound_speed
     tones = _preamble_tones(fh, freq_min, fsw)
@@ -1069,27 +1085,38 @@ def _doppler_max_speed(value, who):
     return speed
 
 
-def _notice_unused_doppler_settings(start, doppler_max_speed, sound_speed):
-    """A ``FallbackWarning`` naming each Doppler setting
-    :func:`janus_demodulate` will not read: both when ``start`` is given (it
-    skips the detector and the Doppler stage), ``sound_speed`` when
-    ``doppler_max_speed=0`` disables the Doppler stage."""
+def _doppler_sound_speed(value, start, doppler_max_speed, who):
+    """The sound speed (m/s) a JANUS receiver turns its radial-speed range
+    into a Doppler scale with, in the detector's window and in the Doppler
+    search: :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED` when
+    ``value`` is ``None``, else ``value``, refused unless positive and
+    finite.
+
+    A run that converts no speed leaves it unread: one given ``start`` (it
+    skips the detector and the Doppler stage), and one at
+    ``doppler_max_speed=0``, where the detector's window is one chip
+    whatever the speed. Such a run gets the default, so it is the unset run
+    to the sample, and a given ``value`` (with a given ``doppler_max_speed``
+    under ``start``) is named in a ``FallbackWarning``."""
+    if value is not None:
+        value = require_positive_finite_scalar(value, who, "sound_speed",
+                                               " m/s")
     if start is not None:
-        unused = [f"{name}={value!r}" for name, value in (
+        unused = [f"{name}={given!r}" for name, given in (
             ("doppler_max_speed", doppler_max_speed),
-            ("sound_speed", sound_speed)) if value is not None]
-        reason = ("start= skips the detector and the Doppler compensation"
-                  if unused else None)
-    elif doppler_max_speed == 0 and sound_speed is not None:
-        unused = [f"sound_speed={sound_speed!r}"]
+            ("sound_speed", value)) if given is not None]
+        reason = "start= skips the detector and the Doppler compensation"
+    elif doppler_max_speed == 0:
+        unused = [] if value is None else [f"sound_speed={value!r}"]
         reason = "doppler_max_speed=0 disables the Doppler compensation"
     else:
-        return
+        return DEFAULT_SOUND_SPEED if value is None else value
     if unused:
         warnings.warn(
-            f"janus_demodulate: {reason}, so {' and '.join(unused)} "
+            f"{who}: {reason}, so {' and '.join(unused)} "
             f"{'is' if len(unused) == 1 else 'are'} not used.",
             FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
+    return DEFAULT_SOUND_SPEED
 
 
 def janus_demodulate(waveform, sample_rate, fc=FC_INITIAL, bandwidth=BW_INITIAL,
@@ -1162,10 +1189,14 @@ def janus_demodulate(waveform, sample_rate, fc=FC_INITIAL, bandwidth=BW_INITIAL,
         (:data:`DEFAULT_DOPPLER_MAX_SPEED`). An estimate at the edge of the
         search gets a ``NumericsWarning``: the true speed may lie beyond it.
     sound_speed : float, optional
-        Sound speed (m/s) converting the speed range to a Doppler scale.
-        Unset, :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`; not used
-        (a given one gets a ``FallbackWarning``) when
-        ``doppler_max_speed=0`` or ``start`` is given.
+        Sound speed (m/s) converting the speed range to a Doppler scale, in
+        the detector's Goertzel window and in the Doppler search alike.
+        Unset, 1500 (:data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`);
+        1540 reproduces the CMRE janus-c reference, which hard-codes it in
+        both places (``external:chips_alignment.c:143``,
+        ``external:doppler.c:108``). Not used (a given one gets a
+        ``FallbackWarning``) when ``doppler_max_speed=0`` or ``start`` is
+        given.
     """
     sample_rate = require_positive_finite_scalar(
         sample_rate, "janus_demodulate", "sample_rate", " Hz")
@@ -1173,11 +1204,10 @@ def janus_demodulate(waveform, sample_rate, fc=FC_INITIAL, bandwidth=BW_INITIAL,
         fc, bandwidth, chip_duration, "janus_demodulate")
     _require_band_sampled(sample_rate, fc, bandwidth, "janus_demodulate",
                           "the recording holds those tones aliased")
-    _notice_unused_doppler_settings(start, doppler_max_speed, sound_speed)
+    sound_speed = _doppler_sound_speed(sound_speed, start, doppler_max_speed,
+                                       "janus_demodulate")
     doppler_max_speed = _doppler_max_speed(doppler_max_speed,
                                            "janus_demodulate")
-    if sound_speed is None:
-        sound_speed = DEFAULT_SOUND_SPEED
     freq_min, fsw = _band_params(fc, bandwidth)
     chip_duration = 1.0 / fsw if chip_duration is None else chip_duration
     fh = (FH_SEQUENCE if hop_sequence is None else
@@ -1197,7 +1227,7 @@ def janus_demodulate(waveform, sample_rate, fc=FC_INITIAL, bandwidth=BW_INITIAL,
     offset, record_size = 0, x.size
     if start is None:
         start, statistic, detected = _detect(x, fs, freq_min, fsw, fh, chip_duration,
-                                             doppler_max_speed)
+                                             doppler_max_speed, sound_speed)
         if start is not None:
             found_at = int(round(start * fs_in / fs_c))
         if start is None:
@@ -1231,7 +1261,7 @@ def janus_demodulate(waveform, sample_rate, fc=FC_INITIAL, bandwidth=BW_INITIAL,
             x = _resample_stretch(x, 1.0 + a, offset,
                                   min(record_size, hi + frame))
             start = _detect_near(x, guess - offset, fs, freq_min, fsw, fh,
-                                 chip_duration, doppler_max_speed)
+                                 chip_duration, doppler_max_speed, sound_speed)
             if start is None:
                 # The preamble cleared the detector before resampling and not
                 # after, so the Doppler stage is what lost it -- say which

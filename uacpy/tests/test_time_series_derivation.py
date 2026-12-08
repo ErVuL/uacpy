@@ -10,7 +10,7 @@ across RAM / Scooter / Kraken / Bellhop / OASP:
 * ``uacpy.models._band.pad_waveform_to_duration`` — zero-pads the
   waveform so ``Δf = 1/output_duration`` falls out of the synthesis.
 * ``ram._band.resolve_broadband_grid`` — derives the native (fc, Q, T) tuple
-  from a multi-element frequency array, with user-pinned Q/T winning.
+  from a multi-element frequency array.
 * ``output_duration=`` kwarg on the model wrappers — end-to-end check
   that the returned ``Field`` covers at least the requested duration.
 * DFT-wraparound warning in ``Field.synthesize_time_series``.
@@ -429,26 +429,6 @@ class TestAnUnsetRecordHoldsTheArrivals:
             self, ranges, t_start):
         assert self._record(ranges, 0.004, 2700.0, t_start=t_start) is None
 
-    @pytest.mark.requires_binary  # constructs RAM (resolves its binary)
-    @pytest.mark.parametrize('pinned', [None, 0.5])
-    def test_a_pinned_ram_record_duration_is_the_record(self, pinned):
-        """``RAM(record_duration=)`` is the T of the sweep a band run marches,
-        so the run sizes no record of its own; unpinned, it does."""
-        from uacpy.models import RAM
-        t = np.arange(64) / 2000.0
-        pulse = np.hanning(64) * np.sin(2 * np.pi * 200.0 * t)
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            settings = RAM(record_duration=pinned).run_settings(
-                uacpy.Environment(bathymetry=100.0, ssp=1500.0,
-                                  bottom=BoundaryProperties.from_preset(
-                                      'sand', elastic=False)),
-                uacpy.Source(depths=30.0, frequencies=200.0),
-                uacpy.Receiver(depths=[50.0], ranges=[2000.0]),
-                run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
-                sample_rate=2000.0)
-        assert (settings.time.output_duration is None) is (pinned is not None)
-
 
 @pytest.mark.requires_binary
 class TestAnUnsetRecordIsEstimatedAndRunOnce:
@@ -808,14 +788,6 @@ class TestResolveBroadbandGrid:
     def setup_method(self):
         from uacpy.models import RAM
         self.RAM = RAM
-        self.source_scalar = uacpy.Source(depths=25.0, frequencies=F_CENTER)
-
-    def test_single_freq_respects_pinned_q_t(self):
-        ram = self.RAM(verbose=False, q_factor=4.0, record_duration=5.0)
-        fc, Q, T = ram_band.resolve_broadband_grid(self.source_scalar,
-                                                   knobs=ram._knob_record(),
-                                                   log=ram._log)
-        assert (fc, Q, T) == (F_CENTER, 4.0, 5.0)
 
     def test_multi_freq_auto_derives_silently(self):
         # Band [50, 350] Hz at Δf=0.5. fc anchors on the upper-middle array
@@ -828,106 +800,33 @@ class TestResolveBroadbandGrid:
         ram = self.RAM(verbose=False)
         with warnings.catch_warnings():
             warnings.simplefilter('error')
-            fc, Q, T = ram_band.resolve_broadband_grid(
-                src, knobs=ram._knob_record(), log=ram._log)
+            fc, Q, T = ram_band.resolve_broadband_grid(src, log=ram._log)
         assert fc == pytest.approx(200.0)
         assert T == pytest.approx(2.0, rel=1e-4)
         marched = ram_band.broadband_frequencies(fc, Q, T)
         assert marched.size == freqs.size
         assert np.allclose(marched, freqs)
 
-    def test_multi_freq_with_pins_describing_its_sweep_runs_silently(self):
-        # A frequency array and a pinned (Q, T) pair each describe the
-        # sweep; pins that march the array's own bins agree with it, and
-        # the pinned values are the ones used.
-        freqs = np.linspace(50.0, 350.0, 601)
-        src = uacpy.Source(depths=25.0, frequencies=freqs)
-        ram = self.RAM(verbose=False, q_factor=1.333, record_duration=2.0)
-        with warnings.catch_warnings():
-            warnings.simplefilter('error')
-            fc, q, t = ram_band.resolve_broadband_grid(
-                src, knobs=ram._knob_record(), log=ram._log)
-        assert fc == pytest.approx(200.0)    # the middle array bin (odd count)
-        assert (q, t) == (1.333, 2.0)
-
-    def test_non_uniform_spacing_raises(self):
-        freqs = np.array([50.0, 60.0, 80.0, 200.0, 350.0])
-        src = uacpy.Source(depths=25.0, frequencies=freqs)
-        ram = self.RAM(verbose=False)
-        with pytest.raises(ConfigurationError, match='non-uniform'):
-            ram_band.resolve_broadband_grid(src, knobs=ram._knob_record(),
-                                            log=ram._log)
-
     def test_non_uniform_spacing_passes_where_bins_march_one_by_one(self):
-        """The Collins BROADBAND loop (``require_uniform=False``) takes a
-        non-uniform array and has no (Q, T) for it; an unsorted one is the
-        same band (the Source contract: any order), its bins kept in the
-        order given."""
-        ram = self.RAM(verbose=False)
-        src = uacpy.Source(depths=25.0,
-                           frequencies=[50.0, 60.0, 80.0, 200.0, 350.0])
-        fc, Q, T = ram_band.resolve_broadband_grid(src, require_uniform=False,
-                                                   knobs=ram._knob_record(),
-                                                   log=ram._log)
-        assert (fc, Q, T) == (80.0, None, None)
-        assert list(
-            ram_band.requested_broadband_bins(src,
-                                              knobs=ram._knob_record())) == [
-            50.0, 60.0, 80.0, 200.0, 350.0]
+        """A non-uniform array has no (Q, T): the Collins BROADBAND loop
+        marches it bin by bin (mpiramS refuses it, ``test_ram.py``), and the
+        record names its upper-middle bin as ``fc`` with no ``Q`` or ``T``;
+        an unsorted one is the same band (the Source contract: any order),
+        which the run marches ascending."""
         unsorted = uacpy.Source(depths=25.0,
                                 frequencies=[50.0, 80.0, 60.0, 200.0])
-        assert ram_band.resolve_broadband_grid(
-            unsorted, require_uniform=False, knobs=ram._knob_record(),
-            log=ram._log) == (80.0, None, None)
-        assert list(ram_band.requested_broadband_bins(
-            unsorted, knobs=ram._knob_record())) == [50.0, 80.0, 60.0, 200.0]
-
-    @pytest.mark.parametrize('pin', [dict(q_factor=9.6), dict(record_duration=1.0)])
-    def test_a_lone_pin_agreeing_with_an_array_marches_the_array(self, pin):
-        freqs = np.linspace(90.0, 110.0, 21)
-        src = uacpy.Source(depths=25.0, frequencies=freqs)
-        free = self.RAM(verbose=False)
-        fc, Q, T = ram_band.resolve_broadband_grid(
-            src, knobs=free._knob_record(), log=free._log)
-        model = self.RAM(verbose=False, **pin)
-        got = ram_band.resolve_broadband_grid(src, knobs=model._knob_record(),
-                                              log=model._log)
-        assert np.array_equal(ram_band.broadband_frequencies(*got),
-                              ram_band.broadband_frequencies(fc, Q, T))
-        knob = next(iter(pin))
-        assert got[1 if knob == 'q_factor' else 2] == pin[knob]
-
-    def test_a_pulse_grid_yields_to_a_pin(self):
-        """The TIME_SERIES grid a pulse implies is a default: a pinned
-        ``record_duration`` replaces its spacing and the pulse grid
-        supplies the half-width (:func:`_band.sweep_on_the_pins`)."""
-        pulse = np.linspace(90.0, 110.0, 21)
-        model = self.RAM(verbose=False, record_duration=2.0)
-        swept = ram_band.sweep_on_the_pins(pulse, knobs=model._knob_record())
-        assert np.diff(swept) == pytest.approx(0.5)
-        assert swept[0] <= 90.0 and swept[-1] >= 110.0   # the pulse's band
-        src = uacpy.Source(depths=25.0, frequencies=swept)
         with warnings.catch_warnings():
-            warnings.simplefilter('error')
-            ram_band.resolve_broadband_grid(src, knobs=model._knob_record(),
-                                            log=model._log)
-
-    def test_single_freq_partial_pin_fills_in_broadband_defaults(self):
-        """ram.md §5: with exactly one of Q/T pinned, the other fills in
-        from the default band every engine shares (Q = 4, its half-width;
-        T = 127/(fc·0.5), its bin spacing) — not the narrowband 1e6 / 1.0
-        collapse — and the warning names which value came from it."""
-        with pytest.warns(UserWarning, match='the default band'):
-            model = self.RAM(verbose=False, record_duration=5.0)
-            fc, Q, T = ram_band.resolve_broadband_grid(
-                self.source_scalar, knobs=model._knob_record(), log=model._log)
-        assert (fc, Q, T) == (F_CENTER, 4.0, 5.0)
-        with pytest.warns(UserWarning, match='the default band'):
-            model = self.RAM(verbose=False, q_factor=8.0)
-            fc, Q, T = ram_band.resolve_broadband_grid(
-                self.source_scalar, knobs=model._knob_record(), log=model._log)
-        assert (fc, Q) == (F_CENTER, 8.0)
-        assert T == pytest.approx(127.0 / (F_CENTER * 0.5))
+            warnings.simplefilter('ignore')
+            settings = self.RAM(verbose=False, backend='ramgeo').run_settings(
+                uacpy.Environment(bathymetry=100.0, ssp=1500.0), unsorted,
+                uacpy.Receiver(depths=[30.0], ranges=[500.0]),
+                run_mode=RunMode.BROADBAND)
+        assert list(settings.frequencies) == [50.0, 60.0, 80.0, 200.0]
+        assert list(settings.engine.marched_frequencies) == [
+            50.0, 60.0, 80.0, 200.0]
+        engine = settings.engine
+        assert (engine.fc, engine.q_factor, engine.record_duration) == (
+            80.0, None, None)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1117,11 +1016,11 @@ class TestToTimeTraceNamesItsReceiver:
 
 
 class TestSynthesisPhaseReferenceContract:
-    """results.md §6: both synthesis methods refuse a
-    ``'time_domain_native'`` spectrum that still carries a source spectrum
-    (a received spectrum, unit 'Pa·s') or a band window, take the bare
-    transform of an impulse response, and tag their own output
-    ``'time_domain_native'``."""
+    """results.md §6: both synthesis methods refuse a received spectrum,
+    which carries a source spectrum whatever its phase reference, and a
+    ``'time_domain_native'`` spectrum that still carries a band window,
+    take the bare transform of an impulse response, and tag their own
+    output ``'time_domain_native'``."""
 
     @staticmethod
     def _tf(phase_reference, **kwargs):
@@ -1140,15 +1039,29 @@ class TestSynthesisPhaseReferenceContract:
         from uacpy.core.results import PhaseReference
         wf = np.zeros(int(0.05 * FS))
         wf[: int(0.005 * FS)] = 1.0
-        for carried, match in (({'unit': 'Pa·s'}, 'received spectrum'),
-                               ({'synthesis_window': 'hann'},
-                                "'hann' band window")):
-            tf = self._tf(PhaseReference.TIME_DOMAIN_NATIVE, **carried)
-            with pytest.raises(ConfigurationError, match=match):
-                tf.to_time_trace(depth=25.0, range=100.0, sample_rate=FS)
-            with pytest.raises(ConfigurationError, match=match):
-                tf.synthesize_time_series(source_waveform=wf, sample_rate=FS)
         bare = self._tf(PhaseReference.TIME_DOMAIN_NATIVE)
+        # The received spectrum is no H: it has no impulse response, and
+        # driving it with a source would apply one a second time.
+        received = bare.synthesize_time_series(
+            source_waveform=wf, sample_rate=FS).to_transfer_function()
+        for call in (lambda: received.to_time_trace(
+                         depth=25.0, range=100.0, sample_rate=FS),
+                     lambda: received.synthesize_time_series(
+                         source_waveform=wf, sample_rate=FS)):
+            with pytest.raises(ConfigurationError) as excinfo:
+                call()
+            assert excinfo.value.code == 'field.not_a_transfer_function'
+            assert excinfo.value.parameter == 'kind'
+        windowed = self._tf(PhaseReference.TIME_DOMAIN_NATIVE,
+                            synthesis_window='hann')
+        for call in (lambda: windowed.to_time_trace(
+                         depth=25.0, range=100.0, sample_rate=FS),
+                     lambda: windowed.synthesize_time_series(
+                         source_waveform=wf, sample_rate=FS)):
+            with pytest.raises(ConfigurationError) as excinfo:
+                call()
+            assert excinfo.value.code == 'field.not_a_transfer_function'
+            assert excinfo.value.parameter == 'synthesis_window'
         assert bare.to_time_trace(depth=25.0, range=100.0,
                                   sample_rate=FS).kind == 'impulse_response'
 
@@ -1230,6 +1143,16 @@ class TestSynthesisErrorsNameTheEntryPoint:
                                  "least 2"):
             self._tf_one_freq().synthesize_time_series(
                 source_waveform=wf, sample_rate=FS)
+
+    @pytest.mark.parametrize('given', [{}, {'source_waveform': np.ones(8)}])
+    def test_a_sample_rate_is_refused_by_one_code_on_every_path(self, given):
+        """With a waveform or without, to_time_trace refuses a sample rate
+        that is not one by the shared scalar check's code."""
+        with pytest.raises(ConfigurationError) as excinfo:
+            self._tf_one_freq().to_time_trace(depth=25.0, range=100.0,
+                                              sample_rate=0.0, **given)
+        assert excinfo.value.code == 'value.not_positive'
+        assert excinfo.value.parameter == 'sample_rate'
 
     @staticmethod
     def _tf_nan_cell_no_stamped_speed():
@@ -1447,6 +1370,39 @@ def test_a_model_refuses_a_short_record_before_it_launches(monkeypatch,
             receiver, **kw)
 
 
+@pytest.mark.requires_binary  # constructs the engines
+@pytest.mark.parametrize('engine', ['Kraken', 'Scooter'])
+@pytest.mark.parametrize('band', [
+    [90.0, 95.0, 100.0, 110.0, 130.0],
+    [130.0, 90.0, 110.0, 95.0, 100.0],
+], ids=['uneven', 'uneven-shuffled'])
+def test_a_model_refuses_a_band_no_ifft_indexes_before_it_launches(
+        monkeypatch, engine, band):
+    """An engine that synthesises its TIME_SERIES trace by an inverse FFT
+    of the transfer function on the Source's band needs that band uniform,
+    in whatever order the Source lists it (the run marches it ascending),
+    which is known in stage 3: ``validate_inputs`` raises what ``run``
+    raises, with nothing launched."""
+    import uacpy.models as models
+    cls = getattr(models, engine)
+    launched = []
+    monkeypatch.setattr(cls, '_launch',
+                        lambda self, *a, **k: launched.append(1))
+    t = np.arange(100) / 1000.0
+    pulse = np.hanning(100) * np.sin(2 * np.pi * 100.0 * t)
+    call = (uacpy.Environment(bathymetry=100.0, ssp=1500.0),
+            uacpy.Source(depths=30.0, frequencies=band),
+            uacpy.Receiver(depths=[30.0], ranges=[1000.0]))
+    kw = dict(run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
+              sample_rate=1000.0)
+    for method in ('validate_inputs', 'run_settings', 'run'):
+        with pytest.raises(ConfigurationError) as excinfo:
+            getattr(cls(verbose=False), method)(*call, **kw)
+        assert excinfo.value.code == 'frequencies.not_equispaced'
+        assert excinfo.value.parameter == 'frequencies'
+    assert launched == []
+
+
 class TestACircularRecordRingingAtItsEndWarns:
     """An IFFT engine's TIME_SERIES record is one period of a circular
     transform, so a trace still ringing over the last tenth of its record
@@ -1592,15 +1548,13 @@ class TestACircularRecordRingingAtItsEndWarns:
             assert 'output_duration=1.6' in message
 
     @pytest.mark.requires_binary
-    @pytest.mark.parametrize('engine', ['Kraken band',
-                                        'RAM record_duration='])
+    @pytest.mark.parametrize('engine', ['Kraken', 'RAM'])
     def test_a_folding_band_run_is_not_told_to_pass_output_duration(
             self, engine):
         """A ringing 100 Hz pulse at 500 and 1000 m on a 0.2 s record that
-        the call's band fixes — Kraken's Source band 5 Hz apart, RAM's
-        record_duration=0.2 — folds; the remedy names a finer step or the
-        knob, never the output_duration= that would be refused beside
-        them."""
+        the call's band fixes — a Source band 5 Hz apart — folds; the
+        remedy names a finer step, never the output_duration= that would be
+        refused beside it."""
         from uacpy.models import Kraken, RAM
         env = uacpy.Environment(
             bathymetry=100.0, ssp=1500.0,
@@ -1612,23 +1566,18 @@ class TestACircularRecordRingingAtItsEndWarns:
                     source_waveform=np.hanning(40) * np.sin(
                         2 * np.pi * 100.0 * t),
                     sample_rate=400.0)
-        frequencies = 100.0
-        if engine.startswith('Kraken'):
-            model = Kraken(verbose=False)
-            frequencies = np.arange(50.0, 151.0, 5.0)
-        else:
-            model = RAM(verbose=False, record_duration=0.2)
+        model = {'Kraken': Kraken, 'RAM': RAM}[engine](verbose=False)
         with recorded_warnings() as caught:
-            model.run(env, uacpy.Source(depths=50.0, frequencies=frequencies),
+            model.run(env, uacpy.Source(depths=50.0,
+                                        frequencies=np.arange(50.0, 151.0,
+                                                              5.0)),
                       uacpy.Receiver(depths=[50.0], ranges=[500.0, 1000.0]),
                       **call)
         folds = [str(w.message) for w in caught
                  if 'Lengthen the record' in str(w.message)]
         assert len(folds) == 1, [str(w.message) for w in caught]
         assert 'output_duration=' not in folds[0]
-        assert (('a finer frequency step' in folds[0])
-                if engine.startswith('Kraken')
-                else ('a larger record_duration' in folds[0]))
+        assert 'a finer frequency step' in folds[0]
 
     @pytest.mark.parametrize('tail_level, warns', [
         (0.5, True), (0.1, True), (0.099, False), (0.01, False)])
@@ -3487,9 +3436,9 @@ def test_output_duration_pads_the_pulse_except_on_the_time_marcher():
 @pytest.mark.requires_binary
 class TestAnOutputDurationBesideABandIsRefused:
     """On an engine whose trace is the inverse FFT of H(f), a band the call
-    names — a multi-element ``Source.frequencies``, RAM's
-    ``record_duration`` — fixes the record, 1/Δf, so ``output_duration=``
-    beside it states the record twice and is refused, naming both; each
+    names — a multi-element ``Source.frequencies`` — fixes the record,
+    1/Δf, so ``output_duration=`` beside it states the record twice and is
+    refused, naming both; each
     alone runs. Bellhop's delay-and-sum and SPARC's march take
     ``output_duration=`` as their record, so nothing is refused there."""
 
@@ -3530,17 +3479,6 @@ class TestAnOutputDurationBesideABandIsRefused:
                               source_frequencies=band).time is not None
             assert self._call(model,
                               output_duration=2.0).time.output_duration == 2.0
-
-    def test_a_pinned_ram_record_duration_beside_output_duration(self):
-        from uacpy.models import RAM
-        with pytest.raises(ConfigurationError,
-                           match=r'output_duration=2 s and record_duration=0\.5 '
-                                 r'both set the record\. .* whose record is '
-                                 r'1/Δf = 0\.5 s'):
-            self._call(RAM(verbose=False, record_duration=0.5),
-                       output_duration=2.0)
-        assert self._call(RAM(verbose=False, record_duration=0.5)
-                          ).time.output_duration is None
 
     def test_bellhop_and_sparc_take_output_duration_beside_a_band(self):
         from uacpy.models import SPARC

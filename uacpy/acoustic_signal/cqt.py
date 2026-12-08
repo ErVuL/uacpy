@@ -610,7 +610,9 @@ def _probabilistic_constant_q(data, sample_rate, *, window, scaling, who,
         with np.errstate(divide="ignore"):
             vals = power_to_dB(pooled[i], ref)
         pooled[i] = None
-        vals = vals[np.isfinite(vals)]
+        # No data leaves the population; a silent frame (no energy) stays,
+        # for _level_statistics to count.
+        vals = vals[~np.isnan(vals)]
         levels.append(vals)
         if vals.size == 0:
             pdf[:, i] = np.nan

@@ -12,7 +12,7 @@ import numpy as np
 
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.source import VALID_SOURCE_TYPES
-from uacpy.models._knobs import whole_count
+from uacpy.core._validate import whole_count
 from uacpy.models._spec import ModelSpec
 from uacpy.core.run_settings import EngineSettings, OutputSpec, RunMode
 from uacpy.core.results import PhaseReference, ReflectionCoefficient
@@ -537,14 +537,8 @@ class OASR(OASES):
                            ('plot_frequency_step', plot_frequency_step)):
             if step is not None:
                 whole_count(f'OASR: {name}', step, 0)
-        self.plot_angle_step = (
-            int(plot_angle_step)
-            if plot_angle_step is not None else None
-        )
-        self.plot_frequency_step = (
-            int(plot_frequency_step)
-            if plot_frequency_step is not None else None
-        )
+        self.plot_angle_step = plot_angle_step
+        self.plot_frequency_step = plot_frequency_step
         self.interface_roughness = _interface_roughness_entries(
             interface_roughness)
 

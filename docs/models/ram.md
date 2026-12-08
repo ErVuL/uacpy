@@ -283,28 +283,24 @@ so uacpy derives `(fc, Q, T)` from a **uniformly spaced** `frequencies` array �
 `Q = fc / half-width`, `T = 1/Δf` (logged at `verbose='info'`). The sweep the
 binary marches can overshoot the request by a bin, but the returned `H(f)` is
 trimmed to carry **exactly the frequencies you asked for**, bin for bin, so
-this path warns nothing. `q_factor=` and `record_duration=` expand a one-frequency `Source`
-into its band, so a value pinned beside a multi-frequency `Source`, which already is one, is
-refused on `BROADBAND` and `TIME_SERIES`, even one that describes the same band — leave the knobs unset to march the array, or give the `Source` its
-centre frequency alone to march the `(fc, q_factor, record_duration)` sweep. The grid a `TIME_SERIES`
-pulse implies is a default, not a request: a pinned knob replaces what it names and the
-pulse's grid supplies the other. With `output_duration` unset, a `TIME_SERIES` record is
-estimated from the inputs (as on every IFFT engine, [results guide](../guide/results.md)),
-except under a pinned `record_duration`, which is then the record (`output_duration=` beside
-it is refused, naming both: the two would state one record). mpiramS and
-`TIME_SERIES` refuse non-uniform spacing; on `BROADBAND` the Collins backends
-(`backend='ramgeo'` / `'rams'` / `'ramsurf'`) march any increasing list of
-frequencies bin for bin, one subprocess each. `COHERENT_TL` always marches the
-one bin at `fc` (`Q=1e6, T=1.0` in the deck), whatever `q_factor` / `record_duration` hold, so an instance
-configured for broadband does not sweep a band on narrowband calls (a pinned value is not
-used there, and the run gives a notice naming it); on the
-broadband paths they are resolved from the source — see the `q_factor` and `record_duration` rows
-of [§7](#7-constructor-knobs).
+this path warns nothing. The band is the `Source`'s, as on every engine: a `Source` listing
+several frequencies is the band, a lone `fc` on `BROADBAND` expands to the default band
+every broadband engine shares (128 bins over `fc·(1 ± 0.25)`), and a `TIME_SERIES` band is
+the one listed or the grid the pulse implies. With `output_duration` unset, a `TIME_SERIES`
+record is estimated from the inputs (as on every IFFT engine,
+[results guide](../guide/results.md)); a listed band fixes the record at its 1/Δf, so
+`output_duration=` beside it is refused, naming both. An uneven band is
+refused on `TIME_SERIES` on every backend, before anything launches, as on
+every engine whose trace is an inverse FFT, and on `BROADBAND` by mpiramS
+(`backend='mpirams'`), which marches an `(fc, Q, T)` sweep (both
+`frequencies.not_equispaced`); on `BROADBAND` the Collins backends
+(`backend='ramgeo'` / `'rams'` / `'ramsurf'`) march any list of distinct
+frequencies, in any order (the run sorts it ascending), bin for bin, one subprocess each. `COHERENT_TL` always marches the
+one bin at `fc` (`Q=1e6, T=1.0` in the deck).
 
-Note that `1/q_factor` is the **half** fractional width: `q_factor=2` spans `fc·(1 ± ½)`.
-The default band every other engine expands a lone `fc` to,
-`DEFAULT_BROADBAND_BANDWIDTH_FACTOR` = 0.5, is a **full** fractional width
-(`fc·(1 ± 0.5/2)`), so the same band is `Q = 2/0.5 = 4`.
+Note that `1/Q` is the **half** fractional width: `Q = 2` spans `fc·(1 ± ½)`.
+The default band, `DEFAULT_BROADBAND_BANDWIDTH_FACTOR` = 0.5, is a **full** fractional
+width (`fc·(1 ± 0.5/2)`), so the same band is `Q = 2/0.5 = 4`.
 
 ---
 
@@ -849,8 +845,6 @@ override one the selected backend cannot read.
 
 | Name | Default | Meaning |
 |---|---|---|
-| `q_factor` | `None` | `fc / half-bandwidth` (the band spans `2·fc/q_factor`; `q_factor = 4` for the full-width 0.5 default band of the other engines). Broadband only: `COHERENT_TL` always marches one bin (a pinned value gives a notice there). It expands a single-frequency source; beside a multi-frequency one it is refused (§5). It replaces a pulse-derived TIME_SERIES grid's half-width. Unset it is resolved from what the source carries: a Source with a single frequency and neither `Q` nor `T` pinned → the default band (`DEFAULT_BROADBAND_N_FREQUENCIES` = 128 bins over `fc·(1 ± DEFAULT_BROADBAND_BANDWIDTH_FACTOR/2)`, as Bellhop, Kraken and Scooter), then derived from that array; a single frequency with `T` pinned → `4.0`, the default band's half-width; a multi-frequency source → the array's own half-width, `fc / ((n//2 + ½)·Δf)`. |
-| `record_duration` | `None` | Time-window width (s), `Δf = 1/record_duration`. Unset, resolved alongside `q_factor`: a single frequency with `Q` also unset → the default band's own spacing; a single frequency with `Q` pinned → the default band's spacing, `(DEFAULT_BROADBAND_N_FREQUENCIES − 1)/(fc·DEFAULT_BROADBAND_BANDWIDTH_FACTOR)`; a multi-frequency source → `1/Δf` from the array's spacing. A value set beside a multi-frequency source is refused (§5). |
 
 <!-- /generated -->
 

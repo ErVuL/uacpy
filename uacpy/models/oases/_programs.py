@@ -21,7 +21,6 @@ from uacpy.io.oases_writer import (
 )
 from uacpy.core.absorption import _warn_if_band_absorption_frozen
 from uacpy.core.engine_defaults import OASSP_SPECTRAL_EXPONENT, default_c_low
-from uacpy.models._knobs import whole_count
 from uacpy.models._notices import message_notice
 from uacpy.models._window import refuse_inverted_window
 
@@ -121,24 +120,6 @@ def _roughness_notice(model_name: str, env, interface: int,
     return message_notice(_non_perturbative_roughness_notice(
                     model_name, float(frequency_hz), sigma, sound_speed=c_interface),
                        ValidityWarning)
-
-
-def _check_n_wavenumbers_knob(n_wavenumbers) -> None:
-    """Refuse a pinned wavenumber count that is not a whole number >= 1 or
-    that exceeds OASES' wavenumber array bound NP (``oases/src/compar.f:37-38``,
-    :data:`~uacpy.io.oases_writer._OASES_MAX_WAVENUMBERS`); ``None``
-    (OASES' automatic sampling) passes."""
-    if n_wavenumbers is None:
-        return
-    whole_count('n_wavenumbers', n_wavenumbers, 1)
-    if int(n_wavenumbers) > _OASES_MAX_WAVENUMBERS:
-        raise ConfigurationError(
-            f"n_wavenumbers={int(n_wavenumbers)} exceeds OASES' wavenumber "
-            f"array bound NP = {_OASES_MAX_WAVENUMBERS} (oases/src/compar.f:37-38 "
-            f"`NPEXP = 16, NP = 2**NPEXP`).",
-            remediation=(f"Pass n_wavenumbers <= {_OASES_MAX_WAVENUMBERS}, "
-                         f"or None for OASES' automatic sampling."),
-            code='wavenumbers.above_bound', parameter='n_wavenumbers')
 
 
 #: Each program's manual on a pinned wavenumber count: where ``NW`` places
@@ -352,12 +333,14 @@ def resolve_phase_speed_window(name, env, *, c_low_pinned, c_high_pinned,
         c_low = c_low_pinned
     if c_high_pinned is not None:
         c_high = c_high_pinned
-    refuse_inverted_window(name, float(c_low), float(c_high),
-                           c_low=c_low_pinned, c_high=c_high_pinned)
     c_low_origin = (f'{name}(c_low=…)' if c_low_pinned is not None
                     else default_c_low(env)[1])
     if c_high_pinned is not None:
         c_high_origin = f'{name}(c_high=…)'
+    refuse_inverted_window(name, float(c_low), float(c_high),
+                           c_low=c_low_pinned, c_high=c_high_pinned,
+                           c_low_origin=c_low_origin,
+                           c_high_origin=c_high_origin)
     return c_low, c_low_origin, c_high, c_high_origin
 
 

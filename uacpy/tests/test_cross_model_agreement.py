@@ -406,12 +406,14 @@ def _pekeris_elastic_broadband_at_fc() -> Scenario:
 
     def rams_bb(env_unused, src_, rcv_):
         # Only the fc=50 Hz slice is asserted, and each band frequency is an
-        # independent PE solve — so sample the band coarsely (Δf=1/T=5 Hz) while
-        # keeping fc exactly on the grid (offset to fc = fc·T/Q = 5, integer).
-        # 101 → 11 PE marches (~10× faster); the fc-slice TL is unchanged.
+        # independent PE solve — so sample the band coarsely (Δf = 5 Hz)
+        # with fc on the grid: 11 PE marches, the fc-slice TL unchanged.
         ram = RAM(verbose=False, n_pade=6, dr=2.0, dz=0.25, zmax=400.0,
-                  rams_rotation_angle_deg=45.0, q_factor=2.0, record_duration=0.2)
-        hf = ram.run(env_layered, src_, rcv_, run_mode=RunMode.BROADBAND)
+                  rams_rotation_angle_deg=45.0)
+        hf = ram.run(env_layered,
+                     Source(depths=src_.depths,
+                            frequencies=np.linspace(25.0, 75.0, 11)),
+                     rcv_, run_mode=RunMode.BROADBAND)
         return hf.at(frequency=50.0).to_dB()
 
     return Scenario(
@@ -471,13 +473,14 @@ def _altimetry_broadband_at_fc() -> Scenario:
 
     def ramsurf_bb(env_, src_, rcv_):
         # Only the fc=200 Hz slice is asserted; sample the band coarsely
-        # (Δf=1/T=5 Hz) and narrowly (Q=8: 175-225 Hz) while keeping fc on
-        # the grid (offset = fc·T/Q = 5). 11 PE marches on the dz that
-        # resolves the keel; the fc-slice statistics are those of the Q=4
-        # sweep to 0.001 dB.
-        ram = RAM(verbose=False, n_pade=6, dr=5.0, dz=0.0625, zmax=400.0,
-                  q_factor=8.0, record_duration=0.2)
-        hf = ram.run(env_, src_, rcv_, run_mode=RunMode.BROADBAND)
+        # (Δf = 5 Hz) and narrowly (175-225 Hz) with fc on the grid. 11 PE
+        # marches on the dz that resolves the keel; the fc-slice statistics
+        # are those of a 150-250 Hz band to 0.001 dB.
+        ram = RAM(verbose=False, n_pade=6, dr=5.0, dz=0.0625, zmax=400.0)
+        hf = ram.run(env_,
+                     Source(depths=src_.depths,
+                            frequencies=np.linspace(175.0, 225.0, 11)),
+                     rcv_, run_mode=RunMode.BROADBAND)
         return hf.at(frequency=200.0).to_dB()
 
     return Scenario(

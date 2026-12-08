@@ -62,6 +62,14 @@ def source_50hz():
 
 
 @pytest.fixture
+def source_25hz():
+    """The Source of the tests that launch the binary: the march costs
+    about f**3, and none of them reads a level that depends on the
+    frequency."""
+    return Source(depths=50.0, frequencies=25.0)
+
+
+@pytest.fixture
 def receiver_grid():
     return Receiver(depths=np.array([30.0, 50.0, 70.0]),
                     ranges=np.linspace(100, 1000, 10))
@@ -104,14 +112,14 @@ class TestSPARCOutputMode:
 
     @pytest.mark.requires_binary
     def test_vertical_array_returns_a_time_series(self, sparc_simple_env,
-                                                  source_50hz):
+                                                  source_25hz):
         import warnings as _w
         with _w.catch_warnings():
             _w.simplefilter('ignore')
             res = SPARC(verbose=False, output_mode='D').run(
-                sparc_simple_env, source_50hz,
+                sparc_simple_env, source_25hz,
                 Receiver(depths=np.array([30.0, 50.0, 70.0]),
-                         ranges=np.array([1000.0])))
+                         ranges=np.array([300.0])))
         assert isinstance(res, Field)
         assert 'time' in res.coords
         assert res.data.shape == (3, 1, len(res.coords['time']))
@@ -119,7 +127,7 @@ class TestSPARCOutputMode:
 
     @pytest.mark.requires_binary
     def test_vertical_and_horizontal_report_the_same_field(
-            self, sparc_simple_env, source_50hz):
+            self, sparc_simple_env, source_25hz):
         """``Scooter/sparc.f90:292`` scales 'D' by 1/sqrt(pi*Rr) where 'R'
         carries 1/sqrt(r), so without a sqrt(pi) correction the vertical array
         reads 1/sqrt(pi) = 0.5642 of the horizontal one for the identical
@@ -129,14 +137,14 @@ class TestSPARCOutputMode:
         """
         import warnings as _w
         depths = np.array([30.0, 50.0, 70.0])
-        rng = np.array([1000.0])
+        rng = np.array([750.0])
         with _w.catch_warnings():
             _w.simplefilter('ignore')
             d = np.asarray(SPARC(verbose=False, output_mode='D').run(
-                sparc_simple_env, source_50hz,
+                sparc_simple_env, source_25hz,
                 Receiver(depths=depths, ranges=rng)).data)
             r = np.asarray(SPARC(verbose=False, output_mode='R').run(
-                sparc_simple_env, source_50hz,
+                sparc_simple_env, source_25hz,
                 Receiver(depths=depths, ranges=rng)).data)
         for i in range(len(depths)):
             peak_r = np.abs(r[i, 0]).max()
@@ -145,14 +153,14 @@ class TestSPARCOutputMode:
 
     @pytest.mark.requires_binary
     def test_horizontal_mode_returns_a_time_series(
-            self, sparc_simple_env, source_50hz):
+            self, sparc_simple_env, source_25hz):
         import warnings as _w
         rcv = Receiver(depths=np.array([30.0, 50.0]),
-                       ranges=np.array([1000.0]))
+                       ranges=np.array([300.0]))
         with _w.catch_warnings():
             _w.simplefilter('ignore')
             res = SPARC(verbose=False, output_mode='R').run(
-                sparc_simple_env, source_50hz, rcv)
+                sparc_simple_env, source_25hz, rcv)
         assert isinstance(res, Field)
         assert 'time' in res.coords, f"expected a time axis; got {list(res.coords)}"
         assert np.all(np.isfinite(res.data))
@@ -228,7 +236,7 @@ class TestSPARCEnvironmentHandling:
 
     @pytest.mark.requires_binary
     def test_one_binary_run_per_receiver_range_in_vertical_mode(
-            self, sparc_simple_env, source_50hz, monkeypatch):
+            self, sparc_simple_env, source_25hz, monkeypatch):
         """The vertical path loops the binary once per range and records the
         loop count in the result metadata."""
         import warnings as _w
@@ -243,15 +251,15 @@ class TestSPARCEnvironmentHandling:
         monkeypatch.setattr(m, "_run_sparc", counting)
         with _w.catch_warnings():
             _w.simplefilter('ignore')
-            res = m.run(sparc_simple_env, source_50hz,
+            res = m.run(sparc_simple_env, source_25hz,
                         Receiver(depths=np.array([50.0]),
-                                 ranges=np.array([600.0, 800.0, 1000.0])))
+                                 ranges=np.array([200.0, 300.0, 400.0])))
         assert calls['n'] == 3, f"expected one run per range, got {calls['n']}"
         assert res.data.shape[1] == 3
 
     @pytest.mark.requires_binary
     def test_one_binary_run_per_receiver_depth(self, sparc_simple_env,
-                                               source_50hz, monkeypatch):
+                                               source_25hz, monkeypatch):
         """The horizontal path loops the binary once per depth; a pinned
         max_launches caps that loop."""
         import warnings as _w
@@ -266,9 +274,9 @@ class TestSPARCEnvironmentHandling:
         monkeypatch.setattr(m, "_run_sparc", counting)
         with _w.catch_warnings():
             _w.simplefilter('ignore')
-            m.run(sparc_simple_env, source_50hz,
+            m.run(sparc_simple_env, source_25hz,
                   Receiver(depths=np.array([30.0, 50.0, 70.0]),
-                           ranges=np.array([1000.0])))
+                           ranges=np.array([300.0])))
         assert calls['n'] == 3, f"expected one run per depth, got {calls['n']}"
 
 
@@ -289,11 +297,11 @@ class TestSPARCSnapshot:
     def test_snapshot_returns_the_full_grid_in_one_run(self):
         import warnings as _w
         depths = np.array([30.0, 50.0, 70.0])
-        rngs = np.linspace(500.0, 2000.0, 4)
+        rngs = np.linspace(200.0, 500.0, 4)
         with _w.catch_warnings():
             _w.simplefilter('ignore')
             res = SPARC(verbose=False, output_mode='S').run(
-                self._env(), Source(depths=50.0, frequencies=50.0),
+                self._env(), Source(depths=50.0, frequencies=25.0),
                 Receiver(depths=depths, ranges=rngs))
         assert set(res.coords) == {'depth', 'range', 'time'}
         assert res.data.shape == (3, 4, len(res.coords['time']))
@@ -308,8 +316,8 @@ class TestSPARCSnapshot:
         leave behind."""
         import warnings as _w
         depths = np.array([30.0, 50.0])
-        rngs = np.array([1000.0, 1500.0])
-        src = Source(depths=50.0, frequencies=50.0)
+        rngs = np.array([500.0, 750.0])
+        src = Source(depths=50.0, frequencies=25.0)
         rcv = Receiver(depths=depths, ranges=rngs)
         with _w.catch_warnings():
             _w.simplefilter('ignore')

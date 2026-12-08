@@ -415,9 +415,10 @@ def test_an_environments_metadata_the_file_cannot_hold_is_named(tmp_path):
     for save in (lambda: env.to_netcdf(tmp_path / 'date.nc',
                                        engine=ENGINES[0]),
                  env.to_dict, env.to_xarray):
-        with pytest.raises(ConfigurationError,
-                           match=r"metadata carries \['date'\]"):
+        with pytest.raises(ConfigurationError) as excinfo:
             save()
+        assert excinfo.value.code == 'metadata.restates_field'
+        assert excinfo.value.parameter == 'metadata'
     assert not (tmp_path / 'date.nc').exists()
 
 

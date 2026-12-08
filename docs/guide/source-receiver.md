@@ -493,7 +493,7 @@ What the model does with it depends on the run mode:
 | Run mode | What `frequencies` must be |
 |---|---|
 | `COHERENT_TL`, `INCOHERENT_TL`, `SEMICOHERENT_TL`, `RAYS`, `EIGENRAYS`, `ARRIVALS`, `MODES` | exactly **one** element |
-| `BROADBAND`, `TIME_SERIES` | the band. A vector **is** the grid; a single value expands to the engine's default band — on Bellhop, Kraken, Scooter and RAM 128 bins over `fc·(1 ± 0.25)` (RAM's `q_factor` and `record_duration` set another); each model guide states its own. A one-element `frequencies` is always expanded, never run as a band of one bin, and a deck or carrier frequency an engine needs is derived from the band unless the engine's `carrier_frequency` knob sets it (Bellhop, SPARC) |
+| `BROADBAND`, `TIME_SERIES` | the band. A vector **is** the grid; a single value expands to the engine's default band — on Bellhop, Kraken, Scooter and RAM 128 bins over `fc·(1 ± 0.25)` (any other band is a `Source` listing it); each model guide states its own. A one-element `frequencies` is always expanded, never run as a band of one bin, and a deck or carrier frequency an engine needs is derived from the band unless the engine's `carrier_frequency` knob sets it (Bellhop, SPARC) |
 
 **Left unset, `run_mode` follows the frequencies.** A single frequency runs
 the engine's default mode (coherent TL on every frequency-domain field
@@ -513,10 +513,11 @@ without `BROADBAND` (OAST's `COHERENT_TL`). To run one geometry over several
 bands, give each band its own `Source`.
 
 Unlike `depths` and `ranges`, `frequencies` is **not** required to be
-increasing — only finite, strictly positive and **distinct**. It indexes a
-result axis in the order you give it, not an interpolation abscissa, and a
-frequency listed twice is refused: it would be two identical bins under one
-label.
+increasing — only finite, strictly positive and **distinct**. The `Source`
+keeps the order you give; a run reads the list as a set, marches the band in
+ascending order on every engine and returns a result whose frequency axis
+ascends. A frequency listed twice is refused: it would be two identical bins
+under one label.
 
 ---
 

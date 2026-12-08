@@ -1542,11 +1542,9 @@
     "n_pade": 8,
     "n_sediment_points": null,
     "n_stability": null,
-    "q_factor": null,
     "rams_dr_factor": null,
     "rams_rotation": null,
     "rams_rotation_angle_deg": null,
-    "record_duration": null,
     "stability_range": null,
     "zmax": null
    },

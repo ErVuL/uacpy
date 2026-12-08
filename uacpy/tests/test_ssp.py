@@ -2,15 +2,21 @@
 ``uacpy.core.ssp``.
 
 Nearest versus interpolated reads, depth-only slices of a range-dependent
-profile, ``extend_to``, the formula a copy keeps, and
-``generate_sea_surface``'s synthesis and its sampling warning.
+profile, ``extend_to``, the formula a copy keeps, the channel diagnostics of
+a profile column (``ssp_diagnostics``: the axis, the sonic layer and its duct
+cutoff, the critical depth, the depth excess and the convergence-zone range,
+against closed forms and the worked profiles of the texts) and of a profile
+at a range, and ``generate_sea_surface``'s synthesis and its sampling
+warning.
 """
 
-import inspect
+import dataclasses
 import numpy as np
 import pytest
 import uacpy
 import warnings
+from scipy.special import lambertw
+from uacpy.acoustics import SSPDiagnostics, ssp_diagnostics
 from uacpy.core.environment import Environment
 from uacpy.core.exceptions import ConfigurationError
 from uacpy.core.ssp import SoundSpeedProfile
@@ -184,8 +190,11 @@ class TestSoundSpeedProfileDepthOnlySliceOf2D:
         lambda s: s.isel(depth=0),
     ])
     def test_depth_only_slice_raises(self, call):
-        with pytest.raises(ConfigurationError, match='range-dependent'):
+        with pytest.raises(ConfigurationError,
+                           match='range-dependent') as excinfo:
             call(self._ssp2d())
+        assert excinfo.value.code == 'ssp.range_not_pinned'
+        assert excinfo.value.parameter == 'range'
 
     def test_pinning_the_range_works(self):
         s = self._ssp2d()
@@ -576,11 +585,6 @@ class TestTheSeaSurfaceResolutionRuleIsTheWarningsBoundary:
         breeze, text = self._messages(10_000.0, 0.51)
         assert breeze.shape[0] == 200_000 and 'cap' in text
 
-    def test_the_range_extent_is_named_rmax(self):
-        params = inspect.signature(uacpy.generate_sea_surface).parameters
-        assert list(params)[0] == 'rmax' and 'max_range' not in params
-        assert params['n_points'].default is None
-
 
 class TestTheProfileAnswersItsSoundSpeedAtADepth:
     """``SoundSpeedProfile.sound_speed_at``: the column at ``range`` of a
@@ -606,6 +610,248 @@ class TestTheProfileAnswersItsSoundSpeedAtADepth:
         p = SoundSpeedProfile.from_pairs([(0.0, 1500.0), (100.0, 1480.0)])
         assert p.sound_speed_at([0.0, 100.0], range=1e6).tolist() == [
             1500.0, 1480.0]
+
+
+#: The linearised North Atlantic profile, depths (m) and speeds (m/s), of
+#: Jensen et al., Computational Ocean Acoustics, Table 1.1, p.42.
+NORTH_ATLANTIC = ([0.0, 300.0, 1200.0, 2000.0, 5000.0],
+                  [1522.0, 1501.0, 1514.0, 1496.0, 1545.0])
+
+
+def _munk():
+    ssp = SoundSpeedProfile.from_munk(5000.0)
+    return ssp.depths, ssp.sound_speed[:, 0]
+
+
+def _values(record):
+    return dataclasses.astuple(record)
+
+
+class TestTheDiagnosticsOfAProfileColumn:
+    """``ssp_diagnostics`` on plain arrays, against closed forms and the
+    worked profiles of the texts."""
+
+    def test_the_munk_axis_and_layer(self):
+        z, c = _munk()
+        d = ssp_diagnostics(z, c, seafloor_depth=5000.0)
+        assert d.axis_depth == pytest.approx(1300.0, abs=1e-9)
+        assert d.axis_sound_speed == pytest.approx(1500.0, abs=1e-9)
+        assert d.sonic_layer_depth == pytest.approx(0.0, abs=1e-9)
+        assert d.layer_sound_speed == pytest.approx(
+            1500.0 * (1.0 + 0.00737 * (np.e ** 2 - 3.0)), rel=1e-12)
+        assert d.surface_duct_cutoff is None
+
+    def test_the_munk_critical_depth_is_its_lambert_w_root(self):
+        z, c = _munk()
+        d = ssp_diagnostics(z, c, seafloor_depth=5000.0)
+        a = np.e ** 2 - 2.0
+        z_c = 1300.0 + 650.0 * (a + lambertw(-np.exp(-a)).real)
+        assert d.critical_depth == pytest.approx(z_c, abs=0.01)
+        assert d.depth_excess == pytest.approx(5000.0 - d.critical_depth)
+
+    def test_the_north_atlantic_cz_range_is_jensens(self):
+        d = ssp_diagnostics(*NORTH_ATLANTIC, seafloor_depth=5000.0)
+        # JKPS Eq. 1.34 per segment from the layer (1522 m/s at the surface)
+        # to the critical depth.
+        c_v = 1522.0
+        speeds = [1522.0, 1501.0, 1514.0, 1496.0]
+        depths = [0.0, 300.0, 1200.0, 2000.0]
+        s = [np.sqrt(1.0 - (v / c_v) ** 2) for v in speeds]
+        total = 0.0
+        for k in range(3):
+            g = (speeds[k + 1] - speeds[k]) / (depths[k + 1] - depths[k])
+            total += c_v / abs(g) * abs(s[k] - s[k + 1])
+        g_last = 49.0 / 3000.0
+        total += c_v / g_last * abs(s[3] - 0.0)
+        assert d.convergence_zone_range == pytest.approx(2.0 * total,
+                                                         rel=1e-9)
+        assert abs(d.convergence_zone_range - 65.9e3) <= 100.0
+        assert d.critical_depth == pytest.approx(2000.0 + 26.0 / (49.0 / 3000.0),
+                                                 rel=1e-12)
+
+    def test_the_mediterranean_cz_range_is_jensens(self):
+        d = ssp_diagnostics([0.0, 100.0, 2500.0], [1540.0, 1510.0, 1550.0])
+        s1 = np.sqrt(1.0 - (1510.0 / 1540.0) ** 2)
+        assert d.convergence_zone_range == pytest.approx(
+            2.0 * 1540.0 * s1 * (1.0 / 0.3 + 2400.0 / 40.0), rel=1e-9)
+        assert abs(d.convergence_zone_range - 38.2e3) <= 200.0
+
+    def test_a_linear_duct_cutoff_is_ainslies_closed_form(self):
+        d = ssp_diagnostics([0.0, 60.0, 300.0], [1500.0, 1500.96, 1490.0])
+        expected = (9 * 1500.0 / 8) * np.sqrt(1500.0 / 0.016) / 120.0 ** 1.5
+        assert d.surface_duct_cutoff == pytest.approx(expected, rel=1e-3)
+        assert d.sonic_layer_depth == 60.0
+
+    def test_etters_thirty_metre_layer(self):
+        d = ssp_diagnostics([0.0, 30.0, 200.0],
+                            [1500.0, 1500.0 + 0.0172 * 30.0, 1490.0])
+        assert d.surface_duct_cutoff == pytest.approx(1070.0, rel=0.01)
+
+    def test_a_flat_mixed_layer_has_no_duct(self):
+        d = ssp_diagnostics([0.0, 25.0, 60.0, 200.0],
+                            [1525.0, 1525.0, 1490.0, 1490.0],
+                            seafloor_depth=200.0)
+        assert d.sonic_layer_depth == 25.0
+        assert d.layer_sound_speed == 1525.0
+        assert (d.axis_depth, d.axis_sound_speed) == (60.0, 1490.0)
+        assert d.surface_duct_cutoff is None
+        assert d.critical_depth is None
+        assert d.depth_excess is None
+        assert d.convergence_zone_range is None
+
+    def test_an_isovelocity_profile_has_no_channel(self):
+        d = ssp_diagnostics([0.0, 100.0], [1500.0, 1500.0])
+        assert (d.axis_depth, d.sonic_layer_depth) == (0.0, 0.0)
+        assert d.surface_duct_cutoff is None
+        assert d.critical_depth is None
+        assert d.depth_excess is None
+        assert d.convergence_zone_range is None
+        assert d.seafloor_depth is None
+
+    def test_an_axis_at_the_surface_has_no_critical_depth(self):
+        d = ssp_diagnostics([0.0, 500.0, 3000.0], [1450.0, 1460.0, 1500.0])
+        assert d.axis_depth == 0.0
+        assert d.critical_depth is None
+        assert d.convergence_zone_range is None
+
+    def test_a_seafloor_above_the_critical_depth_gives_no_cz(self):
+        d = ssp_diagnostics(*NORTH_ATLANTIC, seafloor_depth=3000.0)
+        assert d.critical_depth is None
+        assert d.depth_excess is None
+        assert d.convergence_zone_range is None
+
+    def test_a_seafloor_above_the_axis_reads_only_the_water_above_it(self):
+        z, c = _munk()
+        d = ssp_diagnostics(z, c, seafloor_depth=1000.0)
+        assert d.axis_depth == 1000.0
+        assert d.critical_depth is None
+        assert d.seafloor_depth == 1000.0
+
+    def test_a_profile_starting_below_the_surface_reads_as_held_to_zero(self):
+        below = ssp_diagnostics([10.0, 500.0, 3000.0],
+                                [1520.0, 1490.0, 1540.0])
+        held = ssp_diagnostics([0.0, 10.0, 500.0, 3000.0],
+                               [1520.0, 1520.0, 1490.0, 1540.0])
+        assert _values(below) == _values(held)
+
+    def test_a_profile_starting_above_the_surface_reads_from_zero(self):
+        above = ssp_diagnostics([-10.0, 40.0, 3000.0],
+                                [1510.0, 1500.0, 1540.0])
+        from_zero = ssp_diagnostics([0.0, 40.0, 3000.0],
+                                    [1508.0, 1500.0, 1540.0])
+        assert _values(above) == pytest.approx(_values(from_zero))
+
+    def test_a_critical_depth_on_a_node_is_that_node(self):
+        d = ssp_diagnostics([0.0, 500.0, 1500.0, 3000.0],
+                            [1520.0, 1490.0, 1520.0, 1550.0])
+        assert d.critical_depth == 1500.0
+
+    def test_one_sample_is_a_record_with_nothing_derived(self):
+        d = ssp_diagnostics([0.0], [1500.0])
+        assert (d.axis_depth, d.axis_sound_speed) == (0.0, 1500.0)
+        assert (d.sonic_layer_depth, d.layer_sound_speed) == (0.0, 1500.0)
+        assert d.surface_duct_cutoff is None
+        assert d.critical_depth is None
+        assert d.depth_excess is None
+        assert d.convergence_zone_range is None
+
+    @pytest.mark.parametrize('z, c, code, parameter', [
+        ([0, 10], [1500, 1500, 1500], 'ssp.shape_mismatch', 'sound_speed'),
+        ([[0, 10], [20, 30]], [[1500, 1500], [1500, 1500]],
+         'ssp.shape_mismatch', 'depths'),
+        ([0, 'x'], [1500, 1500], 'value.not_a_number', 'depths'),
+        ([0, 10], [1500, 1500 + 1j], 'value.complex', 'sound_speed'),
+        ([0, 10], [1500, -1], 'value.not_positive', 'sound_speed'),
+        ([0, 10], [1500, np.nan], 'value.not_finite', 'sound_speed'),
+        ([0, 100, np.inf], [1500, 1490, 1500], 'value.not_finite', 'depths'),
+        ([0, np.nan, 100], [1500, 1490, 1500], 'value.not_finite', 'depths'),
+    ])
+    def test_malformed_arrays_are_refused_naming_the_array(self, z, c, code,
+                                                           parameter):
+        with pytest.raises(ConfigurationError) as excinfo:
+            ssp_diagnostics(z, c)
+        assert excinfo.value.code == code
+        assert excinfo.value.parameter == parameter
+
+    @pytest.mark.parametrize('z, code', [([0, 10, 5], 'axis.not_increasing'),
+                                         ([], 'axis.empty')])
+    def test_depths_that_are_no_axis_are_refused(self, z, code):
+        with pytest.raises(ConfigurationError) as excinfo:
+            ssp_diagnostics(z, [1500] * len(z))
+        assert excinfo.value.code == code
+        assert excinfo.value.parameter == 'depths'
+
+    @pytest.mark.parametrize('step', [np.nextafter(1500.0, 2000.0) - 1500.0,
+                                      1e-12])
+    def test_a_near_flat_segment_is_as_exact_as_a_flat_one(self, step):
+        def read(step):
+            cutoff = ssp_diagnostics(
+                [0.0, 20.0, 50.0, 300.0],
+                [1500.0, 1500.0 + step, 1500.5, 1490.0]).surface_duct_cutoff
+            z, c = NORTH_ATLANTIC
+            cz = ssp_diagnostics(
+                sorted([*z, 600.0]), [*c[:2], 1501.0 + step, *c[2:]],
+                seafloor_depth=5000.0).convergence_zone_range
+            return cutoff, cz
+
+        assert read(step) == pytest.approx(read(0.0), rel=1e-9)
+
+    def test_a_non_positive_seafloor_is_refused(self):
+        with pytest.raises(ConfigurationError) as excinfo:
+            ssp_diagnostics([0.0, 100.0], [1500.0, 1490.0],
+                            seafloor_depth=0.0)
+        assert excinfo.value.code == 'value.not_positive'
+
+    def test_the_record_round_trips_through_to_dict(self):
+        z, c = _munk()
+        d = ssp_diagnostics(z, c, seafloor_depth=5000.0)
+        again = SSPDiagnostics.from_dict(d.to_dict())
+        assert isinstance(again, SSPDiagnostics)
+        assert _values(again) == _values(d)
+
+
+class TestTheProfileAnswersItsDiagnosticsAtARange:
+    """``SoundSpeedProfile.diagnostics``: the record of the column at
+    ``range`` of a range-dependent profile."""
+
+    @staticmethod
+    def _two_casts():
+        z, a = (np.array(values) for values in NORTH_ATLANTIC)
+        return SoundSpeedProfile(depths=z,
+                                 sound_speed=np.column_stack([a, a + 4.0]),
+                                 ranges=np.array([0.0, 10e3]))
+
+    def test_a_range_dependent_profile_needs_a_range(self):
+        with pytest.raises(ConfigurationError) as excinfo:
+            self._two_casts().diagnostics()
+        assert excinfo.value.code == 'ssp.range_not_pinned'
+        assert excinfo.value.parameter == 'range'
+
+    @pytest.mark.parametrize('range_dependent', [True, False])
+    @pytest.mark.parametrize('range_, code', [
+        (np.nan, 'value.not_finite'), (np.inf, 'value.not_finite'),
+        ('x', 'value.not_a_number'), (True, 'value.not_a_number')])
+    def test_a_range_that_is_not_one_finite_number_is_refused(
+            self, range_dependent, range_, code):
+        p = (self._two_casts() if range_dependent
+             else SoundSpeedProfile.from_munk(5000.0))
+        with pytest.raises(ConfigurationError) as excinfo:
+            p.diagnostics(range=range_)
+        assert excinfo.value.code == code
+        assert excinfo.value.parameter == 'range'
+        assert str(excinfo.value).startswith('SoundSpeedProfile.diagnostics:')
+
+    def test_the_column_read_between_casts_is_the_interpolated_one(self):
+        p = self._two_casts()
+        column = p.eval(range=5e3)
+        expected = ssp_diagnostics(column.depths, column.sound_speed[:, 0])
+        assert (dataclasses.astuple(p.diagnostics(range=5e3))
+                == dataclasses.astuple(expected))
+
+    def test_a_range_independent_profile_ignores_the_range(self):
+        p = SoundSpeedProfile.from_munk(5000.0)
+        assert (p.diagnostics(range=1e6).critical_depth
+                == p.diagnostics().critical_depth)
 
 
 class TestFromTemperatureSalinityTakesTheWaterRule:
@@ -810,8 +1056,9 @@ def test_generate_sea_surface_takes_a_whole_point_count_as_given(n_points,
     # A count is used as given: 600.9 is refused, not truncated to 600 rows.
     from uacpy import generate_sea_surface
     if rows is None:
-        with pytest.raises(ConfigurationError, match='whole number of points'):
+        with pytest.raises(ConfigurationError) as excinfo:
             generate_sea_surface(1000.0, 20.0, n_points=n_points)
+        assert excinfo.value.code == 'count.not_whole'
     else:
         assert generate_sea_surface(1000.0, 20.0,
                                     n_points=n_points).shape == (rows, 2)

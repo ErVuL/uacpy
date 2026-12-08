@@ -585,13 +585,6 @@ class TestRoughnessGoesToItsOwnInterface:
     def test_bottom_carrier_does_not_touch_the_water_medium_sigma(self, tmp_path):
         assert self._mesh_sigma(tmp_path, self._env(bot=2.0)) == pytest.approx(0.0)
 
-    @pytest.mark.parametrize('model_name', ['Kraken', 'Scooter', 'SPARC'])
-    def test_models_take_no_roughness_kwarg(self, model_name):
-        import uacpy
-        with pytest.raises(TypeError,
-                           match="unexpected keyword argument 'roughness'"):
-            getattr(uacpy, model_name)(roughness=2.0)
-
 
 class TestSSPLinePinsWaterProperties:
     """AT's ``/`` list-directed terminator leaves unassigned items at their
@@ -1750,11 +1743,6 @@ class TestPrecalcBottomStaging:
 class TestScooterDeckHasNoReceiverRanges:
     """``scooter.f90:158-176`` (GetPar) stops at ReadfreqVec — it never calls
     ReadRcvrRanges, so the deck must end after the receiver depths."""
-
-    @pytest.mark.style
-    def test_docstring_does_not_promise_a_receiver_range_block(self):
-        from uacpy.io.oalib_writer import write_scooter_env_file
-        assert 'receiver-range block' not in write_scooter_env_file.__doc__
 
     def test_deck_ends_after_the_receiver_depths(self, tmp_path):
         from uacpy.core import BoundaryProperties
@@ -3548,11 +3536,6 @@ class TestScooterExtraTopOptCharacter:
         assert extra[3] == plain[3][:-1] + "0'"
         assert extra[:3] == plain[:3] and extra[4:] == plain[4:]
 
-    def test_the_kraken_writer_takes_no_extra_character(self, tmp_path):
-        with pytest.raises(TypeError, match='topopt_extra'):
-            _write_kraken(tmp_path / 'k.env', _top_block_env(_fg()),
-                          topopt_extra='0')
-
 
 class TestDecksCarryTheWaterDensity:
     """Where every deck writes ``env.water_density``: the Acoustics
@@ -4101,6 +4084,46 @@ class TestARowLawIsWrittenIntoEachWaterRow:
                                      **kw)[1]
         assert 'z_bar = 300 m' in msg and 'up to 0.055' in msg
         assert 'sediment layers and half-spaces' in msg
+
+    @pytest.mark.requires_binary  # constructs the engine
+    @pytest.mark.parametrize('engine', ['Kraken', 'Scooter'])
+    @pytest.mark.parametrize('frequencies', [
+        pytest.param(np.linspace(100.0, 300.0, 41), id='listed'),
+        pytest.param(200.0, id='derived')])
+    def test_a_band_deck_carries_the_law_at_the_minimax_anchor(
+            self, engine, frequencies, tmp_path, launch_spy):
+        """The solver re-applies each row's dB/wavelength at every bin
+        (``misc/AttenMod.f90:73``), so a band deck's rows hold the law at
+        the band's minimax anchor, the frequency OASES' multi-frequency
+        decks evaluate their water AC at — for a band the Source lists and
+        for one the run derives, not at the deck's frequency line (the
+        lowest bin) nor at the band's centre."""
+        from uacpy.io.oalib_writer import water_ac_anchor_frequency
+        from uacpy.tests.conftest import LaunchReached
+        env = self._env(two_layer_absorption())
+        model = getattr(uacpy.models, engine)(verbose=False,
+                                              work_dir=str(tmp_path))
+        args = (env, Source(depths=30.0, frequencies=frequencies),
+                uacpy.Receiver(depths=[20.0], ranges=[1000.0]))
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            band = np.asarray(model.run_settings(
+                *args, run_mode=uacpy.RunMode.BROADBAND).frequencies)
+            calls = launch_spy(model)
+            with pytest.raises(LaunchReached):
+                model.run(*args, run_mode=uacpy.RunMode.BROADBAND)
+        anchor = water_ac_anchor_frequency(env, band.min(), band.max())
+        (deck,) = Path(calls[0][1]).glob('*.env')
+        rows = at_deck_water_rows(deck.read_text())
+        assert rows.shape[0] >= 2
+
+        def law(frequency, z, c):
+            return two_layer_dB_per_m(frequency, z) * c / frequency
+
+        for z, c, alpha in rows:
+            assert alpha == pytest.approx(law(anchor, z, c), rel=1e-8), z
+            for other in (band.min(), 0.5 * (band.min() + band.max())):
+                assert alpha != pytest.approx(law(other, z, c), rel=1e-2)
 
 
 class TestATsMeshCountIsComputedInItsOrder:

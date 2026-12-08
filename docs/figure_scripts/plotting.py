@@ -408,7 +408,8 @@ def vector_traces():
                                            show_hodograph=True,
                                            figsize=(14.0, 7.0))
     fig.suptitle('plot_vector_traces(xyz, show_hodograph=True) — '
-                 'p, v_x, v_y, v_z at 2 km', fontweight='bold', fontsize=12)
+                 'p, v_x, v_y, v_z at 2 km',
+                 fontweight='bold', fontsize=12)
     return fig
 
 
