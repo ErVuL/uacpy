@@ -7,9 +7,9 @@ import numpy as np
 from typing import Optional, Tuple
 from uacpy.core.run_settings import Notice
 from uacpy.core.boundary import BoundaryType
-from uacpy.core.exceptions import ConfigurationError, ValidityWarning
+from uacpy.core.exceptions import ValidityWarning
 from uacpy.models._window import (
-    C_HIGH_FACTOR, resolve_phase_speed_bounds,
+    C_HIGH_FACTOR, refuse_inverted_window, resolve_phase_speed_bounds,
     c_low_floor_notice as _c_low_floor_notice,
     scholte_wave_notice as _scholte_wave_notice,
     steep_path_notice as _steep_path_notice,
@@ -46,7 +46,8 @@ _TABLE_BOTTOM_C_HIGH_FACTOR = 10.0
 #: 200 -> 150 m wedge solves at 5100 and 15000. The near field it is for is
 #: unchanged: 100 m over 1650 m/s, 200 Hz, against Scooter, 1e9, 1e5 and
 #: 15000 all sit -0.029 / -0.017 dB at 200 / 400 m (5000: -0.071), and the
-#: 27 leaky modes of docs/models/kraken.md section 6.5 are the same 27.
+#: 27 leaky modes the Kraken reference page cites are the same 27
+#: (reference/models/kraken.md §Gotchas "asking for leaky ones finds 27").
 #: uacpy guidance (doc/kraken.htm asks only for CHIGH above the half-space
 #: speed: "KRAKENC will attempt to compute leaky modes if CHIGH exceeds the
 #: phase velocity of either the S-wave or P-wave speed in the half-space";
@@ -111,35 +112,6 @@ def _slowest_compressional_speed(env) -> float:
     return min(speeds)
 
 
-def validate_phase_speed_limits(*, pinned_c_high, pinned_c_low):
-    """Check ``0 <= c_low < c_high`` for whichever bound is set.
-
-    ``c_high`` is checked on its own as well as against ``c_low``: with
-    ``c_low=None`` the writer derives the lower bound from the SSP and
-    the bottom, so a non-positive ``c_high`` would otherwise sail past
-    every check here and die inside the Fortran with an empty spectrum.
-    ``leaky_modes=True`` derives ``c_high`` per profile and refuses a pinned
-    one beside it (``Kraken._check_knobs``), so ``pinned_c_high`` is
-    ``None`` then.
-    """
-    cl = pinned_c_low
-    ch = pinned_c_high
-    if cl is not None and cl < 0:
-        raise ConfigurationError(
-            f"c_low must be >= 0, got {cl}."
-        )
-    if ch is not None and ch <= 0:
-        raise ConfigurationError(
-            f"c_high must be > 0, got {ch}: it is the top of the phase-"
-            f"speed window kraken searches for modes, and no mode has a "
-            f"non-positive phase speed."
-        )
-    if cl is not None and ch is not None and ch <= cl:
-        raise ConfigurationError(
-            f"c_high ({ch}) must be strictly greater than c_low ({cl})"
-        )
-
-
 def phase_speed_window(env, profiles, *, backend: str,
                         coupled: bool, collapse, leaky_modes, log,
                         pinned_c_high, pinned_c_low):
@@ -202,15 +174,11 @@ def phase_speed_window(env, profiles, *, backend: str,
                                         pinned_c_high=pinned_c_high)
         c_highs.append(c_high)
         origins.append(origin)
-    for c_high in c_highs:
-        if not c_low < c_high:
-            raise ConfigurationError(
-                f"Kraken phase-speed window requires c_low < c_high: "
-                f"c_low = {c_low:.1f} m/s ({c_low_origin}) is at or "
-                f"above c_high = {c_high:.1f} m/s.",
-                remediation="Widen the pinned bound, or leave both "
-                            "unset to derive the window from the SSP and "
-                            "the seabed.")
+    for c_high, origin in zip(c_highs, origins):
+        refuse_inverted_window('Kraken', c_low, c_high, c_low=pinned_c_low,
+                               c_high=pinned_c_high,
+                               c_low_origin=c_low_origin,
+                               c_high_origin=origin)
     if pinned_c_high is None and not leaky_modes and len(c_highs) == 1:
         log(
             f"c_high auto-derived from env.ssp + bottom = "
@@ -261,7 +229,7 @@ def steep_path_notice(env, source, receiver, c_high: float, *,
     ``arccos(c/c_p)``, so the modal sum leaves out every steeper path, as
     Scooter's wavenumber integral does at the same cut. The limit is the
     trapped-mode sum's; this says when the geometry reaches it, and
-    ``docs/models/kraken.md`` §6.4 holds a measured illustration. A pinned
+    ``docs/reference/models/kraken.md`` §Gotchas holds a measured illustration. A pinned
     ``c_high`` and ``leaky_modes=True`` are refused together, so the
     remedy for a pinned one raises it or drops it first."""
     remediation = 'Pass leaky_modes=True to include them, or use Scooter.'
@@ -271,7 +239,7 @@ def steep_path_notice(env, source, receiver, c_high: float, *,
     return _steep_path_notice(
         env, source, receiver, c_high, model_name='Kraken',
         kept='modes carrying paths', summed_in='modal sum',
-        evidence='docs/models/kraken.md §6.4',
+        evidence='docs/reference/models/kraken.md §Gotchas',
         remediation=remediation, pinned=pinned)
 
 

@@ -36,24 +36,43 @@ def download_globsed_db(cache_dir=None, *, url: Optional[str] = None,
                         timeout=300.0, verbose=False):
     """Download the GlobSed v3 sediment-thickness grid into the cache.
 
-    Writes ``<cache>/globsed/GlobSed-v3.nc`` and returns the path. Uses curl when
-    available (NCEI throttles Python urllib), falling back to the urllib fetcher.
-
-    ``url`` fetches that address instead of :data:`GLOBSED_URL` — a mirror, or
-    a copy staged on an http server of your own. What is written and how it
-    is read are the same whatever address served it.
+    Writes ``GlobSed-v3.nc``, by curl where available (NCEI throttles Python's
+    urllib), else urllib.
 
     Parameters
     ----------
-    cache_dir : str or Path, optional
-        Directory to write into; ``None`` is the dataset's own directory under
-        the cache root (:func:`dataset_root`).
+    cache_dir : str or path-like, optional
+        Directory to write into. Default is None: ``dataset_root('globsed')``.
     url : str, optional
-        The one address to fetch; ``None`` is :data:`GLOBSED_URL`.
+        The one address to fetch (a mirror); the result is the same.
+        Default is None: ``uacpy.data.globsed_local.GLOBSED_URL``.
     timeout : float, optional
-        Network timeout in seconds. Default 300.
+        Network timeout of the download, s. Default is 300.0.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
+
+    Returns
+    -------
+    pathlib.Path
+        The path: the grid written.
+
+    Raises
+    ------
+    DataFetchError
+        The download fails.
+
+    See Also
+    --------
+    fetch_sediment_thickness : Reads it.
+    dataset_root : Where it is written.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> path = uacpy.data.download_globsed_db()  # doctest: +SKIP
+    >>> uacpy.data.dataset_root('globsed').name
+    'globsed'
     """
     return download_grid_file(
         'globsed', url or GLOBSED_URL, GLOBSED_FILE,
@@ -95,22 +114,51 @@ def _grid():
 
 
 def fetch_sediment_thickness(point, *, max_distance_km=None):
-    """Total sediment thickness (m) at a ``(lat, lon)`` point from GlobSed.
+    """Fetch the total sediment thickness at one point from GlobSed, m.
 
-    Raises ``DataFetchError`` where GlobSed has no value (land / unmapped).
-
-    The value is raw and carries no provenance;
-    :func:`uacpy.data.fetch_bottom` with ``source='crust1'`` (which rescales
-    the CRUST1.0 sediment column to it) returns the carrier that records it
-    in ``.data_sources``.
+    Raw, with no provenance: ``fetch_bottom(source='crust1')``, which rescales
+    the CRUST1.0 sediment column to it, records it.
 
     Parameters
     ----------
-    point : (lat, lon)
-        Site coordinates in decimal degrees.
+    point : (float, float)
+        ``(lat, lon)``, decimal degrees (WGS84).
     max_distance_km : float, optional
-        Refuse a node farther than this (km) from ``point`` (the offset rule);
-        ``None`` (default) sets no limit beyond its ``ProvenanceWarning``.
+        Refuse a grid node farther than this, km. Default is None: no limit
+        beyond its ``ProvenanceWarning``.
+
+    Returns
+    -------
+    float
+        The thickness, m.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a ``max_distance_km`` not None or positive; the
+        ``globsed`` cache not installed (``MissingCacheError``, ``./install.sh
+        --data globsed``).
+    DataFetchError
+        No value at the point (land, unmapped); the node farther than
+        ``max_distance_km``; the cached file unreadable
+        (``UnreadableCacheError``).
+
+    Warns
+    -----
+    ProvenanceWarning
+        The node read stands off the point.
+
+    See Also
+    --------
+    fetch_sediment_thickness_transect : Along a great circle.
+    download_globsed_db : Installs the grid.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> h = uacpy.data.fetch_sediment_thickness((45.6, -6.2))  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['globsed'].name
+    'GlobSed total sediment thickness (NOAA NCEI)'
     """
     lat, lon = as_coordinate(point)
     globsed_node(lat, lon, who='fetch_sediment_thickness',
@@ -138,27 +186,60 @@ def globsed_node(lat, lon, *, who, max_distance_km=None):
 def fetch_sediment_thickness_transect(start, end, *, n_points=None,
                                       max_points=None,
                                       max_distance_km=None) -> AlongTrack:
-    """GlobSed sediment thickness (m) sampled along ``start`` → ``end``, as
-    an :class:`~uacpy.data.AlongTrack` (``'sediment_thickness'``) with one
-    ``'globsed'`` record per waypoint (the node read and its offset);
-    ``NaN`` at any waypoint GlobSed does not cover.
+    """Fetch the GlobSed sediment thickness along ``start`` to ``end``, m.
+
+    One ``'globsed'`` record per waypoint (the node read and its offset); NaN
+    where GlobSed has no value.
 
     Parameters
     ----------
-    start, end : (lat, lon)
-        Transect endpoints in decimal degrees.
-    n_points : int or 'auto', optional
-        Waypoints along the great circle, used as given; ``None`` (default)
-        is 6 (uacpy guidance), within ``max_points`` when that is set.
-        ``'auto'`` probes ``max_points`` waypoints and keeps one per 5′ grid node
-        crossed, endpoints anchored.
+    start, end : (float, float)
+        Transect endpoints ``(lat, lon)``, decimal degrees; ranges run from
+        ``start``.
+    n_points : int or {'auto'}, optional
+        Waypoints, at least 2; ``'auto'`` probes ``max_points`` and keeps one
+        per 5 arc-minute grid node crossed, ends anchored. Default is None: 6
+        (uacpy guidance), within ``max_points``.
     max_points : int, optional
-        The waypoints ``'auto'`` probes; ``None`` (default) is 1000 (uacpy
-        guidance). An explicit ``n_points`` above an explicit
-        ``max_points`` is refused.
+        The waypoints ``'auto'`` probes; an explicit ``n_points`` above an
+        explicit ``max_points`` is refused. Default is None: 1000 for
+        ``'auto'`` (uacpy guidance).
     max_distance_km : float, optional
-        Refuse a waypoint whose node stands farther than this (km) from it;
-        ``None`` (default) sets no limit beyond the per-waypoint warning.
+        Refuse a waypoint whose node stands farther than this, km. Default is
+        None: no limit beyond the per-waypoint warning.
+
+    Returns
+    -------
+    AlongTrack
+        ``quantity='sediment_thickness'``, m, one record per waypoint.
+
+    Raises
+    ------
+    ConfigurationError
+        ``transect.coincident_endpoints``, ``transect.antipodal_endpoints``
+        (``end``); without a code: an ``n_points`` not a count of at least 2,
+        or above an explicit ``max_points``; the ``globsed`` cache not
+        installed (``MissingCacheError``, ``./install.sh --data globsed``).
+    DataFetchError
+        A waypoint's node farther than ``max_distance_km``.
+
+    Warns
+    -----
+    ProvenanceWarning
+        One per call, listing the waypoints whose node stands off them.
+
+    See Also
+    --------
+    fetch_sediment_thickness : One point.
+    AlongTrack : The record returned.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> track = uacpy.data.fetch_sediment_thickness_transect(
+    ...     (45.0, -6.0), (45.0, -5.0))  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['globsed'].commercial_use
+    True
     """
     who = 'fetch_sediment_thickness_transect'
     limit = checked_max_distance(max_distance_km, who)

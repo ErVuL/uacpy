@@ -9,14 +9,14 @@ value:
 
     SE = SL - TL - (NL - AG) - DT
 
-docs/guide/sonar.md §2 explains the array-gain grid, docs/guide/arrays.md the
-count of independent looks, and docs/guide/source-receiver.md §7 why the
-sources go on the array.
+The array gain may be a grid (``passive_signal_excess_field``'s
+``array_gain_dB``); ``independent_beams`` counts the independent looks.
 
 Uses: Environment.plot(source=, receiver=, source_marker_range=) ·
 Kraken(mode_coupling='coupled') · Field.p over source_depth · beamform_field ·
 plane_wave_array_gain · matched_replica_gain · independent_beams(weights=) ·
 shading_taper · sonar.detection_threshold_energy · per_look_false_alarm ·
+sonar.square_law_snr ·
 passive_signal_excess_field(array_gain_dB=<grid>) ·
 transition_probability_field · detection_ranges_field ·
 plot_field / plot_detection_probability with env/receiver overlays ·
@@ -37,7 +37,7 @@ from uacpy.acoustic_signal import (beamform_field, independent_beams,
                                    plane_wave_array_gain, shading_taper)
 from uacpy.sonar import (detection_ranges_field, detection_threshold_energy,
                          passive_signal_excess_field, per_look_false_alarm,
-                         transition_probability_field)
+                         square_law_snr, transition_probability_field)
 
 OUT = Path(os.environ.get('UACPY_EXAMPLE_OUTPUT')
            or Path(__file__).parent / 'output')
@@ -95,8 +95,8 @@ taper = shading_taper(N_EL, 'hann')
 angles = np.linspace(-45.0, 45.0, 361)
 ag_plane = plane_wave_array_gain(taper)
 ag_matched = matched_replica_gain(p_map[:, i_target, :])
-row = beamform_field(p_map[:, i_target, :], elements, angles, FREQ,
-                     sound_speed=C_REF, weights=taper)
+row = beamform_field(p_map[:, i_target, :], angles, positions=elements,
+                     frequency=FREQ, sound_speed=C_REF, weights=taper)
 ag_row = row.array_gain()
 print(f"array gain: plane wave {ag_plane:.2f} dB, matched replica "
       f"{np.median(ag_matched):.2f} dB, realised at {TARGET_DEPTH:.0f} m "
@@ -108,22 +108,29 @@ n_looks = independent_beams(elements, angles, FREQ, sound_speed=C_REF,
 dt = detection_threshold_energy(pd=PD, pf=per_look_false_alarm(PF, n_looks),
                                 bandwidth=BW_HZ, integration_time=INT_S)
 print(f"{n_looks:.1f} independent looks -> DT = {dt:.2f} dB")
+# The same operating point as a square-law detector over w·t samples, for a
+# steady signal and for the Gaussian one detection_threshold_energy assumes:
+# at Pd = 0.5 and many samples the two agree (Abraham).
+for fluctuation in ('deterministic', 'gaussian'):
+    snr = square_law_snr(PD, per_look_false_alarm(PF, n_looks),
+                         fluctuation=fluctuation,
+                         n_pulses=round(BW_HZ * INT_S))
+    print(f"  {fluctuation:>13} signal: {snr:.2f} dB")
 
 # Sonar equation over the plane, with the constant and the realised array gain
-scan = beamform_field(p_map, elements, angles, FREQ, sound_speed=C_REF,
-                      weights=taper)
+scan = beamform_field(p_map, angles, positions=elements, frequency=FREQ,
+                      sound_speed=C_REF, weights=taper)
 ag_map = mask_below_seafloor(scan.array_gain(), plane_depths, ranges,
                              env.bathymetry)
 tl_map = mask_below_seafloor(-power_to_dB(scan.element_power, ref=1.0),
                              plane_depths, ranges, env.bathymetry)
 print(f"realised AG over the water: median {np.nanmedian(ag_map):.1f} dB")
 tl = uacpy.Field(data=tl_map, coords={'depth': plane_depths, 'range': ranges},
-                 model='Kraken')
+                 model='Kraken', source_level_dB=SL)
 se, pd_map = {}, {}
 for label, gain in (('constant', ag_plane), ('realised', ag_map)):
     se[label] = passive_signal_excess_field(
-        tl, source_level_dB=SL, noise_level_dB=NL, array_gain_dB=gain,
-        detection_threshold_dB=dt)
+        tl, noise_level_dB=NL, array_gain_dB=gain, detection_threshold_dB=dt)
     pd_map[label] = transition_probability_field(se[label], sigma_dB=SIGMA_DB)
     r_by_z = detection_ranges_field(se[label])
     covered = 100.0 * np.mean(np.asarray(se[label].data)[in_water] > 0.0)

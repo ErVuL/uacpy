@@ -15,7 +15,7 @@ from uacpy.core._repr import SettingsRepr
 
 
 def spread(symbols, code):
-    """Spread each symbol by the chip ``code`` (Kronecker product). Returns chips.
+    """Spread each symbol by the chip sequence ``code`` (a Kronecker product).
 
     Parameters
     ----------
@@ -23,6 +23,28 @@ def spread(symbols, code):
         Symbols to spread.
     code : array_like
         The chip sequence, at least one chip.
+
+    Returns
+    -------
+    ndarray
+        ``len(symbols) * len(code)`` chips.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an empty ``code``.
+
+    See Also
+    --------
+    despread : The inverse.
+    uacpy.acoustic_signal.m_sequence : A chip sequence.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> comms.spread([1.0, -1.0], [1, -1, 1]).real.tolist()
+    [1.0, -1.0, 1.0, -1.0, 1.0, -1.0]
     """
     s = np.asarray(symbols, dtype=complex).ravel()
     c = np.asarray(code, dtype=complex).ravel()
@@ -34,19 +56,40 @@ def spread(symbols, code):
 
 
 def despread(chips, code):
-    """Correlate chips against ``code`` per symbol period -> symbol estimates.
+    """Correlate chips against ``code`` per symbol period, giving symbol estimates.
 
-    The correlation is normalised by the code energy ``sum(|c|^2)``, so
-    ``despread(spread(s, c), c)`` returns ``s`` itself for any code amplitude
-    (dividing by the chip count is equivalent only for unit-modulus codes).
-    A trailing partial symbol (fewer than ``len(code)`` chips) is dropped.
+    Normalised by the code energy ``sum(|c|**2)``, so
+    ``despread(spread(s, c), c)`` is ``s`` for any code amplitude.
 
     Parameters
     ----------
     chips : array_like
-        The received chip stream.
+        The received chip stream; a trailing partial symbol is dropped.
     code : array_like
         The chip sequence :func:`spread` used.
+
+    Returns
+    -------
+    ndarray
+        One estimate per whole symbol period.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an empty ``code``, a code of zero energy.
+
+    See Also
+    --------
+    spread : The forward operation.
+    spreading_gain_dB : The SNR it recovers.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> chips = comms.spread([1.0, -1.0], [1, -1, 1, 1])
+    >>> comms.despread(chips, [1, -1, 1, 1]).real.tolist()
+    [1.0, -1.0]
     """
     c = np.asarray(code, dtype=complex).ravel()
     x = np.asarray(chips, dtype=complex).ravel()
@@ -67,17 +110,31 @@ def despread(chips, code):
 
 
 def spreading_gain_dB(code):
-    """Spreading gain ``10*log10(N)`` in dB for an ``N``-chip code: the SNR
-    that :func:`despread` recovers over the chip SNR.
+    """Spreading gain ``10*log10(N)`` of an ``N``-chip code, dB.
 
-    The time-bandwidth form ``10*log10(B*T)`` of the same gain, for a
-    waveform described by its band and duration rather than by a code, is
-    :func:`uacpy.acoustic_signal.processing_gain_dB`.
+    The SNR :func:`despread` recovers over the chip SNR.
 
     Parameters
     ----------
     code : array_like
         The chip sequence; only its length counts.
+
+    Returns
+    -------
+    float
+        The gain, dB.
+
+    See Also
+    --------
+    uacpy.acoustic_signal.processing_gain_dB : The ``10*log10(B*T)`` form.
+    despread : Recovers it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> round(comms.spreading_gain_dB(np.ones(100)), 1)
+    20.0
     """
     return float(10.0 * np.log10(np.asarray(code).size))
 
@@ -120,21 +177,41 @@ def _encoded(code, bits):
 
 
 def conv_encode(bits, polys=DEFAULT_POLYS, constraint_length=DEFAULT_CONSTRAINT_LENGTH):
-    """Rate ``1/len(polys)`` convolutional encoding with zero tail-flush.
-
-    Returns the coded bit stream (``len(polys)`` output bits per input bit,
-    including the ``K-1`` flush bits). ``polys`` are octal generator taps.
+    """Convolutional encoding at rate ``1/len(polys)``, with a zero tail flush.
 
     Parameters
     ----------
     bits : array_like of int
         Information bits, 0/1.
     polys : tuple of int, optional
-        Generator polynomials, octal taps, each at most
-        ``constraint_length`` bits wide (a wider one is refused). Default
-        :data:`DEFAULT_POLYS`, the K=7 maximum-free-distance pair.
+        Octal generator polynomials, each at most ``constraint_length`` bits
+        wide; rate ``1/len(polys)``. Default is (0o171, 0o133).
     constraint_length : int, optional
-        Constraint length K. Default 7.
+        Constraint length K. Default is 7.
+
+    Returns
+    -------
+    ndarray of int
+        ``len(polys)`` coded bits per input bit, the ``K - 1`` flush bits
+        included.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a generator wider than ``constraint_length``,
+        a ``str``, a value other than 0 or 1.
+
+    See Also
+    --------
+    viterbi_decode : The inverse.
+    ConvCode : Encoder, decoder and interleaver with one set of settings.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> comms.conv_encode([1, 0, 1, 1]).size
+    20
     """
     b = list(_require_binary_bits("conv_encode", bits)) + [0] * (constraint_length - 1)
     taps = _generator_taps(polys, constraint_length, "conv_encode")
@@ -148,19 +225,40 @@ def conv_encode(bits, polys=DEFAULT_POLYS, constraint_length=DEFAULT_CONSTRAINT_
 
 
 def viterbi_decode(coded, polys=DEFAULT_POLYS, constraint_length=DEFAULT_CONSTRAINT_LENGTH):
-    """Hard-decision Viterbi decoding (inverse of :func:`conv_encode`).
-
-    Returns the decoded information bits (tail removed).
+    """Hard-decision Viterbi decoding, the inverse of :func:`conv_encode`.
 
     Parameters
     ----------
     coded : array_like of int
-        Hard-decision coded bits (0/1); a trailing partial output word is
-        dropped.
+        Coded bits, 0/1; a trailing partial output word is dropped.
     polys : tuple of int, optional
-        The generator polynomials :func:`conv_encode` used.
+        Octal generator polynomials, each at most ``constraint_length`` bits
+        wide; rate ``1/len(polys)``. Default is (0o171, 0o133).
     constraint_length : int, optional
-        The constraint length :func:`conv_encode` used. Default 7.
+        Constraint length K. Default is 7.
+
+    Returns
+    -------
+    ndarray of int
+        The decoded information bits, tail removed.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a generator wider than ``constraint_length``.
+
+    See Also
+    --------
+    conv_encode : The encoder.
+    viterbi_from_branch_metrics : The trellis search alone.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> bits = [1, 0, 1, 1, 0, 0, 1]
+    >>> comms.viterbi_decode(comms.conv_encode(bits)).tolist()
+    [1, 0, 1, 1, 0, 0, 1]
     """
     # The package's only Viterbi decoder: uacpy.comms.janus.janus_decode calls
     # it with the reversed CMRE generators and constraint_length=9, so JANUS and ConvCode share
@@ -204,33 +302,43 @@ def viterbi_decode(coded, polys=DEFAULT_POLYS, constraint_length=DEFAULT_CONSTRA
 
 def viterbi_from_branch_metrics(bm0, bm1, prev0, prev1, n_states,
                                 bit_of_state):
-    """Viterbi add-compare-select and traceback over a binary-input trellis,
-    from the branch metrics the caller supplies (Hamming distances for a
-    hard decision, or any other additive metric); returns the decoded input
-    bits.
+    """Viterbi add-compare-select and traceback over a binary-input trellis.
 
-    The rate-1/n core of :func:`viterbi_decode`, which feeds it any number of
-    generator polynomials: every state has two predecessors for any k = 1
-    code, so only the branch metrics depend on the rate.
-    ``bm0[k]``/``bm1[k]`` are the branch metrics into every state at step
-    ``k`` from its two predecessors ``prev0``/``prev1``; ``bit_of_state``
-    reads the input bit off the arriving state. Starts and ends in state 0
-    (the tail flush), so the traceback begins there rather than at the
-    survivor with the smallest metric, which noisy input could move.
-    Factored out of :func:`viterbi_decode` so a caller that already holds its
-    branch metrics can reuse the survivor selection without rebuilding them.
+    The branch metrics are the caller's: Hamming distances for a hard
+    decision, or any additive metric. Starts and ends in state 0.
 
     Parameters
     ----------
     bm0, bm1 : ndarray
-        ``(n_steps, n_states)`` branch metrics into each state from its
-        predecessors ``prev0`` / ``prev1``.
+        ``(n_steps, n_states)`` branch metrics into each state from
+        ``prev0`` and ``prev1``.
     prev0, prev1 : ndarray of int
         The two predecessor states of each state.
     n_states : int
         Trellis states, ``2**(K-1)``.
     bit_of_state : callable
         The input bit that leads into a state.
+
+    Returns
+    -------
+    ndarray of int
+        The decoded input bits, one per step.
+
+    See Also
+    --------
+    viterbi_decode : Builds Hamming metrics and calls this.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> # Two states, the state the last bit; the metric |r - bit|
+    >>> r = np.array([1, 1, 0])
+    >>> bm = np.abs(r[:, None] - np.arange(2))
+    >>> prev0, prev1 = np.array([0, 0]), np.array([1, 1])
+    >>> comms.viterbi_from_branch_metrics(bm, bm, prev0, prev1, 2,
+    ...                                   lambda s: s).tolist()
+    [1, 1, 0]
     """
     nsteps = len(bm0)
     pm = np.full(n_states, np.inf)
@@ -253,32 +361,40 @@ def viterbi_from_branch_metrics(bm0, bm1, prev0, prev1, n_states,
 
 
 class ConvCode(SettingsRepr):
-    """Configurable convolutional codec bundling encode/decode + interleaving.
+    """Convolutional codec: encoder, Viterbi decoder and optional block interleaver.
 
-    Holds the generator polynomials, constraint length and (optional) block
-    interleaver depth in one place, so :meth:`encode` and :meth:`decode` always
-    use matching settings. The codec holds no per-message state: the
-    information length is a property of the message, so :meth:`decode` takes
-    it as ``info_len`` (a framed payload carries its own length instead, read
-    by :func:`unpack_frame`).
+    Holds one set of settings, so :meth:`encode` and :meth:`decode` match;
+    no per-message state.
 
     Parameters
     ----------
-    polys : tuple of int
-        Octal generator polynomials (rate ``1/len(polys)``).
-    constraint_length : int
-        Constraint length.
+    polys : tuple of int, optional
+        Octal generator polynomials (rate ``1/len(polys)``). Default is
+        (0o171, 0o133).
+    constraint_length : int, optional
+        Constraint length K. Default is 7.
     interleave_depth : int, optional
-        Block interleaver depth; ``None`` disables interleaving.
+        Side of the block interleaver. Default is None: no interleaving.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a generator wider than ``constraint_length``.
+
+    See Also
+    --------
+    conv_encode : The encoder alone.
+    interleave : The interleaver.
 
     Examples
     --------
     >>> import numpy as np
+    >>> from uacpy import comms
     >>> bits = np.random.default_rng(0).integers(0, 2, 64)
-    >>> code = ConvCode(interleave_depth=16)
+    >>> code = comms.ConvCode(interleave_depth=16)
     >>> rx = code.decode(code.encode(bits), info_len=bits.size)
-    >>> bool(np.array_equal(rx, bits))
-    True
+    >>> bool(np.array_equal(rx, bits)), code.rate
+    (True, 0.5)
     """
 
     def __init__(self, polys=DEFAULT_POLYS, constraint_length: int = DEFAULT_CONSTRAINT_LENGTH,
@@ -290,11 +406,28 @@ class ConvCode(SettingsRepr):
 
     @property
     def rate(self):
-        """Code rate ``1 / len(polys)``."""
+        """Code rate ``1 / len(polys)``.
+        """
         return 1.0 / len(self.polys)
 
     def encode(self, bits):
-        """Encode information bits (convolutional + optional interleave)."""
+        """Encode information bits, then interleave when ``interleave_depth`` is set.
+
+        Parameters
+        ----------
+        bits : array_like of int
+            Information bits, 0/1.
+
+        Returns
+        -------
+        ndarray of int
+            The coded bits.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: a ``str``, a value other than 0 or 1, a negative ``interleave_depth``.
+        """
         b = _require_binary_bits("ConvCode.encode", bits)
         coded = conv_encode(b, self.polys, self.constraint_length)
         if self.interleave_depth:
@@ -302,21 +435,27 @@ class ConvCode(SettingsRepr):
         return coded
 
     def decode(self, coded, info_len=None):
-        """Decode (optional deinterleave + Viterbi) back to information bits.
+        """Deinterleave when ``interleave_depth`` is set, then Viterbi-decode.
 
         Parameters
         ----------
         coded : array_like of int
-            Hard-decision code bits (0/1) as :meth:`encode` returns them,
-            interleaved when ``interleave_depth`` is set. A trailing partial
-            symbol is dropped.
+            Hard-decision coded bits, 0/1, as :meth:`encode` returns them; a
+            trailing partial symbol is dropped.
         info_len : int, optional
-            Number of information bits to return — strips the
-            interleaver's block padding (and any whole-block zeros an
-            outer framing layer appended) so the payload comes back
-            exactly. ``None`` returns the full Viterbi output, the payload
-            followed by the decoded padding, which is what a receiver
-            holding a framed payload (:func:`unpack_frame`) needs.
+            Information bits to return, stripping the interleaver's padding.
+            Default is None: the full Viterbi output, padding included.
+
+        Returns
+        -------
+        ndarray of int
+            The decoded bits.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: an ``info_len`` not an integer or outside
+            ``0..len(output)``, a negative ``interleave_depth``.
         """
         if self.interleave_depth:
             coded = deinterleave(coded, self.interleave_depth)
@@ -352,21 +491,38 @@ def _require_depth(who: str, depth) -> int:
 
 
 def interleave(bits, depth):
-    """Block-local ``depth x depth`` interleaver (transpose per square block).
+    """Block interleaver: transpose each ``depth x depth`` block.
 
-    Operating in independent ``depth*depth`` blocks (zero-padded to a whole
-    number of blocks) keeps the block boundaries aligned regardless of payload
-    length, so an outer framing layer that pads to whole symbols (e.g. OFDM) only
-    ever appends complete zero blocks. The interleaver therefore grows the stream
-    to a multiple of ``depth*depth``; :meth:`ConvCode.decode` strips the
-    resulting tail exactly when given the information length (``info_len``).
+    Zero-pads to a whole number of blocks, so the output length is a
+    multiple of ``depth**2``.
 
     Parameters
     ----------
     bits : array_like of int
         Bits to interleave, 0/1.
     depth : int
-        Side of the square block, >= 1.
+        Side of the square block, at least 1.
+
+    Returns
+    -------
+    ndarray of int
+        The interleaved bits.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a ``str``, a value other than 0 or 1, a ``depth`` below 1.
+
+    See Also
+    --------
+    deinterleave : The inverse.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> comms.interleave([1, 0, 0, 1, 1, 0], 2).tolist()
+    [1, 0, 0, 1, 1, 0, 0, 0]
     """
     b = _require_binary_bits("interleave", bits)
     d = _require_depth("interleave", depth)
@@ -378,7 +534,7 @@ def interleave(bits, depth):
 
 
 def deinterleave(bits, depth):
-    """Inverse of :func:`interleave`; drops a trailing partial (garbage) block.
+    """Inverse of :func:`interleave`; drops a trailing partial block.
 
     Parameters
     ----------
@@ -386,6 +542,27 @@ def deinterleave(bits, depth):
         Interleaved bits.
     depth : int
         The block side :func:`interleave` used.
+
+    Returns
+    -------
+    ndarray of int
+        The bits in their original order, padding included.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a ``depth`` below 1.
+
+    See Also
+    --------
+    interleave : The forward operation.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> comms.deinterleave(comms.interleave([1, 1, 0, 1], 2), 2).tolist()
+    [1, 1, 0, 1]
     """
     b = np.asarray(bits, dtype=int).ravel()
     d = _require_depth("deinterleave", depth)
@@ -402,12 +579,33 @@ _CRC_BYTES = 4      # uint32 CRC-32
 
 
 def bytes_to_bits(data):
-    """Unpack bytes to an MSB-first 0/1 bit array.
+    """Unpack bytes to MSB-first bits.
 
     Parameters
     ----------
     data : bytes-like
-        The bytes to unpack (a ``str`` is refused: encode it first).
+        The bytes; a ``str`` must be encoded first.
+
+    Returns
+    -------
+    ndarray of uint8
+        Eight bits per byte, 0/1.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a ``str``.
+
+    See Also
+    --------
+    bits_to_bytes : The inverse.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> comms.bytes_to_bits(b'A').tolist()
+    [0, 1, 0, 0, 0, 0, 0, 1]
     """
     if isinstance(data, str):
         raise ConfigurationError(
@@ -417,12 +615,33 @@ def bytes_to_bits(data):
 
 
 def bits_to_bytes(bits):
-    """Pack an MSB-first 0/1 bit array back to bytes (truncates a partial byte).
+    """Pack MSB-first bits to bytes; a trailing partial byte is dropped.
 
     Parameters
     ----------
     bits : array_like of int
-        MSB-first bits, 0/1 (any other value is refused).
+        MSB-first bits, 0/1.
+
+    Returns
+    -------
+    bytes
+        The packed bytes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a ``str``, a value other than 0 or 1.
+
+    See Also
+    --------
+    bytes_to_bits : The inverse.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> comms.bits_to_bytes([0, 1, 0, 0, 0, 0, 0, 1, 1])
+    b'A'
     """
     return _packed_bytes(bits, "bits_to_bytes")
 
@@ -435,12 +654,33 @@ def _packed_bytes(bits, who):
 
 
 def pack_frame(payload):
-    """Frame a byte payload as ``[len:4][payload][crc32:4]`` -> bit array.
+    """Frame a byte payload as ``[length:4][payload][crc32:4]`` bits.
 
     Parameters
     ----------
     payload : bytes-like
-        The payload to frame.
+        The payload; a ``str`` must be encoded first.
+
+    Returns
+    -------
+    ndarray of uint8
+        The framed bits, MSB first.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a ``str``.
+
+    See Also
+    --------
+    unpack_frame : The inverse, with the CRC check.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> comms.pack_frame(b'hi').size
+    80
     """
     payload = bytes(payload)
     header = len(payload).to_bytes(_HEADER_BYTES, "big")
@@ -452,19 +692,38 @@ def pack_frame(payload):
 
 
 def unpack_frame(bits):
-    """Recover ``(payload_bytes, crc_ok)`` from a framed bit stream.
+    """Recover ``(payload, crc_ok)`` from a framed bit stream.
 
-    Reads the length header, slices the payload, and checks the trailing
-    CRC-32 over ``header + payload``. A stream that is too short, or whose
-    length header does not fit the data supplied, is a **failed frame**, not a
-    caller error: it returns ``(b"", False)``. Only ``crc_ok=True`` means the
-    frame arrived intact — a receiver cannot distinguish "corrupt" from
-    "malformed" and should not have to.
+    A stream too short or whose length header does not fit is a failed
+    frame, ``(b'', False)``, not an error.
 
     Parameters
     ----------
     bits : array_like of int
-        The framed bit stream, as :func:`pack_frame` produced it.
+        The framed bits, as :func:`pack_frame` made them.
+
+    Returns
+    -------
+    payload : bytes
+        The payload the header announces.
+    crc_ok : bool
+        Whether the CRC-32 over header and payload matches.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a ``str``, a value other than 0 or 1.
+
+    See Also
+    --------
+    pack_frame : The forward operation.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> comms.unpack_frame(comms.pack_frame(b'hi'))
+    (b'hi', True)
     """
     data = _packed_bytes(bits, "unpack_frame")
     if len(data) < _HEADER_BYTES + _CRC_BYTES:

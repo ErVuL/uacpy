@@ -251,13 +251,6 @@ class TestReflectionEvalInterpolatesPhaseAsAtDoesAndSaysSo:
             in (3.0, -3.0)
         assert float(np.ravel(rc.at(angle_deg=25.0).phase)[0]) in (3.0, -3.0)
 
-    @pytest.mark.style
-    def test_eval_documents_the_precondition_and_cites_the_toolbox_line(self):
-        doc = ' '.join(ReflectionCoefficient.eval.__doc__.split())
-        assert 'unwrapped' in doc
-        assert 'misc/RefCoef.f90:119' in doc
-        assert 'eval(angle_deg=25)' in doc and '3.1416' in doc
-
 
 class TestReflectionCoefficientCarriesTheTravellingWavePhaseSign:
     """``phi`` is written and read in the package's travelling-wave sign
@@ -451,9 +444,13 @@ class TestReflectionType:
     def test_a_saved_dict_keeping_it_in_metadata_is_refused(self):
         d = _table().to_dict()
         d['metadata'] = {'reflection_type': 'transmission'}
-        with pytest.raises(ConfigurationError, match='reflection_type'):
+        with pytest.raises(ConfigurationError) as excinfo:
             ReflectionCoefficient.from_dict(d)
+        assert excinfo.value.code == 'metadata.restates_field'
+        assert excinfo.value.parameter == 'metadata'
 
     def test_a_metadata_entry_naming_it_is_refused(self):
-        with pytest.raises(ConfigurationError, match='reflection_type'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _table(metadata={'reflection_type': 'transmission'})
+        assert excinfo.value.code == 'metadata.restates_field'
+        assert excinfo.value.parameter == 'metadata'

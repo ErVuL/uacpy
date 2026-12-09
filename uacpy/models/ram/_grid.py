@@ -92,7 +92,7 @@ ROUTINE_EPS_RELAXATION = 0.5
 #: a quarter cell wins in every case; on slower seabeds another fraction
 #: can win (0.375 on an 80 m / 150 Hz / cb 1600 channel, see
 #: :data:`SEAFLOOR_QUARTER_TOLERANCE`, and on a 50 m / 150 Hz / cb 1650
-#: lossless guide, docs/models/ram.md §6). The value is uacpy guidance read
+#: lossless guide). The value is uacpy guidance read
 #: off these measurements; no cited source explains why one placement
 #: wins. rams0.5 is different: ``iz = int(h/dz)`` and the fluid–solid interface
 #: conditions are applied at node ``iz+1``, on the seafloor node itself,
@@ -116,7 +116,7 @@ SEAFLOOR_CELL_OFFSET = 0.25
 #: 1600 channel the best placement sat at frac 0.375 (0.40 against 0.63 at
 #: the quarter). A pinned ``dz`` is marched as given, with no notice: the
 #: placement is a preference measured against another model, not a
-#: property of the binaries; docs/models/ram.md holds the measurements.
+#: property of the binaries.
 SEAFLOOR_QUARTER_TOLERANCE = 0.1
 #: ramsurf1.5 puts its pressure-release surface at ``floor(zsrf/dz)·dz``
 #: (:func:`surface_node_misfit`): the fraction of a cell the automatic
@@ -490,8 +490,8 @@ def tighten_rams_dr(env: 'Environment', freq: float, dr_opt: float,
     # amplification ``|G| > 1`` on the propagating band (up to 1.37 per
     # step at dr = 2.46 λ, order 8, 45°, ``pe_grid.rotated_cn_growth``;
     # measured on the JKPS §4.10.1 guide at 100 Hz, 0.61 / 0.62 / 1.25 /
-    # 2.23 dB rms from Scooter at 0.2 / 0.6 / 1.8 / 2.46 λ — docs/models/
-    # ram.md §6 constraint 3 states the case).
+    # 2.23 dB rms from Scooter at 0.2 / 0.6 / 1.8 / 2.46 λ;
+    # reference/models/ram_grid.md §Gotchas "stability is a race with the seabed").
     # So the Lytaev ``dr`` is not a valid step for this operator and two
     # constraints replace it, the tighter one winning:
     #   1. ``rams_dr_factor`` divides Lytaev's ``dr``;
@@ -528,8 +528,8 @@ def tighten_rams_dr(env: 'Environment', freq: float, dr_opt: float,
                     + rams_rotation_remedy(stab, knobs=knobs),
                     remediation="rams_rotation_angle_deg is a constructor knob (a "
                                 "float, or a callable f -> degrees across a "
-                                "band); see docs/models/ram.md §6 "
-                                f"constraint 3. {FLUID_SEABED_ROUTES}",
+                                "band); see docs/reference/models/ram_grid.md "
+                                f"§Gotchas. {FLUID_SEABED_ROUTES}",
                 )
             give_notice(notices,
                 f"RAM:rams at f={freq:.1f} Hz: "
@@ -1307,7 +1307,7 @@ def warn_if_receivers_see_paths_steeper_than_the_band(
         f"RAM: the PE's angular band reaches {cut:.1f}° ({origin}), so the "
         f"field is unreliable closer than {clear} m, where a direct or "
         f"surface-reflected path is steeper (up to {steepest:.1f}°; "
-        f"docs/models/ram.md §6). angle_max_deg= at or above "
+        f"docs/reference/models/ram.md §Gotchas). angle_max_deg= at or above "
         f"{np.ceil(steepest * 10.0) / 10.0:.1f}° widens the band to that "
         f"path{scooter}.",
         NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)

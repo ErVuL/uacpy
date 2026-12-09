@@ -31,9 +31,41 @@ POINT_KINDS = ('cell', 'cast', 'sample')
 
 @dataclass(frozen=True)
 class DataSource(FieldsRepr):
-    """Provenance + licence metadata for one external dataset.
+    """Provenance and licence metadata for one external dataset.
 
-    Saves and loads through :meth:`to_dict` / :meth:`from_dict`.
+    One shared, immutable catalogue entry per dataset (:data:`SOURCES`);
+    saves and loads through :meth:`to_dict` and :meth:`from_dict`.
+
+    Parameters
+    ----------
+    id : str
+        The catalogue id, such as ``'gebco'``.
+    name : str
+        The dataset's name.
+    used_for : str
+        What uacpy reads it for.
+    license : str
+        Its licence.
+    attribution : str
+        The attribution text the licence asks for.
+    citation : str
+        The citation text.
+    url : str
+        The dataset's address.
+    commercial_use : bool
+        Whether commercial use is permitted without verification.
+
+    See Also
+    --------
+    DataProvenance : One fetch from a source.
+    citations : Renders the credit.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> source = uacpy.data.SOURCES['gebco']
+    >>> source.id, source.commercial_use
+    ('gebco', True)
     """
     id: str
     name: str
@@ -47,19 +79,33 @@ class DataSource(FieldsRepr):
     _REPR_FIELDS = ('id', 'name', 'license')
 
     def to_dict(self) -> Dict[str, Any]:
-        """Every field as plain data; :meth:`from_dict` reads it back."""
+        """Return every field as plain data.
+
+        :meth:`from_dict` reads it back.
+
+        Returns
+        -------
+        dict
+            The fields by name.
+        """
         return dataclasses.asdict(self)
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> 'DataSource':
-        """The record :meth:`to_dict` wrote: the catalogue's own entry
-        when it is one of :data:`SOURCES` unchanged, as a copy of one is,
+        """Rebuild the record :meth:`to_dict` wrote.
+
+        The catalogue's own entry when it is one of :data:`SOURCES` unchanged,
         else a new record.
 
         Parameters
         ----------
         d : mapping
-            :meth:`to_dict` output.
+            The :meth:`to_dict` output.
+
+        Returns
+        -------
+        DataSource
+            The record.
         """
         record = cls(**dict(d))
         known = SOURCES.get(record.id)
@@ -77,20 +123,64 @@ class DataSource(FieldsRepr):
 
 @dataclass(frozen=True)
 class DataProvenance(FieldsRepr):
-    """One fetched data layer's provenance: a reference to the catalogue
-    :class:`DataSource` (``.source``) plus the **actual** date and coordinates
-    the returned data corresponds to.
+    """One fetched layer's provenance: a catalogue source and what was read.
 
-    The actual values can differ from what was requested — a WOA23 climatology
-    snaps to a grid cell (and to a month, not a day), a daily Copernicus mean
-    snaps to the nearest day, an Argo float is the nearest cast (tens of km and
-    days away). Recording them closes the "did I actually get data where/when I
-    asked?" gap.
+    The actual date and point can differ from the request (a WOA23 cell, the
+    nearest Argo cast); the dataset's identity is on ``prov.source``.
 
-    The two levels are kept distinct: read the dataset's identity/licence/
-    citation through ``prov.source`` (a shared catalogue entry), and this
-    fetch's specifics off ``prov`` directly. Carriers and environments hold
-    these uniformly as ``data_sources`` tuples."""
+    Parameters
+    ----------
+    source : DataSource
+        The catalogue entry.
+    data_date : str, optional
+        The date or period the data represent. Default is None.
+    data_point : (float, float), optional
+        The ``(lat, lon)`` the data represent. Default is None.
+    requested_point : (float, float), optional
+        The ``(lat, lon)`` asked for. Default is None.
+    requested_date : str, optional
+        The date asked for. Default is None.
+    product : str, optional
+        The product or dataset read, where one source serves several (the
+        Copernicus reanalysis or forecast; Argo real-time or adjusted).
+        Default is None.
+    point_kind : {'cell', 'cast', 'sample'}, optional
+        What ``data_point`` is. Default is None: read at the point itself, or
+        not known.
+    cell_size_deg : float, optional
+        Grid spacing of a regular ``'cell'``, degrees. Default is None.
+    from_neighbour_cell : bool, optional
+        Whether the cell read is not the point's own (that held no data).
+        Default is None: not known.
+    range : float, optional
+        Along-track range of the column this record supplied, m. Default is
+        None: a single point.
+    split_depth : float, optional
+        Depth below which the column holds another period (a WOA23 month
+        continued by the annual mean), m. Default is None.
+    period_below : str, optional
+        That period, such as ``'annual mean'``. Default is None.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a ``point_kind`` not ``'cell'``, ``'cast'`` or
+        ``'sample'``.
+
+    See Also
+    --------
+    DataSource : The catalogue entry.
+    provenance_table : Records as a table.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> prov = uacpy.data.DataProvenance(
+    ...     source=uacpy.data.SOURCES['woa23'], data_point=(42.5, 4.5),
+    ...     requested_point=(42.3, 4.4), point_kind='cell', cell_size_deg=1.0)
+    >>> round(prov.offset_km, 1), prov.describe_point()
+    (23.7, '1° cell centred 42.50 N, 4.50 E')
+    """
     _REPR_UNITS = {'split_depth': 'm'}
 
     source: DataSource
@@ -131,9 +221,16 @@ class DataProvenance(FieldsRepr):
                 f"None; got {self.point_kind!r}.")
 
     def to_dict(self) -> Dict[str, Any]:
-        """This record as plain types: the catalogue ``source`` by its id,
-        the points as ``[lat, lon]`` lists; :meth:`from_dict` reads it
-        back."""
+        """Return this record as plain types.
+
+        The source by its id, the points as ``[lat, lon]`` lists;
+        :meth:`from_dict` reads it back.
+
+        Returns
+        -------
+        dict
+            The fields by name.
+        """
         return {'source': self.source.id, 'data_date': self.data_date,
                 'data_point': (None if self.data_point is None
                                else [float(v) for v in self.data_point]),
@@ -154,8 +251,26 @@ class DataProvenance(FieldsRepr):
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> 'DataProvenance':
-        """The record :meth:`to_dict` wrote, its source looked up in the
-        catalogue :data:`SOURCES` by id."""
+        """Rebuild the record :meth:`to_dict` wrote.
+
+        Its source is looked up in the catalogue by id.
+
+        Parameters
+        ----------
+        d : mapping
+            The :meth:`to_dict` output.
+
+        Returns
+        -------
+        DataProvenance
+            The record.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: a source id not in :data:`SOURCES` (renamed or
+            removed since it was saved).
+        """
         fields = {k: v for k, v in dict(d).items() if v is not None}
         source_id = fields.pop('source')
         if source_id not in SOURCES:
@@ -178,8 +293,10 @@ class DataProvenance(FieldsRepr):
 
     @property
     def offset_km(self) -> Optional[float]:
-        """Great-circle distance (km) from the requested point to the actual
-        ``data_point`` — derived, not stored. ``None`` if either is unknown."""
+        """Distance from the requested point to ``data_point``, km.
+
+        Great-circle; derived, not stored; None when either point is unknown.
+        """
         if self.data_point is None or self.requested_point is None:
             return None
         from uacpy.core.geo import great_circle_km
@@ -189,20 +306,29 @@ class DataProvenance(FieldsRepr):
 
     @property
     def offset_days(self) -> Optional[int]:
-        """Days from the data's date to the requested date (requested minus
-        data; positive when the data are older) — derived, not stored.
-        ``None`` when either date is unknown or the data are a climatology
-        period rather than a day."""
+        """Days from the data's date to the requested date.
+
+        Requested minus data, positive when the data are older; derived, not
+        stored. None when either date is unknown or the data are a climatology
+        period.
+        """
         requested, data = _day(self.requested_date), _day(self.data_date)
         if requested is None or data is None:
             return None
         return (requested - data).days
 
     def describe_point(self) -> Optional[str]:
-        """``data_point`` in words: ``'1° cell centred 42.50 N, 4.50 E'``,
-        ``'nearest wet 1° cell, centred 42.50 N, 4.50 E'``, ``'cast at …'``,
-        ``'sample at …'``, or the bare position when the kind is not
-        known; ``None`` without a data point."""
+        """Describe ``data_point`` in words.
+
+        Such as ``'1° cell centred 42.50 N, 4.50 E'``, ``'nearest wet 1° cell,
+        centred ...'``, ``'cast at ...'``, ``'sample at ...'``, or the bare
+        position when the kind is not known.
+
+        Returns
+        -------
+        str or None
+            The description; None without a data point.
+        """
         if self.data_point is None:
             return None
         where = _point_in_words(*self.data_point)
@@ -326,6 +452,7 @@ def _degrees_in_words(deg: float) -> str:
     return f"{deg:.4g}°"
 
 
+#: The public databases uacpy reads, one ``DataSource`` per id.
 SOURCES: Dict[str, DataSource] = {
     'gebco': DataSource(
         id='gebco',

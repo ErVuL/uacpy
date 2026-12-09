@@ -56,7 +56,7 @@ SOURCE_DEPTH, FREQ_HZ, RDLB_FREQ_HZ = 100.0, 800.0, 50.0
 DATE = '2026-01-15'                      # picks the WOA climatology month
 BATHY_SOURCE = 'gebco'                   # 'gebco' (global) or 'gmrt'
 
-# Every fetch is cache-first within its source (docs/guide/data.md); the map
+# Every fetch is cache-first within its source (uacpy.data docstring); the map
 # grid goes fine from the installed GEBCO, coarse from the capped online API
 GRID_SOURCE = 'gebco'
 GRID_CACHED = data.is_installed('gebco')

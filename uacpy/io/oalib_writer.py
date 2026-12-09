@@ -63,7 +63,7 @@ from typing import Any, Dict, List, Optional, Sequence, TextIO, Tuple, Union
 from uacpy.core.absorption import (
     _BAND_ABSORPTION_CHECK_DEPTHS, _BAND_ABSORPTION_WARN_DB_PER_KM,
     Biological, ConstantAbsorption, _absorption_law,
-    _warn_if_band_absorption_frozen,
+    _warn_if_band_absorption_frozen, minimax_anchor_frequency,
 )
 from uacpy.core.environment import Environment
 from uacpy.core._warn_frames import USER_FRAME_SKIP
@@ -80,7 +80,8 @@ from uacpy.io.at_codes import (
     parse_boundary_type, volume_attenuation_code, writes_alpha_per_ssp_row,
     writes_francois_garrison_letter,
 )
-from uacpy.core._validate import equally_spaced, require_attenuation_in_range
+from uacpy.core._validate import (
+    equally_spaced, require_attenuation_in_range, require_source_frequencies)
 from uacpy.io.input_checks import _collapsed_pair_index
 from uacpy.core.units import m_to_km
 from uacpy.io.refl_io import stage_reflection_file
@@ -887,8 +888,10 @@ def ssp_row_attenuations(env: Environment, frequency: Optional[float],
                          depths, sound_speeds, *,
                          multi_frequency: bool = False) -> np.ndarray:
     """The compressional attenuation (dB/wavelength) of each water SSP row at
-    ``depths`` / ``sound_speeds``: ``env.absorption`` at the deck
-    ``frequency`` in dB per local wavelength when the rows carry the law
+    ``depths`` / ``sound_speeds``: ``env.absorption`` at ``frequency``
+    (:func:`row_absorption_frequency`: the deck's one frequency, or on a
+    band deck the band's anchor) in dB per local wavelength when the rows
+    carry the law
     (:func:`~uacpy.io.at_codes.writes_alpha_per_ssp_row` — a
     :class:`ConstantAbsorption`, :class:`FrancoisGarrison`, a tabulated
     α(f, z)), else 0 (a law with a ``TopOpt(4)`` letter is applied by the
@@ -937,47 +940,38 @@ def write_surface_halfspace(f, env: Environment, code: Optional[str] = None) -> 
 
 
 def write_ssp(filepath: Union[str, Path], ranges: np.ndarray, sound_speed: np.ndarray) -> None:
-    """
-    Write sound speed profile matrix to file.
+    """Write a Bellhop range-dependent sound-speed file (``.ssp``), ranges in km.
 
     Parameters
     ----------
     filepath : str or Path
-        SSP file path
+        Output path.
     ranges : ndarray
-        Range vector in metres, shape (N,), converted to the km the
-        ``.ssp`` format expects at this boundary (``Bellhop/sspMod.f90:422``).
+        Profile ranges, m, ``(N,)``, at least two, strictly increasing at the file's 1 mm.
     sound_speed : ndarray
-        Sound speed profiles in m/s, shape (n_depth, N)
-        Each column is the SSP at the corresponding range
+        ``(n_depth, N)``, m/s: one column per range.
 
-    Notes
-    -----
-    File format:
-    - Line 1: Number of profiles (N)
-    - Line 2: Range vector in km (space-separated)
-    - Following lines: Sound speed values row by row
-      (each row is SSP values at all ranges for one depth)
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``sound_speed`` not 2-D or not one column per range,
+        fewer than two profiles, ranges not strictly increasing at 1 mm.
 
-    This format is used for range-dependent SSP input to acoustic models.
-
-    Translated from OALIB writessp.m
+    See Also
+    --------
+    uacpy.io.read_ssp_2d : Reads the file back.
 
     Examples
     --------
-    A range-dependent SSP: one column per range, so ``sound_speed`` is
-    ``(n_depth, len(ranges))``. Written to a temporary directory so running
-    the example leaves nothing behind:
-
     >>> import os, tempfile
-    >>> ranges = np.array([0.0, 10000.0, 20000.0, 30000.0])
-    >>> z = np.linspace(0, 100, 11)
-    >>> gradient = 1500 - 0.1 * z[:, np.newaxis]      # (11, 1)
-    >>> sound_speed = np.tile(gradient, (1, len(ranges)))     # (11, 4)
+    >>> import numpy as np
+    >>> from uacpy.io import write_ssp
+    >>> sound_speed = np.tile(1500.0 - 0.1 * np.linspace(0.0, 100.0, 11)[:, None], (1, 4))
     >>> with tempfile.TemporaryDirectory() as d:
-    ...     write_ssp(os.path.join(d, 'test.ssp'), ranges, sound_speed)
-    ...     print(open(os.path.join(d, 'test.ssp')).readline().strip())
-    4
+    ...     path = os.path.join(d, 'track.ssp')
+    ...     write_ssp(path, [0.0, 10000.0, 20000.0, 30000.0], sound_speed)
+    ...     print(open(path).read().split()[:5])
+    ['4', '0.000000', '10.000000', '20.000000', '30.000000']
     """
     filepath = Path(filepath)
     sound_speed = np.asarray(sound_speed, dtype=float)
@@ -1082,6 +1076,68 @@ def warn_first_frequency_only(who: str, source: Source, *,
         FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
 
+def at_deck_frequency(source: Source, frequencies=None) -> float:
+    """``freq0``, line 2 of a Kraken or Scooter deck (Hz): the lowest bin of
+    the band ``frequencies`` the deck carries, else the one frequency it
+    solves (``source.frequencies[0]``).
+
+    AT sizes each medium's mesh once, at ``freq0``
+    (``misc/ReadEnvironmentMod.f90:99-110``), and solves a bin ``f`` on
+    ``INT(NG·f/freq0)`` points (``Kraken/kraken.f90:75``,
+    ``Kraken/krakenc.f90:77``, ``Scooter/scooter.f90:106``), so at the
+    lowest bin each medium has its whole count ``NG``, the least it has at
+    any bin; :func:`write_header` writes the line in the text the band
+    vector gives that bin (:func:`write_broadband_freqs`), so the ratio
+    there is exactly 1. Nothing else the deck states reads the line: its
+    attenuations are in dB/wavelength (``'W'``; ``misc/AttenMod.f90`` CRCI
+    reads ``freq0`` for ``'m'`` alone), the ``EvaluateSSP`` pass at it
+    (``misc/ReadEnvironmentMod.f90:98``) is redone at each bin
+    (``misc/sspMod.f90:375``, ``UpdateSSPLoss``), the roughness check at it
+    only prints (``misc/ReadEnvironmentMod.f90:93``), and the ``.grn``
+    header that echoes it (``Scooter/scooter.f90:136``) is not read back
+    (:func:`~uacpy.io.grn_reader.read_grn_file`). The absorption the SSP
+    rows carry is evaluated at its own frequency
+    (:func:`row_absorption_frequency`)."""
+    if frequencies is not None:
+        return float(np.min(np.asarray(frequencies, dtype=float)))
+    return float(np.atleast_1d(np.asarray(source.frequencies,
+                                          dtype=float))[0])
+
+
+def water_ac_anchor_frequency(env: Environment, freq_min: float,
+                              freq_max: float) -> float:
+    """The frequency (Hz) a deck carrying a band evaluates a water
+    absorption law at, when it holds one value per layer or row for every
+    frequency: a multi-frequency OASES deck (an OAST or OASN sweep, OASP,
+    OASSP) its water AC, which OASES re-applies at every frequency as
+    ``VI4 = FREQ*VV/(8.68588964*V(I,2))`` (``oaseun31.f:1522``), and a
+    Kraken or Scooter band deck its SSP rows' ``alphaI``
+    (:func:`row_absorption_frequency`). Either is linear in ``f``, so the
+    deck carries ``α(f_a)·f/f_a`` across ``[freq_min, freq_max]``. ``f_a`` is
+    :func:`~uacpy.core.absorption.minimax_anchor_frequency` of
+    ``env.absorption`` over that band and the water column (the depths the
+    band warning scans), the anchor whose line departs least, at its worst,
+    from the law. The band centre when there is no law or the law is already
+    linear in ``f``; a single frequency is its own anchor."""
+    depths = np.linspace(0.0, float(env.depth), _BAND_ABSORPTION_CHECK_DEPTHS)
+    return minimax_anchor_frequency(env.absorption, freq_min, freq_max,
+                                    depths=depths)
+
+
+def row_absorption_frequency(env: Environment, source: Source,
+                             frequencies=None) -> float:
+    """The frequency (Hz) the SSP rows of a Kraken or Scooter deck carry a
+    law at (:func:`ssp_row_attenuations`): on a deck carrying a band,
+    :func:`water_ac_anchor_frequency` over it, since the solver re-applies
+    each row's dB/wavelength at every bin (``misc/AttenMod.f90:73``), linear
+    in ``f``; else the deck's one frequency (:func:`at_deck_frequency`)."""
+    if frequencies is not None and np.size(frequencies) > 1:
+        band = np.asarray(frequencies, dtype=float)
+        return water_ac_anchor_frequency(env, float(band.min()),
+                                         float(band.max()))
+    return at_deck_frequency(source, frequencies)
+
+
 def write_header(
     f: TextIO,
     env: Environment,
@@ -1094,6 +1150,7 @@ def write_header(
     filepath: Optional[Union[str, Path]] = None,
     verbose: Union[bool, str] = False,
     pos5: str = ' ',
+    band: Optional[np.ndarray] = None,
 ) -> None:
     """
     Write the whole top block: title, frequency, NMedia, TopOpt, the
@@ -1110,8 +1167,8 @@ def write_header(
     the SSP rows carry in ``alphaI`` (``ConstantAbsorption``,
     ``FrancoisGarrison`` on a one-frequency deck or as a profile, a table;
     :func:`ssp_row_attenuations`) →
-    ``' '``, and a broadband deck says what freezing a row law at the deck
-    frequency costs (:func:`warn_if_row_absorption_frozen`); the per-formula
+    ``' '``, and a broadband deck says what freezing a row law at its anchor
+    costs (:func:`warn_if_row_absorption_frozen`); the per-formula
     follow-up rows are emitted here, before the half-space row, in the order
     ``ReadEnvironmentMod.f90`` reads them (module docstring). A
     ``TopOpt(2)='F'`` surface has its ``.trc`` table staged beside the
@@ -1131,10 +1188,11 @@ def write_header(
     surface_type : BoundaryType
         Surface boundary condition
     frequencies : ndarray, optional
-        Frequency vector for broadband runs. If provided, TopOpt(6) is set
-        to ``'B'``; this function writes no frequency vector itself — the
-        family writer emits it after the receiver depths, where
-        ``ReadfreqVec`` reads it.
+        Frequency vector for broadband runs. If it holds more than one, or
+        one bin of a wider ``band``, TopOpt(6) is set to ``'B'`` and line 2
+        is the lowest bin of ``band`` (:func:`at_deck_frequency`); this
+        function writes no frequency vector itself — the family writer emits it after the
+        receiver depths, where ``ReadfreqVec`` reads it.
     n_media_override : int, optional
         Override NMedia value. Used by multi-profile writer to ensure
         all profiles have the same NMedia.
@@ -1150,9 +1208,23 @@ def write_header(
     pos5 : str, optional
         ``TopOpt(5:5)``: blank for KRAKEN, KRAKENC, SCOOTER and BOUNCE
         (krakenc tests it for ``'.'``); SPARC's output mode.
+    band : array_like, optional
+        The band whose bins ``frequencies`` are, when the deck carries a
+        block of it: line 2, the SSP rows' absorption anchor and the
+        frozen-law warnings read it. ``None`` is ``frequencies``.
     """
     f.write(f"{quote_fortran_title(env.name)}\n")
-    f.write(f"{source.frequencies[0]:.6f}\n")
+    band = frequencies if band is None else band
+    # A deck carrying a band, or one bin of a band ``band`` names, is a 'B'
+    # deck: ReadfreqVec takes any Nfreq >= 1
+    # (misc/SourceReceiverPositions.f90:48-66).
+    multi = frequencies is not None and np.size(band) > 1
+    broadband_code = 'B' if multi else ' '
+    # A band deck's line 2 is its lowest bin in the vector's own text, so
+    # INT(NG*freq/freq0) is NG at that bin (at_deck_frequency).
+    f.write((format(at_deck_frequency(source, band),
+                    _BAND_FREQUENCY_FORMAT) if multi
+             else f"{source.frequencies[0]:.6f}") + "\n")
 
     if n_media_override is not None:
         n_media = n_media_override
@@ -1164,10 +1236,6 @@ def write_header(
     f.write(f"{int(n_media)}\n")
 
     surface_code = BOUNDARY_CODES[surface_type]
-    broadband_code = (
-        'B' if frequencies is not None and len(np.atleast_1d(frequencies)) > 1
-        else ' '
-    )
 
     # The literal blank default of ``pos5`` holds TopOpt(5:5) — krakenc tests
     # it for '.' (more root-finder restarts, Kraken/krakenc.f90:323), which a
@@ -1176,7 +1244,6 @@ def write_header(
     # ``broadband_code`` lands on TopOpt(6:6) where kraken/krakenc/scooter
     # pick up the broadband flag
     # (Kraken/kraken.f90:52, Kraken/krakenc.f90:52, Scooter/scooter.f90:172).
-    multi = broadband_code == 'B'
     topopt = compose_topopt(ssp_topopt, surface_code, env, pos5=pos5,
                             pos6=broadband_code, extra=topopt_extra,
                             multi_frequency=multi)
@@ -1185,10 +1252,10 @@ def write_header(
     write_absorption_block(f, env, multi_frequency=multi)
     if multi and writes_francois_garrison_letter(
             _absorption_law(env.absorption), multi_frequency=True):
-        warn_if_francois_garrison_depth_frozen(env, frequencies)
+        warn_if_francois_garrison_depth_frozen(env, band)
     elif multi:
-        warn_if_row_absorption_frozen(env, frequencies,
-                                      float(source.frequencies[0]))
+        warn_if_row_absorption_frozen(
+            env, band, row_absorption_frequency(env, source, band))
 
     if surface_code == 'F':
         if filepath is None:
@@ -1230,11 +1297,12 @@ def ssp_row_attenuation_texts(env: Environment, frequency: Optional[float],
 
 
 def warn_if_row_absorption_frozen(env: Environment, frequencies,
-                                  deck_frequency: float) -> None:
+                                  anchor_frequency: float) -> None:
     """Say what a multi-frequency deck costs a law the SSP rows carry
-    (:func:`ssp_row_attenuations`): the rows hold dB/wavelength at the deck
-    frequency, and the solver re-applies that at every frequency of the
-    vector, so the water absorption is linear in frequency
+    (:func:`ssp_row_attenuations`): the rows hold dB/wavelength at
+    ``anchor_frequency`` (:func:`row_absorption_frequency`), and the solver
+    re-applies that at every frequency of the vector, so the water
+    absorption is linear in frequency
     (:func:`~uacpy.core.absorption._warn_if_band_absorption_frozen`). A
     :class:`ConstantAbsorption` is exactly that line and is not checked."""
     absorption = _absorption_law(env.absorption)
@@ -1242,14 +1310,15 @@ def warn_if_row_absorption_frozen(env: Environment, frequencies,
             or isinstance(absorption, ConstantAbsorption)):
         return
     _warn_if_band_absorption_frozen(
-        'AT env writer', absorption, frequencies, float(deck_frequency),
+        'AT env writer', absorption, frequencies, float(anchor_frequency),
         water_depth=float(env.depth),
         mechanism=(
-            f"the SSP rows carry the absorption as dB/wavelength at the "
-            f"deck frequency {float(deck_frequency):.4g} Hz, and the solver "
-            f"re-applies it at every frequency of the broadband vector "
-            f"(misc/AttenMod.f90:73, alphaT = alpha*freq/(8.6858896*c)), so "
-            f"the water absorption is linear in frequency."),
+            f"the SSP rows carry the absorption as dB/wavelength at "
+            f"{float(anchor_frequency):.4g} Hz, the band's minimax anchor, "
+            f"and the solver re-applies it at every frequency of the "
+            f"broadband vector (misc/AttenMod.f90:73, alphaT = "
+            f"alpha*freq/(8.6858896*c)), so the water absorption is linear "
+            f"in frequency."),
         remediation=("Run one deck per frequency, narrow the band, or use "
                      "RAM, which evaluates the law at every frequency."))
 
@@ -1388,6 +1457,12 @@ def write_bio_layers(f: TextIO, bio_layers) -> None:
         f.write(f"{Z1:.4f} {Z2:.4f} {f0:.4f} {Q:.4f} {a0:.6f}\n")
 
 
+#: The text of a band frequency on a Kraken or Scooter deck: each entry of
+#: the vector (:func:`write_broadband_freqs`) and line 2, its lowest bin
+#: (:func:`write_header`), which must read back as the same double.
+_BAND_FREQUENCY_FORMAT = '.12g'
+
+
 def write_broadband_freqs(f: TextIO, frequencies: np.ndarray) -> None:
     """
     Write broadband frequency vector.
@@ -1411,7 +1486,8 @@ def write_broadband_freqs(f: TextIO, frequencies: np.ndarray) -> None:
     # uniformity the time-domain transforms need. Fixed 6-decimal text is what
     # fails: it quantises the spacing and the returned axis is no longer
     # uniform to that tolerance.
-    freq_str = " ".join(f"{freq:.12g}" for freq in frequencies)
+    freq_str = " ".join(format(freq, _BAND_FREQUENCY_FORMAT)
+                        for freq in frequencies)
     f.write(f"{freq_str} /\n")
 
 
@@ -1456,8 +1532,9 @@ def write_ssp_section(
     """Write the SSP section spanning ``z = 0`` to ``bottom_depth``
     (quantised by :func:`deck_depth`).
 
-    ``frequency`` is the deck frequency, at which a law the rows carry is
-    written into each row's ``alphaI`` (:func:`ssp_row_attenuations`);
+    ``frequency`` is the one at which a law the rows carry is written into
+    each row's ``alphaI`` (:func:`ssp_row_attenuations`): the deck's, or a
+    band deck's anchor (:func:`row_absorption_frequency`);
     ``multi_frequency`` as in :func:`compose_topopt`.
 
     ``ssp_topopt`` is the deck's ``TopOpt(1)`` letter
@@ -1814,66 +1891,71 @@ def write_multi_profile_env(
     interp_ssp: Optional[str] = None,
     verbose: Union[bool, str] = False,
 ) -> None:
-    """
-    Write multi-profile .env file for kraken.exe range-dependent mode.
+    """Write a multi-profile KRAKEN ``.env`` deck, one profile block per range segment.
 
-    kraken.exe reads profile sections sequentially from a single .env file
-    (via its ``Profile: DO iProf = 1, 9999`` loop), computing modes for
-    each and writing them all into one .mod file.
-
-    Each profile block contains: title, freq, NMedia, TopOpt, SSP,
-    BotOpt, bottom halfspace, cLow/cHigh, RMax, source depths,
-    receiver depths. Receiver ranges are NOT included (field.exe
-    reads them from the .flp file).
-
-    ``n_mesh`` is written as the ``NG`` mesh count on every medium line
-    of every profile. The default 0 lets KRAKEN size each medium of each
-    profile itself at 20 points per wavelength with a 10-point floor
-    (``misc/ReadEnvironmentMod.f90:99-110``). Per-profile meshes are
-    legal: the ``.mod`` record length is set once from the first profile
-    as ``MAX(2*Nfreq, 2*NzTab, 32, 3*NMedia_acoustic)``
-    (``Kraken/kraken.f90:587``, ``krakenc.f90:630``) and carries no mesh
-    term. What the record length does depend on is held constant another
-    way — every profile is padded to the same NMedia
-    (:func:`plan_multi_profile_media`) and the source/receiver depth
-    lines are written identically into each profile block.
+    Each block repeats the title, frequency, media, window, RMax and depths;
+    receiver ranges go in the ``.flp``. Profiles are padded to the same media count.
 
     Parameters
     ----------
-    filepath : Path
-        Output .env file path
-    segments : list of (range, Environment)
-        Range segments (segment start in metres). Each Environment must be
-        range-independent.
+    filepath : str or Path
+        Output path.
+    segments : list of (float, Environment)
+        Segment start, m, and its range-independent Environment.
     source : Source
-        Source configuration (frequency, depth)
+        Source depths and one frequency.
     receiver : Receiver
-        Receiver configuration (depths for mode computation)
+        The depths the modes are tabulated on.
     c_low : float
-        The phase-speed window's slow edge (m/s), written into every profile.
+        Slow edge of the phase-speed window, m/s, in every profile.
     c_high : float or sequence of float
-        The fast edge (m/s): one value for every profile, or one per profile
-        (each profile's own window).
+        Fast edge, m/s: one for every profile, or one per profile.
     n_mesh : int, optional
-        Mesh points per medium, >= 0, on every medium line of every profile;
-        ``None`` and ``0`` let KRAKEN size each medium (as
-        :func:`write_kraken_env_file`).
+        Mesh points per medium in every profile, >= 0; 0 lets KRAKEN size each. Default is None: 0.
     rmax : float, optional
-        The deck's RMax (m); ``None`` is the farthest receiver range, as in
-        :func:`write_kraken_env_file`.
+        The deck's RMax, m. Default is None: the farthest receiver range.
     interp_ssp : str, optional
-        Each block's SSP interpolation (:func:`resolve_ssp_topopt`); ``None``
-        is ``'linear'``.
+        SSP interpolation name, as :class:`~uacpy.Kraken` takes it. Default is None: ``'linear'``.
     verbose : bool or str, optional
-        Log the bottom sections.
+        Log the bottom sections. Default is False.
 
-    Notes
+    Raises
+    ------
+    ConfigurationError
+        ``source.no_frequencies``,
+        ``attenuation.above_ceiling`` (a seabed, surface or constant water
+        attenuation over the AT solvers' 54.6 dB/λ); without a code: a multi-frequency Source, a ``c_high`` count other than
+        one or one per profile, a negative ``n_mesh``, profiles of unequal
+        geometry that cannot be padded, an unknown ``interp_ssp`` or
+        ``'analytic'``, more media or SSP rows than the engines hold, biological
+        layers the deck cannot state, no ``rmax`` and no receiver range.
+
+    Warns
     -----
-    TopOpt position 4 is taken from each segment env's ``absorption`` field
-    by :func:`write_header`. Each profile block carries one frequency
-    record and this deck no broadband vector, so a multi-frequency
-    ``source`` is refused (:func:`refuse_multi_frequency_source`).
+    FallbackWarning
+        A band deck whose depth-varying absorption the ``'F'`` row approximates.
+
+    See Also
+    --------
+    uacpy.io.write_fieldflp : The ``.flp`` with the profile ranges.
+
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> import uacpy
+    >>> from uacpy.io import write_multi_profile_env
+    >>> segments = [(0.0, uacpy.Environment(bathymetry=100.0, ssp=1500.0)),
+    ...             (5000.0, uacpy.Environment(bathymetry=120.0, ssp=1500.0))]
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> receiver = uacpy.Receiver(depths=[10.0, 50.0], ranges=[10000.0])
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'track.env')
+    ...     write_multi_profile_env(path, segments, source, receiver,
+    ...                             c_low=1400.0, c_high=2000.0)
+    ...     print(open(path).read().count("'unnamed'"))     # one title per profile
+    2
     """
+    require_source_frequencies(source, 'write_multi_profile_env')
     refuse_multi_frequency_source(
         'write_multi_profile_env', source,
         why="each profile block of this deck carries one frequency record "
@@ -2046,78 +2128,53 @@ def write_fieldflp(
     profile_ranges: Any = None,
     component: Optional[str] = None,
 ) -> None:
-    """
-    Write field parameters file (.flp) for FIELD/FIELDS programs.
+    """Write a KRAKEN ``field.exe`` field-parameter deck (``.flp``), ranges in km.
 
     Parameters
     ----------
     filepath : str or Path
-        Output file path. ``.flp`` is appended only when the path has no
-        suffix (the same convention :func:`~uacpy.io.oalib_reader.read_flp`
-        resolves with); a path that carries a suffix is written exactly as
-        given.
+        Output path; ``.flp`` is appended only to a path with no suffix.
     option : str
-        4-character option string for field.exe. Column semantics per AT
-        ``KrakenField/field.f90:70-99`` and
-        ``KrakenField/ReadModes.f90:315-324``:
-
-        - Pos 1 (source type):
-          'R' = cylindrical point source, 'X' = line source (Cartesian),
-          'S' = scaled-cylindrical point source.
-        - Pos 2 (coupling, examined by field.exe only for NProf > 1,
-          ``field.f90:125-136``): 'C' = coupled modes, 'A' = adiabatic.
-        - Pos 3: either ``'*'`` to apply a ``.sbp`` source beam pattern
-          or ``' '`` for omnidirectional. ``field.exe``
-          (``KrakenField/field.f90:83-90``)
-          only accepts ``{' ', 'O', '*'}`` through this writer; elastic
-          component selectors (``'P'``/``'H'``/``'V'``/``'T'``/``'N'``)
-          are not reachable from uacpy.
-        - Pos 4 (summation): 'C' = coherent, 'I' = incoherent.
-    source_depths, receiver_depths : array-like
-        Source and receiver depths (m).
-    receiver_ranges : array-like
-        Receiver ranges (m), converted to the km the deck holds.
-    receiver_range_offsets : array-like, optional
-        field.exe's ``Rro`` (m, array tilt): one offset per receiver depth,
-        receiver ``i`` reading the field at ``r + Rro(i)``. ``None`` writes
-        zeros, a vertical array. field.exe sorts the offsets ascending as it
-        sorts the depths (``ReadVector``: ``SubTab`` then ``Sort``,
-        ``misc/SourceReceiverPositions.f90:267-268``), so the k-th smallest
-        offset goes with the k-th shallowest depth; only the one-profile
-        ``Evaluate`` reads them (``KrakenField/field.f90:214-215``).
+        Four letters: source ``R``/``X``/``S``, coupling ``C``/``A``, beam
+        pattern ``' '``/``O``/``*``, summation ``C``/``I`` (not coupled and incoherent).
+    source_depths : array_like
+        Source depths, m.
+    receiver_depths : array_like
+        Receiver depths, m.
+    receiver_ranges : array_like
+        Receiver ranges, m.
+    receiver_range_offsets : array_like, optional
+        Range offset per receiver depth, m (array tilt). Default is None: zeros, a vertical array.
     title : str, optional
-        Title for the file. Default ``''``, which ``quote_fortran_title``
-        writes as ``'unnamed'`` (an empty quoted title is legal to field.f90
-        but useless as a label).
+        The title, written ``'unnamed'`` when empty. Default is ``''``.
     n_modes : int, optional
-        Maximum number of modes to include (default: 999999 = all)
-    profile_ranges : array-like, optional
-        Profile ranges in metres (``rProf``, converted to the km the
-        ``.flp`` holds), the first 0.0; their count is the deck's ``NProf``.
-        ``None`` is one profile at 0.
+        The cap on the modes summed. Default is 999999.
+    profile_ranges : array_like, optional
+        Profile ranges, m, the first 0, distinct at 1 mm. Default is None: one profile at 0.
     component : str, optional
-        The component selector, ``option[2]``, as :class:`~uacpy.io.FlpFile`
-        records it; a value other than ``option[2]`` is refused naming both.
-        These keywords are :func:`~uacpy.io.read_flp`'s record fields, so
-        ``write_fieldflp(path, **dataclasses.asdict(read_flp(other)))``
-        writes a deck back.
+        ``option[2]`` as :class:`~uacpy.io.FlpFile` records it; another value is refused. Default is None.
 
-    Notes
-    -----
-    File format (.flp):
-    - Line 1: Title
-    - Line 2: Option (quoted, 4 chars)
-    - Line 3: MLimit
-    - Line 4: NProf (number of profiles)
-    - Line 5: rProf (profile ranges in km)
-    - Lines 6+: Receiver ranges, source depths, receiver depths, range offsets
-
-    For range-dependent (NProf > 1), field.exe reads modes for each profile
-    from a single .mod file produced by kraken.exe with multi-profile .env.
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an option letter outside its set, coupled modes with an
+        incoherent sum, a ``component`` other than ``option[2]``, offsets not one
+        per depth, a first profile range not 0, profile ranges colliding at 1 mm.
 
     See Also
     --------
-    read_flp : Read field parameters file
+    uacpy.io.read_flp : Reads the deck back.
+
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> from uacpy.io import write_fieldflp
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'field.flp')
+    ...     write_fieldflp(path, 'RA C', source_depths=[50.0],
+    ...                    receiver_depths=[10.0, 50.0], receiver_ranges=[1000.0])
+    ...     print(open(path).read().splitlines()[1].split('!')[0])
+    'RA C'
     """
     filepath = Path(filepath)
     if not filepath.suffix:
@@ -2248,104 +2305,65 @@ def write_field3dflp(
     title: str = "",
     n_modes: int = 999999,
 ) -> None:
-    """
-    Write the FIELD3D field-parameter deck (``.flp``).
+    """Write a FIELD3D field-parameter deck (``.flp``) with its triangulated node grid.
 
-    **Retained for planned 3-D support — this is not dead code.** Nothing in
-    the 2-D public API writes a FIELD3D deck; this is the writer a future
-    3-D implementer builds on, and the round-trip partner of
-    :func:`~uacpy.io.oalib_reader.read_flp3d`.
+    Kept for planned 3-D support: nothing in the 2-D API writes a FIELD3D deck.
+    Element node indices are 1-based, as FIELD3D reads them.
 
     Parameters
     ----------
     filepath : str or Path
-        Output path. ``.flp`` is appended only when the path has no suffix —
-        the convention :func:`write_fieldflp` and
-        :func:`~uacpy.io.oalib_reader.read_flp` share; a path that carries a
-        suffix is written exactly as given.
+        Output path; ``.flp`` is appended only to a path with no suffix.
     option : str
-        FIELD3D option word, ``CHARACTER(LEN=7)`` in the Fortran
-        (``KrakenField/field3d.f90:152``). Columns 1-3 select the evaluator
-        (``'STD'`` / ``'PAR'`` / ``'GBT'``, ``:96``), column 4 ``'T'``
-        requests the tesselation check (``:210``), column 7 is the
-        source-beam-pattern flag (``:54``). ``'STDFM'`` is what the shipped
-        AT deck uses.
-    source_x, source_y, source_depths : array-like
-        Source positions (m), the keyword names of
-        :func:`~uacpy.io.read_flp3d`'s record.
-    receiver_depths, receiver_ranges : array-like
-        Receiver depths and ranges (m).
-    bearings_deg : array-like
-        Receiver bearings (degrees).
-
-        ``x``, ``y`` and the ranges are converted to the km the deck holds
-        (``field3d.f90:174-175, 177``); depths and bearings are not.
+        The option word: columns 1-3 the evaluator (``STD``, ``PAR``, ``GBT``), 4 ``T`` tesselation check, 7 beam pattern.
+    source_x : array_like
+        Source x positions, m, written in km.
+    source_y : array_like
+        Source y positions, m, written in km.
+    source_depths : array_like
+        Source depths, m.
+    receiver_depths : array_like
+        Receiver depths, m.
+    receiver_ranges : array_like
+        Receiver ranges, m, written in km.
+    bearings_deg : array_like
+        Receiver bearings, degrees.
     bathy : dict
-        The node grid: ``{'X': (nx,) m, 'Y': (ny,) m, 'depth': (ny, nx) m}``.
-        ``X``/``Y`` are converted to km on write. ``depth`` chooses which
-        nodes get a real mode file and which get ``'DUMMY'``.
+        The node grid ``{'X': (nx,), 'Y': (ny,), 'depth': (ny, nx)}``, m; ``depth`` picks wet nodes.
     mod_file_pattern : str, optional
-        Mode-file name written beside each wet node. A pattern carrying
-        ``{}`` / ``{:`` is formatted with ``(x_km, y_km)``; anything else is
-        written verbatim. Default ``"'{}'"``.
+        Mode-file name per wet node, formatted with ``(x_km, y_km)`` when it holds ``{}``. Default is ``"'{}'"``.
     title : str, optional
-        Deck title. Default ``''``, written as ``'unnamed'`` by
-        ``quote_fortran_title``.
+        The title, written ``'unnamed'`` when empty. Default is ``''``.
     n_modes : int, optional
-        Mode-count cap. Default 999999.
+        The mode-count cap. Default is 999999.
 
     Raises
     ------
-    ~uacpy.core.exceptions.ConfigurationError
-        An axis is empty, ``depth`` does not match the node grid, or the
-        grid is too small to triangulate (both ``nx`` and ``ny`` need at
-        least two points for a single quad, hence two triangles).
-
-    Notes
-    -----
-    Record order, matching ``field3d.f90:163-207`` exactly — title, option,
-    ``Mlimit``, ``Sx``, ``Sy``, ``Sz``, ``Rz``, ``Rr``, ``theta``, the node
-    table, the element table. Each axis is emitted as the AT
-    ``first last /`` shorthand when it is uniformly sampled and longer than
-    two points, which ``SubTab`` expands back to the declared count.
-
-    **Element node indices are 1-based**, because the Fortran reads them
-    straight into arrays it indexes from 1 (``field3d.f90:207``, then
-    ``x( Node( 1, iElt ) )``): a 0-based table addresses ``x(0)`` on every
-    triangle of the first row and runs one past ``x(NNodes)`` on the last.
-    The shipped AT deck ``tests/3DAtlantic/lant.flp`` numbers its 397 nodes
-    1..397, and ``field3d.exe`` echoes that count back on load.
+    ConfigurationError
+        Without a code: an empty axis, ``depth`` not matching the node grid, fewer than 2 x 2 nodes.
 
     See Also
     --------
-    ~uacpy.io.oalib_reader.read_flp3d : Read the deck back.
-    write_fieldflp : The 2-D field-parameter writer.
+    uacpy.io.read_flp3d : Reads the deck back.
 
     Examples
     --------
-    >>> import tempfile, os
+    >>> import os, tempfile
     >>> import numpy as np
-    >>> from uacpy.io.oalib_reader import read_flp3d
+    >>> from uacpy.io import read_flp3d, write_field3dflp
     >>> bathy = {'X': np.linspace(0.0, 100000.0, 11),
     ...          'Y': np.linspace(0.0, 100000.0, 11),
-    ...          'depth': 100.0 * np.ones((11, 11))}
+    ...          'depth': np.full((11, 11), 100.0)}
     >>> with tempfile.TemporaryDirectory() as d:
     ...     path = os.path.join(d, 'field3d.flp')
     ...     write_field3dflp(path, 'STDFM', source_x=[0.0], source_y=[0.0],
-    ...                      source_depths=[50.0],
-    ...                      receiver_depths=np.linspace(0.0, 100.0, 11),
+    ...                      source_depths=[50.0], receiver_depths=[50.0],
     ...                      receiver_ranges=np.linspace(0.0, 50000.0, 51),
     ...                      bearings_deg=np.linspace(0.0, 350.0, 36),
-    ...                      bathy=bathy,
-    ...                      mod_file_pattern="'mode_{:07.1f}_{:07.1f}'",
-    ...                      title='3D Test')
+    ...                      bathy=bathy, title='3D Test')
     ...     deck = read_flp3d(path)
-    >>> deck.title, deck.method
-    ('3D Test', 'STD')
-    >>> len(deck.node_mode_files), deck.elements.shape
-    (121, (200, 3))
-    >>> int(deck.elements.min()), int(deck.elements.max())
-    (1, 121)
+    >>> deck.title, len(deck.node_mode_files), deck.elements.shape
+    ('3D Test', 121, (200, 3))
     """
     filepath = Path(filepath)
     # Append only when the caller gave no suffix: replacing an explicit one
@@ -2523,18 +2541,27 @@ def _write_kraken_family_env_file(
     c_low: float,
     c_high: float,
     topopt_extra: str = '',
+    band: Optional[np.ndarray] = None,
 ) -> None:
     """The KRAKEN ENV deck Kraken and Scooter share: header, SSP, sediment
     layers, bottom, cLow/cHigh/RMax, source and receiver depths, and the
     broadband frequency vector when there is more than one frequency. A
     ``frequencies`` of one entry is written as the deck's frequency line in
-    place of ``source.frequencies[0]``.
+    place of ``source.frequencies[0]``. A band deck's frequency line is its
+    lowest bin (:func:`at_deck_frequency`) and its SSP rows carry a law at
+    the band's anchor (:func:`row_absorption_frequency`), the band being
+    ``band`` when the deck carries a block of it, else ``frequencies``.
     ``topopt_extra`` is the extra TopOpt character only Scooter reads.
     """
-    if frequencies is not None and np.size(frequencies) == 1:
-        # One entry gets no 'B' vector, so it is the deck's frequency line:
-        # under a blank TopOpt(6) ReadfreqVec solves freq0 alone
-        # (misc/SourceReceiverPositions.f90:71), and the source's own
+    if band is None or frequencies is None:
+        band = frequencies
+    # A band, or one bin of the band ``band`` names, is a 'B' deck
+    # (write_header).
+    multi = frequencies is not None and np.size(band) > 1
+    if frequencies is not None and not multi:
+        # One entry of no wider band gets no 'B' vector, so it is the deck's
+        # frequency line: under a blank TopOpt(6) ReadfreqVec solves freq0
+        # alone (misc/SourceReceiverPositions.f90:71), and the source's own
         # frequency is not the one the band asks for.
         source = dataclasses.replace(source, frequencies=np.atleast_1d(
             np.asarray(frequencies, dtype=float)))
@@ -2557,13 +2584,13 @@ def _write_kraken_family_env_file(
             frequencies=frequencies,
             topopt_extra=topopt_extra,
             filepath=Path(filepath),
+            band=band,
         )
         write_ssp_section(f, env, env.depth, n_mesh=water_mesh,
                           ssp_topopt=ssp_topopt,
-                          frequency=float(source.frequencies[0]),
-                          multi_frequency=(
-                              frequencies is not None
-                              and len(np.atleast_1d(frequencies)) > 1))
+                          frequency=row_absorption_frequency(
+                              env, source, band),
+                          multi_frequency=multi)
         write_layer_sections(f, env, env.depth, n_mesh=layer_mesh)
         # Both engines read the 'A' halfspace line as ``zTemp, alphaR, betaR,
         # rhoR, alphaI, betaI`` (misc/ReadEnvironmentMod.f90:285), shear
@@ -2579,8 +2606,9 @@ def _write_kraken_family_env_file(
         )
         write_source_depths(f, source)
         write_receiver_depths(f, receiver)
-        if frequencies is not None and len(np.atleast_1d(frequencies)) > 1:
-            write_broadband_freqs(f, np.asarray(frequencies))
+        if multi:
+            write_broadband_freqs(f, np.atleast_1d(
+                np.asarray(frequencies, dtype=float)))
 
 
 def write_kraken_env_file(
@@ -2590,56 +2618,80 @@ def write_kraken_env_file(
     n_mesh: Optional[Union[int, Sequence[int]]] = None,
     rmax: Optional[float] = None,
     c_low: float, c_high: float,
+    band: Optional[np.ndarray] = None,
 ) -> None:
-    """Write a Kraken environment file (.env).
-
-    Kraken extends the KRAKEN ENV format with phase-speed limits (cLow,
-    cHigh), a maximum range (RMax), and an optional broadband frequency
-    vector (``TopOpt(6)='B'``, read after the source/receiver depth blocks).
-    ``receiver`` is whatever carries the receiver depths (a ``Receiver`` or
-    a depth array).
-
-    The deck states ``env``: the SSP letter comes from ``interp_ssp``
-    (:func:`resolve_ssp_topopt`, the name :class:`~uacpy.models.Kraken`
-    takes) and the boundary letters from ``env.surface`` and the seabed
-    half-space at range 0. ``n_mesh=0`` lets KRAKEN size each medium;
-    ``c_low``/``c_high`` are the phase-speed window the deck states (m/s,
-    required); ``rmax`` of None is the farthest receiver range.
-    :class:`~uacpy.models.Kraken` passes its phase-speed window and the
-    farthest receiver range (``doc/kraken.htm`` (8); 100 km when there is
-    none) unless its ``rmax=`` is set.
+    """Write a KRAKEN environment deck (``.env``), one profile.
 
     Parameters
     ----------
     filepath : str or Path
-        Output deck path.
+        Output path.
     env : Environment
-        The environment the deck states.
+        The environment the deck states, one profile.
     source : Source
         Source depths and frequency.
     receiver : Receiver or array_like
         The receiver, or its depths.
     interp_ssp : str, optional
-        SSP connection scheme (:func:`resolve_ssp_topopt`); ``None`` is
-        ``'linear'``. A range-dependent ``env.ssp`` is refused: the deck
-        holds one profile.
+        SSP interpolation name, as :class:`~uacpy.Kraken` takes it. Default is None: ``'linear'``.
     frequencies : array_like, optional
-        A broadband frequency vector (Hz), written after the depth blocks;
-        one entry is written as the deck's frequency line instead.
+        A broadband vector, Hz, written after the depth blocks (``TopOpt(6)='B'``); one entry is the frequency line. Default is None.
     n_mesh : int or sequence of int, optional
-        Mesh points per medium; ``0`` lets the engine size each one. A
-        sequence gives one count per medium, the water column first (the
-        per-medium list :func:`~uacpy.io.env_reader.read_env` returns).
+        Mesh points per medium, water first, or one for all; 0 for automatic. Default is None: 0.
     rmax : float, optional
-        The deck's RMax (m); ``None`` is the farthest receiver range.
-    c_low, c_high : float
-        The phase-speed window the deck states (m/s).
+        The deck's RMax, m. Default is None: the farthest receiver range.
+    c_low : float
+        Slow edge of the phase-speed window, m/s.
+    c_high : float
+        Fast edge of the phase-speed window, m/s.
+    band : array_like, optional
+        The band whose bins ``frequencies`` are, for a deck holding one block
+        of it. Default is None: ``frequencies``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``source.no_frequencies``,
+        ``attenuation.above_ceiling`` (an attenuation over the AT solvers'
+        54.6 dB/λ); without a code: an unknown or ``'analytic'`` ``interp_ssp``,
+        a range-dependent ``env.ssp``, more media or SSP rows than the engines
+        hold, biological layers the deck cannot state, an ``n_mesh`` sequence not one
+        per medium, no ``rmax`` and no receiver range.
+    UnsupportedFeatureError
+        ``interp_ssp='quad'`` (Bellhop only).
+
+    Warns
+    -----
+    FallbackWarning
+        A multi-frequency Source written at its first frequency; a band deck
+        whose depth-varying absorption the ``'F'`` row approximates.
+
+    See Also
+    --------
+    uacpy.io.read_env : Reads the deck back.
+    uacpy.Kraken : The model that writes the deck.
+
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> import uacpy
+    >>> from uacpy.io import read_env, write_kraken_env_file
+    >>> env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> receiver = uacpy.Receiver(depths=[10.0, 50.0, 90.0], ranges=[1000.0])
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'deck.env')
+    ...     write_kraken_env_file(path, env, source, receiver, c_low=1400.0, c_high=2000.0)
+    ...     env2, source2, receiver2, options = read_env(path)
+    >>> options['model'], float(env2.depth), source2.depths.tolist()
+    ('kraken', 100.0, [50.0])
     """
+    require_source_frequencies(source, 'write_kraken_env_file')
     n_mesh = KRAKEN_N_MESH if n_mesh is None else n_mesh
     _write_kraken_family_env_file(
         filepath, env, source, receiver, who='write_kraken_env_file',
         interp_ssp=interp_ssp, frequencies=frequencies, n_mesh=n_mesh,
-        rmax=rmax, c_low=c_low, c_high=c_high)
+        rmax=rmax, c_low=c_low, c_high=c_high, band=band)
 
 
 def write_scooter_env_file(
@@ -2651,47 +2703,76 @@ def write_scooter_env_file(
     rmax: Optional[float] = None,
     c_low: float, c_high: float,
 ) -> None:
-    """Write a Scooter environment file (.env).
+    """Write a SCOOTER environment deck (``.env``), one profile and no receiver ranges.
 
-    Scooter uses the KRAKEN ENV format plus cLow/cHigh, RMax, and shear
-    support on the bottom halfspace 'A' line. It reads no receiver ranges —
-    ``scooter.f90:158-176`` (``GetPar``) stops at ``ReadfreqVec`` and the
-    ranges come from the ``.grn`` post-processing instead.
-
-    The SSP and boundary letters, ``n_mesh``, ``c_low``/``c_high`` and
-    ``rmax`` default as in :func:`write_kraken_env_file`. RMax sets
-    Scooter's wavenumber sampling; :class:`~uacpy.models.Scooter` passes
-    the farthest receiver times its ``rmax_factor``. ``topopt_extra``
-    ``'0'`` turns off the stabilising attenuation (TopOpt(7)).
+    RMax sets SCOOTER's wavenumber sampling; the receiver ranges come from the
+    ``.grn`` post-processing.
 
     Parameters
     ----------
     filepath : str or Path
-        Output deck path.
+        Output path.
     env : Environment
-        The environment the deck states.
+        The environment the deck states, one profile.
     source : Source
         Source depths and frequency.
     receiver : Receiver
         The receiver depths.
     interp_ssp : str, optional
-        SSP connection scheme (:func:`resolve_ssp_topopt`); ``None`` is
-        ``'linear'``. A range-dependent ``env.ssp`` is refused: the deck
-        holds one profile.
+        SSP interpolation name, as :class:`~uacpy.Kraken` takes it. Default is None: ``'linear'``.
     frequencies : array_like, optional
-        A broadband frequency vector (Hz), written after the depth blocks;
-        one entry is written as the deck's frequency line instead.
+        A broadband vector, Hz, written after the depth blocks; one entry is the frequency line. Default is None.
     topopt_extra : str, optional
-        ``'0'`` turns off the stabilising attenuation (TopOpt(7)).
+        ``'0'`` turns the stabilising attenuation off (``TopOpt(7)``). Default is ``''``.
     n_mesh : int or sequence of int, optional
-        Mesh points per medium; ``0`` lets the engine size each one. A
-        sequence gives one count per medium, the water column first (the
-        per-medium list :func:`~uacpy.io.env_reader.read_env` returns).
+        Mesh points per medium, water first, or one for all; 0 for automatic. Default is None: 0.
     rmax : float, optional
-        The deck's RMax (m); ``None`` is the farthest receiver range.
-    c_low, c_high : float
-        The phase-speed window the deck states (m/s).
+        The deck's RMax, m. Default is None: the farthest receiver range.
+    c_low : float
+        Slow edge of the phase-speed window, m/s.
+    c_high : float
+        Fast edge of the phase-speed window, m/s.
+
+    Raises
+    ------
+    ConfigurationError
+        ``source.no_frequencies``,
+        ``attenuation.above_ceiling`` (an attenuation over the AT solvers'
+        54.6 dB/λ); without a code: an unknown or ``'analytic'`` ``interp_ssp``,
+        a range-dependent ``env.ssp``, more media or SSP rows than the engines
+        hold, biological layers the deck cannot state, an ``n_mesh`` sequence not one
+        per medium, no ``rmax`` and no receiver range.
+    UnsupportedFeatureError
+        ``interp_ssp='quad'`` (Bellhop only).
+
+    Warns
+    -----
+    FallbackWarning
+        A multi-frequency Source written at its first frequency; a band deck
+        whose depth-varying absorption the ``'F'`` row approximates.
+
+    See Also
+    --------
+    uacpy.io.read_env : Reads the deck back.
+    uacpy.Scooter : The model that writes the deck.
+
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> import uacpy
+    >>> from uacpy.io import read_env, write_scooter_env_file
+    >>> env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> receiver = uacpy.Receiver(depths=[10.0, 50.0, 90.0], ranges=[1000.0])
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'deck.env')
+    ...     write_scooter_env_file(path, env, source, receiver, c_low=1400.0, c_high=2000.0,
+    ...                    topopt_extra='0')
+    ...     env2, source2, receiver2, options = read_env(path)
+    >>> options['model'], float(env2.depth), source2.depths.tolist()
+    ('kraken', 100.0, [50.0])
     """
+    require_source_frequencies(source, 'write_scooter_env_file')
     n_mesh = SCOOTER_N_MESH if n_mesh is None else n_mesh
     _write_kraken_family_env_file(
         filepath, env, source, receiver, who='write_scooter_env_file',
@@ -2723,66 +2804,95 @@ def write_sparc_env_file(
     implicitness: Optional[float] = None,
     convection_velocity: Optional[float] = None,
 ) -> None:
-    """Write a SPARC environment file (.env).
-
-    SPARC extends the KRAKEN ENV format with an output-mode TopOpt char
-    (R/D/S), time-domain pulse parameters, and time-output/integration
-    blocks. Both boundaries are restricted to vacuum or rigid
-    (``sparc.f90:101-104``), so no half-space row is ever written — and a
-    deck that declared one without writing the row would hand the SSP mesh
-    line to ``TopBot``.
-
-    The SSP and boundary letters, ``n_mesh``, ``c_low``/``c_high`` and
-    ``rmax`` default as in :func:`write_kraken_env_file`; ``output_mode``
-    defaults to ``'R'`` as :class:`~uacpy.models.SPARC` does. The pulse
-    band and the time window have no answer in ``env`` and are required;
-    :class:`~uacpy.models.SPARC` sizes them from the source frequency and
-    the receiver ranges.
+    """Write a SPARC environment deck (``.env``), time-domain finite elements.
 
     Parameters
     ----------
     filepath : str or Path
-        Output deck path.
+        Output path.
     env : Environment
-        The environment the deck states.
+        The environment the deck states, one profile, vacuum or rigid boundaries, no rough interface.
     source : Source
-        Source depths and frequency; of a multi-frequency Source the deck
-        carries the first, with a ``FallbackWarning``.
+        Source depths and frequency.
     receiver : Receiver
         The receiver.
     interp_ssp : str, optional
-        SSP connection scheme (:func:`resolve_ssp_topopt`); ``None`` is
-        ``'linear'``. A range-dependent ``env.ssp`` is refused: the deck
-        holds one profile.
+        SSP interpolation name, as :class:`~uacpy.Kraken` takes it. Default is None: ``'linear'``.
     output_mode : {'R', 'D', 'S'}, optional
-        Horizontal array, vertical array or snapshot.
+        Horizontal array, vertical array or snapshot. Default is None: ``'R'``.
     n_mesh : int or sequence of int, optional
-        Mesh points per medium; ``0`` lets the engine size each one. A
-        sequence gives one count per medium, the water column first (the
-        per-medium list :func:`~uacpy.io.env_reader.read_env` returns).
+        Mesh points per medium, water first, or one for all; 0 for automatic. Default is None: 0.
     rmax : float, optional
-        The deck's RMax (m); ``None`` is the farthest receiver range.
-    c_low, c_high : float
-        The phase-speed window the deck states (m/s).
+        The deck's RMax, m. Default is None: the farthest receiver range.
+    c_low : float
+        Slow edge of the phase-speed window, m/s.
+    c_high : float
+        Fast edge of the phase-speed window, m/s.
     pulse_type : str
-        The 4-character pulse code (see :class:`~uacpy.models.SPARC`).
-    freq_min, freq_max : float
-        The pulse band (Hz).
+        The four-letter pulse code (see :class:`~uacpy.SPARC`).
+    freq_min : float
+        Low edge of the pulse band, Hz.
+    freq_max : float
+        High edge of the pulse band, Hz.
     n_time_samples : int
         Output time samples.
     time_max : float
-        End of the output window (s).
+        End of the output window, s.
     march_start : float
-        Time (s) the march begins.
+        Time the march begins, s.
     courant_factor : float
         Safety factor on the marching time step.
-    consistent_mass, implicitness, convection_velocity : float, optional
-        The deck's ``ALPHA`` (``0`` lumped, ``1`` consistent mass matrix),
-        ``BETA`` (``0`` standard explicit, ``0.25`` standard implicit march)
-        and ``V`` (convection velocity, m/s), ``sparc.f90:161-168``, written
-        as given; ``None`` is ``0.0`` each (see
-        :class:`~uacpy.models.SPARC`).
+    consistent_mass : float, optional
+        ``ALPHA``: 0 lumped, 1 consistent mass matrix. Default is None: 0.0.
+    implicitness : float, optional
+        ``BETA``: 0 explicit, 0.25 standard implicit march. Default is None: 0.0.
+    convection_velocity : float, optional
+        ``V``, the convection velocity, m/s. Default is None: 0.0.
+
+    Raises
+    ------
+    ConfigurationError
+        ``source.no_frequencies``,
+        ``attenuation.above_ceiling`` (an attenuation over the AT solvers'
+        54.6 dB/λ); without a code: an unknown or ``'analytic'`` ``interp_ssp``,
+        a range-dependent ``env.ssp``, more media or SSP rows than the engines
+        hold, biological layers the deck cannot state, an ``n_mesh`` sequence not one
+        per medium, no ``rmax`` and no receiver range, receiver ranges colliding at the deck's 1 mm.
+    UnsupportedFeatureError
+        ``interp_ssp='quad'`` (Bellhop only), a rough interface, a half-space boundary.
+
+    Warns
+    -----
+    FallbackWarning
+        A multi-frequency Source written at its first frequency; a band deck
+        whose depth-varying absorption the ``'F'`` row approximates. A half-space roughness SPARC reads and ignores.
+
+    See Also
+    --------
+    uacpy.io.read_env : Reads the deck back.
+    uacpy.SPARC : The model that writes the deck.
+
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> import uacpy
+    >>> from uacpy.io import read_env, write_sparc_env_file
+    >>> env = uacpy.Environment(bathymetry=100.0, ssp=1500.0,
+    ...                         bottom=uacpy.BoundaryProperties(acoustic_type='rigid'))
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> receiver = uacpy.Receiver(depths=[50.0], ranges=[1000.0, 2000.0])
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'pulse.env')
+    ...     write_sparc_env_file(path, env, source, receiver, c_low=1400.0,
+    ...                          c_high=1e9, pulse_type='MN',
+    ...                          freq_min=50.0, freq_max=150.0,
+    ...                          n_time_samples=101, time_max=2.0,
+    ...                          march_start=-0.1, courant_factor=0.8)
+    ...     options = read_env(path)[3]
+    >>> options['model'], options['n_time_samples']
+    ('sparc', 101)
     """
+    require_source_frequencies(source, 'write_sparc_env_file')
     n_mesh = SPARC_N_MESH if n_mesh is None else n_mesh
     consistent_mass = (SPARC_CONSISTENT_MASS if consistent_mass is None
                        else consistent_mass)
@@ -2912,50 +3022,45 @@ _SPARC_MAX_SOURCE_ROWS = 10_000_000
 
 def write_sparc_source_time_series(filepath, source, waveform, sample_rate,
                                    rows: int) -> None:
-    """Write SPARC's ``STSFIL`` in the layout
-    ``tslib/sourceMod.f90:97-117`` reads: ``waveform`` zero-padded to
-    ``rows`` rows (a power of two when the binary band-passes the pulse,
-    ``tslib/bandpassc.f90:24-25``).
+    """Write SPARC's source time-series file (``STSFIL``), the waveform zero-padded to ``rows``.
 
-    Record layout (list-directed reads, so the title is quoted)::
-
-        'uacpy source time series'          ! :99  PulseTitle
-        Nsd  SD(1) ... SD(Nsd)              ! :100 count, source depths
-        t    s(1) ... s(Nsd)                ! :107 one row per sample
-        ...                                 !      until end of file
-
-    ``t`` is in seconds from 0 at ``1/sample_rate`` steps; the binary
-    interpolates linearly between rows (``:144-183``) and drives a zero
-    source outside ``[t_first, t_last]`` (``:172-174``), so the march,
-    which starts at ``march_start`` (default -0.1 s) from a field at rest,
-    meets the waveform from t = 0. The same series is written under
-    every source depth of the deck, whose count must match the row
-    width (``:100`` reads ``SD`` with the deck's ``NSz``). A leading
-    ``'B'`` makes the binary play the file backwards (``:125-136``);
-    the file is the same.
-
-    The band-pass is circular (an FFT over the whole record), so a
-    series should lead with zeros rather than start on its pulse: a
-    pulse placed at row 0 loses about a fifth of its peak level to the
-    filter's wrap at the window edge (measured 19 %).
+    The rows are ``t s(1) … s(Nsd)`` from t = 0 at ``1/sample_rate``, the same
+    series under every source depth of the deck.
 
     Parameters
     ----------
     filepath : str or Path
         Output path.
     source : Source
-        Source whose depths the file lists.
+        The source whose depths the file lists; its count must match the deck's.
     waveform : array_like
         The source series.
     sample_rate : float
-        Sample rate (Hz) of ``waveform``.
+        Sample rate of ``waveform``, Hz.
     rows : int
-        Rows written; ``waveform`` is zero-padded to it, so it holds at
-        least ``waveform.size``. SPARC reads fewer than ``MaxNt =
-        10_000_000`` rows and at most ``MaxNST = 10_000_000`` values
-        (``rows`` times the number of source depths,
-        ``tslib/sourceMod.f90:7, :105-120``); a file past either is refused
-        here.
+        Rows written, at least ``waveform.size``, under SPARC's 10 000 000 rows and values.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``rows`` below the waveform's length, or a file past SPARC's bounds.
+
+    See Also
+    --------
+    uacpy.io.write_sparc_env_file : The deck that reads it.
+
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> import numpy as np
+    >>> import uacpy
+    >>> from uacpy.io import write_sparc_source_time_series
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'source.sts')
+    ...     write_sparc_source_time_series(path, source, np.ones(3), 1000.0, rows=8)
+    ...     print(len(open(path).read().splitlines()))
+    10
     """
     who = 'write_sparc_source_time_series'
     waveform = np.asarray(waveform, dtype=float)
@@ -3001,71 +3106,69 @@ def write_bounce_input_file(
     rmax: float,
     verbose: Union[bool, str] = False,
 ) -> None:
-    """Write a BOUNCE input file (.env).
+    """Write a BOUNCE input deck (``.env``), the seabed seen from the water.
 
-    The SSP letter comes from ``interp_ssp`` (:func:`resolve_ssp_topopt`)
-    and the bottom letter from the seabed half-space at range 0.
-
-    BOUNCE uses the KRAKEN ENV format plus cLow/cHigh and RMax, and does
-    NOT read source/receiver depth blocks — its Fortran driver stops after
-    RMax (bounce.f90). ``rmax`` is in metres, written as the km the deck
-    holds, like the ``rmax`` of the Kraken/Scooter/SPARC writers.
-
-    **The water column is deliberately omitted.** ``bounce.f90:178-179`` shoots
-    the impedance up from the bottom half-space through *every* acoustic medium
-    (``AcousticLayers``, :245-288) and ``bounce.f90:201`` forms ``RCmplx`` from
-    the ``f``/``g`` reached at the top of medium 1, so including the ocean
-    would return the reflection coefficient of water + seabed seen from above
-    the sea surface — which ``doc/bounce.htm`` warns against in those words,
-    and which is detectable because it makes the result depend on water depth.
-    The sediment stack is therefore medium 1, and the top boundary is an
-    ``'A'`` half-space carrying the water sound speed at the seafloor:
-    ``bounce.f90:186-187`` takes the reference speed ``c0`` from ``HSTop%cP``
-    (falling back to a hardcoded 1500 at :189 otherwise). ``Initialize`` also
-    folds the top half-space speed into ``cMin`` (:139-146), which raises the
-    ``cLow`` floor at :149.
-
-    A seabed that is a bare half-space carries **no** medium: the deck declares
-    ``NMedia = 0``, which ``doc/bounce.htm`` documents ("If you only have a
-    halfspace, you can set NMedia to 0") and which makes ``f``/``g`` come
-    straight from ``BCImpedance('BOT')`` at the seafloor — ``NPTS = SUM(N(1:0))
-    = 0``, the medium loop does not run, ``FirstAcoustic`` stays 0 and
-    ``AcousticLayers`` returns at :258. Any padding medium would move the plane
-    ``R`` is referenced to and rotate the phase of every ``.brc``/``.irc`` row.
-
-    ``n_mesh`` is passed through to :func:`write_layer_sections` (a scalar for
-    every medium, or one count per writable layer).
-
-    **Densities reach BOUNCE as ratios to the water's.** ``bounce.f90:201``
-    forms ``R = -(f - i kz g)/(f + i kz g)`` with ``g = P'/rho`` referenced
-    to a unit density — no ``HSTop`` density appears anywhere in the
-    program — so the reference row's density is written as ``1`` (the
-    number it would ignore) and every seabed density below is divided by
-    ``env.water_density`` (``density_reference``), the same treatment the
-    RAM codes get.
+    The water column is omitted: the top is a half-space at the seafloor's
+    water speed, densities are written relative to the water's, and a bare
+    half-space seabed is ``NMedia = 0``. No source or receiver block.
 
     Parameters
     ----------
     filepath : str or Path
-        Output deck path.
+        Output path.
     env : Environment
-        The environment the deck states.
+        The environment, one profile; its seabed at range 0.
     source : Source
-        Source depths and frequency.
+        The frequency.
     interp_ssp : str, optional
-        SSP connection scheme (:func:`resolve_ssp_topopt`); ``None`` is
-        ``'linear'``. A range-dependent ``env.ssp`` is refused: the deck
-        holds one profile.
+        SSP interpolation name, as :class:`~uacpy.Kraken` takes it. Default is None: ``'linear'``.
     n_mesh : int or sequence of int, optional
-        Mesh points per medium; ``None`` or ``0`` lets BOUNCE size each one
-        (:data:`~uacpy.core.engine_defaults.BOUNCE_N_MESH`).
-    c_low, c_high : float
-        The phase-speed window the deck states (m/s).
+        Mesh points per medium, or one per writable layer; 0 lets BOUNCE size each. Default is None: 0.
+    c_low : float
+        Slow edge of the phase-speed window, m/s.
+    c_high : float
+        Fast edge of the phase-speed window, m/s.
     rmax : float
-        The deck's RMax (m).
+        The deck's RMax, m, written in km.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Log the bottom sections. Default is False.
+
+    Raises
+    ------
+    ConfigurationError
+        ``source.no_frequencies``,
+        ``attenuation.above_ceiling`` (a seabed, surface or constant water
+        attenuation over the AT solvers' 54.6 dB/λ); without a code: a multi-frequency Source, an unknown ``interp_ssp`` or
+        ``'analytic'``, a range-dependent ``env.ssp``, more media than the
+        engines hold, biological layers the deck cannot state, an ``n_mesh``
+        count per layer that does not match.
+    UnsupportedFeatureError
+        ``interp_ssp='quad'`` (Bellhop only).
+
+    Warns
+    -----
+    FallbackWarning
+        A band deck whose depth-varying absorption the ``'F'`` row approximates.
+
+    See Also
+    --------
+    uacpy.Bounce : The model that writes the deck.
+
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> import uacpy
+    >>> from uacpy.io import write_bounce_input_file
+    >>> env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'seabed.env')
+    ...     write_bounce_input_file(path, env, source, c_low=1400.0,
+    ...                             c_high=10000.0, rmax=10000.0)
+    ...     print(open(path).read().splitlines()[2].split()[0])
+    0
     """
+    require_source_frequencies(source, 'write_bounce_input_file')
     filepath = Path(filepath)
     n_mesh = BOUNCE_N_MESH if n_mesh is None else n_mesh
     refuse_multi_frequency_source(

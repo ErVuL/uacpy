@@ -98,9 +98,11 @@ def _ram_bb(env, src, rcv):
     # Padé order 6 on this pinned 2 m step: at the default 8 mpiramS's root
     # finder can fail to converge on a bin of the band (epade.f90:296-301, a
     # typed error), and which bin, if any, follows the build's arithmetic.
-    return RAM(verbose=False, q_factor=2.0, record_duration=4.0, dr=2.0, dz=0.25,
-               n_pade=6).run(
-        env, src, rcv, run_mode=RunMode.BROADBAND,
+    # The band at 0.25 Hz, the bins the tolerances below were measured on.
+    return RAM(verbose=False, dr=2.0, dz=0.25, n_pade=6).run(
+        env, Source(depths=src.depths,
+                    frequencies=np.linspace(F_LO, F_HI, 2 * N_FREQ - 1)), rcv,
+        run_mode=RunMode.BROADBAND,
     )
 
 
@@ -355,7 +357,7 @@ def test_synthesize_time_series_honors_user_sample_rate():
 
 @pytest.mark.parametrize('model_cls', [Bellhop, Kraken, Scooter])
 def test_single_frequency_broadband_auto_expands_the_band(model_cls):
-    """source-receiver.md §6 "expands to the engine's default band":
+    """source_receiver.md §Gotchas "One frequency on a broadband mode is a band":
     for BROADBAND a single-element frequency
     is a *centre* frequency, expanded to ``fc·(1 ± bandwidth_factor/2)`` — 128
     uniform bins over ``[0.75·fc, 1.25·fc]`` with the shared defaults
@@ -417,8 +419,8 @@ def test_sparc_pn_n_pulse_deconvolves_onto_kraken_broadband_at_0_dB():
       (RMax − r) arrives undamped — the margin pushes its first arrival
       (≈ 5.1 s) past the 4 s record instead of into it.
 
-    Measured over the 9 cells: common gain +0.00 dB, |ΔTL| median 0.19,
-    max 0.29 dB. The gain bound of ±0.5 dB is 12 times below the 6.02 dB a
+    Measured over the 9 cells: common gain +0.00 dB, |ΔTL| median 0.21,
+    max 0.30 dB. The gain bound of ±0.5 dB is 12 times below the 6.02 dB a
     half-pressure field reads; the per-cell bound of 1 dB is 3.4x the
     measured maximum.
     """
@@ -430,9 +432,8 @@ def test_sparc_pn_n_pulse_deconvolves_onto_kraken_broadband_at_0_dB():
     ranges = np.array([800.0, 1000.0, 1200.0])
     time_max = 4.0                       # bins at n/4 Hz — targets land exactly
     ts = SPARC(verbose=False, pulse_type='PN+N', output_mode='R',
-               n_time_samples=2048, freq_min=5.0, freq_max=75.0,
-               rmax_factor=7.0, timeout=600.0).run(
-        env, Source(depths=z_src, frequencies=fc),
+               carrier_frequency=fc, rmax_factor=7.0, timeout=600.0).run(
+        env, Source(depths=z_src, frequencies=[5.0, 75.0]),
         Receiver(depths=np.array([z_rcv]), ranges=ranges),
         run_mode=RunMode.TIME_SERIES, output_duration=time_max)
     times = np.asarray(ts.coords['time'], dtype=float)
@@ -519,7 +520,7 @@ def test_bellhop_at_its_default_window_is_silent():
     assert not _wrap_notices(lambda: tf.synthesize_time_series(source_waveform=pulse,
                                                                sample_rate=fs))
     assert not _wrap_notices(lambda: Bellhop(verbose=False).run(
-        env, src, rcv, run_mode=RunMode.TIME_SERIES,
+        env, Source(depths=src.depths), rcv, run_mode=RunMode.TIME_SERIES,
         source_waveform=pulse, sample_rate=fs))
 
 

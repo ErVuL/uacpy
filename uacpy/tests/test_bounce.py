@@ -5,7 +5,6 @@ Every numeric expectation here is anchored either on the vendored Fortran
 or on closed-form plane-wave theory, never on another uacpy code path.
 """
 
-import inspect
 import time
 import warnings
 
@@ -264,14 +263,15 @@ class TestSamplingGuards:
             Bounce(c_low=1400.0, rmax=1.0, timeout=30).run(
                 env, _src(50.0), _rcv())
 
-    def test_the_metre_suffixed_rmax_keyword_is_not_accepted(self):
-        with pytest.raises(TypeError, match='rmax_m'):
-            Bounce(rmax_m=1000.0)
-
-    @pytest.mark.parametrize('rmax', [0.0, -5.0])
-    def test_non_positive_rmax_is_refused(self, rmax):
-        with pytest.raises(ConfigurationError, match='rmax > 0'):
+    @pytest.mark.parametrize('rmax, code', [
+        (0.0, 'knob.not_positive'), (-5.0, 'knob.not_positive'),
+        (float('nan'), 'knob.not_finite')])
+    def test_a_range_that_is_not_positive_and_finite_is_refused(self, rmax,
+                                                                code):
+        with pytest.raises(ConfigurationError) as excinfo:
             Bounce(rmax=rmax)
+        assert excinfo.value.code == code
+        assert excinfo.value.parameter == 'rmax'
 
     def test_n_angles_is_honoured_at_high_frequency(self, tmp_path):
         """The requested count only survives if RMax reaches the deck at
@@ -420,7 +420,7 @@ class TestStagedTableGetsTheSameTreatment:
 
 
 def _lossless_sand_env():
-    """The doc's reference case (bounce.md §4): 1650 m/s / 1.9 g/cm³ lossless
+    """The reference page's case (reference/models/bounce.md §Example "lossless sand"): 1650 m/s / 1.9 g/cm³ lossless
     sand under 100 m of 1500 m/s water."""
     return _halfspace_env(sound_speed=1650.0, density=1.9, attenuation=0.0,
                           shear_speed=0.0, shear_attenuation=0.0)
@@ -446,11 +446,11 @@ def _steepest_descent_deg(rc):
 
 class TestLosslessSandRayleighAnalytics:
     """COA §2.4's fluid-fluid Rayleigh reflection, on the doc's lossless sand
-    half-space (bounce.md §4): total reflection below
+    half-space (reference/models/bounce.md §Example): total reflection below
     ``θc = arccos(c1/c2) = 24.62°``, the normal-incidence impedance-ratio
     plateau ``(ρ2c2−ρ1c1)/(ρ2c2+ρ1c1) ≈ 0.353``, and a phase walking from
     −180° at grazing to 0 at the critical angle (``e^{−iωt}`` convention,
-    bounce.md §2), flat at 0 above it. All expectations are closed-form."""
+    reference/models/bounce.md §Theory), flat at 0 above it. All expectations are closed-form."""
 
     @pytest.fixture(scope='class')
     def rc(self):
@@ -491,7 +491,7 @@ class TestLosslessSandRayleighAnalytics:
         # np.angle reports it as +180.
         assert abs(phi_deg[i0]) == pytest.approx(180.0, abs=2.0)
         band = (theta > 0.5) & (theta < _SAND_THETA_C - 0.5)
-        # rc.phase is BOUNCE's raw .brc phase (bounce.md: R*exp(1j*phi) is
+        # rc.phase is BOUNCE's raw .brc phase (reference/models/bounce.md §Theory: R*exp(1j*phi) is
         # exactly the coefficient BOUNCE computed): measured, it rides the
         # positive branch — +180 deg at grazing falling monotonically to 0
         # at the critical angle. Textbooks quoting the conjugate convention
@@ -507,7 +507,7 @@ class TestLosslessSandRayleighAnalytics:
 
 
 class TestAttenuationSagsThePlateauNotTheCriticalAngle:
-    """bounce.md §4 ('What absorption does to it'): the evanescent field
+    """The evanescent field
     samples the lossy sediment, so at α = 1.5 dB/λ a 10° ray gives up ~14 %
     per bounce (closed-form Rayleigh with the AT dB/λ convention: 0.860) —
     while the critical angle, set by the speed contrast alone, stays put."""
@@ -544,7 +544,7 @@ class TestAttenuationSagsThePlateauNotTheCriticalAngle:
 
 
 class TestElasticGraniteShearWindow:
-    """bounce.md §4 ('Shear'): between the shear (60°) and compressional
+    """Between the shear (60°) and compressional
     (75°) critical angles the elastic granite radiates a shear wave and |R|
     drops to ~0.75 (closed-form fluid-solid coefficient: 0.72-0.77 across
     62-72°), while the shear-dropped fluid preset still reflects ~0.999."""
@@ -628,7 +628,7 @@ class TestTheTableCarriesItsCriticalAngle:
 
 
 class TestSandOverGraniteEtalonNulls:
-    """bounce.md §4 ('A layer turns a mirror into a filter'): 8 m of sand on
+    """Eight metres of sand on
     granite interferes its two returns into nulls near 34° and 60° at 200 Hz
     (closed-form two-interface recursion: |R| 0.178 at 34.0° and 0.609 at
     59.4°). Bounds, not exact values — the binary meshes the layer while the
@@ -664,7 +664,8 @@ class TestSandOverGraniteEtalonNulls:
 
 class TestHalfspaceReflectionIsFrequencyInvariant:
     """A half-space has no length scale, so R(θ) carries no frequency
-    dependence (bounce.md §6): two runs at different frequencies must overlay.
+    dependence (reference/models/bounce.md §Gotchas "has no length scale"):
+    two runs at different frequencies must overlay.
     The angle grids differ (NkTab scales with ω), so both are interpolated
     onto one axis before comparing."""
 
@@ -683,7 +684,8 @@ class TestHalfspaceReflectionIsFrequencyInvariant:
 
 
 class TestAngleGridIsUniformInCosTheta:
-    """bounce.md §7: the grid comes from a uniform sweep in horizontal
+    """reference/models/bounce.md §Gotchas "uniform sweep in horizontal": the
+    grid comes from a uniform sweep in horizontal
     slowness, so it is uniform in cos θ — coarse at grazing, dense at normal
     incidence."""
 
@@ -700,7 +702,7 @@ class TestAngleGridIsUniformInCosTheta:
 
 
 class TestRmaxResolutionAndReceiverInertness:
-    """bounce.md §5/§7: ``rmax=None`` auto-derives from
+    """The ``Bounce`` docstring, ``rmax``: ``rmax=None`` auto-derives from
     ``receiver.range_max`` (10 km when no positive range is available), and
     that single number is all the receiver contributes — the deck writer
     takes no receiver at all. The resolved value is read off
@@ -728,12 +730,6 @@ class TestRmaxResolutionAndReceiverInertness:
             Receiver(depths=[50.0], ranges=[99999.0]))
         assert rmax == pytest.approx(1234.0)
 
-    def test_the_deck_writer_takes_no_receiver(self):
-        import inspect
-        from uacpy.io.oalib_writer import write_bounce_input_file
-        params = inspect.signature(write_bounce_input_file).parameters
-        assert 'receiver' not in params
-
     def test_receiver_none_without_rmax_is_refused(self):
         with pytest.raises(ConfigurationError, match='Receiver is required'):
             Bounce(verbose=False).run(_halfspace_env(shear_speed=0.0),
@@ -750,7 +746,8 @@ class TestRmaxResolutionAndReceiverInertness:
 
 
 class TestGradientSSPAnchorsTheTopHalfspaceAtTheSeabed:
-    """bounce.md §7: the critical angle uses the water speed at the seabed.
+    """reference/models/bounce.md §Gotchas "references the water speed at":
+    the critical angle uses the water speed at the seabed.
     The deck's top half-space row (the incident medium) must carry
     ``env.ssp.sound_speed_at(seafloor)``, not the surface speed."""
 
@@ -889,10 +886,6 @@ class TestBounceCLowDerivesFromTheEnvironment:
     for any column of cold or brackish water. 8 of the other 9 AT/OASES model
     classes already declare ``c_low: Optional[float] = None``."""
 
-    def test_the_default_is_none_not_a_fixed_speed(self):
-        param = inspect.signature(Bounce.__init__).parameters['c_low']
-        assert param.default is None
-
     @pytest.mark.parametrize('c_water', [1540.0, 1480.0, 1400.0])
     def test_ordinary_sea_water_resolves_to_the_1400_cap(self, c_water):
         """The half of the change that must move nothing: ``min()`` pins the
@@ -1013,37 +1006,15 @@ def _cold_layer_fixture():
             Receiver(depths=[30.0, 50.0], ranges=np.linspace(500.0, 3000.0, 6)))
 
 
-def test_the_bounce_route_is_read_off_the_checked_call() -> None:
-    """``run_with_bounce`` hands its BOUNCE knobs to the stages on the
-    checked call (``_RunCall.engine_request``): a call carrying knobs routes
-    a halfspace seabed through BOUNCE; the same call without them, or no
-    call, keeps it on the deck."""
-    import dataclasses
-    from uacpy.core.run_settings import RunMode
-    from uacpy.models.base import _RunCall
-    from uacpy.models.bellhop._bounce_route import _BounceKnobs, bounce_route
-    env, _, _ = _cold_layer_fixture()
-    model = uacpy.Bellhop(verbose=False)
-    knobs = _BounceKnobs(c_low=1400.0)
-    call = _RunCall(mode=RunMode.COHERENT_TL, kwargs={},
-                    engine_request=knobs)
-    auto = model.auto_bounce
-    assert bounce_route(env, call, auto_bounce=auto) == ('run_with_bounce',
-                                                         knobs)
-    assert bounce_route(
-        env, dataclasses.replace(call, engine_request=None),
-        auto_bounce=auto) is None
-    assert bounce_route(env, None, auto_bounce=auto) is None
-
-
 @pytest.mark.parametrize('entry, refused_by', [
     ('run', 'Bellhop'), ('run_with_bounce', 'Bounce')])
 def test_a_precalc_seabed_is_refused_by_the_engine_that_reads_it(
         tmp_path, entry, refused_by) -> None:
     """On the deck (``run``) Bellhop's stage 2 refuses a ``'precalc'``
-    seabed; routed through BOUNCE (``run_with_bounce``) the seabed never
-    reaches the deck, so stage 2 reads the route off the call and leaves the
-    refusal to BOUNCE, which cannot read one either."""
+    seabed; routed through BOUNCE (``run_with_bounce``, whose knobs travel on
+    the checked call) the seabed never reaches the deck, so stage 2 reads
+    the route off the call and leaves the refusal to BOUNCE, which cannot
+    read one either."""
     irc = tmp_path / 'table.irc'
     irc.write_text('1\n0 1 0\n')
     env = Environment(
@@ -1386,7 +1357,6 @@ class TestConstructorKnobsAreCheckedAtConstruction:
     @pytest.mark.parametrize('kw, name', [
         (dict(c_high='1e9'), 'c_high'),
         (dict(c_low='1400'), 'c_low'),
-        (dict(c_low=float('nan')), 'c_low'),
         (dict(rmax=True), 'rmax'),
     ])
     def test_a_knob_that_is_not_a_number_is_refused(self, kw, name):
@@ -1394,17 +1364,42 @@ class TestConstructorKnobsAreCheckedAtConstruction:
                            match=f'{name} must be a number'):
             Bounce(**kw)
 
-    @pytest.mark.parametrize('n_angles, match', [
-        (1, 'n_angles must be >= 2'),
-        (2.5, 'whole number'),
+    @pytest.mark.parametrize('kw, code', [
+        (dict(c_low=float('nan')), 'knob.not_finite'),
+        (dict(c_high=float('nan')), 'knob.not_finite'),
+        (dict(c_high=float('inf')), 'knob.not_finite'),
+        (dict(c_low=0.0), 'knob.not_positive'),
+        (dict(c_high=-5.0), 'knob.not_positive'),
+        (dict(c_low=1500.0, c_high=1500.0), 'c_low.not_below_c_high'),
+        (dict(c_low=1600.0, c_high=1500.0), 'c_low.not_below_c_high'),
     ])
+    def test_a_pinned_bound_no_window_can_hold_is_refused(self, kw, code):
+        """The pinned window is read by the rule every engine's is
+        (``models._window.check_pinned_window``): a positive finite speed
+        for each bound and ``c_low`` below ``c_high``; an unbounded
+        ``c_high`` is ``None``, not ``inf``."""
+        with pytest.raises(ConfigurationError) as excinfo:
+            Bounce(**kw)
+        assert excinfo.value.code == code
+
+    def test_a_pinned_c_high_below_the_derived_c_low_is_refused_by_the_run(
+            self):
+        with pytest.raises(ConfigurationError) as excinfo:
+            Bounce(verbose=False, c_high=1300.0).validate_inputs(
+                _halfspace_env(), _src(200.0), _rcv())
+        assert excinfo.value.code == 'c_low.not_below_c_high'
+        assert excinfo.value.parameter == 'c_high'
+
+    @pytest.mark.parametrize('n_angles', [1, 2.5])
     def test_an_unusable_angle_count_is_refused_at_construction(
-            self, n_angles, match):
-        with pytest.raises(ConfigurationError, match=match):
+            self, n_angles):
+        with pytest.raises(ConfigurationError) as excinfo:
             Bounce(n_angles=n_angles)
+        assert excinfo.value.code == 'knob.not_a_whole_count'
+        assert excinfo.value.parameter == 'n_angles'
 
     def test_a_whole_float_angle_count_is_accepted(self):
-        assert Bounce(n_angles=50.0).n_angles == 50.0
+        assert Bounce(n_angles=50.0).n_angles == 50
 
     def test_n_angles_beside_rmax_is_refused(self):
         with pytest.raises(ConfigurationError,
@@ -1441,9 +1436,23 @@ class TestConstructorKnobsAreCheckedAtConstruction:
             self):
         model = Bounce(verbose=False)
         model.c_high = 'fast'
-        with pytest.raises(ConfigurationError,
-                           match='c_high must be a number'):
+        with pytest.raises(ConfigurationError) as excinfo:
             model.validate_inputs(_halfspace_env(), _src(200.0), _rcv())
+        assert excinfo.value.code == 'knob.not_a_number'
+        assert excinfo.value.parameter == 'c_high'
+
+    @pytest.mark.parametrize('rmax, code', [
+        ('5 km', 'knob.not_a_number'),
+        (float('nan'), 'knob.not_finite'),
+    ])
+    def test_an_rmax_reassigned_to_no_finite_number_is_refused_by_the_run(
+            self, rmax, code):
+        model = Bounce(verbose=False)
+        model.rmax = rmax
+        with pytest.raises(ConfigurationError) as excinfo:
+            model.validate_inputs(_halfspace_env(), _src(200.0), _rcv())
+        assert excinfo.value.code == code
+        assert excinfo.value.parameter == 'rmax'
 
     def test_c_high_none_is_the_default_however_it_is_set(self):
         """``None`` means the default at construction and when

@@ -63,6 +63,14 @@ def _field():
                  run_mode='coherent_tl', **_SOURCE, **_ENVIRONMENT)
 
 
+def _received_spectrum():
+    """The received spectrum of a 1 kHz pressure trace: a kind that states
+    the sample rate of its record."""
+    return Field(data=np.hanning(8), coords={'time': np.arange(8) / 1000.0},
+                 kind='pressure', unit='Pa', model='Kraken',
+                 **_SOURCE, **_ENVIRONMENT).to_transfer_function()
+
+
 def _vector_field():
     """A particle velocity beside its pressure: the fixture Field and two
     scaled copies of it tagged as the radial and vertical components."""
@@ -96,6 +104,7 @@ def _greens_function(snapshot):
 
 MAKERS = {
     'Field': _field,
+    'Field received spectrum': _received_spectrum,
     'Arrivals': _arrivals,
     'Rays': _rays,
     'Modes': lambda: Modes(k=np.array([0.40 + 1e-5j, 0.39 + 2e-5j]),
@@ -697,12 +706,13 @@ class TestUnitsAreWrittenAsCfAttributes:
         assert ds['amplitudes'].attrs['units'] == 'Pa'
 
     def test_a_field_is_exported_under_the_name_of_what_its_numbers_are(self):
-        """A pressure field's variable is named for its unit — ``pressure``
-        in Pa, ``transmission_loss`` in dB, ``received_spectrum`` in Pa·s —
-        and its CF ``long_name`` says the same in words (a level at a
-        source level, a received level); ``attrs['kind']`` keeps the kind,
-        so reading the array back gives a pressure field again, with
-        ``long_name`` out of the metadata."""
+        """A field's variable is named for what its numbers are —
+        ``pressure`` in Pa, ``transmission_loss`` in dB, a received
+        spectrum ``received_spectrum`` and its dB view
+        ``received_spectrum_level`` — and its CF ``long_name`` says the same
+        in words (a level at a source level, a received level);
+        ``attrs['kind']`` keeps the kind, so reading the array back gives
+        the field's kind again, with ``long_name`` out of the metadata."""
         pytest.importorskip('xarray')
         field = Field(data=np.full((2, 3), 0.5 + 0.1j),
                       coords={'depth': np.array([10.0, 20.0]),
@@ -722,11 +732,35 @@ class TestUnitsAreWrittenAsCfAttributes:
         level = tl.at_source_level(170.0).to_xarray()
         assert (level.name, level.attrs['long_name']) == (
             'level', 'received level')
-        spectrum = Field(data=np.full(4, 1.0 + 0.0j),
-                         coords={'frequency': np.arange(1.0, 5.0)},
-                         unit='Pa·s').to_xarray()
-        assert (spectrum.name, spectrum.attrs['long_name']) == (
+        spectrum = Field(data=np.hanning(8),
+                         coords={'time': np.arange(8) / 1000.0},
+                         kind='pressure', unit='Pa').to_transfer_function()
+        da = spectrum.to_xarray()
+        assert (da.name, da.attrs['long_name']) == (
             'received_spectrum', 'received spectrum')
+        assert Field.from_xarray(da).kind == 'received_spectrum'
+        da = spectrum.to_dB().to_xarray()
+        assert (da.name, da.attrs['long_name']) == (
+            'received_spectrum_level', 'received spectrum level')
+
+    def test_a_sample_rate_of_another_kind_is_metadata(self):
+        """Only a received spectrum states its record's sample rate; the
+        ``sample_rate`` attr of any other array (a recording's, say) reads
+        back as metadata, beside the rate its time axis gives."""
+        xr = pytest.importorskip('xarray')
+        da = xr.DataArray(np.zeros(8), dims=['time'],
+                          coords={'time': np.arange(8) / 48000.0},
+                          attrs={'kind': 'pressure', 'units': 'Pa',
+                                 'sample_rate': 48000})
+        trace = Field.from_xarray(da)
+        assert trace.metadata == {'sample_rate': 48000}
+        assert trace.sample_rate == pytest.approx(48000.0)
+        # Its transform states the rate the time axis gives, once.
+        spectrum = trace.to_transfer_function()
+        assert spectrum.sample_rate == trace.sample_rate
+        assert 'sample_rate' not in (spectrum.metadata or {})
+        assert Field.from_xarray(spectrum.to_xarray()).sample_rate \
+            == spectrum.sample_rate
 
     def test_a_users_long_name_is_kept_both_ways(self, tmp_path):
         """A ``long_name`` the field's metadata holds is the user's: it is
@@ -978,15 +1012,20 @@ class TestFieldAxesAndViews:
         np.testing.assert_array_equal(f.view(value), expected(f.data))
 
     def test_an_unknown_view_is_refused(self):
-        with pytest.raises(ConfigurationError, match='not a view'):
+        with pytest.raises(ConfigurationError) as excinfo:
             _field().view('mag_dB')
+        assert excinfo.value.code == 'choice.unknown'
+        assert excinfo.value.parameter == 'value'
 
-    def test_a_complex_view_of_real_data_is_refused(self):
+    @pytest.mark.parametrize('value', ['magnitude', 'phase', 'imag'])
+    def test_a_complex_view_of_real_data_is_refused(self, value):
         f = Field(data=np.ones((2, 2)), coords={'depth': [1.0, 2.0],
                                                'range': [1.0, 2.0]},
                   unit='dB')
-        with pytest.raises(ConfigurationError, match='requires complex'):
-            f.view('level')
+        with pytest.raises(ConfigurationError) as excinfo:
+            f.view(value)
+        assert excinfo.value.code == 'field.not_complex'
+        assert excinfo.value.parameter == 'value'
 
 
 def test_a_greens_function_dict_without_its_payload_is_refused():
@@ -1905,8 +1944,9 @@ class TestSignalResultsExportTheirAxesByName:
         pytest.importorskip('xarray')
         from uacpy.acoustic_signal import beamform_field
         bf = beamform_field(np.ones((8, 4, 5), dtype=complex),
-                            np.arange(8) * 0.75, np.linspace(-60, 60, 7),
-                            np.linspace(900, 1100, 5),
+                            np.linspace(-60, 60, 7),
+                            positions=np.arange(8) * 0.75,
+                            frequency=np.linspace(900, 1100, 5),
                             grid_coords={'range': np.arange(4.0)})
         ds = bf.to_xarray()
         assert ds['response'].dims == ('angles_deg', 'range', 'frequencies')
@@ -1916,6 +1956,11 @@ class TestSignalResultsExportTheirAxesByName:
         np.testing.assert_array_equal(back.grid_coords['range'],
                                       np.arange(4.0))
         np.testing.assert_allclose(back.response, bf.response)
+        assert back.source_level_dB is None
+        levelled = type(bf)(*bf, grid_coords=bf.grid_coords,
+                            source_level_dB=150.0)
+        assert type(bf).from_xarray(
+            levelled.to_xarray()).source_level_dB == 150.0
 
 
 

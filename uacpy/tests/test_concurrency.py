@@ -1,7 +1,7 @@
 """Thread safety: the shared state threads can race on, and the rule each
 piece follows.
 
-Nothing in ``docs/``, ``README.md`` or ``DOCUMENTATION.md`` says uacpy is
+Nothing in ``docs/`` or ``README.md`` says uacpy is
 single-threaded, and the pure-Python layers (carriers, dsp, plotting) and the
 ``run_parallel`` process path are thread-safe. Four localised pieces of shared
 state and the parallel reaper are pinned here.

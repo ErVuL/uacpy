@@ -10,8 +10,8 @@ OASES is a global-matrix suite, so all four solve a horizontally stratified
 medium; uacpy collapses any range dependence and warns.
 
 Uses: OAST · OASN(surface_noise_level_dB=).compute_covariance · OASR(angles_deg=) ·
-OASP(n_time_samples=, freq_min=, freq_max=) with RunMode.BROADBAND · every result's own
-.plot() · Field.at(frequency=) · Field.synthesize_time_series
+OASP on a Source band with RunMode.BROADBAND · every result's own .plot() ·
+Field.at(frequency=) · Field.synthesize_time_series
 """
 
 import os
@@ -75,14 +75,14 @@ plt.close(fig)
 
 # OASP — a wideband transfer function over the band of the pulse synthesized
 # below, a 60 Hz Gaussian-windowed sinusoid above -40 dB from 31 to 89 Hz: the
-# band starts at its lower edge (freq_min=30). The pulse synthesis is a DFT over
-# the frequency grid, so its time window is 1/df = (n_time_samples/2)/freq_max.
-# Every receiver's travel time must fit inside that window or far arrivals wrap
-# into early bins: 1024/2 / 120 Hz = 4.27 s of window against 5000 m ≈ 3.3 s of
-# travel, so it fits.
+# Source lists 30 to 120 Hz. The pulse synthesis is a DFT over that grid, so its
+# time window is 1/df. Every receiver's travel time must fit inside that window
+# or far arrivals wrap into early bins: 1/0.25 Hz = 4 s of window against
+# 5000 m ≈ 3.3 s of travel, so it fits.
 centre = 60.0
-transfer = uacpy.OASP(n_time_samples=1024, freq_min=30, freq_max=120).run(
-    env, source,
+band = uacpy.Source(depths=50, frequencies=np.arange(30.0, 120.01, 0.25))
+transfer = uacpy.OASP().run(
+    env, band,
     uacpy.Receiver(depths=np.linspace(5, 95, 19),     # 5 m steps: 50 m is one
                    ranges=np.linspace(500, 5000, 30)),
     run_mode=uacpy.RunMode.BROADBAND)

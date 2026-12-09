@@ -7,7 +7,7 @@ import pytest
 
 
 class TestEquallySpacedToleranceBoundary:
-    """io.md §10: ``equally_spaced(x, tol=1e-9)`` decides compact vs
+    """``equally_spaced(x, tol=1e-9)`` decides compact vs
     explicit axis encoding by comparing against the linspace rebuilt from
     the endpoints — a single interior sample's jitter is the deviation."""
 

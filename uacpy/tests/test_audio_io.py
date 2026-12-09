@@ -245,15 +245,6 @@ def test_an_integer_rate_writes_silently(tmp_path):
         write_wav(tmp_path / 'whole.wav', _tone(), 48000.0)
 
 
-def test_the_rate_is_named_sample_rate(tmp_path):
-    """``sample_rate`` like every other callable in the package; ``fs`` is
-    not a name ``write_wav`` knows."""
-    write_wav(tmp_path / 'named.wav', _tone(), sample_rate=FS)
-    assert read_wav(tmp_path / 'named.wav')[1] == FS
-    with pytest.raises(TypeError, match="unexpected keyword argument 'fs'"):
-        write_wav(tmp_path / 'old.wav', _tone(), fs=FS)
-
-
 @pytest.mark.parametrize('n_samples, refused', [(482, False), (500, True),
                                                  (501, True)])
 def test_a_file_past_the_riff_size_field_is_refused_by_name(

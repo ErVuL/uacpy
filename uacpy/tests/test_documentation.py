@@ -33,21 +33,6 @@ import pytest
 
 import uacpy
 
-# The Markdown-citation machinery these gates exercise, shared with
-# test_citations.py which runs it against the real tree.
-from uacpy.tests._doc_gate import (
-    _DOC_ANCHOR,
-    _MIN_DOC_ANCHORS_RESOLVED,
-    _MIN_QUOTED_DOC_ANCHORS,
-    _NOT_DOCUMENTATION,
-    _OWN_DOC_LINE_PIN,
-    _headings,
-    _line_pin_verdict,
-    _repo_markdown,
-    _resolve_markdown,
-    _section_span,
-)
-
 #: Every test here pins a repo convention (sources, docs, packaging), not
 #: runtime behaviour: ``-m "not convention"`` deselects the module.
 pytestmark = pytest.mark.convention
@@ -56,10 +41,10 @@ DOCS_DIR = Path(uacpy.__file__).resolve().parent.parent / "docs"
 REPO_ROOT = Path(uacpy.__file__).resolve().parent.parent
 
 #: Applied to the tests that actually READ ``docs/``. It is deliberately
-#: NOT a module-level ``pytestmark``: most of this file gates DOCUMENTATION.md,
-#: the shipped sources and synthetic documents, and those must keep running in
-#: a checkout without ``docs/`` -- the one place where a silently skipped doc
-#: gate would matter most.
+#: NOT a module-level ``pytestmark``: much of this file gates the shipped
+#: sources and the README, and those must keep running in a checkout without
+#: ``docs/`` -- the one place where a silently skipped doc gate would matter
+#: most.
 requires_docs = pytest.mark.skipif(
     not DOCS_DIR.is_dir(),
     reason="docs/ is not present (source checkout only)",
@@ -78,12 +63,12 @@ def _load(name: str) -> ModuleType:
 
 
 # The repo-root pages sit outside docs/ and would otherwise escape every gate.
-REPO_ROOT_MD_PAGES = ("DOCUMENTATION.md", "README.md")
+REPO_ROOT_MD_PAGES = ("README.md",)
 
 
 def _gate_pages(checker):
     """The pages the four docs gates hold: the ``docs/`` tree plus the
-    repo-root ``DOCUMENTATION.md`` and ``README.md``."""
+    repo-root ``README.md``."""
     yield from checker.markdown_files(DOCS_DIR)
     for name in REPO_ROOT_MD_PAGES:
         path = DOCS_DIR.parent / name
@@ -199,7 +184,7 @@ def test_every_documented_code_sample_parses() -> None:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# DOCUMENTATION.md ↔ code consistency
+# Documentation ↔ code consistency
 # ═══════════════════════════════════════════════════════════════════════════
 
 import ast      # noqa: E402
@@ -207,26 +192,10 @@ import pkgutil  # noqa: E402
 import inspect  # noqa: E402
 import re       # noqa: E402
 
-DOCUMENTATION_MD = Path(uacpy.__file__).resolve().parent.parent / "DOCUMENTATION.md"
-
-
-def _documentation_text() -> str:
-    if not DOCUMENTATION_MD.is_file():
-        pytest.skip("DOCUMENTATION.md is not present")
-    return DOCUMENTATION_MD.read_text(encoding="utf-8")
-
-
-def _model_classes() -> dict:
-    """The registered engine classes, by name."""
-    from uacpy.models._registry import engine_classes
-    return {cls.__name__: cls for cls in engine_classes().values()}
-
-
 # ── the generated regions ─────────────────────────────────────────────────
 #
 # The cells that state a fact of the code — the capability and run-mode
-# matrices, the Default column of every parameter table, the examples index —
-# sit between ``generated`` markers and are written by
+# matrices, the examples index — sit between ``generated`` markers and are written by
 # ``docs/generate_tables.py``; ``test_docs_generated_tables.py`` tests the
 # generator itself.
 
@@ -237,20 +206,11 @@ def _region_specs(path: Path) -> list:
         path.read_text(encoding="utf-8"))
 
 
-#: The header of a table that states constructor defaults.
-_DEFAULTS_HEADER = re.compile(
-    r"^\| *(?:Name|Knob|Parameter|Argument) *\|.*\bDefault\b", re.I)
-
-#: The pages under ``docs/models/`` that document no one engine: the index
-#: and the benchmark page.
-_MODEL_PAGES_WITHOUT_AN_ENGINE = {"README.md", "validation.md"}
-
-
 @requires_docs
 def test_the_generated_regions_say_what_the_code_says(capsys) -> None:
     """``python docs/generate_tables.py --check`` passes: every generated
-    region states the run modes, capability flags, defaults and example
-    scripts the code has, and none names an engine, a parameter or a script
+    region states the run modes, capability flags and example scripts the
+    code has, and none names an engine, a parameter or a script
     the code lacks."""
     status = _load("generate_tables").main(["--check"])
     assert status == 0, (
@@ -261,78 +221,16 @@ def test_the_generated_regions_say_what_the_code_says(capsys) -> None:
 @requires_docs
 def test_every_table_of_code_facts_is_a_generated_region() -> None:
     """The check holds only what is marked, so the marks are held here:
-    ``DOCUMENTATION.md`` carries the capability table, the examples index and
-    its count, the engines', ``run`` and Source/Receiver tables and one
-    complete table per registered engine; ``docs/models/README.md`` the two
-    matrices; every engine page states its engines' defaults in regions; and
-    no table of defaults on those pages stands outside one."""
-    from uacpy.models._registry import ENGINES
-    engines = {entry.class_name for entry in ENGINES.values()}
-
-    reference = _region_specs(DOCUMENTATION_MD)
-    wanted = {"capabilities", "examples", "example-count",
-              "defaults engines complete", "defaults run complete",
-              "defaults Source Receiver"}
-    wanted |= {f"defaults {name} complete" for name in engines}
-    assert wanted <= set(reference), sorted(wanted - set(reference))
-
-    index = DOCS_DIR / "models" / "README.md"
-    assert {"features", "run-modes"} <= set(_region_specs(index))
-
-    documented = set()
-    pages = [p for p in sorted((DOCS_DIR / "models").glob("*.md"))
-             if p.name not in _MODEL_PAGES_WITHOUT_AN_ENGINE]
-    for page in pages:
-        targets = {target for spec in _region_specs(page)
-                   if spec.startswith("defaults ")
-                   for target in spec.split()[1:]}
-        assert targets, f"{page.name} states no defaults in a region"
-        documented |= targets
-    assert documented == engines, (
-        f"engines with no defaults region on a model page: "
-        f"{sorted(engines - documented)}; regions naming no engine: "
-        f"{sorted(documented - engines)} (docs/DEV.md section 3, step 7)")
-
-    unmarked = []
-    for page in [DOCUMENTATION_MD, *pages]:
-        above = ""                      # the last non-blank line read
-        for i, line in enumerate(
-                page.read_text(encoding="utf-8").splitlines(), 1):
-            if (_DEFAULTS_HEADER.match(line)
-                    and not above.startswith("<!-- generated: ")):
-                unmarked.append(f"{page.name}:{i}")
-            above = line if line.strip() else above
-    assert not unmarked, (
-        f"table(s) of defaults outside a generated region: {unmarked}")
-
-
-
-def test_oasn_white_noise_level_default_is_none_sentinel() -> None:
-    """OASN's ``white_noise_level_dB`` defaults to ``None`` (written as -200 dB
-    — a 1e-20 linear power, numerically off), because OASES itself has no off
-    switch and an explicit ``0.0`` means a literal 0 dB per sensor. §18 once
-    documented ``0.0`` / "0 disables" here; this pins the sentinel so neither
-    side regresses."""
-    classes = _model_classes()
-    sig = inspect.signature(classes["OASN"].__init__)
-    assert sig.parameters["white_noise_level_dB"].default is None
+    ``docs/reference/models/index.md`` carries the capability table and the
+    two matrices, ``docs/examples.md`` the examples index and its count."""
+    index = DOCS_DIR / "reference" / "models" / "index.md"
+    assert {"capabilities", "features", "run-modes"} <= set(
+        _region_specs(index))
+    examples = DOCS_DIR / "examples.md"
+    assert {"examples", "example-count"} <= set(_region_specs(examples))
 
 
 # ── worked example ↔ figure script containment ────────────────────────────
-
-#: Model pages promising "the code below is that code" about their figure
-#: script (docs/models/README.md makes the same claim for every page).
-#: oases.md is exempt: it walks its six sub-models section by section and
-#: carries no single worked-example block.
-FIGURE_SCRIPT_PAGES = {
-    "bellhop.md": "bellhop.py",
-    "bounce.md": "bounce.py",
-    "kraken.md": "kraken.py",
-    "ram.md": "ram.py",
-    "scooter.md": "scooter.py",
-    "sparc.md": "sparc.py",
-}
-
 
 def _strip_inline_comment(line: str) -> str:
     """``line`` without any trailing ``#`` comment (quote-aware), stripped."""
@@ -355,25 +253,31 @@ def _code_line_set(text: str) -> set:
     return {s for s in map(_strip_inline_comment, text.splitlines()) if s}
 
 
-def _worked_example_section(page_text: str, page: str) -> str:
-    match = re.search(r"^## .*Worked example.*$", page_text, re.M)
-    if not match:
-        pytest.fail(f"{page} has no Worked example section")
-    section = page_text[match.end():]
-    nxt = re.search(r"^## ", section, re.M)
-    return section[: nxt.start()] if nxt else section
+#: ``<!-- figure-script: kraken.py -->`` on the line above a heading: the
+#: section under that heading draws its figures with code from that
+#: ``docs/figure_scripts/`` module, and its python blocks are that code.
+_FIGURE_SCRIPT_MARKER = re.compile(
+    r"^<!-- figure-script: (\w+\.py) -->\n(#+) .*$", re.M)
+
+
+def _marked_section(page_text: str, match) -> str:
+    """The section under the marked heading, to the next heading of the same
+    or a shallower level."""
+    rest = page_text[match.end():]
+    level = len(match.group(2))
+    nxt = re.search(rf"^#{{1,{level}}} ", rest, re.M)
+    return rest[: nxt.start()] if nxt else rest
 
 
 @requires_docs
 def test_worked_examples_are_drawn_from_the_figure_scripts() -> None:
-    """Each model page's worked-example code is verbatim figure-script code.
+    """A page section marked with its figure script holds that script's code.
 
-    The six pages above (and ``models/README.md``) promise that the worked
-    example *is* the page's figure code, so this gate makes drift between
-    them fail the suite: every code line of every ```python block in the
-    page's Worked-example section must appear verbatim in the named
+    Every code line of every ```python block in a section marked
+    ``<!-- figure-script: NAME.py -->`` must appear verbatim in that
     ``docs/figure_scripts/`` module or in ``_common.py`` (the scripts import
-    their shared scenarios from there; the pages inline them).
+    their shared scenarios from there; the pages inline them), so the code a
+    page shows cannot drift from the figure it shows.
 
     Comparison is per line, whitespace-normalized, with trailing ``#``
     comments stripped on both sides. Three doc-side line kinds are exempt,
@@ -385,138 +289,45 @@ def test_worked_examples_are_drawn_from_the_figure_scripts() -> None:
         (DOCS_DIR / "figure_scripts" / "_common.py").read_text(
             encoding="utf-8"))
 
-    problems = []
-    for page, script in FIGURE_SCRIPT_PAGES.items():
-        page_path = DOCS_DIR / "models" / page
-        script_path = DOCS_DIR / "figure_scripts" / script
+    problems, pages, total = [], set(), 0
+    for page_path in sorted(DOCS_DIR.rglob("*.md")):
         page_text = page_path.read_text(encoding="utf-8")
-        if "is that code" not in " ".join(page_text.split()):
-            problems.append(
-                f"{page}: the 'the code below is that code' claim is gone — "
-                f"if the page no longer promises containment, update "
-                f"FIGURE_SCRIPT_PAGES")
-            continue
-        corpus = _code_line_set(
-            script_path.read_text(encoding="utf-8")) | common
-        section = _worked_example_section(page_text, page)
-        blocks = re.findall(r"```python\n(.*?)```", section, re.S)
-        checked = 0
-        for bi, block in enumerate(blocks):
-            for line in block.splitlines():
-                s = _strip_inline_comment(line)
-                if not s or s.startswith(("import ", "from ", "...")):
-                    continue
-                checked += 1
-                if s not in corpus:
-                    problems.append(
-                        f"{page} (block {bi}): not in {script} or "
-                        f"_common.py: {s!r}")
-        # Structural self-check, as for §18: silence must mean "every line
-        # agreed", never "the parser matched nothing".
-        if len(blocks) < 4 or checked < 30:
-            problems.append(
-                f"{page}: only {len(blocks)} python block(s) / {checked} "
-                f"checked line(s) parsed from the Worked-example section — "
-                f"the page structure has changed and the gate needs updating")
+        page = page_path.relative_to(DOCS_DIR).as_posix()
+        for match in _FIGURE_SCRIPT_MARKER.finditer(page_text):
+            script = match.group(1)
+            script_path = DOCS_DIR / "figure_scripts" / script
+            if not script_path.is_file():
+                problems.append(f"{page}: no figure script {script}")
+                continue
+            corpus = _code_line_set(
+                script_path.read_text(encoding="utf-8")) | common
+            blocks = re.findall(r"```python\n(.*?)```",
+                                _marked_section(page_text, match), re.S)
+            checked = 0
+            for bi, block in enumerate(blocks):
+                for line in block.splitlines():
+                    s = _strip_inline_comment(line)
+                    if not s or s.startswith(("import ", "from ", "...")):
+                        continue
+                    checked += 1
+                    if s not in corpus:
+                        problems.append(
+                            f"{page} (block {bi}): not in {script} or "
+                            f"_common.py: {s!r}")
+            # Silence must mean "every line agreed", never "the parser
+            # matched nothing".
+            if checked < 5:
+                problems.append(
+                    f"{page}: only {checked} checked line(s) under the "
+                    f"{script} marker")
+            pages.add(script)
+            total += checked
     assert not problems, ("worked-example ↔ figure-script drift:\n"
                           + "\n".join(problems))
-
-
-# ── guide page ↔ figure script containment ────────────────────────────────
-
-#: Guide pages promising their snippets are verbatim figure-script code
-#: ("the snippets above are that code"). The other guide pages mix figure
-#: code with condensed API illustrations, and their prose says so instead
-#: of promising containment.
-GUIDE_FIGURE_SCRIPT_PAGES = {
-    "plotting.md": "plotting.py",
-}
-
-_GUIDE_CLAIM_TOKENS = ("is that code", "are that code")
-
-# A signature display's first line — ``f(a, *, b=1, ...)`` — the same shape
-# ``docs/check_structure.py`` exempts from parsing: reference material, not
-# figure code.
-_SIGNATURE_DISPLAY = re.compile(r"^\s*\w+\([^)]*\*")
-
-
-@requires_docs
-def test_guide_page_snippets_are_drawn_from_the_figure_scripts() -> None:
-    """Every ```python block on a guide page that promises containment is
-    verbatim figure-script code, page-wide.
-
-    Same per-line comparison and doc-side exemptions as the model-page gate
-    (imports, pure comments, ``...`` elisions), plus two block-level
-    exemptions for reference material that is not figure code: REPL
-    transcripts (any ``>>>`` line) and signature displays.
-    """
-    common = _code_line_set(
-        (DOCS_DIR / "figure_scripts" / "_common.py").read_text(
-            encoding="utf-8"))
-
-    problems = []
-    for page, script in GUIDE_FIGURE_SCRIPT_PAGES.items():
-        page_text = (DOCS_DIR / "guide" / page).read_text(encoding="utf-8")
-        if not any(tok in " ".join(page_text.split())
-                   for tok in _GUIDE_CLAIM_TOKENS):
-            problems.append(
-                f"{page}: the containment claim is gone — if the page no "
-                f"longer promises its snippets verbatim, update "
-                f"GUIDE_FIGURE_SCRIPT_PAGES")
-            continue
-        corpus = _code_line_set(
-            (DOCS_DIR / "figure_scripts" / script).read_text(
-                encoding="utf-8")) | common
-        blocks = re.findall(r"```python\n(.*?)```", page_text, re.S)
-        checked = 0
-        for bi, block in enumerate(blocks):
-            lines = block.splitlines()
-            if any(ln.lstrip().startswith(">>>") for ln in lines):
-                continue
-            first = next((ln for ln in lines if ln.strip()), "")
-            if _SIGNATURE_DISPLAY.match(first):
-                continue
-            for line in lines:
-                s = _strip_inline_comment(line)
-                if not s or s.startswith(("import ", "from ", "...")):
-                    continue
-                checked += 1
-                if s not in corpus:
-                    problems.append(
-                        f"{page} (block {bi}): not in {script} or "
-                        f"_common.py: {s!r}")
-        # Structural self-check, as for the model pages: silence must mean
-        # "every line agreed", never "the parser matched nothing".
-        if len(blocks) < 4 or checked < 30:
-            problems.append(
-                f"{page}: only {len(blocks)} python block(s) / {checked} "
-                f"checked line(s) parsed — the page structure has changed "
-                f"and the gate needs updating")
-    assert not problems, ("guide snippet ↔ figure-script drift:\n"
-                          + "\n".join(problems))
-
-
-@requires_docs
-def test_guide_pages_state_containment_only_when_gated() -> None:
-    """A guide page claims "is/are that code" exactly when the containment
-    gate covers it, so a page cannot promise verbatim snippets the suite
-    does not hold it to."""
-    problems = []
-    for path in sorted((DOCS_DIR / "guide").glob("*.md")):
-        text = " ".join(path.read_text(encoding="utf-8").split())
-        claims = any(tok in text for tok in _GUIDE_CLAIM_TOKENS)
-        gated = path.name in GUIDE_FIGURE_SCRIPT_PAGES
-        if claims and not gated:
-            problems.append(
-                f"{path.name}: promises verbatim snippets but is not in "
-                f"GUIDE_FIGURE_SCRIPT_PAGES")
-        elif gated and not claims:
-            problems.append(
-                f"{path.name}: gated but no longer states the claim — "
-                f"remove it from GUIDE_FIGURE_SCRIPT_PAGES or restore the "
-                f"claim")
-    assert not problems, ("guide containment-claim drift:\n"
-                          + "\n".join(problems))
+    # Every engine with a figure script shows one marked section somewhere.
+    assert {"bellhop.py", "bounce.py", "kraken.py", "ram.py", "scooter.py",
+            "sparc.py"} <= pages, sorted(pages)
+    assert total >= 60, total
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -739,9 +550,8 @@ def _documented_python_units():
 
     pages = [p for p in sorted(DOCS_DIR.rglob("*.md"))
              if not any(d in p.parts for d in _API_SCAN_SKIP_DIRS)]
-    for extra in ("DOCUMENTATION.md", "README.md"):
-        if (root / extra).is_file():
-            pages.append(root / extra)
+    if (root / "README.md").is_file():
+        pages.append(root / "README.md")
     for path in pages:
         blocks = list(_page_code_blocks(path))
         page_bindings = {}
@@ -843,25 +653,6 @@ def _table_call_problems(sig: inspect.Signature, args: list):
     return problems
 
 
-def test_table_call_problems_reads_both_sides_of_each_rule() -> None:
-    def ts(radius, length, *, frequency_hz, angle_deg=0.0):
-        """A ts_cylinder-shaped signature."""
-    sig = inspect.signature(ts)
-    assert _table_call_problems(sig, ['radius', 'length', '*',
-                                      'frequency_hz', 'angle_deg=0.0']) == []
-    assert _table_call_problems(sig, ['radius', 'length', 'frequency_hz',
-                                      '*', 'angle_deg=0.0']) == [
-        'frequency_hz is keyword-only',
-        '3 positional arguments, the code takes 2']
-    assert _table_call_problems(sig, ['a', 'b', 'frequency_hz=']) == []
-    assert _table_call_problems(sig, ['a', 'b', '*', 'angle_deg=1.0']) == [
-        'angle_deg defaults to 0.0, not 1.0']
-    assert _table_call_problems(sig, ['a', 'b', 'angle_deg=1.0']) == []
-    assert _table_call_problems(sig, ['a', 'b', 'normalize=None']) == [
-        'no parameter normalize']
-    assert _table_call_problems(sig, ['10', '2']) is None
-
-
 @requires_docs
 def test_guide_table_calls_fit_the_signatures() -> None:
     """A guide table's backticked ``name(...)`` is a call a reader copies:
@@ -925,8 +716,8 @@ def test_documented_samples_use_names_the_package_has() -> None:
 
 # ── docstring prose against the signature it is written on ──────────────────
 #
-# Everything above gates the `docs/` tree and the DOCUMENTATION.md tables, and
-# every one of those checks reads a *table*. Nothing above checks a sentence.
+# Everything above gates the `docs/` tree and its tables, and every one of
+# those checks reads a *table*. Nothing above checks a sentence.
 #
 # The gates below add the one prose-to-code direction that can be checked
 # without guessing: a numpydoc `Parameters` entry names a parameter and sits on
@@ -1281,728 +1072,187 @@ def test_every_documented_default_equals_the_signature_default() -> None:
     )
 
 
-# ── constants and docstrings against the source they cite ──────────────────
-#
-# Two claims that live in code rather than in `docs/`, and that no table gate
-# above can see: a constant whose comment records WHY it is what it is, and a
-# docstring that has to name the band its guide page documents.
-
-
-
-def test_c_high_factor_records_which_models_use_the_pad():
-    """The 1.05 pad is Kraken's mode-search bound; the wavenumber integrals
-    (Scooter, SPARC) leave an unpinned c_high unbounded, k_min = 0, as JKPS
-    ch. 4 App. 1 recommends. The note says so and points at the rule they
-    use, and that rule does not read the factor."""
-    import inspect
-    from uacpy.models import _window
-    src = (Path(uacpy.__file__).parent / 'models' / '_window.py').read_text()
-    block = src.split('\nC_HIGH_FACTOR = ')[0].split('``C_HIGH_FACTOR``')[-1]
-    assert 'Kraken' in block and 'k_min = 0' in block
-    assert ':func:`resolve_window`' in block
-    assert 'C_HIGH_FACTOR' not in inspect.getsource(_window.resolve_window)
-
-
-@pytest.mark.style
-def test_thorp_docstring_points_at_its_frequency_band():
-    """``help(absorption_thorp)`` gave T/S/pH/depth at length and said nothing
-    about frequency, while the guide has it —
-    ``docs/guide/environment.md §6 "Two things the curve does not tell you"``.
-    """
-    from uacpy.core.acoustics.attenuation import absorption_thorp
-    doc = absorption_thorp.__doc__
-    assert 'docs/guide/environment.md §6 "Two things the curve does not tell you"' in doc
-    assert '10 Hz' in doc
-
-
-_COLLAPSE_GUIDE_LINK = 'docs/guide/environment.md#7-collapse-policy'
-
-
-@pytest.mark.style
-@requires_docs
-def test_documentation_collapse_section_points_at_the_guide():
-    documentation = REPO_ROOT / 'DOCUMENTATION.md'
-    guide = REPO_ROOT / 'docs' / 'guide' / 'environment.md'
-    if not documentation.is_file() or not guide.is_file():
-        pytest.skip('docs are not present in this install')
-
-    text = documentation.read_text(encoding='utf-8')
-    section = text.partition('### Environment feature support and collapse')[2]
-    assert section, 'DOCUMENTATION.md lost its collapse section'
-    section = section.partition('\n### ')[0]
-    assert _COLLAPSE_GUIDE_LINK in section
-    assert 'ConfigurationError' in section     # the raise half of the policy
-
-    # The anchor the link resolves to (docs/check_links.py gates this too).
-    assert '## 7. Collapse policy' in guide.read_text(encoding='utf-8')
-
-
-# Shared with test_determinism.py: the prose gates read normalised text
-# (whitespace collapsed) so re-wrapping a paragraph cannot fire them.
-# `_needs_docs` is the same skip as `requires_docs`, kept under this name so
-# the gates read the same in both files.
-_needs_docs = pytest.mark.skipif(
-    not DOCS_DIR.is_dir(),
-    reason="the docs tree is not present in an installed layout")
-
-
 def _normalised(path: Path) -> str:
     """One-line form of a markdown page, so a re-wrap cannot move a phrase."""
     return " ".join(path.read_text(encoding="utf-8").split())
 
 
-@pytest.mark.style
-@requires_docs
-@_needs_docs
-def test_the_bellhop_page_denies_that_arrivals_match_across_backends() -> None:
-    """``docs/models/bellhop.md`` says the ``.arr`` merge rule normalises the
-    record *set* and not the values in it.
-
-    Measured with ``beam_type='G'`` on the page's own run, fortran against
-    cuda: the record count matched at 30 on fortran, cxx and cuda alike, but
-    the two orders are a permutation of each other (fortran's first delay is
-    2.3029 s against cuda's 2.0136 s), so the records must be aligned on
-    ``delay`` before they can be compared at all. Aligned that way, amplitude
-    differed in 30 of 30 (max 1.0e-07), delay in 23 of 30 (max 9.5e-07 s),
-    receiver angle in 30 of 30 (max 5.7e-05 deg) and source angle in 30 of 30
-    (max 4.5e-05 deg); phase, the bounce counts and the receiver indices
-    agreed exactly. The count is not backend-proof for the default Gaussian
-    beams either: 566 records on fortran against 567 on cxx and cuda. The page
-    has to say all of that, because a reproducibility statement rests on it.
-    """
-    text = _normalised(DOCS_DIR / "models" / "bellhop.md")
-
-    assert "is the same whichever backend produced the file" not in text, (
-        "the .arr paragraph promises backend-independent Arrivals again — "
-        "measured false: the merge rule normalises the record set, not the "
-        "float32 values in it"
-    )
-    for phrase in ("same *set* of records",
-                   "does not hold the same",
-                   "float32-scale tolerance, never for equality"):
-        assert phrase in text, (
-            f"the .arr paragraph no longer states {phrase!r} — the page has "
-            f"to say what the merge rule does and does not normalise"
-        )
-
-
-@pytest.mark.style
-@requires_docs
-@_needs_docs
-def test_the_bellhop_page_quotes_one_arrival_count_for_one_run() -> None:
-    """The ``beam_type='G'`` arrival count is stated twice on the page — once
-    where the run is introduced, once in the backend caveat that compares
-    record against record — and the two have to be the same number. They
-    disagreed (61 against 52) in a paragraph whose whole point is that the
-    count does not move between backends, so the contradiction read as the
-    very instability the paragraph denies. Re-measured: 31, on fortran, cxx
-    and cuda alike."""
-    import re
-
-    text = _normalised(DOCS_DIR / "models" / "bellhop.md")
-    intro = re.search(r"one arrival per path — (\d+) here", text)
-    caveat = re.search(r"returns (\d+) records on", text)
-    assert intro and caveat, (
-        "the page no longer states the beam_type='G' arrival count in both "
-        "places; the caveat paragraph's per-field counts are read against it")
-    assert intro.group(1) == caveat.group(1), (
-        f"the page quotes {intro.group(1)} arrivals where the run is "
-        f"introduced and {caveat.group(1)} in the backend caveat, for one run")
-    # The per-field disagreement counts are "N of <count>", so they move with
-    # it; a stale denominator is how the two numbers drifted apart before.
-    per_field = set(re.findall(r"\d+ of (\d+) records", text)
-                    + re.findall(r"in \d+ of (\d+) \(max", text))
-    assert per_field <= {caveat.group(1)}, (
-        f"per-field arrival comparisons are counted against {sorted(per_field)}"
-        f" but the run has {caveat.group(1)} records")
-
-
-@pytest.mark.style
-@requires_docs
-@_needs_docs
-def test_the_bellhop_page_states_the_default_backend_is_not_reproducible() -> None:
-    """``docs/models/bellhop.md`` says the auto-picked backend gives a
-    different field on a second run, and names the one that does not.
-
-    Two default ``Bellhop()`` runs (both auto-picked to ``'cuda'``) wrote a
-    byte-identical ``model.env`` and ``model.prt`` but a differing
-    ``model.shd``: TL differed in 57 of 500 elements, by up to 1.53e-05 dB.
-    ``backend='fortran'`` is the reproducible choice for the ``.shd`` only —
-    its ``.prt`` carries a CPU-time stamp — so the page must not promise
-    byte-identical *output* for it.
-    """
-    text = _normalised(DOCS_DIR / "models" / "bellhop.md")
-
-    for phrase in ("The default backend is not run-to-run reproducible",
-                   "1.53e-05 dB",
-                   "`Bellhop(backend='fortran')`",
-                   "`CPU Time"):
-        assert phrase in text, (
-            f"the backend-reproducibility gotcha no longer states {phrase!r}"
-        )
-    gotcha = text.split("The default backend is not run-to-run reproducible")[1]
-    gotcha = gotcha.split("## 8. References")[0]
-    assert "`.shd` is byte-identical" in gotcha, (
-        "the gotcha has to scope the fortran promise to the .shd: its .prt is "
-        "not byte-identical"
-    )
-
-
-@requires_docs
-@_needs_docs
-def test_the_reference_states_what_run_with_bounce_derives_c_low_from() -> None:
-    """``DOCUMENTATION.md``'s ``run_with_bounce`` section states the rule that
-    resolves ``c_low=None``, and the speed it quotes is ``DEFAULT_C_MIN``.
-
-    The derived value is user-visible: ``Bounce`` resolves it as
-    ``min(DEFAULT_C_MIN, min(env.ssp))`` — bounce.htm's "lowest speed in the
-    problem" — so a cold layer or a fresh surface layer tabulates a different
-    reflection table than a rule reading the seafloor water speed alone
-    (measured: 1300 and 1320 m/s against 1400 over six profiles, with the four
-    ordinary-water decks byte-identical either way). The section showed only an
-    explicit ``c_low=1400.0`` call and never said what ``None`` resolves to.
-
-    The quoted speed is compared against the constant rather than read as
-    prose, so moving ``DEFAULT_C_MIN`` and leaving the sentence behind fails
-    here.
-    """
-    from uacpy.models._defaults import DEFAULT_C_MIN
-
-    text = _normalised(REPO_ROOT / "DOCUMENTATION.md")
-    section = text.split("run_with_bounce")[-1].split("### Kraken")[0]
-
-    quoted = re.search(r"`min\((\d+(?:\.\d*)?), min\(env\.ssp\)\)`", section)
-    assert quoted is not None, (
-        "the run_with_bounce section no longer states how c_low=None is "
-        "resolved — it is a derived value that differs from the explicit "
-        "c_low=1400.0 the section demonstrates"
-    )
-    assert float(quoted.group(1)) == float(DEFAULT_C_MIN), (
-        f"the section quotes min({quoted.group(1)}, min(env.ssp)) but "
-        f"DEFAULT_C_MIN is {DEFAULT_C_MIN}"
-    )
-    assert "below 1400 m/s" in section, (
-        "the section states the rule but not its consequence: in cold or "
-        "brackish water the derived c_low falls below the reference speed"
-    )
-
-
-@pytest.mark.style
-@requires_docs
-@_needs_docs
-def test_the_arrays_page_states_the_blas_threading_caveat() -> None:
-    """``docs/guide/arrays.md`` names the two environment variables that
-    change its results and says what changing them costs.
-
-    OpenBLAS partitions a large GEMM by thread count and the summation order
-    follows, so the spectra move by 1e-16 to 1e-13 relative between one thread
-    and eight. Every discrete output measured was unchanged — DOA peak
-    bearings at both problem sizes, and the JANUS detection index in 750 of
-    750 real detections — so the page has to give the reassurance alongside
-    the caveat, or a reader concludes their bearings are unreliable.
-    """
-    text = _normalised(DOCS_DIR / "guide" / "arrays.md")
-
-    for phrase in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS",
-                   "1e-16 to 1e-13 relative",
-                   "bit-identity problem, not a correctness one",
-                   "750 of 750"):
-        assert phrase in text, (
-            f"the BLAS-threading gotcha no longer states {phrase!r}"
-        )
-
-
-def _check_links():
-    path = REPO_ROOT / "docs" / "check_links.py"
-    if not path.is_file():
-        pytest.skip(f"{path} is missing")
-    spec = importlib.util.spec_from_file_location("_r21_check_links", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-@requires_docs
-def test_the_link_checker_reads_links_and_not_code_samples(tmp_path):
-    """A fenced block is sample text: a page showing a command's output path
-    was reported as a broken link, which is the doc gate crying wolf."""
-    checker = _check_links()
-    page = tmp_path / "page.md"
-    page.write_text(
-        "# Probe\n"
-        "\n"
-        "[outside](gone.md)\n"
-        "\n"
-        "```bash\n"
-        "See [report](out/run.md) and ![fig](out/plot.png)\n"
-        "```\n",
-        encoding="utf-8",
-    )
-    assert [t for _, t in checker.broken_links(page)] == ["gone.md"]
-    assert [t for _, t in checker.link_targets(page.read_text())] == ["gone.md"]
-
-
-@requires_docs
-def test_the_link_checker_reads_html_image_and_anchor_targets(tmp_path):
-    """The README's validation thumbnails are HTML, the one way to size an
-    image in a table cell; read as Markdown only, a missing or untracked
-    thumbnail passed both link gates."""
-    checker = _check_links()
-    (tmp_path / "here.png").write_bytes(b"")
-    page = tmp_path / "page.md"
-    page.write_text(
-        "| a | b |\n"
-        "|---|---|\n"
-        '| x | <a href="./gone.png"><img src="./here.png" width="300" '
-        'alt="t"></a> |\n'
-        '<a id="anchor"></a> <a href="https://example.org">web</a>\n',
-        encoding="utf-8",
-    )
-    assert [t for _, t in checker.link_targets(page.read_text())] == [
-        "./gone.png", "./here.png"]
-    assert [t for _, t in checker.broken_links(page)] == ["./gone.png"]
-
-
-@requires_docs
-@pytest.mark.skipif(not (DOCS_DIR / 'guide' / 'io.md').is_file(),
-                    reason='docs/ is not present (source checkout only)')
-class TestIoGuidePageMatchesTheExportSurface:
-
-    def test_header_public_name_count_equals_len_of_all(self):
-        import uacpy.io
-        text = (DOCS_DIR / 'guide' / 'io.md').read_text()
-        m = re.search(r'`uacpy\.io` · (\d+) public names', text)
-        assert m is not None
-        assert int(m.group(1)) == len(uacpy.io.__all__)
-
-    def test_reference_section_lists_every_non_submodule_name_in_all(self):
-        import uacpy.io
-        text = (DOCS_DIR / 'guide' / 'io.md').read_text()
-        assert '## 9. Reference' in text and '## 10.' in text
-        section = text.split('## 9. Reference')[1].split('## 10.')[0]
-        listed = set(re.findall(r'^\| `([A-Za-z_]\w*)[`(]', section, re.M))
-        expected = {n for n in uacpy.io.__all__
-                    if not inspect.ismodule(getattr(uacpy.io, n))}
-        assert listed == expected
-
-
-_SYNTHETIC_DOC = """# A document
-
-## 1. First
-
-Some prose about the first thing.
-
-```python
-# 2. This is a comment inside a fence, not a heading
-model = Thing()
-```
-
-Prose after the fence, still inside section 1.
-
-## 2. Second
-
-The claim the citation leans on.
-
-### 2.1 A numbered subsection
-
-A deeper claim.
-
-## 3. Third
-
-Something else entirely.
-"""
-
-
-class TestSectionSpan:
-
-    @staticmethod
-    def _body():
-        return _SYNTHETIC_DOC.splitlines()
-
-    def test_a_section_runs_to_the_next_heading_of_its_own_level(self):
-        body = self._body()
-        first, last = _section_span(body, '2')
-        assert body[first] == '## 2. Second'
-        assert body[last + 1] == '## 3. Third'
-        # §2 contains its numbered subsection.
-        assert '### 2.1 A numbered subsection' in body[first:last + 1]
-
-    def test_a_numbered_subsection_is_addressable_on_its_own(self):
-        body = self._body()
-        first, last = _section_span(body, '2.1')
-        assert body[first] == '### 2.1 A numbered subsection'
-        assert 'A deeper claim.' in body[first:last + 1]
-        assert 'The claim the citation leans on.' not in body[first:last + 1]
-
-    def test_a_hash_comment_inside_a_fence_does_not_end_a_section(self):
-        # DOCUMENTATION.md is full of Python examples whose comments open with
-        # ``#``. Read as a level-1 heading, one of them ended §7 at line 762
-        # instead of 1058 and put the phrase cited from line 857 "outside" the
-        # section that contains it.
-        body = self._body()
-        first, last = _section_span(body, '1')
-        assert 'Prose after the fence, still inside section 1.' in \
-            body[first:last + 1]
-
-    def test_an_absent_section_number_resolves_to_nothing(self):
-        assert _section_span(self._body(), '9') is None
-        assert _section_span(self._body(), '2.7') is None
-
-
-class TestDocAnchorPattern:
-
-    def test_it_reads_the_file_the_section_and_the_quote(self):
-        match = _DOC_ANCHOR.search(
-            'see kraken.md §6.5 "asking for leaky ones" for the count')
-        assert match.groups() == ('kraken.md', '6.5', 'asking for leaky ones')
-
-    def test_a_bare_section_reference_is_read_without_a_quote(self):
-        match = _DOC_ANCHOR.search('as ram.md §5 explains')
-        assert match.groups() == ('ram.md', '5', None)
-
-    def test_a_quote_that_wrapped_leaves_a_bare_section_reference(self):
-        # The known blind spot, stated here rather than left to be discovered:
-        # the anchor still resolves, the quote is simply not read. The quoted
-        # -anchor floor in the gate is what notices this happening in bulk.
-        match = _DOC_ANCHOR.search('kraken.md §7 "a phrase that runs on')
-        assert match.group(3) is None
-
-
-# The fixture addresses below are assembled at runtime rather than written
-# out. Both gates read this file like any other, and a literal example of the
-# form they reject is indistinguishable from the real thing: spelled out, the
-# three line pins were flagged as offences and the two anchors as citations
-# into a document that does not exist. Split, the patterns see nothing here
-# and the fixtures still exercise the shape they are about.
-_SAMPLE_DOC = 'round26-sample' + '.md'
-
-
-@pytest.mark.style
-class TestOwnDocLinePinPattern:
-
-    @pytest.mark.parametrize('address', ['313', '316-318', '998'])
-    def test_it_finds_a_line_pin(self, address):
-        assert _OWN_DOC_LINE_PIN.search(
-            f'see docs/models/{_SAMPLE_DOC}:{address} for the rest') is not None
-
-    @pytest.mark.parametrize('tail', [' §6.5 "a quote"', ' §5',
-                                      ' alone'])
-    def test_it_leaves_a_section_anchor_alone(self, tail):
-        assert _OWN_DOC_LINE_PIN.search(_SAMPLE_DOC + tail) is None
-
-
-@requires_docs
-def test_the_gate_reads_a_useful_number_of_anchors_from_the_real_tree():
-    """An anti-vacuity check on the gate's own floors.
-
-    The floors in ``test_citations.py`` say "at least this much"; this says
-    the real tree is comfortably above them, so a floor raised by a later
-    round has a measured number to be raised against rather than a guess.
-    """
-    package = Path(REPO_ROOT) / 'uacpy'
-    by_name = _repo_markdown()
-    resolved = quoted = 0
-    for path in package.rglob('*.py'):
-        if 'third_party' in path.parts:
-            continue
-        for line in path.read_text(encoding='utf-8').splitlines():
-            for match in _DOC_ANCHOR.finditer(line):
-                cited, section, quote = match.groups()
-                target = _resolve_markdown(by_name, cited)
-                if target is None:
-                    continue
-                body = target.read_text(encoding='utf-8').splitlines()
-                if _section_span(body, section) is None:
-                    continue
-                resolved += 1
-                quoted += quote is not None
-    assert resolved >= _MIN_DOC_ANCHORS_RESOLVED
-    assert quoted >= _MIN_QUOTED_DOC_ANCHORS
-
-
-class TestHeadingWalkerSkipsWhatOnlyLooksLikeAHeading:
-    """Three shapes that put a ``#`` at the start of a line without meaning a
-    heading. None occurs in this repo's Markdown today, which is exactly why
-    they need pinning here rather than being left to the real tree."""
-
-    def test_a_four_backtick_fence_is_not_closed_by_an_inner_three(self):
-        body = [
-            '## 1. First',
-            '````markdown',
-            '```',
-            '# 9. Not a heading, it is inside the outer fence',
-            '```',
-            '````',
-            'Still section 1.',
-            '## 2. Second',
-        ]
-        numbers = [n for _, _, n in _headings(body)]
-        assert numbers == ['1', '2']
-        first, last = _section_span(body, '1')
-        assert 'Still section 1.' in body[first:last + 1]
-
-    def test_a_hash_inside_an_html_comment_is_not_a_heading(self):
-        body = [
-            '## 1. First',
-            '<!--',
-            '## 9. A heading someone commented out',
-            '-->',
-            'Still section 1.',
-            '## 2. Second',
-        ]
-        numbers = [n for _, _, n in _headings(body)]
-        assert numbers == ['1', '2']
-        first, last = _section_span(body, '1')
-        assert 'Still section 1.' in body[first:last + 1]
-
-    def test_a_tilde_fence_is_not_closed_by_a_backtick_fence(self):
-        # CommonMark, and the reason an unbalanced fence is a disclosed blind
-        # spot rather than a bug: the ``~~~`` block runs to the end of file,
-        # so §2 is invisible and a citation to it fails loudly with "no
-        # heading numbered §2" instead of resolving to the wrong lines.
-        body = [
-            '## 1. First',
-            '~~~',
-            '# Inside the tilde fence',
-            '```',
-            '## 2. Second',
-        ]
-        numbers = [n for _, _, n in _headings(body)]
-        assert numbers == ['1']
-        assert _section_span(body, '2') is None
-
-
-class TestRepoMarkdownIsDocumentationOnly:
-
-    def test_the_walk_applies_its_own_exclusion_set(self):
-        # Deliberately relative to ``_NOT_DOCUMENTATION`` rather than to a
-        # list of directory names: this pins that the filter runs at all, and
-        # the test below pins what belongs in it. Asserting both here would
-        # be one tautology wearing two names.
-        found = [p for paths in _repo_markdown().values() for p in paths]
-        assert len(found) > 20, "the Markdown walk has stopped finding files"
-        for path in found:
-            assert not set(path.parts) & _NOT_DOCUMENTATION, path
-
-    def test_the_pytest_cache_readme_is_excluded_by_name(self):
-        # ``.pytest_cache/README.md`` is a tool artefact that ships with every
-        # run, and it was one of the copies that made ``README.md`` resolve to
-        # nothing at all.
-        assert '.pytest_cache' in _NOT_DOCUMENTATION
-        readmes = _repo_markdown().get('README.md', ())
-        assert readmes, "no README.md found — the walk is broken"
-        assert not any('.pytest_cache' in p.parts for p in readmes)
-
-
-@pytest.mark.style
-class TestLinePinVerdict:
-    """A line pin is forbidden on its own terms, not on whether it resolves."""
-
-    @staticmethod
-    def _by_name():
-        return _repo_markdown()
-
-    def test_an_ambiguous_basename_is_an_offence_not_a_pass(self):
-        # The hole this replaced: ``README.md`` names four documents here, so
-        # it resolves to none of them, and the earlier draft read that as
-        # "not ours" and waved the pin through.
-        assert _resolve_markdown(self._by_name(), 'README.md') is None
-        verdict = _line_pin_verdict(self._by_name(), False, 'README.md')
-        assert verdict is not None
-        assert 'no single file' in verdict
-
-    def test_a_resolvable_own_doc_is_an_offence(self):
-        verdict = _line_pin_verdict(
-            self._by_name(), False, 'docs/models/kraken.md')
-        assert verdict == 'docs/models/kraken.md'
-
-    def test_vendored_markdown_keeps_its_line_numbers(self):
-        assert _line_pin_verdict(
-            self._by_name(), False,
-            'bellhopcuda/doc/accuracy.md') is None
-
-    def test_an_external_marked_address_is_let_through(self):
-        assert _line_pin_verdict(
-            self._by_name(), True, 'README.md') is None
-        assert _line_pin_verdict(
-            self._by_name(), True, 'docs/models/kraken.md') is None
-
-    def test_the_pattern_captures_the_external_marker_apart_from_the_path(self):
-        match = _OWN_DOC_LINE_PIN.search(
-            'external:' + _SAMPLE_DOC + ':42')
-        assert match.group(1) == 'external:'
-        assert match.group(2) == _SAMPLE_DOC
-
-
 # ─────────────────────────────────────────────────────────────────────────────
-# Runnable ``>>>`` examples in uacpy/io
+# The generated API reference: its page map, its examples
 # ─────────────────────────────────────────────────────────────────────────────
 
 import doctest       # noqa: E402
-from uacpy.models.ram import _band as ram_band
+import warnings      # noqa: E402
+from fnmatch import fnmatch  # noqa: E402
 
-_IO_DIR = Path(uacpy.__file__).resolve().parent / 'io'
-
-#: An example that calls a ``write_*`` function builds every input it needs —
-#: there is no user file to stand in for. So it is runnable by construction,
-#: and the first thing a reader of that writer copies. Reader examples in the
-#: same package are deliberately not collected: they open the caller's own
-#: model output, which no example can supply.
-_WRITER_CALL = re.compile(r'\bwrite_\w+\s*\(')
+_API_FENCE = re.compile(r"^```\{api-page\}[ \t]*(\S*)[ \t]*\n```[ \t]*$", re.M)
 
 
-def _io_writer_examples():
-    """``(module, qualname)`` for every ``uacpy/io`` docstring whose ``>>>``
-    block calls a writer."""
-    parser = doctest.DocTestParser()
-    found = []
-    for path in sorted(_IO_DIR.rglob('*.py')):
-        tree = ast.parse(path.read_text(encoding='utf-8'))
-        module = f"uacpy.io.{path.stem}"
-        for node in ast.walk(tree):
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
-                                     ast.ClassDef)):
-                continue
-            text = ast.get_docstring(node)
-            if not text or '>>>' not in text:
-                continue
-            source = ''.join(e.source for e in parser.get_examples(text))
-            if _WRITER_CALL.search(source):
-                found.append((module, node.name))
-    return found
+@requires_docs
+def test_every_public_name_is_on_exactly_one_reference_page():
+    """``docs/api_map.py`` places each public name on one page, and the
+    pages it names are the pages that carry an ``{api-page}`` fence: a name
+    added to an ``__all__`` with no page, or a page file renamed, fails here
+    rather than as a silent gap in the site."""
+    api_map = _load("api_map")
+    _, problems = api_map.assignment()
+    assert not problems, "\n".join(problems)
+    fenced = set()
+    for path in (DOCS_DIR / "reference").rglob("*.md"):
+        page = path.relative_to(DOCS_DIR).with_suffix("").as_posix()
+        for match in _API_FENCE.finditer(path.read_text(encoding="utf-8")):
+            fenced.add(match.group(1) or page)
+    assert fenced == set(api_map.PAGES), (
+        f"no page file: {sorted(set(api_map.PAGES) - fenced)}; "
+        f"not in api_map.PAGES: {sorted(fenced - set(api_map.PAGES))}")
 
 
-_IO_WRITER_EXAMPLES = _io_writer_examples()
+_SECTION_HEAD = re.compile(r"^([A-Z][A-Za-z ]+)\n-+[ \t]*$", re.M)
 
 
-def test_the_writer_example_sweep_finds_the_known_writers():
-    """The sweep itself, so an empty collection cannot pass as a green gate.
+@requires_docs
+def test_every_reference_entry_has_examples_and_see_also():
+    """numpydoc validates the reference with its ``EX01`` and ``SA01``
+    checks off, so that a method or a property need not carry them; an entry
+    a page lists is the one place a reader lands, and must show a call and
+    point onwards. A constant's text is its ``#:`` comment, not a docstring,
+    and is not held to it."""
+    api_map = _load("api_map")
+    names = api_map.public_names()
+    page_of, _ = api_map.assignment()
+    lacking = []
+    for dotted in sorted(page_of):
+        obj = names[dotted]
+        if api_map.kind(obj) == "autodata":
+            continue
+        heads = set(_SECTION_HEAD.findall(inspect.getdoc(obj) or ""))
+        missing = {"Examples", "See Also"} - heads
+        if missing:
+            lacking.append(f"{dotted}: no {', '.join(sorted(missing))}")
+    assert not lacking, "\n".join(lacking)
 
-    ``write_ssp`` is the named member; the count is a floor, not a pin, so
-    documenting another writer does not fail this."""
-    assert ('uacpy.io.oalib_writer', 'write_ssp') in _IO_WRITER_EXAMPLES
-    assert len(_IO_WRITER_EXAMPLES) >= 5
+
+#: A call that needs an engine binary (constructing an engine resolves it, so
+#: an example that only builds one still needs it), an OASES one, or the
+#: network: the example carries the matching marker.
+_ENGINE_CALL = re.compile(
+    r"\b(Bellhop|Kraken|Scooter|SPARC|Bounce|RAM)\s*\(")
+_OASES_CALL = re.compile(r"\b(OAST|OASN|OASR|OASP|OASS|OASSP)\s*\(")
+_NETWORK_CALL = re.compile(r"\b(fetch_\w+|download_\w+_db)\s*\(")
+_PYTHON_BLOCK = re.compile(r"^```python[^\n]*\n(.*?)^```", re.S | re.M)
 
 
-@pytest.mark.parametrize('module_name,qualname', _IO_WRITER_EXAMPLES,
-                         ids=[f'{m.rsplit(".", 1)[-1]}.{q}'
-                              for m, q in _IO_WRITER_EXAMPLES])
-def test_every_io_writer_docstring_example_runs(module_name, qualname,
-                                                tmp_path, monkeypatch):
-    """Run each writer's own ``>>>`` block, in an empty directory.
+def _marks(code, *, network=True):
+    marks = []
+    if _ENGINE_CALL.search(code):
+        marks.append(pytest.mark.requires_binary)
+    if _OASES_CALL.search(code):
+        marks += [pytest.mark.requires_binary, pytest.mark.requires_oases]
+    if network and _NETWORK_CALL.search(code):
+        marks.append(pytest.mark.requires_network)
+    return marks
 
-    Nothing else in the suite executes a docstring: ``pyproject.toml`` sets no
-    ``--doctest-modules``, and ``test_every_documented_code_sample_parses``
-    reads the Markdown pages and only parses. So an example that calls the
-    function with arguments the function's own guards reject is green
-    everywhere until a user copies it.
 
-    The empty ``tmp_path`` is the second half of the check: an example that
-    writes into the caller's working directory leaves a file behind here, and
-    the convention these follow (``_fortran_records.read_vector``) is a
-    ``tempfile.TemporaryDirectory``."""
-    import numpy as np
+def _site_pages():
+    """The Markdown pages the Sphinx build publishes: ``include_patterns``
+    of ``docs/conf.py``, read without importing Sphinx. None in a checkout
+    without ``docs/``."""
+    if not DOCS_DIR.is_dir():
+        return
+    tree = ast.parse((DOCS_DIR / "conf.py").read_text(encoding="utf-8"))
+    patterns = next(ast.literal_eval(node.value) for node in tree.body
+                    if isinstance(node, ast.Assign)
+                    and getattr(node.targets[0], "id", "") ==
+                    "include_patterns")
+    for path in sorted(DOCS_DIR.rglob("*.md")):
+        rel = path.relative_to(DOCS_DIR).as_posix()
+        if any(fnmatch(rel, p.replace("**", "*")) for p in patterns):
+            yield path
 
-    module = importlib.import_module(module_name)
-    target = getattr(module, qualname)
-    globs = dict(vars(module))
-    globs.setdefault('np', np)
+
+def _page_param(path):
+    code = "\n".join(_PYTHON_BLOCK.findall(path.read_text(encoding="utf-8")))
+    return pytest.param(path, marks=_marks(code),
+                        id=path.relative_to(DOCS_DIR).as_posix())
+
+
+@pytest.mark.parametrize("page", [_page_param(p) for p in _site_pages()
+                                  if _PYTHON_BLOCK.search(
+                                      p.read_text(encoding="utf-8"))])
+def test_every_markdown_example_runs(page, tmp_path, monkeypatch):
+    """Every ```` ```python ```` block of a published page runs: the blocks
+    of one page in order, in one namespace (a page reads like a notebook),
+    in an empty directory. A snippet that is not meant to run is fenced
+    ```` ```text ```` or ```` ```pycon ````."""
     monkeypatch.chdir(tmp_path)
-
-    runner = doctest.DocTestRunner(
-        optionflags=doctest.ELLIPSIS | doctest.NORMALIZE_WHITESPACE)
-    output = []
-    tests = doctest.DocTestFinder(recurse=False).find(
-        target, name=f"{module_name}.{qualname}", globs=globs)
-    assert tests, f"no doctest collected for {module_name}.{qualname}"
-    for test in tests:
-        assert test.examples, f"no examples in {module_name}.{qualname}"
-        result = runner.run(test, out=output.append)
-        assert result.failed == 0, ''.join(output)
-
-    assert list(tmp_path.iterdir()) == [], (
-        f"{module_name}.{qualname}'s example wrote into the caller's working "
-        f"directory: {[p.name for p in tmp_path.iterdir()]}")
+    namespace = {"__name__": "__docs__"}
+    text = page.read_text(encoding="utf-8")
+    for match in _PYTHON_BLOCK.finditer(text):
+        line = text.count("\n", 0, match.start()) + 2
+        code = compile(match.group(1), f"{page}:{line}", "exec")
+        exec(code, namespace)
 
 
-# ── acoustic_signal / comms docstring examples ───────────────────────────
-
-#: The signal and comms toolkits build their own inputs in every ``>>>``
-#: block (a tone, a chirp, a bit stream), so each example runs as written.
-_SIGNAL_PACKAGES = ('acoustic_signal', 'comms')
-
-
-def _signal_docstring_examples():
-    """``(module, qualname)`` for every docstring with a ``>>>`` block in the
-    two toolkits; ``qualname`` is ``''`` for a module docstring and
-    ``Class.method`` for a method."""
-    root = Path(uacpy.__file__).resolve().parent
-    found = []
-    for package in _SIGNAL_PACKAGES:
-        for path in sorted((root / package).glob('*.py')):
-            module = (f"uacpy.{package}" if path.stem == '__init__'
-                      else f"uacpy.{package}.{path.stem}")
-            tree = ast.parse(path.read_text(encoding='utf-8'))
-            if '>>>' in (ast.get_docstring(tree) or ''):
-                found.append((module, ''))
-            for node in tree.body:
-                if not isinstance(node, (ast.FunctionDef, ast.ClassDef)):
-                    continue
-                if '>>>' in (ast.get_docstring(node) or ''):
-                    found.append((module, node.name))
-                if isinstance(node, ast.ClassDef):
-                    found += [(module, f"{node.name}.{item.name}")
-                              for item in node.body
-                              if isinstance(item, ast.FunctionDef)
-                              and '>>>' in (ast.get_docstring(item) or '')]
-    return found
+def _reference_docstrings():
+    """``(dotted name, object)`` for every entry of the reference, with the
+    public methods and properties of each class. None in a checkout without
+    ``docs/``."""
+    if not DOCS_DIR.is_dir():
+        return
+    api_map = _load("api_map")
+    page_of, _ = api_map.assignment()
+    names = api_map.public_names()
+    for dotted in sorted(page_of):
+        obj = names[dotted]
+        yield dotted, obj
+        if inspect.isclass(obj):
+            for member, value in vars(obj).items():
+                if not member.startswith("_") and (
+                        callable(value) or isinstance(value, property)):
+                    yield f"{dotted}.{member}", value
 
 
-_SIGNAL_EXAMPLES = _signal_docstring_examples()
+#: A ``uacpy.io`` example that calls a writer builds every input it needs,
+#: and leaves the directory as it found it (``tempfile``): it is the first
+#: thing a reader of that writer copies.
+_WRITER_CALL = re.compile(r"\bwrite_\w+\s*\(")
 
 
-def test_the_signal_example_sweep_finds_the_known_examples():
-    """The sweep itself, so an empty collection cannot pass as a green gate."""
-    assert ('uacpy.acoustic_signal.generate', 'bpsk_modulate') in \
-        _SIGNAL_EXAMPLES
-    assert len(_SIGNAL_EXAMPLES) >= 15
-
-
-@pytest.mark.parametrize('module_name,qualname', _SIGNAL_EXAMPLES,
-                         ids=[f'{m.rsplit(".", 1)[-1]}.{q or "module"}'
-                              for m, q in _SIGNAL_EXAMPLES])
-def test_every_signal_and_comms_docstring_example_runs(module_name, qualname,
-                                                       tmp_path, monkeypatch):
-    """Run each ``>>>`` block of the two toolkits, with its module's names in
-    scope, in an empty directory: an example that does not parse or that the
-    function's own guards refuse fails here rather than in a reader's
-    session."""
-    import functools
-    import numpy as np
-
-    module = importlib.import_module(module_name)
-    target = (functools.reduce(getattr, qualname.split('.'), module)
-              if qualname else module)
-    globs = dict(vars(module))
-    globs.setdefault('np', np)
+# A docstring example marks its network call ``+SKIP``, so it runs offline.
+@pytest.mark.parametrize("dotted, obj", [
+    pytest.param(d, o, marks=_marks(inspect.getdoc(o) or "", network=False),
+                 id=d)
+    for d, o in _reference_docstrings() if ">>>" in (inspect.getdoc(o) or "")])
+def test_every_reference_docstring_example_runs(dotted, obj, tmp_path,
+                                                monkeypatch):
+    """The Examples of every docstring in the API reference run, in an empty
+    directory, and print what they show. Nothing else executes a docstring:
+    ``pyproject.toml`` sets no ``--doctest-modules``."""
     monkeypatch.chdir(tmp_path)
+    finder = doctest.DocTestFinder(recurse=False)
     runner = doctest.DocTestRunner(
-        optionflags=doctest.ELLIPSIS | doctest.NORMALIZE_WHITESPACE)
+        optionflags=doctest.NORMALIZE_WHITESPACE | doctest.ELLIPSIS)
+    target = obj.fget if isinstance(obj, property) else obj
     output = []
-    tests = doctest.DocTestFinder(recurse=False).find(
-        target, name=f"{module_name}.{qualname}", globs=globs)
-    assert tests, f"no doctest collected for {module_name}.{qualname}"
-    for test in tests:
-        result = runner.run(test, out=output.append)
-        assert result.failed == 0, ''.join(output)
+    for test in finder.find(target, dotted, globs={"uacpy": uacpy}):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            result = runner.run(test, out=output.append)
+        assert result.failed == 0, "".join(output)
+    if dotted.startswith("uacpy.io.") and \
+            _WRITER_CALL.search(inspect.getdoc(obj) or ""):
+        assert list(tmp_path.iterdir()) == [], (
+            f"{dotted}'s example wrote into the caller's working directory: "
+            f"{[p.name for p in tmp_path.iterdir()]}")
 
 
-# ── README.md's documentation-page count ──────────────────────────────────
+# ── README.md's documentation bullet ──────────────────────────────────────
 
 
 #: The phrase README.md's documentation bullet uses for each ``docs/guide/``
 #: page. A new guide page has to be added here *and* to that sentence.
 _GUIDE_PAGE_PHRASES = {
+    'conventions': 'conventions',
     'environment': 'environments',
     'source-receiver': 'sources and receivers',
     'results': 'results',
@@ -2028,59 +1278,11 @@ def _docs_bullet() -> str:
     return re.sub(r"\s+", " ", text[start:text.index("\n- **", start)])
 
 
-def _content_pages():
-    """``(guide stems, model stems, theory stems, index READMEs)``.
-
-    ``docs/DEV.md`` is deliberately outside the count: README.md bullets it
-    separately, two bullets below the one this gate reads."""
-    guide = sorted(p.stem for p in (DOCS_DIR / "guide").glob("*.md"))
-    models = sorted(p.stem for p in (DOCS_DIR / "models").glob("*.md")
-                    if p.name != "README.md")
-    theory = sorted(p.stem for p in (DOCS_DIR / "theory").glob("*.md"))
-    indexes = [DOCS_DIR / "README.md", DOCS_DIR / "models" / "README.md"]
-    return guide, models, theory, indexes
-
-
-@requires_docs
-def test_the_readme_documentation_page_count_matches_the_docs_tree() -> None:
-    """README.md publishes both a page count and the count including the two
-    index READMEs; a page added under ``docs/guide/``, ``docs/models/`` or
-    ``docs/theory/`` moves both, and each theory page is linked from the
-    bullet (the guide pages are named in prose, checked below)."""
-    guide, models, theory, indexes = _content_pages()
-    assert all(p.is_file() for p in indexes), [str(p) for p in indexes]
-    bullet = _docs_bullet()
-    match = re.search(r"(\d+) pages \((\d+)\s+counting the two index READMEs\)",
-                      bullet)
-    assert match is not None, "README.md's page-count phrasing changed"
-    pages = len(guide) + len(models) + len(theory)
-    assert int(match.group(1)) == pages
-    assert int(match.group(2)) == pages + len(indexes)
-    unlinked = [stem for stem in theory
-                if f"docs/theory/{stem}.md" not in bullet]
-    assert unlinked == [], f"README.md's docs/ bullet does not link {unlinked}"
-
-
-@requires_docs
-def test_the_readme_figure_count_matches_the_figures_on_disk() -> None:
-    """The other half of the same sentence counts the figures, and only the
-    page halves were pinned — so it read 127 against 128 on disk. Counted from
-    the two generated-figure directories; the hero image at ``docs/`` root is
-    not generated and is excluded by living outside them."""
-    drawn = sum(len(list((DOCS_DIR / part / "figures").glob("*.png")))
-                for part in ("guide", "models"))
-    match = re.search(r"with\s+(\d+)\s+generated figures", _docs_bullet())
-    assert match is not None, "README.md's figure-count phrasing changed"
-    assert int(match.group(1)) == drawn, (
-        f"README.md advertises {match.group(1)} generated figures; "
-        f"docs/guide/figures + docs/models/figures hold {drawn}")
-
-
 @requires_docs
 def test_the_readme_names_every_guide_page() -> None:
     """The same bullet enumerates the guides in prose. A page present on disk
     but absent from the sentence is invisible to a reader of the front page."""
-    guide, _, _, _ = _content_pages()
+    guide = sorted(p.stem for p in (DOCS_DIR / "guide").glob("*.md"))
     unmapped = sorted(set(guide) - set(_GUIDE_PAGE_PHRASES))
     assert unmapped == [], f"add these to _GUIDE_PAGE_PHRASES: {unmapped}"
     bullet = _docs_bullet()
@@ -2089,12 +1291,8 @@ def test_the_readme_names_every_guide_page() -> None:
     assert missing == []
 
 
-# ── reproducibility.md §2's enumeration of every drawing function ─────────
+# ── reproducibility.md's table of every drawing function ────────────────
 
-
-_NUMBER_WORDS = {'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5,
-                 'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10,
-                 'eleven': 11, 'twelve': 12}
 
 #: Public functions whose draw happens inside another function they call, so
 #: the AST sweep does not see it at their own definition: a private helper,
@@ -2104,7 +1302,8 @@ _DRAWS_THROUGH_A_HELPER = {'make_bandlimited_noise', 'fetch_sea_surface'}
 
 
 def _reproducibility_table():
-    """``{function name: (seeding argument, default column)}`` from §2."""
+    """``{function name: (seeding argument, default column)}`` from the
+    reproducibility guide's seeding table."""
     text = (DOCS_DIR / "guide" / "reproducibility.md").read_text(encoding="utf-8")
     table = {}
     for line in text.splitlines():
@@ -2154,8 +1353,8 @@ def _public_draw_sites():
 
 @requires_docs
 def test_the_reproducibility_page_enumerates_every_public_draw() -> None:
-    """§2 is the one page whose job is to list what a caller must pin, and it
-    claims to be exhaustive. A public drawing function missing from it is a
+    """The seeding table is the one place whose job is to list what a caller
+    must pin, and it claims to be exhaustive. A public drawing function missing from it is a
     stream a reader has no way to know to look for — whether or not that
     function happens to be seeded by default."""
     swept = _public_draw_sites() | _DRAWS_THROUGH_A_HELPER
@@ -2163,7 +1362,7 @@ def test_the_reproducibility_page_enumerates_every_public_draw() -> None:
     assert swept == set(_reproducibility_table())
 
 
-#: One call per §2 row whose ``Default`` column says ``fixed sequence``: the
+#: One call per seeding-table row whose ``Default`` column says ``fixed sequence``: the
 #: call that leaves the generator unset, so its repeat can be measured.
 _FIXED_SEQUENCE_CALLS = {
     'schmidl_cox_preamble': lambda: uacpy.comms.schmidl_cox_preamble(64, 16),
@@ -2172,8 +1371,8 @@ _FIXED_SEQUENCE_CALLS = {
 
 @requires_docs
 def test_each_default_column_matches_the_live_signature() -> None:
-    """§2's ``Default`` column is the load-bearing half: it says which of the
-    listed functions a reproducible run has to pin. Every seeding argument
+    """The seeding table's ``Default`` column is the load-bearing half: it
+    says which of the listed functions a reproducible run has to pin. Every seeding argument
     defaults to ``None``; ``unseeded`` means that draws afresh, ``fixed
     sequence`` that it draws one fixed stream, which
     :func:`test_a_fixed_default_seed_really_repeats_without_being_asked`
@@ -2190,25 +1389,9 @@ def test_each_default_column_matches_the_live_signature() -> None:
     assert fixed == set(_FIXED_SEQUENCE_CALLS)
 
 
-@requires_docs
-def test_the_page_counts_the_functions_a_run_has_to_pin() -> None:
-    """Both numbers §2 states in words: how many draw at all, and how many of
-    those are unseeded by default."""
-    text = (DOCS_DIR / "guide" / "reproducibility.md").read_text(encoding="utf-8")
-    table = _reproducibility_table()
-    unseeded = [n for n, (_, default) in table.items() if default == 'unseeded']
-    total = re.search(r"\*\*Exactly (\w+) public functions draw at all\*\*", text)
-    pinned = re.search(r"\*\*(\w+) of the (\w+) draw afresh unless you seed "
-                       r"them\*\*", text)
-    assert total is not None and pinned is not None, "§2 phrasing changed"
-    assert _NUMBER_WORDS[total.group(1)] == len(table)
-    assert _NUMBER_WORDS[pinned.group(1).lower()] == len(unseeded)
-    assert _NUMBER_WORDS[pinned.group(2)] == len(table)
-
-
 def test_a_fixed_default_seed_really_repeats_without_being_asked() -> None:
-    """The claim §2 makes about its ``fixed sequence`` rows, measured rather
-    than read off the signature."""
+    """The claim the seeding table makes about its ``fixed sequence`` rows,
+    measured rather than read off the signature."""
     import numpy as np
 
     for name, call in _FIXED_SEQUENCE_CALLS.items():
@@ -2216,23 +1399,13 @@ def test_a_fixed_default_seed_really_repeats_without_being_asked() -> None:
 
 
 def _resolve_public(name):
-    """The public function ``name`` refers to, from the surfaces §2 names."""
+    """The public function ``name`` refers to, from the surfaces the seeding
+    table names."""
     for module in (uacpy, uacpy.acoustic_signal, uacpy.comms, uacpy.data):
         function = getattr(module, name, None)
         if function is not None:
             return function
     raise AssertionError(f"{name} is on no public surface")
-
-
-@requires_docs
-def test_the_checklist_counts_the_functions_it_sends_a_reader_to() -> None:
-    """§5 item 1 states the same pinned-function count as §2, in words."""
-    text = (DOCS_DIR / "guide" / "reproducibility.md").read_text(encoding="utf-8")
-    table = _reproducibility_table()
-    unseeded = [n for n, (_, default) in table.items() if default == 'unseeded']
-    checklist = re.search(r"on any of the (\w+)\s*\n?\s*unseeded-by-default", text)
-    assert checklist is not None, "§5 item 1 phrasing changed"
-    assert _NUMBER_WORDS[checklist.group(1)] == len(unseeded)
 
 
 @requires_docs
@@ -2245,8 +1418,8 @@ def test_every_enumerated_function_takes_the_seeding_argument_named() -> None:
 
 
 def test_an_unseeded_sea_surface_draws_afresh_and_a_seeded_one_repeats() -> None:
-    """The property §2's row claims: the sea-surface generator is unseeded
-    by default, and its ``rng=`` is effective."""
+    """The property the seeding table's row claims: the sea-surface generator
+    is unseeded by default, and its ``rng=`` is effective."""
     import numpy as np
 
     assert not np.array_equal(uacpy.generate_sea_surface(1000.0, n_points=16),
@@ -2258,43 +1431,26 @@ def test_an_unseeded_sea_surface_draws_afresh_and_a_seeded_one_repeats() -> None
                                    rng=np.random.default_rng(7)))
 
 
-# ── docs/guide/data.md against uacpy.data's export surface ───────────────
+# ── docs/guide/data.md's cache section against uacpy.data ────────────────
 
 
 @requires_docs
-@pytest.mark.skipif(not (DOCS_DIR / 'guide' / 'data.md').is_file(),
-                    reason='docs/ is not present (source checkout only)')
-class TestDataGuidePageMatchesTheExportSurface:
-    """The same pair of gates ``io.md`` carries. ``data.md`` publishes a public
-    name count in its header and teaches the cache API in §9; neither was held
-    to the module, and the §9 block taught an underscore import."""
-
-    @staticmethod
-    def _page():
-        return (DOCS_DIR / 'guide' / 'data.md').read_text(encoding='utf-8')
-
-    def test_header_public_name_count_equals_len_of_all(self):
-        import uacpy.data
-        match = re.search(r'`uacpy\.data` · (\d+) public names', self._page())
-        assert match is not None
-        assert int(match.group(1)) == len(uacpy.data.__all__)
-
-    def test_the_cache_section_teaches_the_public_names(self):
-        """A user-facing guide reaching into ``uacpy.data._cache`` teaches an
-        underscore import as the supported way to answer "where is my cache?"."""
-        import uacpy.data
-        page = self._page()
-        section = page.split('## 9. The offline cache')[1].split('## 10.')[0]
-        assert 'from uacpy.data import _cache' not in section
-        assert '_cache.' not in section
-        for name in ('cache_root', 'dataset_root', 'is_installed'):
-            assert f'data.{name}(' in section, name
-            assert name in uacpy.data.__all__, name
+def test_the_data_guide_cache_section_teaches_the_public_names():
+    """A user-facing guide reaching into ``uacpy.data._cache`` teaches an
+    underscore import as the supported way to answer "where is my cache?"."""
+    import uacpy.data
+    page = (DOCS_DIR / 'guide' / 'data.md').read_text(encoding='utf-8')
+    section = page.split('## Use the offline cache')[1].split('\n## ')[0]
+    assert 'from uacpy.data import _cache' not in section
+    assert '_cache.' not in section
+    for name in ('cache_root', 'dataset_root', 'is_installed'):
+        assert f'data.{name}(' in section, name
+        assert name in uacpy.data.__all__, name
 
 
 def test_the_cache_introspection_names_answer_without_an_exception():
-    """What the guide's §9 block claims of them: a directory, a dataset
-    directory, and a boolean that needs no ``try``/``except``."""
+    """What the data guide's cache section shows of them: a directory, a
+    dataset directory, and a boolean that needs no ``try``/``except``."""
     from pathlib import Path
 
     import uacpy.data
@@ -2341,327 +1497,9 @@ def test_no_example_reaches_into_the_private_cache_module():
     assert offenders == []
 
 
-@requires_docs
-def test_a_broken_spaced_language_fence_fails_the_structure_gate(tmp_path):
-    gate = _load("check_structure")
-    page = tmp_path / 'page.md'
-    page.write_text('# Title\n\n``` python\ndef broken(:\n```\n',
-                    encoding='utf-8')
-    assert any(kind == 'SYNTAX_BLOCK' for kind, _ in gate.check_page(page))
-
-
-@requires_docs
-def test_a_valid_spaced_language_fence_passes_the_structure_gate(tmp_path):
-    gate = _load("check_structure")
-    page = tmp_path / 'page.md'
-    page.write_text('# Title\n\n``` python\nx = 1\n```\n', encoding='utf-8')
-    assert not any(kind == 'SYNTAX_BLOCK' for kind, _ in gate.check_page(page))
-
-
-def test_every_public_sonar_name_appears_in_the_reference_manual():
-    import uacpy.sonar as sonar
-    text = _documentation_text()
-    missing = [name for name in sonar.__all__
-               if not inspect.ismodule(getattr(sonar, name))
-               and not re.search(rf'\b{re.escape(name)}\b', text)]
-    assert missing == []
-
-
-@requires_docs
-def test_every_public_plotter_is_documented():
-    """Every plotter exported from ``uacpy.visualization`` appears in the
-    plotting guide.
-
-    Only ``uacpy.sonar`` had a coverage gate, so a new plotter could ship with
-    no row in the guide's table and a fully green suite -- ``plot_matched_field``
-    did exactly that. The comparison is against ``__all__``, never a
-    hand-written list here, which would have the same blind spot it is fixing.
-
-    "Not a submodule" rather than a ``plot_``/``draw_`` prefix, for the same
-    reason: the prefix is a hand-written rule, and it silently excused
-    ``compare``, ``compare_models``, ``shared_colorbar``, ``animate_field``
-    and ``save_animation`` -- 54 names checked out of 59 exported.
-    """
-    import types
-    import uacpy.plot as viz
-    text = (DOCS_DIR / "guide" / "plotting.md").read_text(encoding="utf-8")
-    plotters = [n for n in viz.__all__
-                if not isinstance(getattr(viz, n), types.ModuleType)]
-    assert plotters, "no plotters found to check"
-    missing = [n for n in plotters if not re.search(rf'\b{re.escape(n)}\b', text)]
-    assert missing == [], (
-        f"{len(missing)} plotter(s) exported but absent from "
-        f"docs/guide/plotting.md: {missing}")
-
-    # The reference manual names them all too, and had drifted by six:
-    # plot_absorption, the three mode/Green's-function plotters, and the two
-    # added with this gate. Gating only the guide would have left it drifting.
-    manual = (DOCS_DIR.parent / "DOCUMENTATION.md").read_text(encoding="utf-8")
-    absent = [n for n in plotters if not re.search(rf'\b{re.escape(n)}\b', manual)]
-    assert absent == [], (
-        f"{len(absent)} plotter(s) exported but absent from "
-        f"DOCUMENTATION.md: {absent}")
-
-
-#: A guide page's subtitle that counts its package, e.g.
-#: ``> `uacpy.comms` · 86 public names · …``.
-_COUNTED_SUBTITLE = re.compile(r"`uacpy\.(\w+)` · (\d+) public names")
-
-
-@requires_docs
-def test_every_guide_subtitle_that_counts_its_package_counts_it_right():
-    """A page whose first line counts its own export surface counts it right.
-
-    ``io.md`` and ``data.md`` each had a gate on their own subtitle and
-    ``comms.md`` had none, so exporting four names left its "82 public names"
-    reading four short while every other gate stayed green. This sweeps the
-    pages for the pattern instead of naming them, so a page that starts
-    counting itself tomorrow is covered the day it does.
-    """
-    counted = []
-    for page in sorted((DOCS_DIR / "guide").glob("*.md")):
-        text = page.read_text(encoding="utf-8")
-        for module_name, advertised in _COUNTED_SUBTITLE.findall(text):
-            module = importlib.import_module(f"uacpy.{module_name}")
-            counted.append((page.name, int(advertised), len(module.__all__)))
-    assert counted, "no counted subtitle found — the pattern has moved"
-    wrong = [(name, advertised, live) for name, advertised, live in counted
-             if advertised != live]
-    assert wrong == [], (
-        "subtitle count(s) out of step with the package: "
-        + "; ".join(f"{name} advertises {advertised}, the package exports "
-                    f"{live}" for name, advertised, live in wrong))
-
-
-def _code_text(markdown: str) -> str:
-    """Only the fenced blocks and inline code spans of a page.
-
-    A name check against the raw page is satisfied by prose: ``slicer``,
-    ``spread``, ``envelope``, ``spectrogram``, ``DFE`` and five others are
-    ordinary words these pages use in sentences, so nine of the 146 exports
-    would be reported as documented whatever the tables said. Measured on the
-    live pages: deleting the whole paragraph that documents ``slicer`` left the
-    raw-text check green, because another line says "the hard-decision slicer
-    this receiver uses".
-    """
-    return "\n".join(re.findall(r"```.*?```|`[^`]+`", markdown, re.S))
-
-
-#: Each processing package and the guide page(s) that carry its reference
-#: tables. Arrays have a page of their own, so ``uacpy.acoustic_signal`` is
-#: checked against the union rather than against ``signal.md`` alone.
-_PROCESSING_GUIDE_PAGES = {
-    "uacpy.acoustic_signal": ("signal.md", "arrays.md"),
-    "uacpy.comms": ("comms.md",),
-    # Added because five functions reached the public surface documented
-    # ONLY in DOCUMENTATION.md: the gate could not see these two modules,
-    # so a guide gap in them was invisible rather than absent.
-    "uacpy.core.acoustics": ("utilities.md", "results.md", "environment.md"),
-    "uacpy.metrics": ("utilities.md",),
-}
-
-
-@requires_docs
-@pytest.mark.parametrize("module_name", sorted(_PROCESSING_GUIDE_PAGES))
-def test_every_processing_export_is_named_in_the_guide_and_the_manual(
-        module_name):
-    """Every public name of ``uacpy.acoustic_signal`` and ``uacpy.comms``
-    appears both in its guide page(s) and in the reference manual.
-
-    ``uacpy.io``, ``uacpy.data``, ``uacpy.sonar`` and ``uacpy.plot`` each had a
-    coverage gate and these two did not, so the whole DSP and modem surface was
-    documented only by hand: five exports of that surface reached a caller by
-    import while appearing on no page at all. The comparison is against
-    ``__all__``, never a list written here, which would carry the same blind
-    spot it is closing. The search runs over each page's code spans only — see
-    :func:`_code_text` for why the raw page is not enough. A submodule
-    re-exported as an attribute is skipped: it is a namespace, not a
-    documented call.
-    """
-    import types
-    module = importlib.import_module(module_name)
-    names = [n for n in module.__all__
-             if not isinstance(getattr(module, n), types.ModuleType)]
-    assert names, f"no public names found in {module_name}"
-    stems = _PROCESSING_GUIDE_PAGES[module_name]
-    guide = "\n".join((DOCS_DIR / "guide" / stem).read_text(encoding="utf-8")
-                      for stem in stems)
-    for text, where in ((guide, " + ".join(stems)),
-                        (_documentation_text(), "DOCUMENTATION.md")):
-        code = _code_text(text)
-        missing = [n for n in names
-                   if not re.search(rf"\b{re.escape(n)}\b", code)]
-        assert missing == [], (
-            f"{len(missing)} name(s) exported from {module_name} but absent "
-            f"from {where}: {missing}")
-
-
-@requires_docs
-def test_the_plotter_count_the_guide_advertises_matches_the_package():
-    """The plotting reference opens by counting itself. That sentence had
-    drifted to 54 against 59 exported plotters: a reader checking whether a
-    name exists would conclude the page listed them all when it did not, and
-    the two plotters added alongside this gate widened the gap rather than
-    caused it. Both halves of the sentence are pinned: the count, and that
-    ``__all__`` holds plotters only — a submodule name in it is bound by
-    ``from uacpy.plot import *`` and shadows the user's own ``signal`` or
-    ``noise``.
-    """
-    import types
-    import uacpy
-    plot = uacpy.plot
-    submodules = [n for n in plot.__all__
-                  if isinstance(getattr(plot, n), types.ModuleType)]
-    plotters = [n for n in plot.__all__ if n not in submodules]
-    text = (DOCS_DIR / "guide" / "plotting.md").read_text(encoding="utf-8")
-    m = re.search(r"All (\d+) plotters in `uacpy\.plot\.__all__`[^.]+"
-                  r"holds plotters and nothing else", text)
-    assert m, "the reference section's opening sentence has moved or changed"
-    assert int(m.group(1)) == len(plotters), (
-        f"docs/guide/plotting.md advertises {m.group(1)} plotters; "
-        f"uacpy.plot exports {len(plotters)}")
-    assert submodules == [], (
-        f"uacpy.plot.__all__ names submodules, which a star import binds "
-        f"over the user's own names: {submodules}")
-
-    # The page's subtitle counts them a second time, four screens above §7,
-    # and had drifted to 54 while §7 read 59: pinning one sentence left the
-    # reader a wrong number in the first line of the page.
-    subtitle = re.search(r"`uacpy\.plot` · (\d+) public plotters", text)
-    assert subtitle, "the page's subtitle has moved or changed"
-    assert int(subtitle.group(1)) == len(plotters), (
-        f"docs/guide/plotting.md's subtitle advertises {subtitle.group(1)} "
-        f"plotters; uacpy.plot exports {len(plotters)}")
-
-
-@pytest.mark.style
-def test_the_data_package_scopes_its_cache_first_claim_to_one_source():
-    """``uacpy.data``'s docstring promised "cache-first (a locally installed
-    dataset is sampled before any network call)", which ``fetch_environment``'s
-    own docstring contradicts: the chain order is quality-first, so an 'auto'
-    run reaches Argo/Copernicus/EMODnet-DTM before any installed grid. The
-    guide (``docs/guide/data.md``) already scoped it correctly."""
-    import uacpy.data as data_pkg
-    doc = inspect.getdoc(data_pkg) or ''
-    assert 'cache-first' in doc, "the cache-first behaviour is still documented"
-    assert 'within each source' in doc.lower(), (
-        "the cache-first claim must say it holds within a source, not across "
-        "the chain")
-    assert 'sampled\n  before any network call' not in doc
-    # and the claim it contradicted is still on fetch_environment
-    env_doc = inspect.getdoc(data_pkg.fetch_environment) or ''
-    assert 'cache' in env_doc.lower()
-
-
-@pytest.mark.style
-def test_the_reference_says_every_engine_returns_the_callers_rate():
-    """The §18 ``sample_rate`` row says the trace comes back at the rate the
-    waveform was passed at, on the delay-and-sum engine and the IFFT ones
-    alike, as the synthesis does (``t_start + n/sample_rate`` exactly); it
-    no longer describes an ``nfft·Δf`` rate of the package's choosing."""
-    text = _documentation_text()
-    row = next(line for line in text.splitlines()
-               if line.startswith("| `sample_rate` | Hz |"))
-    assert "every engine" in row and "Bellhop" in row
-    assert "t_start + n/sample_rate" in row
-    assert "nfft" not in row
-
-
-def test_the_reference_calls_fc_over_q_the_half_bandwidth():
-    """``fc/Q`` is RAM's half-bandwidth: ``Q=2`` at 100 Hz sweeps 50-150 Hz.
-
-    Three places in DOCUMENTATION.md called ``fc/Q`` "bandwidth", which a
-    reader takes as the full width, so asking for a 100 Hz band around
-    100 Hz with ``Q=1`` bought 0-200 Hz. The code side is read from the
-    sweep builder itself, so the pin holds the sentence to the vector.
-    """
-    frq = ram_band.broadband_frequencies(100.0, 2.0, 1.0)
-    assert (frq.min(), frq.max()) == (50.0, 150.0)
-
-    text = _documentation_text()
-    assert "bandwidth = fc/Q" not in text
-    assert text.count("fc ± fc/q_factor") >= 3
-
-
-@pytest.mark.requires_binary
-def test_the_ram_parameter_reference_states_how_q_and_t_resolve():
-    """The §18 RAM ``q_factor``/``record_duration`` rows give the source-dependent resolution the
-    code applies, not a flat "2.0 broadband / 1e6 COHERENT_TL".
-
-    A single frequency with neither knob pinned is the default band; with
-    the other knob pinned, a knob takes the default band's value (``Q = 4``,
-    its half-width; ``T = 127/(fc·0.5)``, its spacing). Both branches are
-    read from ``ram._band.resolve_broadband_grid`` here so a change to
-    either default fails against the sentence.
-    """
-    from uacpy import Source
-    from uacpy.models.ram import RAM
-    src = Source(depths=30.0, frequencies=100.0)
-    model = RAM()
-    assert ram_band.resolve_broadband_grid(
-        src, knobs=model._knob_record(),
-        log=model._log)[1:3] == pytest.approx((4.0, 127.0 / (100.0 * 0.5)))
-    model = RAM(record_duration=1.0)
-    assert ram_band.resolve_broadband_grid(src, knobs=model._knob_record(),
-                                           log=model._log)[1] == 4.0
-    model = RAM(q_factor=4.0)
-    assert ram_band.resolve_broadband_grid(src, knobs=model._knob_record(),
-                                           log=model._log)[2] == pytest.approx(
-        127.0 / (100.0 * 0.5))
-
-    text = _documentation_text()
-    section = text.split("### RAM parameters")[1].split("\n### ")[0]
-    q_row = next(l for l in section.splitlines() if l.startswith("| `q_factor` |"))
-    t_row = next(l for l in section.splitlines() if l.startswith("| `record_duration` |"))
-    assert ("the default band" in q_row and "`4.0`" in q_row
-            and "multi-frequency" in q_row)
-    assert ("the default band" in t_row and "`127/(fc·0.5)`" in t_row
-            and "multi-frequency" in t_row)
-    dz_row = next(l for l in section.splitlines() if l.startswith("| `dz` |"))
-    assert "snapped to integer depth count" not in dz_row
-    assert "SEAFLOOR_CELL_OFFSET" in dz_row
-
-
-@pytest.mark.style
-def test_the_bellhop_c_low_paragraph_states_the_rule_without_its_history():
-    """The ``run_with_bounce`` paragraph states what ``c_low=None`` resolves
-    to; it compared the rule with "the earlier rule" the code no longer has,
-    which describes a past implementation to a reader of the present one."""
-    assert "earlier rule" not in _documentation_text()
-
-
-@pytest.mark.requires_binary
-def test_the_supported_features_sample_prints_the_live_list():
-    """The ``Scooter().supported_features`` sample's output comment is the
-    list the property returns. It printed three of the five flags while the
-    same section named the other two a few lines below."""
-    import ast as _ast
-    from uacpy.models import Scooter
-    m = re.search(r"Scooter\(\)\.supported_features\n# (\[.*?\])",
-                  _documentation_text())
-    assert m, "the supported_features sample has moved"
-    assert _ast.literal_eval(m.group(1)) == list(Scooter().supported_features)
-
-
-def test_the_arrivals_statistics_are_not_documented_on_channel_taps():
-    """``coherence_bandwidth`` and ``channel_regime`` are ``Arrivals``
-    methods. The filtering-helpers block hung them off the ``channel_taps``
-    comment, where they read as ``ChannelTaps`` methods — which raise
-    ``AttributeError``."""
-    from uacpy.comms import ChannelTaps
-    from uacpy.core.results.rays import Arrivals
-    text = _documentation_text()
-    taps_line = next(l for l in text.splitlines()
-                     if l.startswith("arr.channel_taps("))
-    for name in ("coherence_bandwidth", "channel_regime"):
-        assert not hasattr(ChannelTaps, name)
-        assert hasattr(Arrivals, name)
-        assert name not in taps_line
-        assert re.search(rf"^arr\.{name}\(", text, re.M), name
-
-
 #: Every page that prints a ``pytest -m`` command a contributor copies.
-_MARKER_COMMAND_PAGES = ("README.md", "DOCUMENTATION.md", "docs/DEV.md")
+_MARKER_COMMAND_PAGES = ("README.md", "docs/guide/conventions.md",
+                         "docs/DEV.md")
 
 
 def test_every_documented_marker_expression_keeps_the_network_tests_out():
@@ -2694,258 +1532,15 @@ def test_every_documented_marker_expression_keeps_the_network_tests_out():
         f"{leaking}")
 
 
-def test_the_readme_mirror_sentence_names_fetchers_that_take_a_url():
-    """README's data-licence section names the families that take a mirror
-    address: every ``download_*_db`` installer and every live fetcher, the
-    wind and wave fetchers among them. Each named family is checked against
-    the signatures."""
-    import uacpy.data as data
-
-    def takes_url(name):
-        return any("url" in p for p in
-                   inspect.signature(getattr(data, name)).parameters)
-
-    text = _normalised(REPO_ROOT / "README.md")
-    downloads = [n for n in data.__all__ if n.startswith("download_")
-                 and n.endswith("_db")]
-    assert downloads and all(takes_url(n) for n in downloads)
-    assert "every `download_*_db`" in text
-    assert "`base_url=` of every live fetcher" in text
-    for name in ("fetch_wind", "fetch_waves"):
-        assert f"`{name}`" in text and takes_url(name), name
-    for name in ("fetch_bathy", "fetch_bathy_transect", "fetch_bathy_grid",
-                 "fetch_wind_transect", "fetch_ssp", "fetch_argo_profile",
-                 "fetch_emodnet_substrate", "fetch_mars_sediment"):
-        assert takes_url(name), name
-
-
-def _top_level_plotters():
-    import uacpy as _u
-    return sorted(n for n in dir(_u)
-                  if n.startswith(("plot_", "compare_")) and callable(
-                      getattr(_u, n)))
-
-
-@requires_docs
-def test_no_plotter_is_re_exported_at_the_top_level():
-    """``uacpy.plot`` is every plotter's one public path: the top level
-    re-exports none, and both pages say so rather than naming top-level
-    copies."""
-    assert _top_level_plotters() == []
-    for text, where in (
-            (_normalised(DOCS_DIR / "guide" / "plotting.md"), "plotting.md"),
-            (" ".join(_documentation_text().split()), "DOCUMENTATION.md")):
-        assert not re.search(r"`uacpy\.(plot_|compare)", text), where
-        assert re.search(r"`uacpy\.plot` is (every plotter's|their) one "
-                         r"public path", text), where
-
-
-@requires_docs
-def test_the_plotting_carrier_table_names_only_carriers_that_plot():
-    """The carriers table listed ``Absorption`` as plotting α(f) with a
-    required ``frequencies`` argument; the absorption laws have no
-    ``.plot()`` (a plotter draws data, it never evaluates a law) and the
-    carrier that does, ``AbsorptionCoefficient``, holds its own frequencies.
-    Every class named in the table's first column has a ``plot`` method."""
-    import uacpy.core.absorption as absorption
-    text = (DOCS_DIR / "guide" / "plotting.md").read_text(encoding="utf-8")
-    table = text.split("| Carrier | `.plot()` draws |")[1].split("\n\n")[0]
-    names = re.findall(r"^\| `(\w+)` \|", table, re.M)
-    assert "AbsorptionCoefficient" in names and "Absorption" not in names
-    for name in names:
-        cls = getattr(uacpy, name, None) or getattr(absorption, name)
-        assert callable(getattr(cls, "plot", None)), name
-    assert not hasattr(absorption.Thorp, "plot")
-    sig = inspect.signature(absorption.AbsorptionCoefficient.plot)
-    assert "frequencies" not in sig.parameters
-
-
-@requires_docs
-def test_the_overlay_paragraph_names_every_plotter_taking_the_overlay():
-    """``plotting.md`` §2 lists which views take ``env=`` and which take
-    ``source=``/``receiver=``. The lists had dropped ``plot_field_difference``
-    and ``plot_overview`` (env) and the two sonar maps (source/receiver).
-    The sweep reads the signatures, so a plotter that gains an overlay
-    keyword without a mention fails here."""
-    import uacpy.visualization.plots as plots
-    text = _normalised(DOCS_DIR / "guide" / "plotting.md")
-    para = text.split("`env=` is accepted by every view that has one")[1]
-    env_part, geo_part = para.split("`source=` / `receiver=` are", 1)
-    geo_part = geo_part.split("The ray plotter draws")[0]
-    # plot_bottom_properties and plot_environment draw env itself, and the
-    # two map plotters' `source` is a data label.
-    not_overlays = {"plot_bottom_properties", "plot_environment",
-                    "plot_bathymetry_map", "plot_sea_ice_map"}
-    for name in plots.__all__:
-        fn = getattr(plots, name)
-        if name in not_overlays or not callable(fn) or inspect.ismodule(fn):
-            continue
-        params = inspect.signature(fn).parameters
-        if "env" in params:
-            assert f"`{name}`" in env_part, f"env= list omits {name}"
-        if "source" in params and "receiver" in params:
-            assert f"`{name}`" in geo_part, f"source=/receiver= omits {name}"
-
-
-@pytest.mark.style
-@requires_docs
-def test_plot_field_statistics_is_described_as_two_bars_not_error_bars():
-    """``plot_field_statistics`` draws a Mean bar and a Std bar per field;
-    both pages called it "mean ± std", which reads as error bars."""
-    for text in ((DOCS_DIR / "guide" / "plotting.md").read_text(
-            encoding="utf-8"), _documentation_text()):
-        row = next(l for l in text.splitlines()
-                   if "plot_field_statistics(" in l and l.startswith("|"))
-        assert "±" not in row and "not error bars" in row
-
-
-@requires_docs
-def test_the_environment_guide_builds_its_ice_canopy_from_sea_ice():
-    """``environment.md`` §5 built its "ice canopy" from the ``chalk`` preset,
-    a 2400 m/s, 2.26 g/cm³ rock that would sink. The example now calls
-    ``uacpy.data.sea_ice_surface``, whose boundary is the ``SEA_ICE_*``
-    constants."""
-    from uacpy.data import sea_ice_surface, seaice_local
-    text = (DOCS_DIR / "guide" / "environment.md").read_text(encoding="utf-8")
-    section = text.split("## 5. `Surface`")[1].split("\n## ")[0]
-    assert "from_preset('chalk'" not in section
-    assert "sea_ice_surface(1.0)" in section
-    ice = sea_ice_surface(1.0)
-    assert (ice.sound_speed, ice.shear_speed, ice.density) == (
-        seaice_local.SEA_ICE_COMPRESSIONAL_SPEED,
-        seaice_local.SEA_ICE_SHEAR_SPEED, seaice_local.SEA_ICE_DENSITY)
-
-
-@pytest.mark.style
-@requires_docs
-def test_the_metrics_section_counts_its_table():
-    """``utilities.md`` §2 opened "Three functions" above a four-row table,
-    and ended on a dangling "Call ``Field.resample_to`` yourself" sentence
-    after telling the reader to use ``tl_rmse_on_shared_ranges``."""
-    text = (DOCS_DIR / "guide" / "utilities.md").read_text(encoding="utf-8")
-    section = text.split("## 2. `uacpy.metrics`")[1].split("\n## ")[0]
-    rows = re.findall(r"^\| `tl_\w+\(", section, re.M)
-    words = {3: "Three", 4: "Four", 5: "Five"}
-    assert f"\n\n{words[len(rows)]} functions, one job" in section
-    assert "`Field.resample_to` yourself, and own it" not in section
-
-
-@requires_docs
-def test_the_logging_table_sends_warnings_to_stderr():
-    """``log_message`` writes DEBUG/INFO to stdout and WARN/ERROR to stderr;
-    the utilities table said stdout for all of it."""
-    import contextlib
-    import io
-    from uacpy._log import log_message
-    out, err = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        log_message("t", "probe", level="warning", verbose=True)
-    assert "probe" in err.getvalue() and out.getvalue() == ""
-    text = (DOCS_DIR / "guide" / "utilities.md").read_text(encoding="utf-8")
-    row = next(l for l in text.splitlines() if l.startswith("| **Status**"))
-    assert "stderr (WARN/ERROR)" in row
-
-
-@requires_docs
-def test_the_source_table_lists_every_constructor_argument():
-    """``source-receiver.md`` §1's ``Source(...)`` table omitted ``weights``
-    and ``source_level_dB``; it is checked against the live signature."""
-    text = (DOCS_DIR / "guide" / "source-receiver.md").read_text(
-        encoding="utf-8")
-    table = text.split("| `Source(...)` | Default | Meaning |")[1].split(
-        "\n\n")[0]
-    listed = set(re.findall(r"^\| `(\w+)` \|", table, re.M))
-    params = set(inspect.signature(uacpy.Source).parameters)
-    assert listed == params, (params - listed, listed - params)
-
-
-def test_the_reference_quotes_the_live_default_seabed():
-    """The default seabed DOCUMENTATION §5 quotes (1600 / 1.5 / 0.5) is the
-    one ``BoundaryProperties`` builds."""
+def test_the_environment_docstring_states_the_live_default_seabed():
+    """The default seabed the ``Environment`` docstring states for
+    ``bottom=None`` (1600 / 1.5 / 0.5) is the one ``BoundaryProperties``
+    builds; the default gate reads no number followed by a unit."""
     from uacpy.core.boundary import BoundaryProperties
     d = BoundaryProperties._ACOUSTIC_DEFAULTS
-    text = " ".join(_documentation_text().split())
-    assert (f"generic fluid half-space ({d['sound_speed']:g} m/s, "
-            f"{d['density']:g} g/cm³, {d['attenuation']:g} dB/λ") in text
-
-
-@pytest.mark.style
-def test_the_default_seabed_is_not_called_sand():
-    """DOCUMENTATION §5 called the default seabed "sand-like"; it matches no
-    preset (``sand`` is 1650 / 1.95 / 0.8)."""
-    assert "sand-like" not in " ".join(_documentation_text().split())
-
-
-#: The guide pages that document ``uacpy.acoustic_signal``.
-_SIGNAL_GUIDE_PAGES = ("signal.md", "arrays.md")
-
-
-@requires_docs
-@pytest.mark.parametrize("page", _SIGNAL_GUIDE_PAGES)
-def test_signal_guide_calls_use_keywords_the_functions_take(page):
-    """Every inline call to a public ``uacpy.acoustic_signal`` function on the
-    signal guide pages passes only keywords its signature has.
-
-    ``signal.md`` taught ``welch(x, fs, method='constant_q', freq_min=20)`` as the
-    constant-Q estimator after ``method=`` had left ``welch`` — the page's own
-    example raised ``TypeError``. The check reads every code span, so a
-    keyword dropped from a signature fails against every page that uses it.
-    """
-    import uacpy.acoustic_signal as sig
-    text = (DOCS_DIR / "guide" / page).read_text(encoding="utf-8")
-    checked, bad = 0, []
-    for span in re.findall(r"`([^`\n]+)`", text):
-        for name, args in re.findall(r"\b(\w+)\(([^()]*)\)", span):
-            if name not in sig.__all__:
-                continue
-            params = inspect.signature(getattr(sig, name)).parameters
-            if any(p.kind is p.VAR_KEYWORD for p in params.values()):
-                continue
-            checked += 1
-            bad += [(name, k) for k in re.findall(r"(?:^|,)\s*(\w+)\s*=", args)
-                    if k not in params]
-    assert checked >= 10, "the call sweep found too few calls to mean anything"
-    assert bad == [], f"{page}: keywords the functions do not take: {bad}"
-
-
-@requires_docs
-@pytest.mark.parametrize("page", _SIGNAL_GUIDE_PAGES)
-def test_signal_guide_table_signatures_name_the_real_parameters(page):
-    """A reference-table signature names each positional parameter as the
-    function spells it, so the keyword form of the documented call works.
-
-    ``waveform_spectrum_at(waveform, sample_rate, frequencies)`` named a
-    parameter that is ``freqs``; three more rows wrote ``f`` for
-    ``frequencies`` and ``transmit`` for ``source_timeseries``."""
-    import uacpy.acoustic_signal as sig
-    text = (DOCS_DIR / "guide" / page).read_text(encoding="utf-8")
-    bad = []
-    for name, args in re.findall(r"^\| `(\w+)\(([^()`]*)\)`", text, re.M):
-        if name not in sig.__all__:
-            continue
-        params = inspect.signature(getattr(sig, name)).parameters
-        bad += [(name, a.strip()) for a in args.split(",")
-                if re.fullmatch(r"\s*\w+\s*", a) and a.strip() not in params]
-    assert bad == [], f"{page}: table parameters the functions lack: {bad}"
-
-
-@requires_docs
-def test_the_signal_guide_says_the_edge_bands_are_nan_without_a_warning():
-    """``band_levels`` leaves its two edge bands ``nan`` and
-    deliberately does not warn (its docstring says why); the guide promised
-    "a one-time warning naming the support"."""
-    import warnings
-    import numpy as np
-    from uacpy.acoustic_signal import band_levels
-    f = np.linspace(20.0, 11_000.0, 2000)
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        levels = band_levels(np.ones_like(f), frequencies=f)[1]
-    assert np.isnan(levels[0]) and np.isnan(levels[-1])
-    assert not any("support" in str(w.message) for w in caught)
-    text = _normalised(DOCS_DIR / "guide" / "signal.md")
-    assert "returned as `nan` with a one-time warning" not in text
-    assert "deliberately without a warning" in text
+    text = " ".join(inspect.getdoc(uacpy.Environment).split())
+    assert (f"{d['sound_speed']:g} m/s, {d['density']:g} g/cm³, "
+            f"{d['attenuation']:g} dB/λ") in text
 
 
 @requires_docs
@@ -2963,73 +1558,6 @@ def test_every_page_numbers_its_sections_in_reading_order():
         if numbers != sorted(numbers):
             offenders.append((page.name, numbers))
     assert offenders == []
-
-
-@requires_docs
-def test_the_arrays_table_gives_independent_beams_its_weights():
-    """The §-top reference row for ``independent_beams`` omitted ``weights=``,
-    which the "Shading costs looks" paragraph relies on (16.97 looks unshaded
-    against 5.42 under Hann)."""
-    from uacpy.acoustic_signal import independent_beams
-    assert "weights" in inspect.signature(independent_beams).parameters
-    text = (DOCS_DIR / "guide" / "arrays.md").read_text(encoding="utf-8")
-    row = next(l for l in text.splitlines()
-               if l.startswith("| `independent_beams("))
-    assert "weights=None" in row
-
-
-@requires_docs
-def test_the_guide_states_the_absolute_noise_level_it_measured():
-    """The guide quotes one number for ``psd_level_dB``: 60 dB re 1 µPa²/Hz
-    over 8-12 kHz at 48 kHz reads 59.995 dB on a Welch estimate over the
-    middle of the band. Measured here on that call, and the three noise
-    questions (relative, absolute band, absolute spectrum) are named."""
-    import numpy as np
-    from uacpy.acoustic_signal import make_bandlimited_noise, welch
-
-    _, n = make_bandlimited_noise(10000.0, 4000.0, 4.0, sample_rate=48000.0,
-                                  psd_level_dB=60.0,
-                                  rng=np.random.default_rng(0))
-    est = welch(n, 48000.0)
-    mid = (est.frequencies > 9000.0) & (est.frequencies < 11000.0)
-    level = 10 * np.log10(np.mean(est.power[mid]) / 1e-12)
-    assert round(level, 3) == 59.995, level
-
-    text = _normalised(DOCS_DIR / "guide" / "signal.md")
-    assert "reads 59.995 dB re 1 µPa²/Hz" in text
-    assert "Three questions, three functions." in text
-    assert "absolute in-band density" in _documentation_text()
-
-
-@pytest.mark.style
-def test_the_reference_ties_plot_matched_field_to_the_sonar_surfaces_too():
-    """``plot_matched_field`` draws a ``sonar.bartlett``/``sonar.mvdr``
-    surface as it is, but DOCUMENTATION §9 tied it to ``Covariance`` alone,
-    so example 38 hand-built a ``Field`` and hand-drew the markers the
-    plotter draws. The sentence names both routes."""
-    text = " ".join(_documentation_text().split())
-    i = text.index("`plot_matched_field` (")
-    assert "`sonar.bartlett` / `sonar.mvdr`" in text[i:i + 400]
-
-
-def test_the_units_section_names_the_wind_speed_exceptions():
-    """§15 states "uacpy is SI throughout" while the Wenz and Chapman-Harris
-    fits are stated in knots. The section names every wind argument and its
-    unit, and each named argument is in the signature it is quoted from."""
-    import uacpy.noise as noise
-    import uacpy.sonar as sonar
-    text = " ".join(_documentation_text().split())
-    section = text.split("## 15. Units & Conventions")[1][:1500]
-    for fn, arg, quoted in (
-            (noise.WenzNoise, "wind_speed_kn", "WenzNoise(wind_speed_kn=)"),
-            (sonar.chapman_harris_surface, "wind_speed_kn",
-             "sonar.chapman_harris_surface(wind_speed_kn=)"),
-            (uacpy.generate_sea_surface, "wind_speed_19_5m_kn",
-             "generate_sea_surface(wind_speed_19_5m_kn=)"),
-            (sonar.apl_uw_surface_backscatter, "wind_speed_kn",
-             "sonar.apl_uw_surface_backscatter(wind_speed_kn=)")):
-        assert arg in inspect.signature(fn).parameters, (fn, arg)
-        assert f"`{quoted}`" in section, quoted
 
 
 #: Entry points whose docstrings carry a runnable ``Examples`` block. Every

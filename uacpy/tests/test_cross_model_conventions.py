@@ -106,7 +106,7 @@ def sparc_field():
     rigid = Environment(name='conventions-rigid-floor', bathymetry=env.depth,
                         ssp=env.ssp,
                         bottom=BoundaryProperties(acoustic_type='rigid'))
-    return _run_quietly(lambda: SPARC(verbose=False, n_time_samples=256).run(
+    return _run_quietly(lambda: SPARC(verbose=False).run(
         rigid, Source(depths=50.0, frequencies=SPARC_FREQ), _receiver(),
         run_mode=RunMode.TIME_SERIES))
 
@@ -426,7 +426,7 @@ def test_ram_pe_reference_speed_is_the_settings_c0(ram_field):
 
 
 def test_depth_swap_reciprocity_on_a_range_independent_channel():
-    """kraken.md §7 "The same swap on a range-independent channel":
+    """reference/models/kraken.md §Gotchas "The same swap on a range-independent channel":
     swapping source and receiver depth on a
     range-INDEPENDENT channel reproduces the TL — the doc measured the swap
     at 0.000 dB, and pins the 3-12 dB non-reciprocity it documents to the
@@ -450,8 +450,7 @@ def test_depth_swap_reciprocity_on_a_range_independent_channel():
 @pytest.mark.slow
 @pytest.mark.parametrize('model_cls', [Bellhop, Kraken, Scooter, RAM])
 def test_degenerate_receiver_axes_stay_two_dimensional(model_cls):
-    """source-receiver.md §2 "axis is kept, not dropped":
-    shape follows the carrier for every field
+    """The shape follows the carrier for every field
     engine, and a degenerate axis is KEPT, not dropped — a vertical line
     array comes back ``(46, 1)`` and a horizontal one ``(1, 240)``, both
     still two-axis fields with ``{depth, range}`` coords."""

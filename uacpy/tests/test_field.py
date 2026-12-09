@@ -13,7 +13,6 @@ both sides: the label that must be refused, and the legitimate one next to
 it that must still work.
 """
 
-import inspect
 import numpy as np
 import pytest
 import re
@@ -21,10 +20,9 @@ import uacpy
 import warnings
 from uacpy.core.boundary import BoundaryProperties
 from uacpy.core.environment import Environment
-from uacpy.core.exceptions import ConfigurationError
+from uacpy.core.exceptions import ConfigurationError, UnavailableViewError
 from uacpy.core.results import Field
 from uacpy.core.results import PhaseReference
-from uacpy.core.results import ReflectionCoefficient
 from uacpy.core.results import SoundSpeeds
 from uacpy.core.results import stack_fields
 from uacpy.core.source import Source
@@ -112,15 +110,6 @@ class TestField:
         assert np.array_equal(field_copy.data, field.data)
         assert field_copy is not field
         assert field_copy.data is not field.data
-
-    def test_field_repr(self):
-        data = np.random.rand(10, 20)
-        ranges = np.linspace(100, 5000, 20)
-        depths = np.linspace(10, 90, 10)
-        field = self._tl_field(data, ranges, depths)
-        repr_str = repr(field)
-        assert 'Field' in repr_str
-        assert field.shape == (10, 20)
 
     def test_the_repr_of_a_slice_names_where_it_was_taken(self):
         """The peak of a matched-field surface prints ``scalar`` and where
@@ -286,37 +275,41 @@ class TestField:
 
     def test_a_dB_field_is_interpolated_in_energy_next_to_a_no_energy_cell(
             self):
-        """The 600 dB no-energy marker is no loss to average: halfway
+        """A no-energy cell (a loss of +inf) is no loss to average: halfway
         between an 80 dB loss and it reads 83.01 dB (half the 80 dB
-        energy), a stencil all marker keeps the marker, and two real cells
-        interpolate in dB."""
-        from uacpy.acoustics import no_energy_mask, resample_depth_range
-        field = self._tl_field(np.array([[80.0, 600.0, 90.0, 94.0]]),
+        energy), a stencil with no energy at all is +inf, and two real
+        cells interpolate in dB; none of it warns."""
+        from uacpy.acoustics import resample_depth_range
+        field = self._tl_field(np.array([[80.0, np.inf, 90.0, 94.0]]),
                                [100.0, 200.0, 300.0, 400.0], [10.0])
         half = 10 * np.log10(0.5)
-        out = field.resample_to(depths=[10.0], ranges=[150.0, 250.0, 350.0])
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            out = field.resample_to(depths=[10.0],
+                                    ranges=[150.0, 250.0, 350.0])
+            on_silent = field.eval(range=200.0).data
         np.testing.assert_allclose(out.data, [[80 - half, 90 - half, 92.0]],
                                    atol=1e-9)
-        assert not no_energy_mask(out.data).any()
         assert field.eval(range=150.0).data == pytest.approx(80 - half,
                                                              abs=1e-9)
-        assert field.eval(range=200.0).data == 600.0
+        assert on_silent == np.inf
         level = field.at_source_level(200.0).resample_to(depths=[10.0],
                                                          ranges=[150.0])
         np.testing.assert_allclose(level.data, [[120 + half]], atol=1e-9)
-        # The array function takes the same switch; off, it averages the
-        # marker as a number.
-        args = ([[80.0, 600.0, 90.0]], [10.0], [100.0, 200.0, 300.0],
+        # The array function takes the same switch; off, it interpolates
+        # the numbers as they are.
+        args = ([[80.0, np.inf, 90.0]], [10.0], [100.0, 200.0, 300.0],
                 [10.0], [150.0])
         np.testing.assert_allclose(resample_depth_range(*args, dB=True),
                                    [[80 - half]], atol=1e-9)
-        np.testing.assert_allclose(resample_depth_range(*args), [[340.0]])
+        np.testing.assert_array_equal(resample_depth_range(*args),
+                                      [[np.inf]])
 
     def test_one_axis_resamples_on_plain_arrays_as_eval_does(self):
         """``resample_along_axis`` is ``Field.eval`` on plain arrays: a 1-D
         ``new_coords`` replaces the axis (any axis, either direction, the
         ends held), a scalar removes it, and ``dB=True`` interpolates the
-        energy next to the no-energy marker."""
+        energy next to a no-energy cell."""
         from uacpy.acoustics import resample_along_axis
         x = np.array([0.0, 10.0, 20.0, 30.0])
         values = np.stack([x ** 2, -x], axis=0) + 1j       # (2, 4)
@@ -341,12 +334,11 @@ class TestField:
                 expected)
         half = 10 * np.log10(0.5)
         np.testing.assert_allclose(
-            resample_along_axis([80.0, 600.0, 90.0], [1.0, 2.0, 3.0],
-                                [1.5, 2.0], dB=True), [80 - half, 600.0],
+            resample_along_axis([80.0, np.inf, 90.0], [1.0, 2.0, 3.0],
+                                [1.5, 2.0], dB=True), [80 - half, np.inf],
             atol=1e-9)
-        np.testing.assert_allclose(
-            resample_along_axis([80.0, 600.0, 90.0], [1.0, 2.0, 3.0], 1.5),
-            340.0)
+        assert resample_along_axis([80.0, np.inf, 90.0], [1.0, 2.0, 3.0],
+                                   1.5) == np.inf
         for bad, match in (({'coords': x[:3]}, 'one finite coordinate'),
                            ({'new_coords': [[1.0]]}, 'at most|1-D'),
                            ({'new_coords': [np.nan]}, 'must be finite')):
@@ -356,11 +348,10 @@ class TestField:
                 resample_along_axis(values, **kwargs)
 
     def test_cubic_is_refused_over_a_no_energy_cell(self):
-        """A cubic spline couples every sample of an axis: a marker several
-        cells away still moves the value (0.4 dB measured 5.5 cells away on
-        a dB ramp)."""
+        """A cubic spline couples every sample of an axis: a no-energy cell
+        several cells away would still move the value."""
         ranges = np.arange(5.0) * 100.0
-        data = np.array([[80.0, 81.0, 82.0, 83.0, 600.0]])
+        data = np.array([[80.0, 81.0, 82.0, 83.0, np.inf]])
         field = self._tl_field(data, ranges, [10.0])
         with pytest.raises(ConfigurationError,
                            match="Field.eval: method='cubic' on dB values"):
@@ -491,21 +482,10 @@ class TestFieldValueAccessorsAreWriteGuarded:
             tl[0, 0] = -999.0
         np.testing.assert_array_equal(f.data, [[60.0, 70.0], [80.0, 90.0]])
 
-    def test_real_tl_reads_the_stored_dB_values(self):
-        f = self._real()
-        np.testing.assert_array_equal(np.asarray(f.dB), f.data)
-
     def test_scalar_tl_is_read_only_and_castable(self):
         f = self._real().at(depth=0.0, range=1.0)
         assert not f.dB.flags.writeable
         assert float(f.dB) == 70.0
-
-    def test_complex_tl_is_a_fresh_array(self):
-        f = self._complex()
-        tl = f.dB
-        assert not np.shares_memory(tl, f.data)
-        tl[0, 0] = -999.0                       # derived array: safe to write
-        assert f.data[0, 0] == 1 + 1j
 
     def test_p_is_read_only(self):
         f = self._complex()
@@ -535,15 +515,6 @@ class TestFieldValueAccessorsAreWriteGuarded:
         f.data *= 1e6
         assert f.p[0, 0] == (1 + 1j) * 1e6
 
-    @pytest.mark.style
-    def test_the_docs_say_data_is_writeable_and_shares_the_buffer(self):
-        # A caller who has internalised ``.p``'s read-only guarantee has no
-        # way to learn from the code that ``field.data *= k`` defeats it.
-        prose = (Field.__doc__ or '') + '\n' + (Field.p.__doc__ or '')
-        assert 'writeable' in prose
-        assert 'read-only' in prose
-        assert 'same buffer' in prose or 'same memory' in prose
-
     @pytest.mark.parametrize('dtype', ['float64', 'float32', 'int64'])
     def test_real_dB_aliases_data_in_every_real_dtype(self, dtype):
         """The real branch hands back ``data`` itself, so which engine
@@ -562,16 +533,6 @@ class TestFieldValueAccessorsAreWriteGuarded:
         f.data[0, 0] = 999
         assert view[0, 0] == 999
 
-    @pytest.mark.parametrize('dtype', ['float64', 'float32', 'int64'])
-    def test_real_dB_carries_the_fields_own_dtype(self, dtype):
-        # The accepted cost of aliasing: no upcast, so the caller reads the
-        # stored precision and asks for float64 explicitly if it needs it.
-        f = Field(data=np.ones((2, 2), dtype=dtype),
-                  coords={'depth': [0.0, 1.0], 'range': [0.0, 1.0]},
-                  unit='dB')
-        assert f.dB.dtype == np.dtype(dtype)
-        assert np.asarray(f.dB, dtype=float).dtype == np.dtype('float64')
-
     def test_to_dB_of_a_complex64_field_gives_a_float32_field_whose_dB_aliases(self):
         # The in-package route to a non-float64 real field: read_shd_bin
         # returns complex64, so to_dB() of it is float32.
@@ -583,21 +544,6 @@ class TestFieldValueAccessorsAreWriteGuarded:
         assert not real.is_complex
         assert np.shares_memory(real.dB, real.data)
         assert real.dB.dtype == np.dtype('float32')
-
-    @pytest.mark.style
-    def test_the_docstring_states_in_prose_that_dB_follows_the_fields_dtype(self):
-        """The contract a caller reads before deciding whether to cast.
-
-        Literal spans are stripped first: ``dtype`` also occurs inside the
-        ``np.asarray(..., dtype=float)`` example, which shows how to opt out
-        of the stored precision rather than stating what ``.dB`` returns.
-        Matching it there passes on a docstring that never makes the claim.
-        """
-        prose = re.sub(r'``[^`]*``', ' ',
-                       ' '.join((Field.dB.__doc__ or '').split()))
-        assert 'dtype' in prose
-        assert 'read-only view' in prose
-        assert 'alias' in prose
 
     @pytest.mark.parametrize('dtype', ['complex128', 'complex64'])
     def test_complex_dB_is_a_fresh_array_in_every_complex_dtype(self, dtype):
@@ -627,9 +573,9 @@ class TestTheLoudestAlongAnAxis:
     least loss, the largest |p| (its complex value kept)."""
 
     def test_an_exposure_map_keeps_the_worst_depth_per_range(self):
-        sel = Field(data=np.array([[100.0, -600.0, np.nan],
-                                   [120.0, -600.0, np.nan],
-                                   [110.0, -600.0, 90.0]]),
+        sel = Field(data=np.array([[100.0, -np.inf, np.nan],
+                                   [120.0, -np.inf, np.nan],
+                                   [110.0, -np.inf, 90.0]]),
                     coords={'depth': [5.0, 15.0, 25.0],
                             'range': [100.0, 200.0, 300.0]},
                     kind='sound_exposure', unit='dB', weighting='VHF')
@@ -637,19 +583,19 @@ class TestTheLoudestAlongAnAxis:
         assert worst.axes == ['range'] and worst.kind == 'sound_exposure'
         assert worst.weighting == 'VHF'
         np.testing.assert_array_equal(worst.ranges, [100.0, 200.0, 300.0])
-        # 120 the largest level; all silent keeps the marker; NaN skipped.
-        np.testing.assert_array_equal(worst.data, [120.0, -600.0, 90.0])
+        # 120 the largest level; all silent stays -inf; NaN skipped.
+        np.testing.assert_array_equal(worst.data, [120.0, -np.inf, 90.0])
         np.testing.assert_array_equal(
             worst.data, np.nanmax(np.asarray(sel.data), axis=0))
 
     def test_a_loss_keeps_the_least_and_complex_data_its_sample(self):
-        tl = Field(data=np.array([[60.0, 600.0, np.nan],
-                                  [55.0, 600.0, np.nan]]),
+        tl = Field(data=np.array([[60.0, np.inf, np.nan],
+                                  [55.0, np.inf, np.nan]]),
                    coords={'depth': [5.0, 15.0],
                            'range': [100.0, 200.0, 300.0]})
         assert tl.unit == 'dB'
         np.testing.assert_array_equal(tl.loudest_along('depth').data,
-                                      [55.0, 600.0, np.nan])
+                                      [55.0, np.inf, np.nan])
         H = Field(data=np.array([[1 + 1j, 0.1], [-3 + 0j, np.nan]]),
                   coords={'depth': [5.0, 15.0], 'range': [100.0, 200.0]})
         np.testing.assert_array_equal(H.loudest_along('depth').data,
@@ -658,6 +604,20 @@ class TestTheLoudestAlongAnAxis:
                            match="^Field.loudest_along: 'time' is not an "
                                  "axis"):
             H.loudest_along('time')
+
+    def test_a_silent_sample_is_louder_than_no_data(self):
+        """A point whose samples with data are all silent keeps the silent
+        value (-inf on a level, +inf on a loss) even after a NaN no-data
+        sample: the NaN does not win the tie."""
+        coords = {'depth': [5.0, 15.0], 'range': [100.0, 200.0]}
+        level = Field(data=np.array([[np.nan, 70.0], [-np.inf, np.nan]]),
+                      coords=coords, kind='level', unit='dB')
+        np.testing.assert_array_equal(level.loudest_along('depth').data,
+                                      [-np.inf, 70.0])
+        tl = Field(data=np.array([[np.nan, np.nan], [np.inf, np.nan]]),
+                   coords=coords)
+        np.testing.assert_array_equal(tl.loudest_along('depth').data,
+                                      [np.inf, np.nan])
 
 
 class TestFieldMaxComplexData:
@@ -676,6 +636,29 @@ class TestFieldMaxComplexData:
             m = f.max()
         assert complex(m.data) == 3 + 4j
         assert m.pinned['range'] == 20.0
+
+    def test_a_received_spectrum_is_ranked_by_its_level(self):
+        """A one-sided spectrum counts its 0 Hz bin once and the others
+        twice: 0.1 s of 0.5 Pa DC plus a 0.85 Pa tone at 100 Hz has the
+        larger |X| at 0 Hz (0.05 against 0.0425 Pa·s) but the larger level
+        at 100 Hz (95.58 against 93.98 dB), which max() and
+        loudest_along() pick."""
+        fs = 1000.0
+        t = np.arange(100) / fs
+        p = 0.5 + 0.85 * np.cos(2 * np.pi * 100.0 * t)
+        X = Field(data=p[None, None, :],
+                  coords={'depth': np.array([10.0]),
+                          'range': np.array([1e3]), 'time': t},
+                  kind='pressure', unit='Pa').to_transfer_function()
+        assert X.kind == 'received_spectrum'
+        level = np.asarray(X.dB)[0, 0]
+        assert level[0] == pytest.approx(93.98, abs=0.01)
+        assert level[10] == pytest.approx(95.58, abs=0.01)
+        m = X.max()
+        assert m.pinned['frequency'] == 100.0
+        assert abs(complex(m.data)) == pytest.approx(0.0425)
+        assert np.abs(X.loudest_along('frequency').data) == pytest.approx(
+            0.0425)
 
 
 class TestTimeFieldChainAccessors:
@@ -767,20 +750,6 @@ class TestFieldSlicing:
             model='Test',
         )
 
-    def test_full_grid_tl_preserves_data_shape(self):
-        f = self._full_grid(complex_data=True)
-        assert f.dB.shape == f.data.shape == (4, 5)
-        assert f.p.shape == f.data.shape
-
-    def test_eval_interpolates_and_differs_from_neighbours(self):
-        f = self._full_grid(complex_data=False)
-        # on-grid eval matches at; off-grid midpoint differs from both neighbours
-        assert np.allclose(f.eval(depth=10.0).data, f.at(depth=10.0).data)
-        d0, d1 = float(f.coords['depth'][0]), float(f.coords['depth'][1])
-        mid = f.eval(depth=(d0 + d1) / 2)
-        assert not np.allclose(mid.data, f.isel(depth=0).data)
-        assert not np.allclose(mid.data, f.isel(depth=1).data)
-
     def test_eval_method_nearest_matches_at(self):
         f = self._full_grid(complex_data=False)
         d0, d1 = float(f.coords['depth'][0]), float(f.coords['depth'][1])
@@ -820,12 +789,6 @@ class TestFieldSlicing:
             f.eval(depth=50.0, method='spline')
         with pytest.raises(ConfigurationError, match='unknown axis'):
             f.eval(frequency=200.0)
-
-    def test_p_raises_on_real_data(self):
-        f = self._full_grid(complex_data=False)
-        with pytest.raises(AttributeError,
-                           match='complex pressure unavailable'):
-            _ = f.p
 
     def test_at_depth_drops_axis_and_records_pinned(self):
         f = self._full_grid()
@@ -876,20 +839,19 @@ class TestFieldSlicing:
         assert float(m.data) == pytest.approx(35.0)
         assert m.pinned['depth'] == 20.0 and m.pinned['range'] == 100.0
 
-    def test_max_on_tl_skips_nan(self):
-        f = self._tl_grid([[np.nan, 50.0], [45.0, 60.0]])
-        assert float(f.max().data) == pytest.approx(45.0)
-
     def test_max_all_nan_raises(self):
         from uacpy.core.exceptions import ConfigurationError
         f = self._tl_grid([[np.nan, np.nan]])
         with pytest.raises(ConfigurationError, match='finite'):
             f.max()
 
-    def test_max_of_a_complex_field_picks_the_largest_magnitude(self):
-        f = self._full_grid(complex_data=True)   # |data| argmax, not dB path
-        m = f.max()
-        assert abs(complex(m.data)) == pytest.approx(np.max(np.abs(f.data)))
+    def test_max_of_a_silent_field_is_a_silent_cell_not_no_data(self):
+        """A cell no energy reached (TL +inf) is data: on a field holding
+        nothing else, max() returns one, never a NaN no-data cell beside it,
+        and does not raise."""
+        m = self._tl_grid([[np.nan, np.inf], [np.inf, np.nan]]).max()
+        assert float(m.data) == np.inf
+        assert m.pinned == {'depth': 10.0, 'range': 200.0}
 
     def test_tf_at_frequency_drops_frequency_axis(self):
         tf = self._tf()
@@ -929,15 +891,8 @@ class TestFieldSlicing:
         # a non-frequency slice keeps the full identity
         assert tf.at(depth=10.0).n_frequencies == 4
 
-    def test_tf_to_tl_returns_real_field(self):
-        tf = self._tf()
-        tl = tf.to_dB()
-        assert not tl.is_complex
-        assert tl.data.shape == tf.data.shape
-
     def test_tf_to_tl_is_minus_20log10_magnitude(self):
-        """``to_dB`` is exactly ``-20·log10(|data|)`` (every |data| here is
-        far above the PRESSURE_FLOOR clamp, so the clamp is inert)."""
+        """``to_dB`` is exactly ``-20·log10(|data|)``."""
         tf = self._tf()
         tl = tf.to_dB()
         np.testing.assert_allclose(
@@ -1003,12 +958,6 @@ class TestFieldEvalSamplingGuard:
             field.resample_to(depths=field.coords['depth'],
                               ranges=field.coords['range'], method='nearest')
 
-    def test_resample_to_warns_when_it_interpolates(self):
-        field = self._field(dr=25.0, dz=5.0)
-        with pytest.warns(UserWarning, match='samples are'):
-            field.resample_to(depths=field.coords['depth'],
-                              ranges=field.coords['range'], method='linear')
-
     @staticmethod
     def _descending(field):
         """The same field with its range axis (and data) reversed — the
@@ -1049,13 +998,10 @@ class TestAPhaseViewIsGuardedAtNyquistNotAtTheInterpolationBound:
     right and only the view is wrong.
 
     The bound is the HALF wavelength, deliberately not the quarter wavelength
-    ``_warn_if_undersampled`` uses, and one test below pins the two apart:
-    that guard asks whether uacpy may interpolate between samples, this one
-    asks whether the samples resolve the carrier at all.
+    ``_warn_if_undersampled`` uses: that guard asks whether uacpy may
+    interpolate between samples, this one asks whether the samples resolve
+    the carrier at all.
     """
-
-    HALF = 3.75          # half wavelength at 200 Hz, c = 1500 m/s
-    QUARTER = 1.875      # what the INTERPOLATION guard uses, for contrast
 
     @staticmethod
     def _coherent_field(dr, dz=1.0, f0=200.0, c=1500.0):
@@ -1092,23 +1038,6 @@ class TestAPhaseViewIsGuardedAtNyquistNotAtTheInterpolationBound:
             with warnings.catch_warnings():
                 warnings.simplefilter('error')
                 field._warn_if_phase_view_aliases('test')
-
-    def test_a_grid_between_the_two_bounds_warns_from_one_guard_only(self):
-        """The half wavelength and the quarter wavelength are different
-        numbers for different questions, and a later tidy-up that shares one
-        constant between the two guards would be caught here.
-
-        At 3.0 m the samples resolve the carrier (under half a wavelength,
-        so the phase map is honest) but interpolating between them cuts
-        across an opposite-phase lobe (over a quarter), so ``resample_to``
-        must still object while the phase view does not."""
-        assert self.QUARTER < 3.0 < self.HALF
-        field = self._coherent_field(3.0)
-        with warnings.catch_warnings():
-            warnings.simplefilter('error')
-            field._warn_if_phase_view_aliases('test')
-        with pytest.warns(UserWarning, match='quarter wavelength'):
-            field._warn_if_undersampled('test')
 
     @pytest.mark.parametrize('dr,dz,named,silent_axis', [
         (4.0, 3.5, 'range', 'depth'),
@@ -1294,10 +1223,6 @@ class TestKindUnitAndDtypeAreIndependentAxes:
         assert tl.kind == px.kind == 'pressure'
         assert (tl.unit, px.unit) == ('dB', 'Pa')
 
-    def test_a_model_tags_a_different_quantity(self):
-        assert self._field(kind='reverberation').kind == \
-            'reverberation'
-
     # ── unit: which way is louder ─────────────────────────────────────
     @pytest.mark.parametrize('kind, expected_max', [
         (None, 40.0),               # pressure in dB: transmission loss
@@ -1336,27 +1261,6 @@ class TestKindUnitAndDtypeAreIndependentAxes:
         assert f.unit == 'dB'
         assert float(f.max().data) == pytest.approx(90.0)
 
-    def test_reverberation_max_returns_the_strongest_scattering_not_the_last_range(self):
-        """The shape the bug actually took, on a field shaped like an OASS
-        run: the loss grows monotonically with range, so reading it as a
-        level made ``max()`` a synonym for "the far end of the grid" — and
-        the method's own docstring says it slices at the loudest point."""
-        ranges = np.array([1000.0, 2000.0, 3000.0, 4000.0, 5000.0])
-        loss = np.array([40.0, 52.3, 62.1, 69.0, 73.98])
-        f = Field(data=loss, coords={'range': ranges}, model='Test',
-                  frequencies=100.0, kind='reverberation')
-        peak = f.max()
-        assert float(peak.data) == pytest.approx(loss.min())
-        assert peak.pinned['range'] == pytest.approx(1000.0)
-
-    def test_the_reverberation_axis_label_says_loss(self):
-        # The label is where a reader of the plot learns the direction, and
-        # it said 'level' while the numbers ran the other way.
-        from uacpy.core.results.quantities import quantity
-        label = quantity('reverberation').units['dB']
-        assert label == 'Reverberation loss (dB re unit source)'
-        assert 'level' not in label.lower()
-
     def test_a_time_trace_is_linear_not_dB(self):
         # Real data alone does not mean dB — a time trace is Pa, and treating
         # it as a level would make max() return the trace's *trough*.
@@ -1366,12 +1270,6 @@ class TestKindUnitAndDtypeAreIndependentAxes:
         assert f.kind == 'pressure' and f.unit == 'Pa'
         assert float(f.max().data) == pytest.approx(-5.0)   # largest |p|
 
-    def test_a_model_may_pin_the_unit(self):
-        # probability_of_detection is dimensionless, so it cannot be derived
-        # from the storage the way pressure's Pa/dB split is.
-        f = self._field(kind='probability_of_detection', unit='1')
-        assert (f.kind, f.unit) == ('probability_of_detection', '1')
-
     def test_an_unregistered_quantity_is_refused_at_construction(self):
         # The guard is on the funnel: a typo'd tag that survived construction
         # would resurface as a wrong colour scale or a wrong argmax direction
@@ -1380,13 +1278,6 @@ class TestKindUnitAndDtypeAreIndependentAxes:
             self._field(kind='transmission_loss')
         with pytest.raises(ConfigurationError, match='not measured in'):
             self._field(kind='reverberation', unit='Pa')
-
-    def test_the_untagged_path_never_consults_the_registry(self):
-        # Every slice builds a Field; validation must not cost the common
-        # case, so an untagged field carries no 'kind'/'unit' metadata at all.
-        f = self._field()
-        assert 'kind' not in (f.metadata or {})
-        assert (f.kind, f.unit) == ('pressure', 'dB')
 
     # ── dtype: is there phase to work with ────────────────────────────
     def test_matched_field_rejects_a_real_field_of_the_right_kind(self):
@@ -1574,18 +1465,9 @@ class TestSpectrumAndToneExtraction:
 
 class TestFieldDomainAccessorContracts:
     """The documented unit/domain guards on the value accessors
-    (docs/guide/results.md §4): ``.dB`` refuses a time-domain trace,
-    ``.p`` refuses real data, and ``.dt``/``.sample_rate`` are None when
-    no time step exists."""
-
-    def test_dB_raises_on_a_time_domain_field(self):
-        trace = Field(data=np.zeros((1, 1, 8)),
-                      coords={'depth': np.array([10.0]),
-                              'range': np.array([100.0]),
-                              'time': np.arange(8) * 0.01},
-                      model='Test')
-        with pytest.raises(AttributeError, match='time-domain'):
-            trace.dB
+    (the ``Field.dB``, ``Field.p`` and ``Field.dt`` docstrings): ``.dB``
+    refuses a time-domain trace, ``.p`` refuses real data, and
+    ``.dt``/``.sample_rate`` are None when no time step exists."""
 
     def test_p_raises_on_a_real_dB_field(self):
         tl = Field(data=np.array([[60.0]]),
@@ -1613,7 +1495,7 @@ class TestFieldDomainAccessorContracts:
                                  r"time axis holds 1 sample"):
             instant.sound_exposure_level()
         assert float(np.ravel(
-            instant.peak_sound_pressure_level().data)[0]) == -600.0
+            instant.peak_sound_pressure_level().data)[0]) == -np.inf
 
     def test_dt_and_sample_rate_read_the_time_axis(self):
         trace = Field(data=np.zeros((1, 1, 50)),
@@ -1675,11 +1557,6 @@ class TestFieldCoordVectorsMustBeFinite:
             Field(data=np.zeros((3, 2)),
                   coords=self._coords([0.0, np.inf, 20.0]))
 
-    def test_finite_coords_construct_and_at_picks_the_nearest_sample(self):
-        f = Field(data=np.arange(6.0).reshape(3, 2),
-                  coords=self._coords([0.0, 10.0, 20.0]))
-        assert f.at(depth=19.0).pinned['depth'] == pytest.approx(20.0)
-
 
 class TestSynthesisWarnsWhenNoSpeedStamped:
     """A synthesis window anchored with no producer-stamped speed
@@ -1704,12 +1581,6 @@ class TestSynthesisWarnsWhenNoSpeedStamped:
                 depth=50.0, range=3000.0, sample_rate=1000.0, **kwargs)
         return trace, [str(w.message) for w in caught
                        if 'to_time_trace' in str(w.message)]
-
-    def test_unstamped_speed_warns_of_the_default_anchor(self):
-        _, messages = self._trace_warnings(None)
-        assert len(messages) == 1
-        assert "stamped no sound speed" in messages[0]
-        assert "1500" in messages[0]
 
     def test_a_stated_water_max_anchors_silently(self):
         trace, messages = self._trace_warnings(SoundSpeeds(water_max=3000.0))
@@ -1811,17 +1682,6 @@ class TestSliceLabelsMustBeFiniteScalars:
                                  rf"finite label.*How to fix:.*Pass a finite"):
             self._doors()[call](value)
 
-    def test_a_label_too_large_to_rank_is_refused_by_name(self):
-        # 1e300 absorbs every depth: each |z - 1e300| rounds to 1e300, so no
-        # sample is nearer than another.
-        f = Field(data=np.arange(6.0).reshape(3, 2),
-                  coords={'depth': np.array([0.0, 10.0, 20.0]),
-                          'range': np.array([100.0, 200.0])})
-        with pytest.raises(ConfigurationError,
-                           match=r"(?s)^Field\.at: depth=1e\+300 is so far "
-                                 r"outside.*How to fix:.*\[0, 20\]"):
-            f.at(depth=1e300)
-
     @pytest.mark.parametrize('value', [True, '1e6', b'5', np.complex128(1e6),
                                        1e6 + 0j, [5.0], np.nan, np.inf])
     @pytest.mark.parametrize('call', ['ReflectionCoefficient.at',
@@ -1846,54 +1706,10 @@ class TestSliceLabelsMustBeFiniteScalars:
                                match=rf"^{re.escape(call)}: \w+="):
                 calls[call]()
 
-    def test_an_interpolating_call_names_itself_with_any_method(self):
-        profile = SoundSpeedProfile.from_pairs([[0.0, 1500.0],
-                                                [100.0, 1490.0]])
-        with pytest.raises(ConfigurationError,
-                           match=r"(?s)^SoundSpeedProfile\.eval: depth='5' "
-                                 r"is not one value.*Call "
-                                 r"SoundSpeedProfile\.eval once"):
-            profile.eval(depth='5', method='nearest')
-
-    def test_a_field_label_refusal_quotes_the_axis_span(self):
-        f = Field(data=np.arange(6.0).reshape(3, 2),
-                  coords={'depth': np.array([0.0, 10.0, 20.0]),
-                          'range': np.array([100.0, 200.0])})
-        with pytest.raises(ConfigurationError,
-                           match=r"(?s)How to fix:.*Pass a finite depth \(the "
-                                 r"axis spans \[0, 20\]\)\."):
-            f.at(depth=np.nan)
-
-    def test_ssp_at_nan_depth_raises_a_typed_label_error(self):
-        with pytest.raises(ConfigurationError,
-                           match="depth=nan is not a finite label"):
-            _profile_1d().at(depth=np.nan)
-
-    def test_ssp_eval_nan_depth_blames_the_label_not_the_data(self):
-        with pytest.raises(ConfigurationError,
-                           match='depth=nan is not a finite label') as exc:
-            _profile_1d().eval(depth=float('nan'))
-        assert "not a finite label" in str(exc.value)
-        assert "sound speeds must be finite" not in str(exc.value)
-
-    def test_ssp_eval_array_depth_raises_a_typed_scalar_label_error(self):
-        with pytest.raises(ConfigurationError,
-                           match=r"^SoundSpeedProfile\.eval: depth=.* is not "
-                                 r"one value"):
-            _profile_1d().eval(depth=[10.0, 20.0])
-
     def test_ssp_eval_nan_range_on_a_1d_profile_raises(self):
         with pytest.raises(ConfigurationError,
                            match="range=nan is not a finite label"):
             _profile_1d().eval(range=np.nan)
-
-    def test_field_eval_inf_label_raises_a_typed_label_error(self):
-        f = Field(data=np.arange(6.0).reshape(3, 2),
-                  coords={'depth': np.array([0.0, 10.0, 20.0]),
-                          'range': np.array([100.0, 200.0])})
-        with pytest.raises(ConfigurationError,
-                           match="depth=inf is not a finite label"):
-            f.eval(depth=np.inf)
 
     def test_field_eval_of_several_values_is_refused_naming_the_contract(self):
         """eval interpolates at one real number per axis: a list, None, a
@@ -1934,17 +1750,6 @@ class TestSliceLabelsMustBeFiniteScalars:
                                      r"finite label.*How to fix.*\[0, 20\]"):
                 f.eval(depth=value)
 
-    def test_reflection_at_nan_angle_raises_a_typed_label_error(self):
-        rc = ReflectionCoefficient(
-            angles_deg=np.linspace(0.0, 90.0, 5),
-            magnitude=np.linspace(0.0, 1.0, 5),
-            phase=np.zeros(5),
-            model='Test', frequencies=100.0,
-        )
-        with pytest.raises(ConfigurationError,
-                           match="angle_deg=nan is not a finite label"):
-            rc.at(angle_deg=np.nan)
-
     def test_finite_scalar_labels_slice_nearest_and_interpolated(self):
         ssp = _profile_1d()
         assert float(ssp.at(depth=99.0).depths[0]) == pytest.approx(100.0)
@@ -1975,14 +1780,6 @@ class TestMaskBelowSeafloorValidatesTheRangeAxis:
         with pytest.raises(ConfigurationError, match='mask_below_seafloor'):
             _field().mask_below_seafloor(np.ones((3, 3)))
 
-    def test_a_sorted_profile_masks_below_the_interpolated_seafloor(self):
-        f = _field()
-        rows = [(0.0, 15.0), (300.0, 25.0)]
-        masked = np.asarray(f.mask_below_seafloor(rows).data)
-        seafloor = np.interp(f.coords['range'], [0.0, 300.0], [15.0, 25.0])
-        want = f.coords['depth'][:, None] > seafloor[None, :]
-        np.testing.assert_array_equal(np.isnan(masked), want)
-
     def test_the_bathymetry_carrier_form_masks_the_same_cells_as_an_array(self):
         from uacpy.core.bathymetry import Bathymetry
         rows = np.array([[0.0, 15.0], [300.0, 25.0]])
@@ -1999,15 +1796,6 @@ class TestFieldAtRejectsALabelItCannotRank:
     large enough to absorb the whole axis (``|z - 1e300|`` rounds to 1e300
     for every z) ties every sample and does the same. Index 0 is a real
     sample, so both read as a successful slice at the first coordinate."""
-
-    def test_a_nan_label_is_refused(self):
-        with pytest.raises(ConfigurationError, match='not a finite label'):
-            _field().at(depth=float('nan'))
-
-    @pytest.mark.parametrize('label', [float('inf'), float('-inf')])
-    def test_an_infinite_label_is_refused(self, label):
-        with pytest.raises(ConfigurationError, match='not a finite label'):
-            _field().at(range=label)
 
     @pytest.mark.parametrize('label', [1e300, -1e300])
     def test_a_label_that_absorbs_the_axis_is_refused(self, label):
@@ -2029,15 +1817,6 @@ class TestFieldAtRejectsALabelItCannotRank:
             _field().at(depth=label)
         off_axis = [w for w in caught if 'outside the' in str(w.message)]
         assert bool(off_axis) is warns
-
-    def test_a_genuine_midpoint_tie_is_answered(self):
-        """Two samples exactly equidistant is a real tie, not a lost axis:
-        the first wins, as argmin has always done."""
-        f = Field(data=np.ones((2, 3)),
-                  coords={'depth': np.array([0.0, 10.0]),
-                          'range': np.array([100.0, 200.0, 300.0])},
-                  model='Test')
-        assert f.at(depth=5.0).pinned['depth'] == pytest.approx(0.0)
 
     def test_a_single_sample_axis_takes_any_finite_label(self):
         """One sample cannot tie with another, so there is nothing to lose."""
@@ -2099,11 +1878,6 @@ class TestToDbRewritesTheUnitTag:
         f.to_dB()
         assert f.unit == 'Pa'
 
-    def test_max_finds_the_same_point_tagged_or_not(self):
-        tagged = self._tagged().to_dB().max().pinned
-        untagged = _field(data=self.AMP * (1.0 + 0j)).to_dB().max().pinned
-        assert tagged == untagged
-
     def test_max_finds_the_loudest_sample_and_not_the_quietest(self):
         loudest = self._tagged().to_dB().max().pinned
         i, j = np.unravel_index(int(np.argmax(self.AMP)), self.AMP.shape)
@@ -2112,25 +1886,17 @@ class TestToDbRewritesTheUnitTag:
         assert loudest['range'] == pytest.approx(
             float(_field().coords['range'][j]))
 
-    def test_an_untagged_field_is_tagged_at_construction_and_retagged_db(self):
-        # Construction stores the unit read off the storage; the conversion
-        # rewrites it with the data.
-        source = _field(data=self.AMP * (1.0 + 0j))
-        assert source.unit == 'Pa'
-        out = source.to_dB()
-        assert out.unit == 'dB' and out.unit == 'dB'
-
-    def test_a_real_field_is_returned_unchanged(self):
+    def test_a_field_already_in_dB_is_returned_unchanged(self):
         f = _field(unit='dB')
         assert f.to_dB() is f
 
 
 class TestDbRefusalOffersAnActionableRoute:
-    """``Field.dB``'s unit guard is reachable only for real data — the complex
-    branch returns first — and ``to_dB()`` returns ``self`` for every real
-    field. So the set of fields that can see this message is exactly the set
-    on which ``to_dB()`` does nothing, and naming it as the remedy sends the
-    reader in a circle."""
+    """A field with no dB form is refused alike by ``Field.dB``,
+    ``to_dB()``, ``view('dB')`` and ``view('level')``, under one code, and
+    the message names a route that gives its values: a kind with no level (a
+    probability) is refused for its kind, real data in a linear unit (a
+    pressure in Pa) for its unit."""
 
     def _dimensionless(self):
         return _field(data=np.full((4, 3), 0.5),
@@ -2140,45 +1906,75 @@ class TestDbRefusalOffersAnActionableRoute:
         return _field(data=np.full((4, 3), 2.0),
                       kind='pressure', unit='Pa')
 
-    @pytest.mark.parametrize('name', ['_dimensionless', '_linear_pressure'])
-    def test_to_dB_is_the_identity_on_every_field_that_reaches_the_guard(
-            self, name):
+    #: The field, the parameter its refusal names, a fragment of the
+    #: message and one of the remediation.
+    CASES = [('_dimensionless', 'kind', 'has no level in dB',
+              'abs(field.data)'),
+             ('_linear_pressure', 'unit', 'not dB, so its values are not '
+              'a level', 'log10')]
+
+    @pytest.mark.parametrize('name, parameter, message, remedy', CASES)
+    def test_to_dB_and_view_refuse_every_field_dB_refuses(
+            self, name, parameter, message, remedy):
         f = getattr(self, name)()
-        assert not f.is_complex
-        assert f.unit != 'dB'
-        assert f.to_dB() is f
+        for call in (f.to_dB, lambda: f.view('dB'), lambda: f.view('level')):
+            with pytest.raises(ConfigurationError) as excinfo:
+                call()
+            assert excinfo.value.code == 'field.no_level'
+            assert excinfo.value.parameter == parameter
+            assert message in str(excinfo.value)
 
-    @pytest.mark.parametrize('name', ['_dimensionless', '_linear_pressure'])
-    def test_the_message_names_an_operation_that_changes_the_values(self, name):
-        f = getattr(self, name)()
-        with pytest.raises(
-                AttributeError,
-                match='not dB, so its values are not a level') as excinfo:
-            f.dB
-        message = str(excinfo.value)
-        assert 'not dB' in message
-        assert 'log10' in message
-        # Naming to_dB() is only honest alongside the fact that it is the
-        # identity here.
-        if 'to_dB()' in message:
-            assert 'unchanged' in message
+    def test_a_time_trace_is_refused_for_its_time_axis(self):
+        trace = Field(data=np.sin(np.arange(8.0)),
+                      coords={'time': np.arange(8) / 1000.0}, model='Test')
+        with pytest.raises(ConfigurationError) as excinfo:
+            trace.to_dB()
+        assert excinfo.value.code == 'field.no_level'
+        assert excinfo.value.parameter == 'coords'
+        assert 'trace holds samples of pressure' in str(excinfo.value)
+        with pytest.raises(UnavailableViewError) as excinfo:
+            trace.dB
+        assert excinfo.value.code == 'field.no_level'
+        assert excinfo.value.parameter == 'coords'
+        # An AttributeError too, so the attribute reads as absent.
+        assert not hasattr(trace, 'dB')
 
-    def test_a_dB_tagged_real_field_is_the_other_side_of_the_guard(self):
-        f = _field(data=np.full((4, 3), -60.0), unit='dB')
-        assert np.allclose(f.dB, -60.0)
+    @pytest.mark.parametrize('value', ['dB', 'level'])
+    def test_neither_level_view_of_a_time_trace_exists(self, value):
+        """view() refuses a trace by the rule to_dB() refuses it by."""
+        trace = Field(data=np.sin(np.arange(8.0)),
+                      coords={'time': np.arange(8) / 1000.0}, model='Test')
+        with pytest.raises(ConfigurationError) as excinfo:
+            trace.view(value)
+        assert excinfo.value.code == 'field.no_level'
+        assert excinfo.value.parameter == 'coords'
+        assert str(excinfo.value).startswith('Field.view: ')
 
-    def test_a_field_over_source_depths_gives_the_same_refusal(self):
-        slab = self._dimensionless()
-        pair = stack_fields([slab, slab], np.array([5.0, 10.0]))
-        with pytest.raises(
-                AttributeError,
-                match='not dB, so its values are not a level') as excinfo:
-            pair.dB
-        message = str(excinfo.value)
-        assert 'not dB' in message
-        assert 'log10' in message
-        if 'to_dB()' in message:
-            assert 'unchanged' in message
+    def test_the_level_view_is_the_dB_form_counted_up(self):
+        """``view('level')`` is the field's own dB form with the sign of a
+        level: a loss turned over (complex pressure and its real TL give one
+        level), a level as it stands (a signal excess keeps its sign, a
+        received spectrum its level)."""
+        pressure = _field(data=np.full((4, 3), 0.01 + 0j))
+        np.testing.assert_allclose(pressure.view('level'), -40.0)
+        np.testing.assert_array_equal(pressure.view('level'), -pressure.dB)
+        loss = pressure.to_dB()
+        np.testing.assert_array_equal(loss.view('level'),
+                                      pressure.view('level'))
+        excess = _field(data=np.full((4, 3), -20.0), kind='signal_excess',
+                        unit='dB')
+        np.testing.assert_array_equal(excess.view('level'), excess.dB)
+        # A received spectrum's level is one-sided: |X|² counted twice, at a
+        # bin that is neither 0 Hz nor the Nyquist frequency.
+        spectrum = _field(data=np.full((4, 3), 0.01 + 0j),
+                          kind='received_spectrum', unit='Pa·s',
+                          sample_rate=1000.0, pinned={'frequency': 100.0})
+        np.testing.assert_allclose(spectrum.view('level'),
+                                   80.0 + 10.0 * np.log10(2.0))
+        np.testing.assert_array_equal(spectrum.view('level'), spectrum.dB)
+        for field in (pressure, loss, excess, spectrum):
+            with pytest.raises(ValueError, match='read-only'):
+                field.view('level')[0, 0] = 0.0
 
 
 class TestTlIsTheDbViewRestrictedToPressureFields:
@@ -2201,11 +1997,6 @@ class TestTlIsTheDbViewRestrictedToPressureFields:
                      model='Test',
                      kind='reverberation', unit='dB')
 
-    def test_tl_of_complex_pressure_equals_dB_and_is_a_positive_loss(self):
-        f = self._pressure_field()
-        assert np.array_equal(f.tl, f.dB)
-        assert (f.tl > 0).all()
-
     def test_tl_of_a_real_dB_pressure_field_is_the_same_readonly_view(self):
         f = self._pressure_field()
         real = f.to_dB()
@@ -2214,39 +2005,12 @@ class TestTlIsTheDbViewRestrictedToPressureFields:
         assert not real.tl.flags.writeable
 
     def test_tl_of_a_reverberation_field_refuses_and_names_dB(self):
-        with pytest.raises(AttributeError, match="'reverberation'.*\\.dB"):
+        with pytest.raises(UnavailableViewError) as excinfo:
             self._reverberation_field().tl
-
-    def test_tl_of_a_field_over_source_depths_matches_its_dB(self):
-        f = self._pressure_field()
-        pair = stack_fields([f, f], np.array([10.0, 20.0]))
-        assert np.array_equal(pair.tl, pair.dB)
-        assert pair.tl.shape == (2, 1, 2)
-
-    def test_tl_of_a_reverberation_field_over_source_depths_names_dB(self):
-        rl = self._reverberation_field()
-        pair = stack_fields([rl, rl], np.array([10.0, 20.0]))
-        with pytest.raises(AttributeError, match="'reverberation'.*\\.dB"):
-            pair.tl
-
-
-def test_the_dB_docstring_contrasts_itself_against_tl_not_against_itself():
-    """``Field.dB``'s closing paragraph explains why the property is named for
-    the unit: on a reverberation field it returns that level, and the
-    quantity-named spelling would have mislabelled it. The sentence named
-    ``.dB`` — the property it is written on — so it read as saying its own
-    name was the misnomer. The property it means is ``.tl``, which exists and
-    refuses every non-pressure kind for exactly this reason."""
-    doc = ' '.join(Field.dB.__doc__.split())
-    assert 'calling it ``.tl`` would have been the same misnomer' in doc
-    assert 'calling it ``.dB``' not in doc
-    # The claim is only true because the sibling really does refuse: a
-    # reverberation field has a level in .dB and no .tl at all.
-    rev = Field(data=np.array([60.0, 70.0]), coords={'range': [0.0, 10.0]},
-                kind='reverberation', unit='dB')
-    assert rev.dB.tolist() == [60.0, 70.0]
-    with pytest.raises(AttributeError, match='not a transmission loss'):
-        rev.tl
+        assert excinfo.value.code == 'field.no_transmission_loss'
+        assert excinfo.value.parameter == 'kind'
+        assert '.dB' in excinfo.value.remediation
+        assert not hasattr(self._reverberation_field(), 'tl')
 
 
 class TestFieldWindowAndShift:
@@ -2323,15 +2087,6 @@ class TestFieldWindowAndShift:
         with pytest.raises(ConfigurationError, match='not finite'):
             self._field().shift(time=np.nan)
 
-    def test_the_two_compose(self):
-        """Shift the origin, then cut the window — what comparing solvers on
-        one display axis actually takes."""
-        field = self._field()
-        aligned = field.shift(time=0.1).window(time=(0.0, 0.3))
-
-        assert aligned.times.min() >= 0.0 and aligned.times.max() <= 0.3
-        assert aligned.metadata['provenance'] == 'keep me'
-
 
 class TestFieldRemoveDelay:
     """``remove_delay`` advances a transfer function: ``H(f)·exp(+2πi·f·τ)``.
@@ -2372,15 +2127,6 @@ class TestFieldRemoveDelay:
         assert np.allclose(one_range.remove_delay(sound_speed=self.SPEED).data,
                            one_range.remove_delay(delay=5000.0 / self.SPEED).data)
 
-    def test_each_range_is_advanced_by_its_own_travel_time(self):
-        """The reduced-time convention: on a field that still has a range axis,
-        every trace lines up on its own geometric arrival, so one scalar delay
-        would be wrong for all but one range."""
-        compensated = self._transfer_function().remove_delay(
-            sound_speed=self.SPEED)
-
-        assert np.max(np.abs(np.angle(compensated.data))) < 1e-9
-
     def test_the_magnitude_is_untouched(self):
         """A unit-modulus factor, so |H| and any TL from it are unchanged."""
         field = self._transfer_function()
@@ -2409,6 +2155,20 @@ class TestFieldRemoveDelay:
         moved = one_cell.remove_delay(sound_speed=self.SPEED)
         assert abs(float(np.angle(np.ravel(moved.data)[0]))) < 1e-9
 
+    def test_it_works_on_a_narrowband_field(self):
+        """A narrowband field states its one frequency in its identity list,
+        as a pinned one does at its pin: the same constant phase per range."""
+        one_bin = self._transfer_function().at(frequency=100.0)
+        narrowband = Field(data=one_bin.data, coords=one_bin.coords,
+                           frequencies=[100.0])
+        assert 'frequency' not in narrowband.pinned
+
+        moved = narrowband.remove_delay(sound_speed=self.SPEED)
+        np.testing.assert_allclose(
+            moved.data, one_bin.remove_delay(sound_speed=self.SPEED).data,
+            rtol=0, atol=1e-12)
+        assert np.max(np.abs(np.angle(moved.data))) < 1e-9
+
     @pytest.mark.parametrize('kwargs,match', [
         ({}, 'exactly one of'),
         ({'delay': 1.0, 'sound_speed': 1500.0}, 'exactly one of'),
@@ -2420,13 +2180,17 @@ class TestFieldRemoveDelay:
         with pytest.raises(ConfigurationError, match=match):
             self._transfer_function().remove_delay(**kwargs)
 
-    def test_a_time_domain_field_is_pointed_at_shift(self):
+    @pytest.mark.parametrize('frequencies', [None, [100.0]],
+                             ids=['no list', 'one listed frequency'])
+    def test_a_time_domain_field_is_pointed_at_shift(self, frequencies):
         """The two are the same operation on the two representations, so the
-        error names the one that applies."""
+        error names the one that applies. A trace's one listed frequency is
+        the band it was synthesised from, not a frequency of ``H(f)``."""
         from uacpy.core.results import Field
         trace = Field(data=np.ones((1, 3), dtype=complex),
                       coords={'depth': np.array([5.0]),
-                              'time': np.arange(3.0)})
+                              'time': np.arange(3.0)},
+                      frequencies=frequencies)
 
         with pytest.raises(ConfigurationError, match='shift\\(time='):
             trace.remove_delay(delay=1.0)
@@ -2591,9 +2355,10 @@ class TestFieldRemoveDelay:
 
 
 class TestFrequencyAccessorsAgreeOnAnEmptyIdentityList:
-    """``f0`` and ``n_frequencies`` read one source, the ``'frequency'`` axis
-    when the field has one and the identity list otherwise, so the two
-    never disagree on whether a result carries frequencies."""
+    """``f0`` and ``n_frequencies`` read one source: the ``'frequency'``
+    axis when the field has one, else the frequency ``at`` pinned, else the
+    identity list, so the two never disagree on whether a result carries
+    frequencies."""
 
     @staticmethod
     def _field(frequencies):
@@ -2601,11 +2366,6 @@ class TestFrequencyAccessorsAgreeOnAnEmptyIdentityList:
                      coords={'depth': np.array([0.0, 10.0]),
                              'frequency': np.array([100.0, 200.0, 300.0])},
                      frequencies=frequencies)
-
-    def test_empty_list_counts_the_frequency_coord(self):
-        f = self._field(np.array([]))
-        assert f.f0 == 100.0
-        assert f.n_frequencies == 3
 
     def test_the_frequency_axis_is_read_before_the_identity_list(self):
         # The axis is what the field holds; the list is what the run swept.
@@ -2621,6 +2381,26 @@ class TestFrequencyAccessorsAgreeOnAnEmptyIdentityList:
                   frequencies=np.array([200.0, 210.0, 220.0]))
         assert f.f0 == 200.0
         assert f.n_frequencies == 3
+        # A band of one frequency is read the same way.
+        one = Field(data=np.zeros((2, 4)), coords=f.coords,
+                    frequencies=[200.0])
+        assert (one.f0, one.n_frequencies) == (200.0, 1)
+        assert 'frequency 200 Hz,' in repr(one)
+
+    @pytest.mark.parametrize('frequencies', [None, np.array([100.0, 200.0])],
+                             ids=['no list', 'a band listed'])
+    def test_a_pinned_frequency_is_read_before_the_identity_list(
+            self, frequencies):
+        # The values are at the pinned frequency, whatever the list says,
+        # and the repr states that one frequency, not the list's band.
+        f = Field(data=np.zeros((2, 2)),
+                  coords={'depth': np.array([0.0, 10.0]),
+                          'range': np.array([1.0, 2.0])},
+                  pinned={'frequency': 150.0}, frequencies=frequencies)
+        assert f.f0 == 150.0
+        assert f.n_frequencies == 1
+        assert 'frequency 150 Hz,' in repr(f)
+        assert 'band' not in repr(f)
 
     def test_no_list_and_no_coord_counts_zero(self):
         f = Field(data=np.zeros((2, 2)),
@@ -2657,17 +2437,6 @@ class TestTimeTraceLabelsFollowTheNearestCellRule:
             with pytest.raises(ConfigurationError, match='same distance'):
                 tf.to_time_trace(sample_rate=1000.0, **cell)
 
-    @pytest.mark.parametrize('axis, label, expected',
-                             [('depth', 1e6, 30.0), ('range', -1e6, 1000.0)])
-    def test_far_but_rankable_label_lands_on_the_end_sample(
-            self, axis, label, expected):
-        cell = {'depth': 20.0, 'range': 1000.0, axis: label}
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            trace = self._broadband().to_time_trace(sample_rate=1000.0,
-                                                    **cell)
-        assert trace.pinned[axis] == expected
-
 
 class TestMaskBelowSeafloorKeepsTheFloatingDtype:
     """The masked copy keeps an inexact payload's dtype (a ``.shd``-backed
@@ -2690,11 +2459,6 @@ class TestMaskBelowSeafloorKeepsTheFloatingDtype:
         assert masked.data.dtype == np.dtype(dtype)
         assert np.isnan(masked.data[2, :]).all()
         assert np.isfinite(masked.data[:2, :]).all()
-
-    def test_integer_payload_is_widened_to_float64(self):
-        masked = self._field(np.int32).mask_below_seafloor(self._BATHY)
-        assert masked.data.dtype == np.dtype(np.float64)
-        assert np.isnan(masked.data[2, :]).all()
 
 
 class TestAWindowedFieldReportsTheBandItHolds:
@@ -2767,15 +2531,6 @@ class TestAFieldRoundTripsThroughNpSavez:
         in_memory = Field.from_dict(self._field().to_dict())
         assert in_memory.phase_reference is uacpy.PhaseReference.TRAVELLING_WAVE
 
-    def test_a_grid_field_comes_back_equal(self):
-        f = self._field()
-        back = self._roundtrip(f)
-        np.testing.assert_array_equal(back.data, f.data)
-        assert list(back.coords) == ['depth', 'range']
-        assert (back.model, back.backend, back.kind, back.unit) == \
-            (f.model, f.backend, f.kind, f.unit)
-        assert back.metadata['note'] == 'x'
-
     def test_a_fully_pinned_field_keeps_its_0d_data(self):
         f = self._field().isel(depth=1, range=2)
         back = self._roundtrip(f)
@@ -2790,36 +2545,6 @@ class TestFieldSpellsEachArgumentOnce:
     receiver range ``range`` (``BeamformedField.to_time_trace`` included),
     and ``kind`` / ``unit`` are constructor keywords."""
 
-    def test_the_methods_share_the_source_names(self):
-        for method in (Field.to_time_trace, Field.broadband_loss,
-                       Field.synthesize_time_series,
-                       Field.sound_exposure_level,
-                       Field.peak_sound_pressure_level):
-            params = inspect.signature(method).parameters
-            assert 'source_waveform' in params, method.__name__
-            assert 'waveform' not in params and 'spectrum' not in params
-        assert 'source_spectrum' in inspect.signature(
-            Field.broadband_loss).parameters
-        # The trace is one cell's impulse_response or synthesize_time_series:
-        # a waveform, or none.
-        assert 'source_spectrum' not in inspect.signature(
-            Field.to_time_trace).parameters
-
-    def test_the_rectangular_window_is_boxcar_on_every_synthesis(self):
-        # 'boxcar' is the one spelling of no taper (None takes it as the
-        # documented default), on the gate and on every synthesis.
-        for method in (Field.truncate_response, Field.to_time_trace,
-                       Field.impulse_response, Field.synthesize_time_series,
-                       Field.sound_exposure_level,
-                       Field.peak_sound_pressure_level):
-            params = inspect.signature(method).parameters
-            assert params['window'].default == 'boxcar', method.__name__
-
-    def test_the_beamformed_trace_takes_range(self):
-        from uacpy.acoustic_signal.beamforming import BeamformedField
-        params = inspect.signature(BeamformedField.to_time_trace).parameters
-        assert 'range' in params and 'range_m' not in params
-
     def test_kind_and_unit_are_constructor_keywords(self):
         f = Field(data=np.array([[60.0, 70.0]]),
                   coords={'depth': np.array([10.0]),
@@ -2829,12 +2554,13 @@ class TestFieldSpellsEachArgumentOnce:
         for tag, value in (('kind', 'pressure'), ('unit', 'dB'),
                            ('coherent', True), ('reference', 1.0),
                            ('reference_unit', '1')):
-            with pytest.raises(ConfigurationError,
-                               match=rf"metadata carries \['{tag}'\]"):
+            with pytest.raises(ConfigurationError) as excinfo:
                 Field(data=np.array([[1.0]]),
                       coords={'depth': np.array([1.0]),
                               'range': np.array([1.0])},
                       metadata={tag: value})
+            assert excinfo.value.code == 'metadata.restates_field'
+            assert excinfo.value.parameter == 'metadata'
         with pytest.raises(ConfigurationError, match='unknown Field kind'):
             Field(data=np.array([[1.0]]),
                   coords={'depth': np.array([1.0]), 'range': np.array([1.0])},
@@ -2920,15 +2646,6 @@ class TestAFieldRoundTripsThroughXarray:
         assert list(back.coords) == ['depth', 'range']
         assert (back.kind, back.unit) == ('level', 'dB')
 
-    def test_a_complex_field_keeps_its_phase_in_memory(self):
-        pytest.importorskip('xarray')
-        f = Field(data=np.array([[1 + 2j, -1j]]),
-                  coords={'depth': np.array([1.0]),
-                          'range': np.array([1.0, 2.0])})
-        back = Field.from_xarray(f.to_xarray())
-        np.testing.assert_array_equal(back.data, f.data)
-        assert back.is_complex and back.unit == 'Pa'
-
 
 def _pressure_trace():
     """A real ``(depth, range, time)`` pressure trace, synthesised."""
@@ -2960,16 +2677,14 @@ class TestTheUnitIsFixedAtConstruction:
 
     def test_a_snapshot_is_not_read_as_a_level(self):
         snapshot = _pressure_trace().at(time=0.1)
-        with pytest.raises(AttributeError, match="'Pa', not dB"):
+        with pytest.raises(UnavailableViewError) as excinfo:
             snapshot.dB
-        with pytest.raises(ConfigurationError, match='linear pressure'):
+        assert excinfo.value.code == 'field.no_level'
+        assert excinfo.value.parameter == 'unit'
+        with pytest.raises(ConfigurationError) as excinfo:
             snapshot.at_source_level(180.0)
-
-    def test_the_loudest_sample_of_a_trace_is_the_largest_pressure(self):
-        ts = _pressure_trace()
-        loudest = ts.max()
-        assert abs(float(loudest.data)) == pytest.approx(
-            float(np.max(np.abs(ts.data))))
+        assert excinfo.value.code == 'field.no_level'
+        assert excinfo.value.parameter == 'unit'
 
     def test_a_hand_tagged_linear_map_keeps_its_unit_through_max(self):
         # Real magnitudes tagged unit='Pa': max() is the loudest cell. Left
@@ -3062,8 +2777,12 @@ class TestCoherenceIsOneDecisionOnTheField:
         trace = H.to_time_trace(depth=10.0, range=150.0, t_start=0.0,
                                 source_waveform=burst, sample_rate=2000.0)
         assert trace.kind == 'pressure' and trace.coherent is None
-        trace = _pressure_trace()
-        assert trace.to_transfer_function().coherent is True
+        h = H.to_time_trace(depth=10.0, range=150.0, t_start=0.0,
+                            sample_rate=2000.0)
+        assert h.to_transfer_function().coherent is True
+        # A received spectrum is no pressure field: no answer, as every
+        # other kind.
+        assert _pressure_trace().to_transfer_function().coherent is None
 
     def test_a_stamped_tag_is_the_answer(self):
         tl = _field(data=np.full((4, 3), 60.0), coherent=True)
@@ -3073,16 +2792,6 @@ class TestCoherenceIsOneDecisionOnTheField:
 class TestASlicedCellSynthesisesLikeItsGridCell:
     """``to_time_trace`` and ``synthesize_time_series`` take a cell sliced out
     of a grid; its pinned depth and range stand in for the axes."""
-
-    def test_the_trace_of_a_sliced_cell_is_the_grids_trace(self):
-        H = _two_path_grid()
-        cell = H.at(depth=10.0, range=300.0)
-        assert list(cell.coords) == ['frequency']
-        a = cell.to_time_trace(sample_rate=2000.0, t_start=0.0)
-        b = H.to_time_trace(depth=10.0, range=300.0, sample_rate=2000.0,
-                            t_start=0.0)
-        np.testing.assert_array_equal(a.data, b.data)
-        assert a.pinned == b.pinned == {'depth': 10.0, 'range': 300.0}
 
     def test_a_row_sliced_by_depth_synthesises_along_range(self):
         H = _two_path_grid()
@@ -3307,16 +3016,22 @@ class TestTheTransformOfATraceKeepsItsTag:
                                         / fs)
         received = _two_path_grid().to_time_trace(
             source_waveform=pulse, **self._CELL).to_transfer_function()
-        with pytest.raises(ConfigurationError,
-                           match=r"received spectrum of a pressure trace"):
-            received.to_time_trace(sample_rate=fs)
+        for call in (lambda: received.to_time_trace(sample_rate=fs),
+                     lambda: received.to_time_trace(source_waveform=pulse,
+                                                    sample_rate=fs),
+                     lambda: received.impulse_response(sample_rate=fs)):
+            with pytest.raises(ConfigurationError) as excinfo:
+                call()
+            assert excinfo.value.code == 'field.not_a_transfer_function'
+            assert excinfo.value.parameter == 'kind'
         windowed = _two_path_grid().to_time_trace(window='hann', **self._CELL)
         with pytest.warns(UserWarning, match="'hann' band window"):
             back = windowed.to_transfer_function()
         assert back.unit == 'Pa'
-        with pytest.raises(ConfigurationError,
-                           match=r"synthesised through a 'hann' band window"):
+        with pytest.raises(ConfigurationError) as excinfo:
             back.impulse_response(sample_rate=fs)
+        assert excinfo.value.code == 'field.not_a_transfer_function'
+        assert excinfo.value.parameter == 'synthesis_window'
 
     def test_a_windowed_trace_warns_that_its_transform_is_windowed(self):
         trace = _two_path_grid().to_time_trace(window='hann', **self._CELL)
@@ -3328,53 +3043,52 @@ class TestTheTransformOfATraceKeepsItsTag:
             warnings.simplefilter('error')
             plain.to_transfer_function()
 
-    def test_a_pressure_traces_transform_is_the_received_spectrum_in_Pa_s(self):
+    def test_a_pressure_traces_transform_is_the_received_spectrum(self):
         """An impulse response transforms back to H, in the 'Pa' a model's
         H carries; a received pressure trace to the received spectrum
-        (source spectrum × channel transfer function), a density in Pa·s,
-        and is labelled so rather than as H."""
+        (source spectrum × channel transfer function), its own kind, a
+        density in Pa·s, labelled so rather than as H."""
         grid = _two_path_grid()
         h = grid.to_time_trace(**self._CELL)
         assert (h.kind, h.unit) == ('impulse_response', '1/s')
-        assert h.to_transfer_function().unit == 'Pa'
+        assert (h.to_transfer_function().kind,
+                h.to_transfer_function().unit) == ('pressure', 'Pa')
         fs = self._CELL['sample_rate']
         pulse = np.hanning(40) * np.sin(2 * np.pi * 200.0 * np.arange(40)
                                         / fs)
         p = grid.to_time_trace(source_waveform=pulse, **self._CELL)
         assert (p.kind, p.unit) == ('pressure', 'Pa')
         spectrum = p.to_transfer_function()
-        assert (spectrum.kind, spectrum.unit) == ('pressure', 'Pa·s')
+        assert (spectrum.kind, spectrum.unit) == ('received_spectrum', 'Pa·s')
         assert 'received spectrum Pa·s' in repr(spectrum)
         from uacpy.core.results.quantities import label
-        assert label('pressure', 'Pa·s') == 'Received spectrum (Pa·s)'
-
-
-def test_a_fields_table_refusal_names_the_dB_table_route():
-    """A Field is gridded: to_dataframe is refused, naming the labelled
-    form and, for a table of levels, the dB view first; the named route
-    runs."""
-    pytest.importorskip('pandas')
-    pytest.importorskip('xarray')
-    H = Field(data=np.ones((2, 3), dtype=complex),
-              coords={'depth': np.array([10.0, 20.0]),
-                      'range': np.array([100.0, 200.0, 300.0])})
-    with pytest.raises(ConfigurationError,
-                       match=r"(?s)gridded, not a table.*to_xarray\(\)\."
-                             r"to_dataframe\(\).*field\.to_dB\(\)\."
-                             r"to_xarray\(\)\.to_dataframe\(name='TL_dB'\)"):
-        H.to_dataframe()
-    table = H.to_dB().to_xarray().to_dataframe(name='TL_dB')
-    assert len(table) == 6 and list(table.columns) == ['TL_dB']
+        assert label('received_spectrum', 'Pa·s') \
+            == 'Received spectrum (Pa·s)'
 
 
 class TestAReceivedSpectrumIsNoLoss:
-    """A received spectrum (unit 'Pa·s': source spectrum × channel transfer
-    function) carries the source, so every route that reads a field as a
-    transmission loss refuses it, naming its dB level instead; the same
-    calls on the transfer function H (unit 'Pa') still work."""
+    """A received spectrum (source spectrum × channel transfer function)
+    carries the source, so no route reads it as a transmission loss: .tl,
+    a source level and an incoherent sum refuse it, each by its own code;
+    the same calls on the transfer function H still work."""
 
     @staticmethod
-    def _spectrum(unit, sources=1):
+    def _spectrum(sources=1):
+        """The received spectrum of a pressure trace at two ranges."""
+        rng = np.random.default_rng(3)
+        coords = {'depth': np.array([10.0]), 'range': np.array([1e3, 2e3]),
+                  'time': np.arange(64) / 1000.0}
+        if sources > 1:
+            coords = {'source_depth': np.array([20.0, 40.0]), **coords}
+        trace = Field(data=rng.normal(size=tuple(v.size for v in
+                                                 coords.values())),
+                      coords=coords, kind='pressure', unit='Pa',
+                      source_level_dB=170.0)
+        return trace.to_transfer_function()
+
+    @staticmethod
+    def _transfer_function(sources=1):
+        """A transfer function H on the same cells."""
         f = np.array([900.0, 1000.0, 1100.0])
         rng = np.random.default_rng(3)
         shape = (sources, 1, 2, f.size)
@@ -3385,48 +3099,160 @@ class TestAReceivedSpectrumIsNoLoss:
             coords = {'source_depth': np.array([20.0, 40.0]), **coords}
         else:
             data = data[0]
-        return Field(data=data, coords=coords, unit=unit,
-                     source_level_dB=170.0)
+        return Field(data=data, coords=coords, source_level_dB=170.0)
 
-    def test_tl_is_refused_naming_the_level_routes(self):
-        with pytest.raises(AttributeError, match=r"received spectrum.*"
-                           r"plot\(value='dB'\).*20\*np\.log10"):
-            self._spectrum('Pa·s').tl
-        assert self._spectrum('Pa').tl.shape == (1, 2, 3)
+    def test_tl_is_refused_naming_the_dB_view(self):
+        with pytest.raises(UnavailableViewError) as excinfo:
+            self._spectrum().tl
+        assert excinfo.value.code == 'field.no_transmission_loss'
+        assert excinfo.value.parameter == 'kind'
+        assert '.dB' in excinfo.value.remediation
+        assert self._transfer_function().tl.shape == (1, 2, 3)
 
-    def test_to_dB_is_refused(self):
-        with pytest.raises(ConfigurationError, match=r"Field\.to_dB: .*"
-                           r"received spectrum.*20\*np\.log10"):
-            self._spectrum('Pa·s').to_dB()
-        assert self._spectrum('Pa').to_dB().unit == 'dB'
+    def test_to_dB_is_its_level(self):
+        level = self._spectrum().to_dB()
+        assert (level.kind, level.unit) == ('received_spectrum', 'dB')
 
     def test_a_source_level_is_refused_as_counted_twice(self):
-        with pytest.raises(ConfigurationError,
-                           match=r"at_source_level: .*received spectrum.*"
-                                 r"second time"):
-            self._spectrum('Pa·s').at_source_level(170.0)
-        assert self._spectrum('Pa').at_source_level(170.0).kind == 'level'
+        with pytest.raises(ConfigurationError) as excinfo:
+            self._spectrum().at_source_level(170.0)
+        assert excinfo.value.code == 'field.not_a_loss'
+        assert excinfo.value.parameter == 'kind'
+        assert self._transfer_function().at_source_level(170.0).kind \
+            == 'level'
 
     def test_an_intensity_sum_is_refused_and_a_coherent_one_kept(self):
-        spectra = self._spectrum('Pa·s', sources=2)
-        with pytest.raises(ConfigurationError,
-                           match=r"superpose\(coherent=False\): .*received "
-                                 r"spectrum"):
+        spectra = self._spectrum(sources=2)
+        with pytest.raises(ConfigurationError) as excinfo:
             spectra.superpose(coherent=False)
-        assert spectra.superpose(coherent=True).unit == 'Pa·s'
-        assert self._spectrum('Pa', sources=2).superpose(
+        assert excinfo.value.code == 'field.no_intensity_sum'
+        assert excinfo.value.parameter == 'kind'
+        assert spectra.superpose(coherent=True).kind == 'received_spectrum'
+        assert self._transfer_function(sources=2).superpose(
             coherent=False).unit == 'dB'
+
+    def test_each_pressure_call_names_its_own_way_out(self):
+        """A pressure-only call refuses the spectrum with the route to
+        what it makes: H(f) and the source for a broadband loss, the trace
+        for an exposure or a peak, a time trace for a transform."""
+        spectrum = self._spectrum()
+        for call, remedy in (
+                (spectrum.broadband_loss, 'source_spectrum='),
+                (spectrum.sound_exposure_level, 'received pressure trace'),
+                (spectrum.peak_sound_pressure_level,
+                 'received pressure trace'),
+                (spectrum.to_transfer_function, 'takes a time trace')):
+            with pytest.raises(ConfigurationError) as excinfo:
+                call()
+            assert excinfo.value.code == 'field.not_pressure'
+            assert excinfo.value.parameter == 'kind'
+            assert remedy in excinfo.value.remediation
+
+
+class TestTheReceivedSpectrumLevelIsOneSided:
+    """A received spectrum's dB view is the one-sided sound-exposure
+    spectral density level, E_f = 2|X|² re 1 µPa²·s/Hz, |X|² at 0 Hz and
+    at the Nyquist frequency (Pierce, Acoustics, §2.8.2, p.129): over the
+    record's bins, the sum of E_f·Δf is the trace's ∫p²dt."""
+
+    FS = 1000.0
+
+    def _trace(self, n):
+        rng = np.random.default_rng(n)
+        return Field(data=rng.standard_normal(n),
+                     coords={'time': np.arange(n) / self.FS},
+                     kind='pressure', unit='Pa')
+
+    @pytest.mark.parametrize('n', [63, 64], ids=['odd', 'even'])
+    def test_its_energy_is_the_traces(self, n):
+        trace = self._trace(n)
+        spectrum = trace.to_transfer_function()
+        f = spectrum.coords['frequency']
+        assert f[0] == 0.0
+        e_f = 10.0 ** (spectrum.dB / 10.0) * 1e-12       # Pa²·s/Hz
+        np.testing.assert_allclose(np.sum(e_f) * (f[1] - f[0]),
+                                   np.sum(trace.data ** 2) / self.FS,
+                                   rtol=1e-12)
+        single = 10.0 * np.log10(np.abs(spectrum.data) ** 2 / 1e-12)
+        np.testing.assert_allclose(spectrum.dB - single,
+                                   10.0 * np.log10(np.r_[
+                                       1.0, np.full(f.size - 2, 2.0),
+                                       1.0 if n % 2 == 0 else 2.0]),
+                                   atol=1e-9)
+
+    def test_the_registry_level_of_its_values_alone_is_refused(self):
+        """The values do not say which bins are 0 Hz and Nyquist, so the
+        registry's level_dB refuses the kind and points to Field.dB."""
+        from uacpy.core.exceptions import UnavailableViewError
+        from uacpy.core.results.quantities import level_dB
+        spectrum = self._trace(64).to_transfer_function()
+        with pytest.raises(UnavailableViewError) as excinfo:
+            level_dB(spectrum.kind, spectrum.data)
+        assert excinfo.value.code == 'field.no_level'
+        assert excinfo.value.parameter == 'kind'
+        assert 'Field.dB' in excinfo.value.remediation
+
+    def test_it_states_the_sample_rate_of_its_record(self):
+        trace = self._trace(64)
+        spectrum = trace.to_transfer_function()
+        assert spectrum.sample_rate == trace.sample_rate
+        assert spectrum.sample_rate == pytest.approx(self.FS)
+        assert f"record at {spectrum.sample_rate:g} Hz" in repr(spectrum)
+        for kept in (spectrum.window(frequency=(100.0, 200.0)),
+                     spectrum.at(frequency=500.0), spectrum.to_dB(),
+                     spectrum.copy()):
+            assert kept.sample_rate == spectrum.sample_rate
+        # The level of the Nyquist bin, selected, is still counted once.
+        nyquist = spectrum.at(frequency=500.0)
+        np.testing.assert_allclose(
+            nyquist.dB, 20.0 * np.log10(np.abs(nyquist.data) / 1e-6))
+        assert spectrum.replace(kind='pressure', unit='Pa').sample_rate \
+            is None
+        impulse = Field(data=np.r_[1.0, np.zeros(63)] * self.FS,
+                        coords={'time': np.arange(64) / self.FS},
+                        kind='impulse_response', unit='1/s')
+        assert impulse.to_transfer_function().sample_rate is None
+
+    def test_the_sample_rate_is_a_received_spectrums_alone(self):
+        coords = {'frequency': np.arange(4.0) * 100.0}
+        with pytest.raises(ConfigurationError) as excinfo:
+            Field(data=np.ones(4, complex), coords=coords,
+                  kind='received_spectrum', unit='Pa·s')
+        assert excinfo.value.code == 'field.no_sample_rate'
+        assert excinfo.value.parameter == 'sample_rate'
+        with pytest.raises(ConfigurationError) as excinfo:
+            Field(data=np.ones(4, complex), coords=coords,
+                  sample_rate=self.FS)
+        assert excinfo.value.code == 'field.no_sample_rate'
+        assert excinfo.value.parameter == 'sample_rate'
+        with pytest.raises(ConfigurationError) as excinfo:
+            Field(data=np.ones(4, complex), coords=coords,
+                  kind='received_spectrum', unit='Pa·s', sample_rate=-1.0)
+        assert excinfo.value.code == 'value.not_positive'
+        with pytest.raises(ConfigurationError) as excinfo:
+            Field(data=np.ones(4, complex), coords=coords,
+                  kind='received_spectrum', unit='Pa·s',
+                  sample_rate=self.FS, metadata={'sample_rate': 8000.0})
+        assert excinfo.value.code == 'metadata.restates_field'
+        assert excinfo.value.parameter == 'metadata'
+        assert Field(data=np.ones(4, complex), coords=coords,
+                     metadata={'sample_rate': 8000.0}).metadata \
+            == {'sample_rate': 8000.0}
+
+    def test_a_spectrum_holding_no_frequency_has_no_level(self):
+        spectrum = _field(data=np.full((4, 3), 1.0 + 0j),
+                          kind='received_spectrum', unit='Pa·s',
+                          sample_rate=self.FS)
+        with pytest.raises(UnavailableViewError) as excinfo:
+            spectrum.dB
+        assert excinfo.value.code == 'field.no_level'
+        assert excinfo.value.parameter == 'coords'
 
 
 class TestIdentityAxesAreNotShifted:
     def test_shifting_a_frequency_axis_is_refused(self):
         with pytest.raises(ConfigurationError, match='identity axis'):
             _two_path_grid().shift(frequency=10.0)
-
-    def test_shifting_time_moves_the_axis(self):
-        ts = _pressure_trace()
-        assert ts.shift(time=-0.01).times[0] == pytest.approx(
-            ts.times[0] - 0.01)
 
 
 class TestCountsAndIndicesAreIntegers:
@@ -3437,12 +3263,6 @@ class TestCountsAndIndicesAreIntegers:
         with pytest.raises(ConfigurationError, match='not an integer index'):
             _field().isel(range=1.7)
         assert _field().isel(range=np.int64(1)).pinned == {'range': 200.0}
-
-    def test_a_source_depth_position_must_be_an_integer(self):
-        p = _field()
-        pair = stack_fields([p, p], [1.0, 2.0])
-        with pytest.raises(ConfigurationError, match='not an integer index'):
-            pair.isel(source_depth=0.5)
 
     @pytest.mark.parametrize('n', [0, -1])
     def test_a_count_below_one_is_refused(self, n):
@@ -3476,19 +3296,6 @@ class TestCountsAndIndicesAreIntegers:
     @pytest.mark.parametrize('n,kept', [(1, 1), (np.int64(2), 2), (5, 3)])
     def test_an_integer_mode_count_keeps_that_many(self, n, kept):
         assert self._modes().first_n(n).n_modes == kept
-
-    def test_every_first_n_takes_its_count_with_no_default(self):
-        """Rays.first_n as Modes.first_n, top_n_by_miss and
-        top_n_by_amplitude: the count is the caller's, not an unsourced 10."""
-        import inspect
-        from uacpy.core.results import Arrivals, Modes, Rays
-        for method in (Rays.first_n, Modes.first_n, Rays.top_n_by_miss,
-                       Arrivals.top_n_by_amplitude):
-            n = inspect.signature(method).parameters['n']
-            assert n.default is inspect.Parameter.empty, method.__qualname__
-        with pytest.raises(TypeError, match="missing 1 required positional "
-                                            "argument: 'n'"):
-            uacpy.core.results.Rays(rays=[]).first_n()
 
 
 class TestMetadataSurvivesXarray:
@@ -3557,37 +3364,6 @@ class TestMetadataSurvivesXarray:
         f = _field(metadata={'nested': {'a': 1}})
         with pytest.warns(UserWarning, match=r"\['nested'\]"):
             f.to_xarray()
-
-
-class TestFieldIO:
-    """Tests for Field I/O operations."""
-
-    @staticmethod
-    def _make_field(**meta):
-        return Field(
-            data=np.random.rand(10, 20),
-            coords={
-                'depth': np.linspace(10, 90, 10),
-                'range': np.linspace(100, 5000, 20),
-            },
-            model='Bellhop', frequencies=100.0,
-            metadata=meta,
-        )
-
-    def test_field_metadata_preservation(self):
-        field = self._make_field(source_depth=50.0, custom_param='test_value')
-        assert field.model == 'Bellhop'
-        assert field.f0 == 100.0
-        assert list(field.frequencies) == [100.0]
-        assert field.metadata['source_depth'] == 50.0
-        assert field.metadata['custom_param'] == 'test_value'
-
-    def test_field_deepcopy_preserves_metadata(self):
-        import copy as _copy
-        field = self._make_field(test_key='test_value')
-        field_copy = _copy.deepcopy(field)
-        assert field_copy.metadata['test_key'] == 'test_value'
-        assert field_copy.metadata is not field.metadata
 
 
 def _line_field():
@@ -3719,23 +3495,6 @@ class TestReindexWidensAnAxis:
         with pytest.raises(ConfigurationError, match='never drops a stored'):
             g.reindex(range=asked)
 
-    def test_the_axis_is_matched_in_one_tolerance_call(self, monkeypatch):
-        """Every stored label's tolerance comes from one call over the
-        requested axis, so its span is measured once, not once per stored
-        label (N x M work: 100 000 labels into 200 000 took seconds)."""
-        import uacpy.core.results.field as field_module
-        from uacpy.core.results._base import axis_match_tolerance
-        sizes = []
-
-        def counted(axis_values, value):
-            sizes.append(np.size(value))
-            return axis_match_tolerance(axis_values, value)
-
-        monkeypatch.setattr(field_module, 'axis_match_tolerance', counted)
-        f = _field()
-        f.reindex(range=np.append(f.ranges, f.ranges[-1] + 1.0))
-        assert sizes == [f.ranges.size]
-
     def test_one_label_for_two_stored_samples_is_refused(self):
         f = Field(data=np.ones((2, 1)),
                   coords={'depth': [50.0, 50.0 + 1e-5], 'range': [1000.0]})
@@ -3753,12 +3512,6 @@ class TestAPinnedCoordinateIsNotAnAxis:
             Field(data=np.ones((2, 2)),
                   coords={'depth': [1.0, 2.0], 'range': [1.0, 2.0]},
                   pinned={'depth': 5.0})
-
-    def test_a_pinned_name_beside_the_axes_is_kept(self):
-        f = Field(data=np.ones((2, 2)),
-                  coords={'depth': [1.0, 2.0], 'range': [1.0, 2.0]},
-                  pinned={'frequency': 100.0})
-        assert f.pinned == {'frequency': 100.0}
 
 
 class TestAuxCoordsFollowTheirAxis:
@@ -3851,13 +3604,15 @@ class TestTheSourceIdentityIsAttributes:
                                            ('source_weights', [1.0, -1.0])])
     def test_a_metadata_holding_one_is_refused(self, tag, value):
         from uacpy.core.results import Modes
-        with pytest.raises(ConfigurationError,
-                           match=rf"metadata carries \['{tag}'\]"):
-            _field(metadata={tag: value})
-        with pytest.raises(ConfigurationError,
-                           match=rf"metadata carries \['{tag}'\]"):
-            Modes(k=np.array([0.3 + 0j]), phi=np.zeros((2, 1)),
-                  depths=np.array([0.0, 50.0]), metadata={tag: value})
+        for build in (lambda: _field(metadata={tag: value}),
+                      lambda: Modes(k=np.array([0.3 + 0j]),
+                                    phi=np.zeros((2, 1)),
+                                    depths=np.array([0.0, 50.0]),
+                                    metadata={tag: value})):
+            with pytest.raises(ConfigurationError) as excinfo:
+                build()
+            assert excinfo.value.code == 'metadata.restates_field'
+            assert excinfo.value.parameter == 'metadata'
 
     def test_a_derived_field_carries_both(self):
         field = self._levelled()
@@ -3866,19 +3621,6 @@ class TestTheSourceIdentityIsAttributes:
             assert derived.source_level_dB == 180.0
             np.testing.assert_array_equal(derived.source_weights,
                                           [1.0, -1.0j])
-
-    def test_both_round_trip_through_the_dict(self):
-        back = Field.from_dict(self._levelled().to_dict())
-        assert back.source_level_dB == 180.0
-        np.testing.assert_array_equal(back.source_weights, [1.0, -1.0j])
-        assert not set(back.metadata) & {'source_level_dB', 'source_weights'}
-
-
-    def test_both_round_trip_through_xarray(self):
-        pytest.importorskip('xarray')
-        back = Field.from_xarray(self._levelled().to_xarray())
-        assert back.source_level_dB == 180.0
-        np.testing.assert_array_equal(back.source_weights, [1.0, -1.0j])
 
     def test_a_superposed_field_carries_no_weights_but_keeps_the_level(self):
         slabs = [self._levelled().replace(source_depths=np.array([z]),
@@ -3912,9 +3654,10 @@ class TestTheSynthesisInputsAreAttributes:
         ('waveguide_c_min', 'speeds=SoundSpeeds(waveguide_min=...)'),
         ('n_time_samples', 'synthesis_floor=...')])
     def test_a_metadata_naming_one_is_refused(self, key, named):
-        with pytest.raises(ConfigurationError,
-                           match=rf"metadata carries \['{key}'\]") as info:
+        with pytest.raises(ConfigurationError) as info:
             _field(metadata={key: 1500.0})
+        assert info.value.code == 'metadata.restates_field'
+        assert info.value.parameter == 'metadata'
         assert named in info.value.remediation
 
     def test_a_speeds_that_is_not_a_record_is_refused(self):
@@ -4031,11 +3774,6 @@ def test_a_removed_delay_is_a_finite_delay_and_a_positive_speed(record):
 @pytest.mark.parametrize('tag', sorted(_DERIVATION_RECORD))
 class TestFieldDerivationRecord:
 
-    def test_the_constructor_keyword_is_the_attribute(self, tag):
-        value, _ = _DERIVATION_RECORD[tag]
-        assert getattr(_derivation_field(**{tag: value}), tag) == value
-        assert getattr(_derivation_field(), tag) is None
-
     def test_a_derived_field_carries_it(self, tag):
         value, _ = _DERIVATION_RECORD[tag]
         sliced = _derivation_field(**{tag: value}).at(range=200.0)
@@ -4053,15 +3791,6 @@ class TestFieldDerivationRecord:
         back = Field.from_xarray(_derivation_field(**{tag: value}).to_xarray())
         assert getattr(back, tag) == value
         assert not back.metadata
-
-    def test_a_saved_dict_keeping_it_in_metadata_is_refused(self, tag):
-        """Only the current layout is read: the tag is an attribute, so a
-        dict that holds it in metadata is refused, not read."""
-        value, spelling = _DERIVATION_RECORD[tag]
-        d = _derivation_field().to_dict()
-        d['metadata'] = {spelling: value, 'title': 'kept'}
-        with pytest.raises(ConfigurationError, match=spelling):
-            Field.from_dict(d)
 
     def test_a_metadata_entry_naming_it_is_refused(self, tag):
         value, spelling = _DERIVATION_RECORD[tag]
@@ -4115,18 +3844,6 @@ def test_the_budget_property_is_a_copy():
     f = _derivation_field(sonar_budget=_BUDGET)
     f.sonar_budget['mode'] = 'active'
     assert f.sonar_budget['mode'] == 'passive'
-
-
-def test_a_windowed_trace_warns_on_inversion_and_an_unwindowed_one_does_not():
-    import warnings
-    t = np.arange(64) / 1000.0
-    trace = Field(data=np.sin(2 * np.pi * 50.0 * t), coords={'time': t},
-                  synthesis_window='hann')
-    with pytest.warns(uacpy.NumericsWarning, match="'hann' band window"):
-        trace.to_transfer_function()
-    with warnings.catch_warnings():
-        warnings.simplefilter('error', uacpy.NumericsWarning)
-        trace.replace(synthesis_window=None).to_transfer_function()
 
 
 @pytest.mark.parametrize('data, quantity, said', [

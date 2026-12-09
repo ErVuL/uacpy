@@ -145,31 +145,48 @@ _GEOACOUSTIC_COLUMNS = {2: 'sound_speed', 3: 'shear_speed', 4: 'density',
 
 @dataclass(frozen=True, eq=False)
 class BoundaryTable(ExportRecord):
-    """A 2-D ``.bty`` or ``.ati`` as the file holds it, as
-    :func:`read_bathymetry` and :func:`read_altimetry` read it.
+    """A 2-D ``.bty`` or ``.ati`` as the file holds it, as the bathymetry and altimetry readers read it.
 
-    Every file Bellhop reads is a table: negative or repeated ranges, a
-    zero depth and the curvilinear ``'C'`` interpolation included.
-    :meth:`to_bathymetry` / :meth:`to_altimetry` build the carrier and refuse
-    whatever it cannot hold.
+    Every table Bellhop reads is held, negative ranges and ``'C'`` included;
+    :meth:`to_bathymetry` and :meth:`to_altimetry` refuse what a carrier cannot hold.
 
-    Attributes
+    Parameters
     ----------
     kind : {'bathymetry', 'altimetry'}
         Which boundary the file describes.
     path : str
         The file read.
     interpolation : {'L', 'C'}
-        ``TYPE(1:1)``: piecewise-linear or curvilinear (``bdryMod.f90``).
+        ``TYPE(1:1)``: piecewise-linear or curvilinear.
     ranges : ndarray
-        The points' ranges (m; km on disk).
+        The points' ranges, m (km on disk).
     depths : ndarray
-        The points' depths (m), positive down on Bellhop's z axis, for both
-        kinds: on an ``.ati`` +2 is a surface 2 m below mean sea level.
-    sound_speed, shear_speed, density, attenuation, shear_attenuation : ndarray or None
-        A long-format file's (``TYPE(2:2) == 'L'``) per-point geoacoustics,
-        as written: speeds in m/s, density in g/cm³, attenuations in the
-        unit the env deck's ``TopOpt(3)`` names. ``None`` on a short file.
+        The points' depths, m, positive down for both kinds (+2 on an ``.ati`` is 2 m below sea level).
+    sound_speed : ndarray, optional
+        A long-format file's compressional speed per point, m/s. Default is None: a short file.
+    shear_speed : ndarray, optional
+        A long-format file's shear speed per point, m/s. Default is None.
+    density : ndarray, optional
+        A long-format file's density per point, g/cm³. Default is None.
+    attenuation : ndarray, optional
+        A long-format file's compressional attenuation, in the env deck's ``TopOpt(3)`` unit. Default is None.
+    shear_attenuation : ndarray, optional
+        A long-format file's shear attenuation, in the same unit. Default is None.
+
+    See Also
+    --------
+    uacpy.io.read_bathymetry : Reads a ``.bty`` into this record.
+
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> from uacpy.io import read_bathymetry, write_bty_file
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'track.bty')
+    ...     write_bty_file(path, [[0.0, 100.0], [5000.0, 120.0]])
+    ...     bathymetry = read_bathymetry(path).to_bathymetry()
+    >>> bathymetry.depths.tolist()
+    [100.0, 120.0]
     """
 
     kind: str
@@ -243,16 +260,19 @@ class BoundaryTable(ExportRecord):
                             "geometry alone.")
 
     def to_bathymetry(self) -> Bathymetry:
-        """The :class:`~uacpy.core.bathymetry.Bathymetry` of a short,
-        piecewise-linear ``.bty``.
+        """The :class:`~uacpy.Bathymetry` of a short, piecewise-linear ``.bty``.
+
+        Returns
+        -------
+        Bathymetry
+            The seafloor through the file's points.
 
         Raises
         ------
         ConfigurationError
-            The table is an altimetry file, uses the curvilinear ``'C'``
-            interpolation, carries long-format geoacoustics, or holds points
-            the carrier refuses (a negative or non-increasing range, a depth
-            <= 0) — each naming the file.
+            Without a code, naming the file: an altimetry table, ``'C'``
+            interpolation, long-format geoacoustics, a negative or non-increasing
+            range, a depth not above 0.
         """
         self._refuse_what_the_carrier_cannot_hold('bathymetry')
         try:
@@ -268,14 +288,17 @@ class BoundaryTable(ExportRecord):
             ) from exc
 
     def to_altimetry(self) -> Altimetry:
-        """The :class:`~uacpy.core.altimetry.Altimetry` of a short,
-        piecewise-linear ``.ati``: heights positive up, the file's
-        positive-down values negated.
+        """The :class:`~uacpy.Altimetry` of a short, piecewise-linear ``.ati``, heights positive up.
+
+        Returns
+        -------
+        Altimetry
+            The surface through the file's points, its positive-down values negated.
 
         Raises
         ------
         ConfigurationError
-            As :meth:`to_bathymetry`, for an altimetry file.
+            As :meth:`to_bathymetry`, for an altimetry table; a non-finite height.
         """
         self._refuse_what_the_carrier_cannot_hold('altimetry')
         try:
@@ -293,42 +316,45 @@ class BoundaryTable(ExportRecord):
 
 @typed_format_error
 def read_bathymetry(filepath: Union[str, Path]) -> BoundaryTable:
-    """
-    Read bathymetry data from BELLHOP .bty file.
-
-    Reads the 2-D range-depth bathymetry profile, its interpolation type
-    and, on a long-format file, its per-point geoacoustics.
+    """Read a 2-D Bellhop bathymetry file (``.bty``), short or long format.
 
     Parameters
     ----------
     filepath : str or Path
-        Path to bathymetry file. An existing path is read exactly as
-        given, whatever its extension; a bare root without an extension
-        resolves to ``<root>.bty``.
+        The file, read as given whatever its extension; a bare root resolves to ``<root>.bty``.
 
     Returns
     -------
-    bty : BoundaryTable
-        ``kind='bathymetry'``, the file's ``interpolation`` (``'L'``
-        piecewise-linear, ``'C'`` curvilinear), the points' ``ranges`` (m)
-        and ``depths`` (m), and on a long-format file
-        (``TYPE(2:2) == 'L'``, written by :func:`write_bty_long_format`) the
-        five geoacoustic columns. :meth:`BoundaryTable.to_bathymetry` builds
-        the carrier; ``np.column_stack([bty.ranges, bty.depths])`` is the
-        ``(N, 2)`` array :func:`write_bty_file` takes.
+    BoundaryTable
+        ``kind='bathymetry'``, the ``interpolation`` letter, ``ranges`` (m; km
+        on disk) and ``depths`` (m), and a long-format file's five geoacoustic
+        columns; ``np.column_stack([t.ranges, t.depths])`` is what
+        :func:`~uacpy.io.write_bty_file` takes.
 
-    Notes
-    -----
-    - Input file ranges are in km, converted to meters on output
-    - File format:
-        Line 1: TYPE in quotes — position 1 is 'L' or 'C' (interpolation),
-        position 2 is 'S' (short) or 'L' (long, with geoacoustics)
-        Line 2: Number of points
-        Lines 3+: range(km) depth(m) [cp cs rho alpha_p alpha_s]
+    Raises
+    ------
+    MissingFileError
+        No file at the path.
+    FileFormatError
+        A BELLHOP3D ``'R'`` grid (read it with
+        :func:`~uacpy.io.read_boundary_3d`), an unknown interpolation or format
+        letter, a point count below 1, a malformed or truncated file.
 
-    References
-    ----------
-    Based on BELLHOP/readbty.m
+    See Also
+    --------
+    uacpy.io.write_bty_file : Writes the file.
+    uacpy.io.BoundaryTable.to_bathymetry : Builds the carrier.
+
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> from uacpy.io import read_bathymetry, write_bty_file
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'track.bty')
+    ...     write_bty_file(path, [[0.0, 100.0], [5000.0, 120.0]])
+    ...     bty = read_bathymetry(path)
+    >>> bty.interpolation, bty.ranges.tolist(), bty.depths.tolist()
+    ('L', [0.0, 5000.0], [100.0, 120.0])
     """
     return BoundaryTable._from_parsed(
         _read_boundary_2d(filepath, ".bty", "bathymetry"),
@@ -337,43 +363,43 @@ def read_bathymetry(filepath: Union[str, Path]) -> BoundaryTable:
 
 @typed_format_error
 def read_altimetry(filepath: Union[str, Path]) -> BoundaryTable:
-    """
-    Read altimetry data from BELLHOP .ati file.
-
-    Reads the 2-D range-depth altimetry (surface) profile and its
-    interpolation type.
+    """Read a 2-D Bellhop altimetry file (``.ati``), surface positions positive down.
 
     Parameters
     ----------
     filepath : str or Path
-        Path to altimetry file. An existing path is read exactly as
-        given, whatever its extension; a bare root without an extension
-        resolves to ``<root>.ati``.
+        The file, read as given whatever its extension; a bare root resolves to ``<root>.ati``.
 
     Returns
     -------
-    ati : BoundaryTable
-        ``kind='altimetry'``, the ``interpolation``, the ``ranges`` (m) and
-        the surface positions as ``depths`` (m), **positive-down** on
-        Bellhop's z axis exactly as the file carries it (+2 means the
-        surface is 2 m *below* MSL — a wave trough), the convention
-        :func:`write_ati_file` documents on its input, so
-        ``np.column_stack([ati.ranges, ati.depths])`` round-trips unchanged.
-        :meth:`BoundaryTable.to_altimetry` builds the positive-up carrier.
+    BoundaryTable
+        ``kind='altimetry'``, the ``interpolation`` letter, ``ranges`` (m) and
+        the surface positions as ``depths`` (m), positive down as the file holds
+        them (+2 is a trough 2 m below mean sea level); a long-format file's
+        top geoacoustics.
 
-        ``ReadATI`` accepts the same long format as ``ReadBTY``
-        (``bdryMod.f90:80-110``), so a ``TYPE(2:2) == 'L'`` file carries
-        per-range top geoacoustics — an ice cover, typically — in the five
-        geoacoustic columns.
+    Raises
+    ------
+    MissingFileError
+        No file at the path.
+    FileFormatError
+        As :func:`~uacpy.io.read_bathymetry`.
 
-    Notes
-    -----
-    - Input file ranges are in km, converted to meters on output
-    - File format identical to bathymetry (.bty) files
+    See Also
+    --------
+    uacpy.io.write_ati_file : Writes the file.
+    uacpy.io.BoundaryTable.to_altimetry : Builds the positive-up carrier.
 
-    References
-    ----------
-    Based on BELLHOP/readati.m
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> from uacpy.io import read_altimetry, write_ati_file
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'waves.ati')
+    ...     write_ati_file(path, [[0.0, 1.0], [100.0, -1.0], [200.0, 1.0]])
+    ...     ati = read_altimetry(path)
+    >>> ati.kind, ati.depths.tolist()
+    ('altimetry', [1.0, -1.0, 1.0])
     """
     return BoundaryTable._from_parsed(
         _read_boundary_2d(filepath, ".ati", "altimetry"),
@@ -382,21 +408,31 @@ def read_altimetry(filepath: Union[str, Path]) -> BoundaryTable:
 
 @dataclass(frozen=True, eq=False)
 class Boundary3dFile(ExportRecord):
-    """A BELLHOP3D 3-D boundary grid (``.bty`` / ``.ati``) as
-    :func:`read_boundary_3d` reads it (``bdry3DMod.f90:239-301``).
+    """A BELLHOP3D boundary grid as :func:`~uacpy.io.read_boundary_3d` reads it.
 
-    Attributes
+    Parameters
     ----------
     interpolation : {'R', 'C'}
-        ``TYPE(1:1)``: regular grid or curvilinear (``bdry3DMod.f90:241-247``)
-        — not the 2-D codes of :class:`BoundaryTable`.
-    x, y : ndarray
-        The horizontal axes in metres, shapes ``(n_x,)`` and ``(n_y,)`` (km on
-        disk; the engine scales them by 1000, ``bdry3DMod.f90:290-291``).
+        ``TYPE(1:1)``: regular grid or curvilinear, not the 2-D letters of :class:`~uacpy.io.BoundaryTable`.
+    x : ndarray
+        The x axis, m, ``(n_x,)`` (km on disk).
+    y : ndarray
+        The y axis, m, ``(n_y,)`` (km on disk).
     depths : ndarray
-        Shape ``(n_y, n_x)`` (m), positive down: ``depths[iy, ix]`` is the
-        depth at ``(x[ix], y[iy])``, the file's own row order, one row of
-        ``n_x`` depths per y (``bdry3DMod.f90:300-301``).
+        Depths, m, positive down, ``(n_y, n_x)``: ``depths[iy, ix]`` at ``(x[ix], y[iy])``.
+
+    See Also
+    --------
+    uacpy.io.read_boundary_3d : Reads the file into this record.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.io import Boundary3dFile
+    >>> grid = Boundary3dFile('R', np.array([0.0, 1000.0]), np.array([0.0]),
+    ...                       np.array([[100.0, 90.0]]))
+    >>> grid.n_x, grid.n_y
+    (2, 1)
     """
 
     interpolation: str
@@ -411,12 +447,24 @@ class Boundary3dFile(ExportRecord):
 
     @property
     def n_x(self) -> int:
-        """Grid points along x."""
+        """Grid points along x.
+
+        Returns
+        -------
+        int
+            The length of ``x``.
+        """
         return int(np.asarray(self.x).size)
 
     @property
     def n_y(self) -> int:
-        """Grid points along y."""
+        """Grid points along y.
+
+        Returns
+        -------
+        int
+            The length of ``y``.
+        """
         return int(np.asarray(self.y).size)
 
     def _payload(self):
@@ -439,93 +487,52 @@ _BOUNDARY_3D_COUNT_REASON = (
 def read_boundary_3d(
     filepath: Union[str, Path],
 ) -> Boundary3dFile:
-    """
-    Read a BELLHOP3D 3-D boundary grid (``.bty`` bathymetry / ``.ati``
-    altimetry).
+    """Read a BELLHOP3D boundary grid (``.bty`` bathymetry or ``.ati`` altimetry).
 
-    **Retained for planned 3-D support — this is not dead code.** No uacpy
-    model runs ``bellhop3d`` (``Bellhop(dimension='3D')`` raises), so
-    nothing in the 2-D public API reaches this reader; it is the parser a
-    3-D implementer builds on, alongside
-    :func:`write_bty_3d`, :func:`~uacpy.io.oalib_reader.read_ssp_3d`,
-    :func:`~uacpy.io.oalib_reader.read_flp3d` and
-    :func:`~uacpy.io.oalib_writer.write_field3dflp`. The 2-D readers refuse
-    3-D files by name and point here.
+    Kept for planned 3-D support: no uacpy model runs ``bellhop3d``, so nothing
+    in the 2-D API calls it.
 
     Parameters
     ----------
     filepath : str or Path
-        Path to the boundary file, extension included (``.bty`` bathymetry,
-        ``.ati`` altimetry — one format on two units, ``ReadBTY3D`` at
-        ``bdry3DMod.f90:216`` and ``ReadATI3D`` at ``:54``). The path is
-        used as given; no suffix is guessed, because the same grid is
-        legal under either name.
+        The file, used as given (no suffix is guessed: both names hold the same layout).
 
     Returns
     -------
     Boundary3dFile
-        ``interpolation`` (``'R'`` or ``'C'``), the axes ``x`` / ``y`` in
-        **metres** — the file stores km and the engine scales by 1000 at
-        ``bdry3DMod.f90:290-291``, so this reader applies the same
-        conversion — and ``depths`` ``(n_y, n_x)`` in metres, positive
-        downward, ``depths[iy, ix]`` at ``(x[ix], y[iy])`` (the file's own
-        row order, ``DO iy … READ Bot( :, iy )`` at
-        ``bdry3DMod.f90:300-301``).
+        The ``interpolation`` (``'R'`` or ``'C'``), the axes ``x`` and ``y`` in
+        m (km on disk), and ``depths`` ``(n_y, n_x)`` in m, positive down.
 
     Raises
     ------
-    ~uacpy.core.exceptions.MissingFileError
+    MissingFileError
         The file does not exist.
-    ~uacpy.core.exceptions.FileFormatError
-        The TYPE record is not one the engine accepts, a declared count is
-        non-positive, or the file ends inside the grid.
+    FileFormatError
+        A TYPE record the engine does not accept, a count not positive, a file
+        ending inside the grid.
 
-    Notes
+    Warns
     -----
-    File layout (``bdry3DMod.f90:239-301``):
+    IOWarning
+        A non-finite depth, which ``bellhop3d`` only warns about too.
 
-    1. TYPE, quoted. Position 1 is the interpolation — ``'R'`` regular grid
-       or ``'C'`` curvilinear (``:241-247``); position 2 is the format flag,
-       ``'S'``/absent short or ``'L'`` long (``:251-258``). **The 3-D
-       interpolation codes are not the 2-D ones**: ``read_bathymetry``
-       accepts ``'L'``/``'C'``, and ``'L'`` in position 1 here would be a
-       different thing entirely.
-    2. ``n_x``, then the x axis in km. The axis is one list-directed READ
-       followed by ``SubTab`` (``:270-271``), so the AT shorthand
-       ``first last /`` expands to ``n_x`` evenly spaced values — which is
-       why this goes through :func:`~uacpy.io._fortran_records.read_vector`
-       rather than a plain value read.
-    3. ``n_y``, then the y axis in km, the same way (``:285-286``).
-    4. ``n_y`` rows of ``n_x`` depths in metres, each row one whole-vector
-       list-directed READ (``:300-301``) that may wrap across lines.
-
-    The engine only *warns* about a NaN in the depth grid
-    (``bdry3DMod.f90:310-312``) and then propagates it into every boundary
-    tangent and normal, so this reader warns as well rather than refusing a
-    file ``bellhop3d`` would run.
-
-    A non-monotonic axis aborts the engine (``bdry3DMod.f90:324,328``); that
-    is enforced on the writing side by :func:`write_bty_3d`, which is where a
-    uacpy caller can still do something about it.
+    See Also
+    --------
+    uacpy.io.write_bty_3d : Writes the grid.
 
     Examples
     --------
-    >>> import tempfile, os
+    >>> import os, tempfile
     >>> import numpy as np
-    >>> deck = ["'R'", '3', '0.0 1.0 2.0', '2', '0.0 1.0',
-    ...         '100.0 90.0 100.0', '110.0 95.0 110.0']
+    >>> from uacpy.io import read_boundary_3d, write_bty_3d
     >>> with tempfile.TemporaryDirectory() as d:
     ...     path = os.path.join(d, 'seamount.bty')
-    ...     with open(path, 'w') as fh:
-    ...         for row in deck:
-    ...             print(row, file=fh)
+    ...     write_bty_3d(path, np.array([0.0, 1000.0, 2000.0]),
+    ...                  np.array([0.0, 1000.0]),
+    ...                  np.array([[100.0, 90.0, 100.0], [110.0, 95.0, 110.0]]))
     ...     grid = read_boundary_3d(path)
-    >>> grid.x
-    array([   0., 1000., 2000.])
-    >>> grid.depths.shape == (grid.n_y, grid.n_x)
-    True
-    >>> float(grid.depths[1, 1])
-    95.0
+    >>> grid.x.tolist(), grid.depths.shape
+    ([0.0, 1000.0, 2000.0], (2, 3))
     """
     filepath = Path(filepath)
     if not filepath.exists():
@@ -780,38 +787,38 @@ def _write_boundary_2d(
 
 
 def write_bty_file(filepath: Union[str, Path], bathymetry: np.ndarray, interp_type: str = "L") -> None:
-    """
-    Write bathymetry file (short format, bathymetry only).
+    """Write a short-format 2-D bathymetry file (``.bty``), ranges in km.
 
     Parameters
     ----------
     filepath : str or Path
-        Bathymetry file path (typically .bty extension)
+        Output path.
     bathymetry : ndarray
-        Bathymetry data, shape (N, 2):
-        - Column 0: Range in meters
-        - Column 1: Depth in meters
+        ``(N, 2)`` rows of range (m) and depth (m).
     interp_type : str, optional
-        Interpolation type (TYPE(1:1)), as a letter or a name:
-        - 'C' or 'curvilinear': Curvilinear (with tangents/normals)
-        - 'L' or 'linear': Linear interpolation (default)
+        ``'L'`` (``'linear'``) or ``'C'`` (``'curvilinear'``), written as the bare letter. Default is ``'L'``.
 
-    Notes
-    -----
-    The file format (third_party/Acoustics-Toolbox/doc/ATI_BTY_File.htm)
-    allows a 2-character TYPE in quotes — position 1 the interpolation
-    ('L' or 'C'), position 2 the format ('S' short, 'L' long) — then the
-    number of points, then range (km), depth (m) pairs.
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown ``interp_type``, an array not ``(N, 2)``,
+        no point, a non-finite value, ranges not strictly increasing or
+        colliding at the file's 1 mm resolution.
 
-    This writer always emits the short (2-column) format and writes TYPE
-    as the bare interpolation character: Bellhop tests the whole
-    CHARACTER(LEN=2) ``btyType`` (``bellhop.f90:552``), so ``'CS'`` never
-    matches while ``'C'`` blank-pads to ``'C '`` and does, and the empty
-    second character still selects the short format
-    (``bdryMod.f90:179-181``, ``CASE ('S', '')``).
+    See Also
+    --------
+    uacpy.io.read_bathymetry : Reads the file back.
+    uacpy.io.write_bty_long_format : The long format, with geoacoustics.
 
-    The function automatically converts ranges from meters to kilometers
-    for the output file.
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> from uacpy.io import write_bty_file
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'track.bty')
+    ...     write_bty_file(path, [[0.0, 100.0], [5000.0, 120.0]], interp_type='C')
+    ...     print(open(path).read().split()[:2])
+    ["'C'", '2']
     """
     _write_boundary_2d(filepath, bathymetry, interp_type)
 
@@ -822,53 +829,53 @@ def write_bty_long_format(
     bottom,
     interp_type: str = "L",
 ) -> None:
-    """
-    Write long-format bathymetry file (.bty) with per-segment geoacoustics.
+    """Write a long-format bathymetry file (``.bty``) with a range-dependent bottom half-space.
 
-    Unlike the 2-column ``write_bty_file`` output, the long format adds
-    bottom compressional sound speed, density, attenuation and shear speed
-    per range so Bellhop can use range-dependent bottom properties (the
-    long-format READ of ``Bellhop/bdryMod.f90:200-201``).
+    Each row carries range, depth and the half-space ``cp cs rho alpha_p
+    alpha_s``; the rows reproduce :meth:`~uacpy.Bottom.halfspace_at`'s
+    nearest-column steps exactly.
 
     Parameters
     ----------
     filepath : str or Path
-        Output .bty path.
+        Output path.
     bathymetry : ndarray
-        Shape (N, 2): range (m), depth (m).
+        ``(N, 2)`` rows of range (m) and depth (m).
     bottom : Bottom
-        Range-dependent ``Bottom`` carrying per-range halfspace geoacoustics:
-        ``ranges`` (metres) plus the ``halfspace_sound_speed`` /
-        ``halfspace_density`` / ``halfspace_attenuation`` /
-        ``halfspace_shear_speed`` / ``halfspace_shear_attenuation`` views.
+        A range-dependent ``Bottom`` with per-range half-space properties.
     interp_type : str, optional
-        'L' or 'linear' (default), or 'C' or 'curvilinear'.
+        ``'L'`` or ``'linear'``; ``'C'`` cannot be honoured and is written ``'L'``. Default is ``'L'``.
 
-    Notes
+    Raises
+    ------
+    ConfigurationError
+        Without a code: as :func:`~uacpy.io.write_bty_file`.
+
+    Warns
     -----
-    File format (extended BTY — long format), matching the AT Fortran
-    READ in ``Bellhop/bdryMod.f90:200-201``:
-    ``READ(BTYFile,*) Bot(ii)%x, %HS%alphaR, %HS%betaR, %HS%rho,
-    %HS%alphaI, %HS%betaI``  — i.e. 7 numbers per row.
+    FallbackWarning
+        ``interp_type='C'``, written as linear.
 
-    - Line 1: 2-character TYPE in quotes — position 1 is interpolation
-      ('L' or 'C'), position 2 is 'L' (long format, bathymetry +
-      geoacoustics). See ATI_BTY_File.htm.
-    - Line 2: number of points
-    - Following lines:
-      ``range_km depth cp_m_s cs_m_s rho_g_cm3 alpha_p alpha_s``
+    See Also
+    --------
+    uacpy.io.write_bty_file : The short format.
 
-    A range-dependent half-space is a STEP function of range: each column
-    holds from the midpoint with its left neighbour to the midpoint with its
-    right (the nearest-column rule of ``Bottom.at`` / ``Bottom.halfspace_at``,
-    the one Kraken's segments and RAM's profiles switch on too). Bellhop
-    applies a row's geoacoustics to the whole segment to its right
-    (``bellhop.f90:478``, ``Bot(IsegBot)%HS``), so the rows are the union of
-    the bathymetry nodes, the first bottom node and the MIDPOINTS between
-    consecutive bottom nodes, and every row carries the column that owns the
-    segment starting at it. That reproduces the step exactly with no extra
-    rows. Depth is linearly interpolated onto every row — bathymetry IS a
-    ramp between its nodes, which is Bellhop's own ``'L'`` semantics.
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> import numpy as np
+    >>> import uacpy
+    >>> from uacpy.io import read_bathymetry, write_bty_long_format
+    >>> bottom = uacpy.Bottom.from_halfspaces([0.0, 4000.0],
+    ...                                       sound_speed=[1600.0, 1700.0],
+    ...                                       density=1.8, attenuation=0.5)
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'track.bty')
+    ...     write_bty_long_format(path, np.array([[0.0, 100.0], [4000.0, 100.0]]),
+    ...                           bottom)
+    ...     table = read_bathymetry(path)
+    >>> table.is_long_format, table.sound_speed.tolist()
+    (True, [1600.0, 1700.0, 1700.0])
     """
     filepath = Path(filepath)
     interp_char = _validate_interp_type(interp_type)
@@ -960,44 +967,38 @@ def write_bty_long_format(
 def write_ati_file(filepath: Union[str, Path],
                    altimetry: Union[np.ndarray, Altimetry],
                    interp_type: str = "L") -> None:
-    """
-    Write altimetry (surface) file for acoustic models.
+    """Write a short-format 2-D altimetry file (``.ati``), ranges in km.
 
     Parameters
     ----------
     filepath : str or Path
-        Altimetry file path (typically .ati extension)
+        Output path.
     altimetry : ndarray or Altimetry
-        Altimetry data, shape (N, 2):
-        - Column 0: Range in meters
-        - Column 1: Surface position in meters, **positive-down** in
-          Bellhop's z-axis convention (i.e. +2 means the surface is 2 m
-          *below* MSL — a wave trough), written as given. The package's
-          own ``(range, height)`` arrays are positive up —
-          :func:`~uacpy.generate_sea_surface`'s output and an
-          ``Environment(altimetry=...)`` array — so pass those as the
-          carrier below (``Altimetry.from_sea_state(...)``, or
-          ``env.altimetry``), not as this array, or every crest is written
-          as a trough.
-        or an :class:`~uacpy.core.altimetry.Altimetry` (``env.altimetry``),
-        whose heights are positive up and are negated on the way out, so
-        a crest is written as a crest.
+        ``(N, 2)`` rows of range (m) and surface position (m) positive down,
+        written as given; or an :class:`~uacpy.Altimetry`, heights positive up, negated.
     interp_type : str, optional
-        Interpolation type (TYPE(1:1)), as a letter or a name:
-        - 'C' or 'curvilinear': Curvilinear (with tangents/normals)
-        - 'L' or 'linear': Linear interpolation (default)
+        ``'L'`` (``'linear'``) or ``'C'`` (``'curvilinear'``), written as the bare letter. Default is ``'L'``.
 
-    Notes
-    -----
-    File format identical to bathymetry (.bty) files. This writer emits
-    only the 2-column short format and writes TYPE as the bare
-    interpolation character: Bellhop tests the whole CHARACTER(LEN=2)
-    ``atiType`` (``bellhop.f90:535``), so ``'CS'`` never matches while
-    ``'C'`` blank-pads to ``'C '`` and does. ``ReadATI`` itself also accepts
-    the long format (``bdryMod.f90:80-110``) carrying per-range *top*
-    geoacoustics — an ice cover — which this writer does not produce.
+    Raises
+    ------
+    ConfigurationError
+        Without a code: as :func:`~uacpy.io.write_bty_file`.
 
-    Altimetry describes surface variations (ice keels, surface waves, etc.)
+    See Also
+    --------
+    uacpy.io.read_altimetry : Reads the file back.
+
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> import uacpy
+    >>> from uacpy.io import read_altimetry, write_ati_file
+    >>> crest = uacpy.Altimetry(ranges=[0.0, 100.0], heights=[2.0, -1.0])
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'waves.ati')
+    ...     write_ati_file(path, crest)
+    ...     print(read_altimetry(path).depths.tolist())
+    [-2.0, 1.0]
     """
     if isinstance(altimetry, Altimetry):
         # The carrier's heights are positive up (core/altimetry.py); the
@@ -1010,87 +1011,46 @@ def write_ati_file(filepath: Union[str, Path],
 
 def write_bty_3d(filepath: Union[str, Path], X: np.ndarray, Y: np.ndarray,
                  depth: np.ndarray, interp_type: str = "R") -> None:
-    """
-    Write a BELLHOP3D 3-D bathymetry grid.
+    """Write a BELLHOP3D bathymetry grid, axes in km and depths in m.
 
-    **Retained for planned 3-D support — this is not dead code.** Nothing in
-    the 2-D public API writes a 3-D deck; this is the writer a 3-D
-    implementer builds on, and the round-trip partner of
-    :func:`read_boundary_3d`.
+    Kept for planned 3-D support: nothing in the 2-D API writes a 3-D deck.
 
     Parameters
     ----------
     filepath : str or Path
-        Output path, written exactly as given (typically ``.bty``).
+        Output path, written as given.
     X : ndarray
-        X coordinates in **metres**, shape ``(nx,)``, strictly increasing.
-        Converted to the km the file format holds.
+        The x axis, m, ``(nx,)``, strictly increasing; written in km.
     Y : ndarray
-        Y coordinates in **metres**, shape ``(ny,)``, strictly increasing.
-        Same m->km conversion as ``X``.
+        The y axis, m, ``(ny,)``, strictly increasing; written in km.
     depth : ndarray
-        Depths in metres, shape ``(ny, nx)``, positive downward.
-        ``depth[iy, ix]`` is the depth at ``(X[ix], Y[iy])``.
+        Depths, m, positive down, ``(ny, nx)``: ``depth[iy, ix]`` at ``(X[ix], Y[iy])``.
     interp_type : str, optional
-        ``'R'`` regular grid (default) or ``'C'`` curvilinear — TYPE(1:1) as
-        BELLHOP3D reads it (``bdry3DMod.f90:241-247``). **Not the 2-D
-        codes**: :func:`write_bty_file` takes ``'L'``/``'C'``.
+        ``'R'`` regular grid or ``'C'`` curvilinear, not the 2-D letters. Default is ``'R'``.
 
     Raises
     ------
-    ~uacpy.core.exceptions.ConfigurationError
-        ``interp_type`` is not ``'R'``/``'C'``; an axis is empty, non-finite
-        or not strictly increasing; an axis loses its ordering in the km
-        column; ``depth`` does not have shape ``(ny, nx)``; or ``depth``
-        holds a non-finite value.
-
-    Notes
-    -----
-    File layout, matching :func:`read_boundary_3d`:
-
-    - Line 1: TYPE in quotes.
-    - Line 2: ``nx``; line 3: the x axis in km.
-    - Line 4: ``ny``; line 5: the y axis in km.
-    - Then ``ny`` lines of ``nx`` depths in metres.
-
-    Three guards this writer applies that the file format itself does not,
-    each because the engine's own failure is silent or destructive:
-
-    * **Strictly increasing axes.** ``bdry3DMod.f90:324,328`` ERROUTs on a
-      non-monotonic x or y axis, and ``misc/FatalError.f90:30`` is
-      ``STOP '<string>'`` — exit 0, no output. Enforced through the same
-      :func:`_validate_boundary_axis` the 2-D writers use.
-    * **Axes that survive the km column.** The axes are validated in metres
-      and written at ``%.6f`` km, i.e. 1 mm resolution, so two coordinates
-      closer than that pass the axis check and then collide on disk into the
-      non-monotonic abort above.
-    * **Finite depths.** The engine warns about a NaN
-      (``bdry3DMod.f90:310-312``) and keeps going, so it reaches every
-      tangent and normal computed from the grid. Refused here rather than
-      silently rewritten: substituting 0.0 for a NaN would hand the engine a
-      sea surface where the caller had a gap, which is a different seabed
-      run at exit 0 with nothing to show it happened.
+    ConfigurationError
+        Without a code: another ``interp_type``; an axis empty, non-finite, not
+        strictly increasing or colliding at the km column's 1 mm (BELLHOP3D
+        stops through ``FatalError`` at exit 0); ``depth`` not ``(ny, nx)`` or
+        holding a non-finite value.
 
     See Also
     --------
-    read_boundary_3d : Read the grid back.
-    write_bty_file : The 2-D short-format writer.
+    uacpy.io.read_boundary_3d : Reads the grid back.
 
     Examples
     --------
-    >>> import tempfile, os
+    >>> import os, tempfile
     >>> import numpy as np
+    >>> from uacpy.io import write_bty_3d
     >>> with tempfile.TemporaryDirectory() as d:
     ...     path = os.path.join(d, 'seamount.bty')
-    ...     write_bty_3d(path, np.array([0.0, 1000.0, 2000.0]),
-    ...                  np.array([0.0, 1000.0]),
-    ...                  np.array([[100.0, 90.0, 100.0],
-    ...                            [110.0, 95.0, 110.0]]))
-    ...     grid = read_boundary_3d(path)
-    >>> (grid.n_x, grid.n_y)
-    (3, 2)
-    >>> float(grid.depths[1, 1])
-    95.0
+    ...     write_bty_3d(path, np.array([0.0, 1000.0]), np.array([0.0, 1000.0]),
+    ...                  np.array([[100.0, 90.0], [110.0, 95.0]]))
+    ...     print(open(path).read().splitlines()[:3])
+    ["'R'", '2', '0.000000 1.000000']
     """
     filepath = Path(filepath)
 

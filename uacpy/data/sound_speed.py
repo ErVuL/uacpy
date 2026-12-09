@@ -179,78 +179,81 @@ def fetch_ssp(
     max_days: Optional[int] = None,
     max_distance_km: Optional[float] = None,
 ) -> SoundSpeedProfile:
-    """Sound-speed profile at a ``(lat, lon)`` point from World Ocean Atlas
-    2023, or from the first source of a chain that answers.
+    """Fetch the sound-speed profile at one point.
 
     Parameters
     ----------
-    point : (lat, lon)
-        Latitude/longitude in decimal degrees (WGS84). ``lon`` may be given
-        in either ``[-180, 180]`` or ``[0, 360]``.
+    point : (float, float)
+        ``(lat, lon)``, decimal degrees (WGS84).
     date : str or datetime.date, optional
-        Calendar date; only its month is used to pick the climatological
-        month. Mutually exclusive with ``month``.
+        Calendar date (WOA23: its month); not with ``month``. Default is
+        None.
     month : int, optional
-        Climatological month ``1``–``12``. ``None`` (and no ``date``) selects
-        the annual mean.
+        Climatological month, 1 to 12. Default is None: the date's, else the
+        annual mean.
     formula : {'teos10', 'unesco', 'delgrosso', 'mackenzie'}, optional
-        Sound-speed equation. Default ``'teos10'``; see
-        :func:`uacpy.core.acoustics.sound_speed_teos10` for why UNESCO
-        (Chen-Millero 1977 as published) sits 0.6 m/s above it in deep water.
-        ``'mackenzie'`` is :func:`uacpy.core.acoustics.sound_speed_mackenzie`,
-        which is stated in depth, so it reads the WOA23 depths directly; the
-        pressure equations convert the depths to pressure at the site
-        latitude.
+        Sound-speed equation. Default is ``'teos10'``.
     resolution : {'1.00', '0.25'}, optional
-        WOA grid spacing in degrees. ``None`` (default) is ``'1.00'``, the
-        grid ``install.sh --data woa23`` installs.
+        WOA23 grid spacing, degrees. Default is None: ``'1.00'``.
     source : str or sequence of str, optional
-        ``'woa23'`` (default) is cache-first, as ``fetch_environment`` is: the
-        install-time WOA23 grids (``install.sh --data woa23``), else the NCEI
-        THREDDS server; ``'local'`` reads the installed grids only.
-        ``'copernicus'`` (Copernicus Marine) and ``'argo'`` (the nearest
-        Argo cast) need ``date=``; ``'auto'`` is Argo, else Copernicus,
-        else WOA23; a sequence of ids is tried in order. A chain answers
-        with its first source that returns a profile, each cached first —
-        the rule ``fetch_environment(ssp_sources=)`` resolves by.
+        ``'woa23'`` (installed, else THREDDS), ``'local'`` (installed
+        only), ``'copernicus'`` or ``'argo'`` (dated), ``'auto'`` (Argo,
+        Copernicus, WOA23) or a sequence: the first that answers wins. Default
+        is ``'woa23'``.
     decade : str, optional
-        WOA averaging period directory; ``None`` (default) is
-        :data:`DEFAULT_DECADE` (``'decav'``).
+        WOA23 averaging period. Default is None: ``'decav'``.
     base_url : str, optional
-        THREDDS root; ``None`` (default) is :data:`DEFAULT_BASE_URL`.
-    timeout, verbose
-        Network timeout, logging gate.
+        THREDDS root of the live WOA23 read, for a mirror. Default is None:
+        NCEI's.
+    timeout : float, optional
+        Network timeout of each request, s. Default is 60.0.
+    verbose : bool or str, optional
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
     max_days : int, optional
-        The staleness guard (whole days) of the time-specific sources, as in
-        :func:`uacpy.data.fetch_environment`; WOA23 does not read it. A
-        fraction or a negative is refused before any fetch.
+        Largest gap from ``date`` of a dated read, days. Default is None:
+        each source's own (Argo 15, Copernicus 31).
     max_distance_km : float, optional
-        Refuse data standing farther than this (km) from ``point``, whichever
-        source answers; ``None`` (default) sets no limit beyond the
-        ``ProvenanceWarning`` a source gives when its data come from another
-        cell than the point's (WOA23's wet-cell hop) or from a far sample.
-        ``month``, ``resolution``, ``decade`` and ``base_url`` reach WOA23
-        only (``base_url`` its THREDDS server only, not the installed
-        grids), and ``max_days`` the other sources only: a set value the
-        answering source does not read gives a ``FallbackWarning`` naming it.
+        Refuse data standing farther than this, km. Default is None: no limit
+        beyond its ``ProvenanceWarning``.
 
     Returns
     -------
     SoundSpeedProfile
-        1-D profile (``depths`` m, ``sound_speed`` m/s of shape
-        ``(n_depth, 1)``), ready for ``Environment(ssp=...)``.
+        One ``(n_depth, 1)`` column, m/s.
 
     Raises
     ------
     ConfigurationError
-        Bad ``formula``/``resolution``, or both ``date`` and ``month`` given.
+        ``choice.unknown`` (``formula``); without a code: both ``date`` and
+        ``month``; an unknown ``resolution``; a ``max_days`` not a whole number
+        at least 0; a ``max_distance_km`` not None or positive; a dated source
+        without ``date``.
     DataFetchError
-        Service failure, or the location is on land / has no profile. Land
-        is judged by the GEBCO elevation at ``point``: the installed GEBCO
-        grid, else one request to the public OpenTopoData host (throttled to
-        1 request/s, 1000 requests/day; offline, a quick retry and a
-        ``FallbackWarning`` that the check was skipped). ``source='local'``
-        never asks the live host.
+        The service fails; the point with no profile, or on land (by GEBCO,
+        never with ``'local'``).
+
+    Warns
+    -----
+    FallbackWarning
+        A set ``month``, ``resolution``, ``decade``, ``base_url`` or
+        ``max_days`` the answering source does not read; the land check skipped
+        offline.
+    ProvenanceWarning
+        One per call: data from another cell, a far or stale sample.
+
+    See Also
+    --------
+    fetch_ssp_transect : Along a great circle.
+    fetch_ts_profile : The temperature and salinity behind it.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> ssp = uacpy.data.fetch_ssp(
+    ...     (45.6, -6.2), month=7, source='local')  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['woa23'].name
+    'World Ocean Atlas 2023 (NOAA NCEI)'
     """
     formula = canonical_formula(formula, 'fetch_ssp')
     _checked_optional_resolution(resolution, 'fetch_ssp')
@@ -290,31 +293,52 @@ def ssp_transect_sampling(
     max_points: Optional[int] = None,
     resolution: Optional[str] = None,
 ) -> dict:
-    """Resolve *where* a WOA23 transect would sample, without fetching.
+    """Resolve where a WOA23 transect would sample, without fetching.
 
-    Returns ``{'n_points', 'lats', 'lons', 'ranges'}`` — the column
-    coordinates the transect fetch would use. With ``n_points='auto'`` the
-    sampling reflects the **distinct WOA cells** the great-circle crosses (the
-    grid cell is the sample identity, computed analytically — no network), so
-    you can see how many independent columns are actually available before
-    paying to fetch them. ``max_points`` is the waypoints ``'auto'`` probes
-    (and thus bounds the result); an explicit ``n_points`` is used as given,
-    and refused when it exceeds an explicit ``max_points`` (as in
-    :func:`fetch_bathy_transect`).
+    With ``'auto'``, one column per distinct WOA23 cell the great circle
+    crosses, found analytically: the independent columns available before
+    any fetch.
 
     Parameters
     ----------
-    start, end : (lat, lon)
-        Transect endpoints in decimal degrees.
-    n_points : int or 'auto', optional
-        Columns, or ``'auto'`` for one per distinct WOA cell. Default
-        ``'auto'``.
+    start, end : (float, float)
+        Transect endpoints ``(lat, lon)``, decimal degrees; ranges run from
+        ``start``.
+    n_points : int or {'auto'}, optional
+        Columns, or ``'auto'``, one per distinct cell. Default is ``'auto'``.
     max_points : int, optional
-        The probe of ``'auto'`` and so the bound on its result; ``None``
-        (default) is 1000 (uacpy guidance).
-    resolution : str, optional
-        WOA23 grid resolution in degrees, ``'1.00'`` or ``'0.25'``. ``None``
-        (default) is ``'1.00'``.
+        The waypoints ``'auto'`` probes, so the bound on its result; an
+        explicit ``n_points`` above an explicit ``max_points`` is refused.
+        Default is None: 1000 for ``'auto'`` (uacpy guidance).
+    resolution : {'1.00', '0.25'}, optional
+        WOA23 grid spacing, degrees. Default is None: ``'1.00'``.
+
+    Returns
+    -------
+    dict
+        ``'n_points'``, ``'lats'``, ``'lons'`` and ``'ranges'`` (m) of the
+        columns.
+
+    Raises
+    ------
+    ConfigurationError
+        ``transect.coincident_endpoints``, ``transect.antipodal_endpoints``
+        (``end``); without a code: an ``n_points`` not a count of at least 2,
+        or above an explicit ``max_points``; an unknown ``resolution``.
+
+    See Also
+    --------
+    fetch_ssp_transect : The fetch it plans.
+    bathy_transect_sampling : The plan of a bathymetry transect.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> A, B = (45.0, -6.0), (45.0, -5.0)
+    >>> uacpy.data.ssp_transect_sampling(A, B)['n_points']
+    3
+    >>> uacpy.data.ssp_transect_sampling(A, B, resolution='0.25')['n_points']
+    5
     """
     return _ssp_transect_sampling(
         start, end, n_points=n_points, max_points=max_points,
@@ -428,96 +452,89 @@ def fetch_ssp_transect(
     max_days: Optional[int] = None,
     max_distance_km: Optional[float] = None,
 ) -> SoundSpeedProfile:
-    """Range-dependent sound-speed profile along ``start`` → ``end``.
+    """Fetch a range-dependent sound-speed profile along ``start`` to ``end``.
 
-    ``seafloor`` (a :class:`~uacpy.core.environment.Bathymetry`, optional)
-    supplies the seafloor along the transect. The profile between two
-    columns is interpolated from both, so a WOA23 column is continued, before
-    the columns are stacked, down to the deepest seafloor between its
-    neighbouring columns (to the ends of the track for the first and last):
-    no column is held flat inside water the track crosses. A column whose
-    cell ends more than 50 m above that depth (a shelf cell beside a slope)
-    takes the levels of nearby cells, within two cells of its own, that hold
-    deeper ones in the same water: they are blended in over the column's
-    deepest :data:`CAST_BLEND` metres, and each such cell is cited in the
-    profile's ``data_sources`` and named in the ``ProvenanceWarning``. Below
-    the deepest level any of them has the column is extended along the
-    pressure term. A column that already reaches past that depth is left
-    whole — the transect's own reconciliation to the bathymetry happens
-    once, on the assembled profile, in :func:`uacpy.data.fetch_environment`.
-    A Copernicus column is extended along the pressure term to the seafloor
-    under its own waypoint only
-    (:func:`extend_column_to_seafloor`), and is held at its deepest value
-    below that.
-
-    With ``n_points='auto'`` (default) the transect is sampled at the
-    **distinct WOA23 cells** the great-circle crosses: the grid cell is the
-    sample identity (computed analytically via ``_grid_index`` — no network),
-    consecutive waypoints in the same cell collapse, and one column is fetched
-    **per distinct cell crossed**. A crossed cell with no water (a coastal
-    one) takes its nearest wet cell's column, which a neighbouring crossed
-    cell may also take, so two columns can come from one cell; each record
-    names the cell read and its distance. This matches
-    WOA's native range resolution — neither over- nor under-sampling. Pass an
-    integer to sample exactly that many evenly-spaced columns instead.
-
-    ``max_points`` is the number of waypoints ``'auto'`` probes *before* the
-    reduction (the fetch budget); the result is never larger. An explicit
-    ``n_points`` is used as given, and refused when it exceeds an explicit
-    ``max_points``.
-
-    Columns are placed on a common depth axis (the union of every sampled
-    column's own nodes); shallower columns hold their deepest value below their
-    own seafloor (constant extrapolation, the usual SSP convention). Parameters
-    otherwise mirror :func:`fetch_ssp`; ``start``/``end`` are ``(lat, lon)``.
-    ``source`` takes the same chain spec; Argo has no transect fetch, so a
-    chain passes over it, and ``'argo'`` alone is refused. The WOA23 sampling
-    described above is WOA23's; :func:`ssp_transect_sampling` resolves it without
-    fetching.
+    Columns share the union of their depths, each held below its own; a
+    chain skips Argo.
 
     Parameters
     ----------
-    start, end : (lat, lon)
-        Transect endpoints in decimal degrees.
-    n_points : int or 'auto', optional
-        Columns, or ``'auto'`` (see above). Default ``'auto'``.
+    start, end : (float, float)
+        Transect endpoints ``(lat, lon)``, decimal degrees; ranges run from
+        ``start``.
+    n_points : int or {'auto'}, optional
+        Columns, or ``'auto'``: one per distinct cell crossed, a dry cell
+        taking its nearest wet one. Default is ``'auto'``.
     max_points : int, optional
-        The waypoints ``'auto'`` probes; ``None`` (default) is 1000 (uacpy
-        guidance).
+        The waypoints ``'auto'`` probes; an explicit ``n_points`` above an
+        explicit ``max_points`` is refused. Default is None: 1000 for
+        ``'auto'`` (uacpy guidance).
     date : str or datetime.date, optional
-        Calendar date; WOA23 uses only its month. Exclusive with ``month``.
+        Calendar date (WOA23: its month); not with ``month``. Default is
+        None.
     month : int, optional
-        Climatological month 1-12; ``None`` with no ``date`` is the annual
-        mean.
+        Climatological month, 1 to 12. Default is None: the date's, else the
+        annual mean.
     formula : {'teos10', 'unesco', 'delgrosso', 'mackenzie'}, optional
-        Sound-speed equation. Default ``'teos10'``.
-    source : str or sequence of str, optional
-        As on :func:`fetch_ssp`, without ``'argo'``. Default ``'woa23'``.
+        Sound-speed equation. Default is ``'teos10'``.
     resolution : {'1.00', '0.25'}, optional
-        WOA grid spacing in degrees. ``None`` (default) is ``'1.00'``.
+        WOA23 grid spacing, degrees. Default is None: ``'1.00'``.
+    source : str or sequence of str, optional
+        As on :func:`fetch_ssp`, without ``'argo'``. Default is ``'woa23'``.
     decade : str, optional
-        WOA averaging period directory. ``None`` (default) is
-        :data:`DEFAULT_DECADE` (``'decav'``).
+        WOA23 averaging period. Default is None: ``'decav'``.
     base_url : str, optional
-        The THREDDS root. ``None`` (default) is :data:`DEFAULT_BASE_URL`,
-        NCEI's WOA23 tree.
-        ``month``, ``resolution``, ``decade`` and ``base_url`` reach WOA23
-        only, and ``max_days`` Copernicus only: a set value the answering
-        source does not read gives a ``FallbackWarning`` naming it.
+        As on :func:`fetch_ssp`. Default is None.
     timeout : float, optional
-        Per-request network timeout in seconds.
+        Network timeout of each request, s. Default is 60.0.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
     seafloor : Bathymetry, optional
-        The transect's bathymetry; a column short of the seafloor it serves
-        is continued to it (see above).
+        The transect's bathymetry: each column is continued to the deepest
+        seafloor it serves. Default is None.
     max_days : int, optional
-        Staleness guard (whole days) of the time-specific sources, as on
-        :func:`fetch_ssp`.
+        As on :func:`fetch_ssp`. Default is None.
     max_distance_km : float, optional
-        Refuse a waypoint whose data stand farther than this (km) from it;
-        ``None`` (default) sets no limit beyond the per-waypoint
-        ``ProvenanceWarning``, as in :func:`fetch_ssp`.
+        As on :func:`fetch_ssp`, per waypoint. Default is None.
+
+    Returns
+    -------
+    SoundSpeedProfile
+        Range-dependent, ranges from ``start``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``choice.unknown`` (``formula``), ``transect.coincident_endpoints``,
+        ``transect.antipodal_endpoints`` (``end``); without a code: those of
+        :func:`fetch_ssp`; an ``n_points`` not a count of at least 2, or above
+        an explicit ``max_points``; ``source='argo'``.
+    DataFetchError
+        The service fails; a waypoint with no column.
+
+    Warns
+    -----
+    FallbackWarning
+        A set ``month``, ``resolution``, ``decade``, ``base_url`` or
+        ``max_days`` the answering source does not read.
+    ProvenanceWarning
+        One per call: columns from another cell, nearby deeper cells
+        blended into a short column.
+
+    See Also
+    --------
+    ssp_transect_sampling : The columns, without fetching.
+    fetch_ssp_transect_operational : The Copernicus transect.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> A, B = (45.0, -6.0), (45.0, -5.0)
+    >>> uacpy.data.ssp_transect_sampling(A, B)['n_points']
+    3
+    >>> ssp = uacpy.data.fetch_ssp_transect(
+    ...     A, B, source='local')  # doctest: +SKIP
     """
     formula = canonical_formula(formula, 'fetch_ssp_transect')
     _checked_optional_resolution(resolution, 'fetch_ssp_transect')
@@ -649,25 +666,43 @@ def _woa_record(lat, lon, lat_idx, lon_idx, resolution, date, month, *,
 
 @dataclass(frozen=True, eq=False)
 class TSProfile(ExportRecord):
-    """A temperature/salinity column, as :func:`fetch_ts_profile` and
-    :func:`~uacpy.data.copernicus.fetch_ts_profile_operational` return it.
+    """A temperature and salinity column.
 
-    Attributes
+    What :func:`fetch_ts_profile` and :func:`fetch_ts_profile_operational`
+    return; it feeds a sound-speed equation or
+    :meth:`~uacpy.FrancoisGarrison.from_temperature_salinity`.
+
+    Parameters
     ----------
     depths : ndarray
-        The levels (m), truncated at the seafloor.
+        The levels, m, truncated at the seafloor.
     temperature : ndarray
-        Temperature (°C) at each level, of the kind ``temperature_kind``
-        names.
+        Temperature at each level, °C, of the kind ``temperature_kind`` names.
     salinity : ndarray
         Practical salinity at each level.
     temperature_kind : {'in_situ'}
-        Every source's temperature is in-situ: WOA23's ``t_an`` is, and the
-        Copernicus potential ``thetao`` is converted at each level's
-        pressure — what a sound-speed equation and Francois-Garrison take.
+        Every source's is in situ: WOA23's ``t_an``, and Copernicus's
+        potential ``thetao`` converted at each level's pressure.
     provenance : DataProvenance
-        The source, the requested point and date, and the actual cell and
-        period (WOA23) or date and point (Copernicus) read.
+        The source, the requested point and date, and the cell and period
+        (WOA23) or date and point (Copernicus) read.
+
+    See Also
+    --------
+    fetch_ts_profile : The WOA23 column.
+    fetch_ts_profile_operational : The Copernicus column.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> column = uacpy.data.TSProfile(
+    ...     depths=np.array([0.0, 100.0]), temperature=np.array([15.0, 12.0]),
+    ...     salinity=np.array([35.0, 35.1]), temperature_kind='in_situ',
+    ...     provenance=uacpy.data.DataProvenance(
+    ...         source=uacpy.data.SOURCES['woa23']))
+    >>> column.depths.shape
+    (2,)
     """
 
     depths: np.ndarray
@@ -725,43 +760,73 @@ def fetch_ts_profile(
     verbose: Union[bool, str] = False,
     max_distance_km: Optional[float] = None,
 ) -> TSProfile:
-    """The WOA23 temperature/salinity column at a ``(lat, lon)`` point.
+    """Fetch the WOA23 temperature and salinity column at one point.
 
-    Returns a :class:`TSProfile` on the WOA standard depth levels, truncated
-    at the seafloor, its in-situ temperature in °C and its ``'woa23'``
-    provenance (the cell and period read). Useful on its own for building
-    absorption models (Francois-Garrison needs T, S — and pH, which WOA does
-    not carry).
-
-    See :func:`fetch_ssp` for the parameters; raises identically.
+    On the WOA standard levels, truncated at the seafloor; in-situ
+    temperature. WOA23 carries no pH, which Francois-Garrison also needs.
 
     Parameters
     ----------
-    point : (lat, lon)
-        Site coordinates in decimal degrees.
+    point : (float, float)
+        ``(lat, lon)``, decimal degrees (WGS84).
     date : str or datetime.date, optional
-        Calendar date; only its month is used. Exclusive with ``month``.
+        Calendar date (WOA23: its month); not with ``month``. Default is
+        None.
     month : int, optional
-        Climatological month 1-12; ``None`` with no ``date`` is the annual
-        mean.
-    source : str, optional
-        ``'woa23'`` (default, cached first) or ``'local'``.
+        Climatological month, 1 to 12. Default is None: the date's, else the
+        annual mean.
     resolution : {'1.00', '0.25'}, optional
-        WOA grid spacing in degrees. ``None`` (default) is ``'1.00'``.
+        WOA23 grid spacing, degrees. Default is None: ``'1.00'``.
+    source : {'woa23', 'local'}, optional
+        The installed grids, else THREDDS; or the installed grids only.
+        Default is ``'woa23'``.
     decade : str, optional
-        WOA averaging period directory. ``None`` (default) is
-        :data:`DEFAULT_DECADE` (``'decav'``).
+        WOA23 averaging period. Default is None: ``'decav'``.
     base_url : str, optional
-        The THREDDS root. ``None`` (default) is :data:`DEFAULT_BASE_URL`,
-        NCEI's WOA23 tree. Not read when the installed grids answer: a set
-        value then gives a ``FallbackWarning`` naming it.
+        THREDDS root of the live WOA23 read, for a mirror. Default is None:
+        NCEI's.
     timeout : float, optional
-        Per-request network timeout in seconds.
+        Network timeout of each request, s. Default is 60.0.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
     max_distance_km : float, optional
-        Refuse a column read farther than this (km) from ``point``; ``None``
-        (default) sets no limit beyond the wet-cell hop's ``ProvenanceWarning``.
+        Refuse a column read farther than this, km. Default is None: no limit
+        beyond the wet-cell hop's ``ProvenanceWarning``.
+
+    Returns
+    -------
+    TSProfile
+        The column, with its ``'woa23'`` provenance (the cell and period read).
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: both ``date`` and ``month``; an unknown ``source`` or
+        ``resolution``; a ``max_distance_km`` not None or positive.
+    DataFetchError
+        The service fails; the point with no profile, or on land (by GEBCO,
+        never with ``'local'``).
+
+    Warns
+    -----
+    FallbackWarning
+        A ``base_url`` when the installed grids answered.
+    ProvenanceWarning
+        One per call: the column read from a neighbouring wet cell.
+
+    See Also
+    --------
+    TSProfile : The record returned.
+    fetch_ts_profile_operational : The dated Copernicus column.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> column = uacpy.data.fetch_ts_profile(
+    ...     (45.6, -6.2), source='local')  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['woa23'].commercial_use
+    True
     """
     _checked_optional_resolution(resolution, 'fetch_ts_profile')
     max_distance_km = checked_max_distance(max_distance_km, 'fetch_ts_profile')
@@ -1381,44 +1446,44 @@ def _deep_increment(c_deepest: float, z_from: float, z_to: float,
 
 def extend_ssp_below_data(ssp, depth_max: float,
                           latitude: float = REFERENCE_LATITUDE):
-    """Extend ``ssp`` down to ``depth_max`` along its own deep gradient.
+    """Extend a profile down to ``depth_max`` along its own deep gradient.
 
-    Bathymetry (GEBCO, 15 arc-sec) and analysed T/S (WOA23, 1 deg) come from
-    independent products, so the seafloor routinely sits below the deepest
-    analysed level — by more than 200 m at ~15% of ocean points, and by 3.3 km
-    in a trench. The carrier's generic ``extend_to`` holds the last value,
-    which drops the entire pressure term: at (29.78, 142.77) the annual 1°
-    WOA23 column ends at 5500 m / 1550.40 m/s (1.56 °C, 34.69), while TEOS-10
-    at the 8801 m seafloor holding that deepest T/S gives 1611.07 m/s, so a
-    held profile is 61 m/s (3.9%) slow over the bottom 3.3 km — enough to
-    move ray turning depths and convergence-zone structure.
-
-    The increment is :func:`_deep_increment`, evaluated per column from that
-    column's own deepest sound speed, so it carries the depth dependence of the
-    pressure term rather than a single gradient. At the trench point above the
-    extension gives 1611.08 m/s, 0.01 m/s from that 1611.07 m/s reference.
-
-    It holds only for a profile that already reaches the deep isothermal
-    layer: the increment keeps the deepest temperature and adds the pressure
-    term alone. A cast that stops in or above the main thermocline still has
-    colder water below it, so its extension runs fast. At (45.6, -6.2) in
-    July the WOA23 column cut at 1000 m and extended to the 4782 m seafloor
-    reaches 1571.9 m/s, against 1541.9 m/s for the analysed column and
-    1507.4 m/s for the constant hold. Continue such a cast with a measured or
-    climatology column below its last level instead. A WOA23 column that
-    ``fetch_environment`` reads is continued that way before it gets here,
-    from the nearest cells that hold deeper levels
-    (:func:`_continued_from_deeper_cells`), so this extension covers only
-    what lies below the deepest of them.
+    Keeps the deepest temperature and adds the pressure term, evaluated per
+    column from its own deepest speed; valid only below the deep isothermal
+    layer, so a cast cut in the thermocline extends too fast.
 
     Parameters
     ----------
     ssp : SoundSpeedProfile
         The profile to extend.
     depth_max : float
-        Depth (m) to extend to.
+        Depth to extend to, m.
     latitude : float, optional
-        Latitude (deg) of the depth-to-pressure conversion. Default 45.
+        Latitude of the depth-to-pressure conversion, degrees. Default is 45.0.
+
+    Returns
+    -------
+    SoundSpeedProfile
+        The profile down to ``depth_max``.
+
+    Warns
+    -----
+    FallbackWarning
+        The profile was extended below its data.
+
+    See Also
+    --------
+    deepen_with_climatology : Continues a short cast with the climatology.
+    extend_column_to_seafloor : The per-column form on a transect.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> ssp = uacpy.SoundSpeedProfile(depths=[0.0, 1000.0, 4000.0],
+    ...                               sound_speed=[1510.0, 1490.0, 1515.0])
+    >>> deep = uacpy.data.extend_ssp_below_data(ssp, 5000.0)
+    >>> float(deep.depths[-1]), round(float(deep.sound_speed[-1, 0]), 1)
+    (5000.0, 1533.0)
     """
     depths = np.asarray(ssp.depths, dtype=float)
     last = float(depths[-1])
@@ -1467,27 +1532,11 @@ def extend_ssp_below_data(ssp, depth_max: float,
 
 def extend_column_to_seafloor(column, seafloor, range: float,
                               latitude: float = REFERENCE_LATITUDE):
-    """One transect column, extended down to the seafloor under ``range``.
+    """Extend one transect column down to the seafloor under its range.
 
-    Extension only: a column that already reaches past its local seafloor is
-    returned unchanged. :func:`extend_ssp_below_data` delegates the shallower
-    case to ``SoundSpeedProfile.extend_to``, which *truncates* — right for a
-    single profile being reconciled to one water column, wrong per column
-    along a transect. Bathymetry is sampled far more finely (50-60 points)
-    than the SSP columns (7-35), so the seafloor *between* two column
-    waypoints is routinely deeper than at either; a column cut back to its own
-    waypoint's seafloor has lost analysed levels that the assembled field
-    still interpolates through at those intermediate ranges, and the cut value
-    is flat-held where real data existed. Sampling only inside the genuine
-    water column, the cut costs 3.97 / 13.22 / 29.08 m/s on Biscay / North
-    Atlantic / Hawaii-ridge transects against 1.64 / 1.96 / 9.63 m/s without
-    it. Nothing downstream needs the cut here: ``fetch_environment``
-    reconciles the assembled profile to the bathymetry afterwards, and each
-    solver masks below its own local seafloor.
-
-    This is the per-waypoint form. A WOA23 transect column is continued
-    further, to the deepest seafloor between its neighbouring columns
-    (:func:`_span_reaches`), since the profile there is interpolated from it.
+    Extension only: a column already past its local seafloor is returned
+    unchanged, never cut (``fetch_environment`` reconciles the assembled
+    profile, and each solver masks below its own seafloor).
 
     Parameters
     ----------
@@ -1496,9 +1545,30 @@ def extend_column_to_seafloor(column, seafloor, range: float,
     seafloor : Bathymetry
         The transect's bathymetry.
     range : float
-        The column's range (m).
+        The column's range, m.
     latitude : float, optional
-        Latitude (deg) of the depth-to-pressure conversion. Default 45.
+        Latitude of the depth-to-pressure conversion, degrees. Default is 45.0.
+
+    Returns
+    -------
+    SoundSpeedProfile
+        The column, reaching at least the seafloor at ``range``.
+
+    See Also
+    --------
+    extend_ssp_below_data : The extension it applies.
+    fetch_ssp_transect : Continues WOA23 columns further.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> column = uacpy.SoundSpeedProfile(depths=[0.0, 1000.0, 4000.0],
+    ...                                  sound_speed=[1510.0, 1490.0, 1515.0])
+    >>> seafloor = uacpy.Bathymetry(ranges=[0.0, 10000.0],
+    ...                             depths=[4000.0, 5000.0])
+    >>> float(uacpy.data.extend_column_to_seafloor(
+    ...     column, seafloor, 10000.0).depths[-1])
+    5000.0
     """
     return _extended_to(column, _seafloor_depth(seafloor, range), latitude)
 
@@ -1857,69 +1927,67 @@ def deepen_with_climatology(
     verbose: Union[bool, str] = False,
     max_distance_km: Optional[float] = None,
 ) -> SoundSpeedProfile:
-    """A measured cast continued below its deepest level by the WOA23
-    climatology column at the same point and month.
+    """Continue a measured cast below its deepest level with the WOA23 column.
 
-    A CTD, XBT or glider cast usually stops above the seafloor, and the water
-    below it keeps cooling. :func:`extend_ssp_below_data` holds the deepest
-    temperature and adds the pressure term alone, which is right only from
-    the deep isothermal layer down; a cast cut in the thermocline extends
-    fast (30 m/s at 4.8 km for a 1000 m cast in the Bay of Biscay in July).
-    This takes the analysed column instead. Over the cast's deepest
-    :data:`CAST_BLEND` metres (all of a shorter cast) the profile blends
-    from the cast to the column with a raised-cosine weight, so the join
-    carries no step (a false reflector) and no gradient kink (a false turning
-    depth for a ray model); below the cast it is the column. The result
-    cites both records. It is what ``fetch_environment`` does to a fetched
-    Argo cast; a profile passed to ``fetch_environment(ssp=...)`` is used as
-    given, so deepen it with this first.
+    A raised-cosine blend over the cast's deepest 500 m (``CAST_BLEND``, or all
+    of it) leaves no step and no kink; ``fetch_environment`` does it to an Argo
+    cast.
 
     Parameters
     ----------
     ssp : SoundSpeedProfile
-        The cast: one column (not range-dependent).
-    point : (lat, lon)
-        Where the cast was taken, in decimal degrees.
+        The cast: one column.
+    point : (float, float)
+        Where the cast was taken, ``(lat, lon)``, decimal degrees.
     date : str or datetime.date, optional
-        The cast's date; its month picks the climatological month. Mutually
-        exclusive with ``month``.
+        The cast's date, whose month picks the climatology; not with
+        ``month``. Default is None.
     month : int, optional
-        Climatological month ``1``–``12``. ``None`` (and no ``date``) takes
-        the annual mean.
+        Climatological month, 1 to 12. Default is None: the date's month, or
+        the annual mean without a date.
     source : {'woa23', 'local'}, optional
-        ``'woa23'`` (default) reads the installed WOA23 grids, else the NCEI
-        THREDDS server; ``'local'`` reads the installed grids only.
+        The installed WOA23 grids, else THREDDS; or the installed grids only.
+        Default is ``'woa23'``.
     resolution : {'1.00', '0.25'}, optional
-        WOA23 grid spacing in degrees. ``None`` (default) is ``'1.00'``.
+        WOA23 grid spacing, degrees. Default is None: ``'1.00'``.
     formula : {'teos10', 'unesco', 'delgrosso', 'mackenzie'}, optional
-        The equation the climatology's sound speed is computed with.
-        ``None`` (default) takes the cast's own ``ssp.formula`` when it
-        records one, else TEOS-10, so both sides of the join share one
-        equation.
+        Equation of the climatology's speed. Default is None: the cast's
+        ``ssp.formula`` when recorded, else ``'teos10'``.
     timeout : float, optional
-        Network timeout (s) of a THREDDS read. Default 60.
+        Network timeout of a THREDDS read, s. Default is 60.0.
     verbose : bool or str, optional
-        Logging gate. Default False.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
     max_distance_km : float, optional
-        Refuse a climatology column standing farther than this (km) from
-        ``point``, as :func:`fetch_ssp` does; ``None`` (default) sets no
-        limit beyond the wet-cell hop's ``ProvenanceWarning``.
+        Refuse a climatology column standing farther than this, km. Default is
+        None: no limit beyond the wet-cell hop's ``ProvenanceWarning``.
 
     Returns
     -------
     SoundSpeedProfile
-        The cast down to its deepest level, then the climatology column to
-        its own deepest level (the WOA23 cell's seafloor). The cast itself
-        when the column ends no deeper than the cast.
+        The cast, then the column to its own deepest level (the cell's
+        seafloor); the cast itself when the column ends no deeper. Cites
+        both records.
 
     Raises
     ------
     ConfigurationError
-        ``ssp`` is not a one-column ``SoundSpeedProfile``, or ``source`` is
-        not a WOA23 source.
+        ``choice.unknown`` (``formula``); without a code: ``ssp`` not a
+        one-column ``SoundSpeedProfile``; a
+        ``source`` not WOA23's; both ``date`` and ``month``.
     DataFetchError
-        No WOA23 column at ``point`` (a dry cell, or ``source='local'``
-        with the grids not installed), as :func:`fetch_ssp` raises it.
+        No WOA23 column at ``point`` (a dry cell, ``'local'`` without the
+        grids).
+
+    Warns
+    -----
+    ProvenanceWarning
+        One per call: the column read from a neighbouring wet cell.
+
+    See Also
+    --------
+    extend_ssp_below_data : The extension without a climatology.
+    fetch_ssp : The climatology profile alone.
 
     Examples
     --------
@@ -1928,6 +1996,8 @@ def deepen_with_climatology(
     ...                                sound_speed=[1512.0, 1505.0, 1492.0])
     >>> deep = uacpy.data.deepen_with_climatology(
     ...     cast, (45.6, -6.2), month=7, source='local')  # doctest: +SKIP
+    >>> cast.is_range_dependent
+    False
     """
     who = 'deepen_with_climatology'
     if not isinstance(ssp, SoundSpeedProfile):

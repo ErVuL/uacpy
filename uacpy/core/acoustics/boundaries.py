@@ -51,80 +51,62 @@ def reflection_coeff(
     water_sound_speed: float = DEFAULT_SOUND_SPEED,
     water_density: float = DEFAULT_WATER_DENSITY,
 ) -> Union[float, np.ndarray, complex]:
-    """
-    Plane-wave reflection coefficient of a fluid or an elastic half-space.
+    """Return the plane-wave reflection coefficient of a fluid or elastic half-space.
 
-    A fluid half-space (``shear_speed=0``, the default) gives the Rayleigh
-    coefficient, Brekhovskikh & Lysanov Eq. (3.1.12). A shear speed makes it
-    an elastic (solid) half-space, Eq. (3.4.22): the incident wave also
-    excites a transverse wave, which softens the boundary and lowers the
-    reflection (B&L §3.4.1), and past the compressional critical angle a
-    shear wave slower than the water carries energy away, so the reflection
-    is no longer total.
-
-    In the package's units, like :func:`bottom_loss_curve` and
-    :class:`~uacpy.core.boundary.BoundaryProperties`: grazing angle in degrees,
-    density in g/cm³, attenuation in dB/wavelength.
+    The Rayleigh coefficient of a fluid, or with ``shear_speed`` that of a
+    solid, in the package's units and its travelling-wave phase convention.
 
     Parameters
     ----------
     grazing_deg : float or array_like
-        Grazing angle in degrees, ``0`` along the interface to ``90`` at
-        normal incidence.
+        Grazing angle, degrees, 0 along the interface to 90 at normal
+        incidence.
     sound_speed : float
-        Compressional sound speed of the half-space (m/s).
+        Compressional speed of the half-space, m/s.
     density : float
-        Density of the half-space (g/cm³). A value above
-        ``20`` g/cm³ is refused as a kg/m³ number in a g/cm³ slot.
+        Density of the half-space, g/cm³.
     attenuation : float, optional
-        Compressional attenuation of the half-space (dB/wavelength); default
-        0 (lossless). Brekhovskikh & Lysanov write a lossy medium as
-        ``n = n0·(1 + i·α)``; ``α = attenuation · ln(10) / (40·π)`` is that
-        loss tangent — the factor Acoustics-Toolbox uses for its ``'L'``
-        unit (``Bellhop/ReadEnvironmentBell.f90:527``).
+        Compressional attenuation, dB/wavelength. Default is 0.0.
     shear_speed : float, optional
-        Shear (transverse) speed of the half-space (m/s); default 0, a
-        fluid.
+        Shear speed, m/s; 0 is a fluid. Default is 0.0.
     shear_attenuation : float, optional
-        Shear attenuation (dB per shear wavelength), entering the shear speed
-        as ``attenuation`` enters the compressional one; default 0. Without
-        a shear speed it has no wave to act on and is announced as unused
-        (``FallbackWarning``).
-    water_sound_speed, water_density : float, optional
-        The water above (m/s, g/cm³). Default the package's one water,
-        ``DEFAULT_SOUND_SPEED`` (1500 m/s) and
-        ``DEFAULT_WATER_DENSITY`` (1.027 g/cm³), the water every deck
-        writes. To reproduce a textbook curve drawn against ρ_w = 1 (Jensen
-        et al. Table 1.3 quotes densities as ratios to it), pass
-        ``water_density=1.0``.
+        Shear attenuation, dB per shear wavelength. Default is 0.0.
+    water_sound_speed : float, optional
+        Sound speed of the water above, m/s. Default is 1500.0.
+    water_density : float, optional
+        Density of the water above, g/cm³; ``1.0`` reproduces a textbook
+        curve drawn against unit water density. Default is 1.027.
 
     Returns
     -------
-    float, ndarray, or complex
-        Reflection coefficient as a linear multiplier, in the package's
-        travelling-wave (``exp(+iωt)``) convention — the phase every engine's
-        result and :class:`~uacpy.core.results.ReflectionCoefficient` carry,
-        so it compares directly with Bounce and OASR. Brekhovskikh &
-        Lysanov's formula below is written for ``exp(-iωt)``; the value
-        returned is its complex conjugate.
+    complex or ndarray
+        Reflection coefficient, a linear multiplier, its phase in the
+        ``exp(+iωt)`` convention of every engine's result; the shape of
+        ``grazing_deg``.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a grazing angle outside 0 to 90 degrees, a speed or
+        density not positive and finite, a density above 20 (a kg/m³ number),
+        a negative or non-finite attenuation or shear speed.
+
+    Warns
+    -----
+    FallbackWarning
+        ``shear_attenuation`` without a shear speed: it is not used.
+
+    See Also
+    --------
+    bottom_loss_curve : The coefficient over grazing angle, as a result.
+    critical_angle_deg : The angle below which a fast seabed reflects totally.
 
     Examples
     --------
-    >>> R = reflection_coeff(45.0, sound_speed=1600.0, density=1.2)
-    >>> print(f"Reflection coefficient: {R:.4f}")
-    Reflection coefficient: 0.1461
-
-    References
-    ----------
-    Brekhovskikh, L. M. & Lysanov, Y. P. (2003). Fundamentals of Ocean Acoustics.
-    Eq. (3.1.12) / (5.5.1): ``V = (m cos θ − √(n² − sin²θ)) / (m cos θ +
-    √(n² − sin²θ))`` with ``m = ρ1/ρ``, ``n = c/c1`` and ``θ`` the angle from
-    the normal; §3.1 gives the lossy convention ``n = n0(1 + iα), α > 0``.
-    Eq. (3.4.22), the solid: ``V = (Z_in − Z)/(Z_in + Z)``, ``Z_in = Z1·cos²2γ1
-    + Zt·sin²2γ1``, ``Z = ρc/cos θ``, ``Z1 = ρ1c1/cos θ1``, ``Zt =
-    ρ1b1/cos γ1``, with ``sin θ1 = (c1/c) sin θ`` and ``sin γ1 = (b1/c) sin θ``
-    (Eq. 3.4.24); past a critical angle the cosine is ``+i|cos|``, the wave
-    bounded away from the boundary (§3.4.1 d).
+    >>> from uacpy.acoustics import reflection_coeff
+    >>> round(float(abs(reflection_coeff(45.0, sound_speed=1600.0,
+    ...                                     density=1.2))), 4)
+    0.1461
     """
     grazing = np.asarray(grazing_deg, dtype=float)
     if np.any(grazing < 0.0) or np.any(grazing > 90.0 + 1e-9):
@@ -200,37 +182,39 @@ def critical_angle_deg(
     sound_speed: float,
     water_sound_speed: float = DEFAULT_SOUND_SPEED,
 ) -> float:
-    """Grazing angle in degrees below which a faster seabed totally reflects.
+    """Return the grazing angle (degrees) below which a faster seabed reflects totally.
 
-    ``theta_c = arccos(c_water / c_bottom)``. Below it the transmitted wave is
-    evanescent in the seabed and the plane-wave reflection loss is nominally
-    zero; above it energy radiates in and the loss climbs. It is the same
-    ratio-of-speeds angle as
-    :meth:`uacpy.core.results.modes.Modes.grazing_angles_deg`, seen from the
-    boundary instead of from a mode, which is why the modal
-    cutoff *is* the critical angle.
-
-    Returns ``nan`` when the seabed is not faster than the water, because
-    there is then no critical angle at all — a slow seabed (uacpy's ``clay``
-    preset is 1500 m/s, under sea water) reflects weakly at every angle and
-    shows an angle of *intromission* instead, where the loss peaks. Returning
-    zero there would read as "totally reflecting everywhere", the opposite of
-    the truth.
-
-    :func:`uacpy.acoustics.bottom_loss_curve` carries this angle on the
-    table it returns (``critical_angle_deg``), which its loss view rules
-    (``mark_critical=True``), so the figure and the number are the same
-    arithmetic.
+    The same ratio of speeds as a mode's grazing angle, seen from the boundary.
 
     Parameters
     ----------
     sound_speed : float
-        Speed of the seabed wave (m/s), the ``sound_speed`` of
-        :func:`reflection_coeff`: the compressional speed for the
-        compressional critical angle; a shear speed gives the shear one.
+        Speed of the seabed wave, m/s: compressional for the compressional
+        angle, shear for the shear one.
     water_sound_speed : float, optional
-        Sound speed of the water at the seabed (m/s). Default
-        :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`.
+        Sound speed of the water at the seabed, m/s. Default is 1500.0.
+
+    Returns
+    -------
+    float
+        The critical angle, degrees; NaN for a seabed not faster than the
+        water, which has none.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a speed not above 0.
+
+    See Also
+    --------
+    reflection_coeff : The coefficient on both sides of it.
+    modal_grazing_angles_deg : The angle of a mode.
+
+    Examples
+    --------
+    >>> from uacpy.acoustics import critical_angle_deg
+    >>> round(critical_angle_deg(1600.0), 2)
+    20.36
     """
     c_b = float(sound_speed)
     c_w = float(water_sound_speed)
@@ -257,68 +241,48 @@ def scholte_wave_speed(
     water_sound_speed: Union[float, np.ndarray] = DEFAULT_SOUND_SPEED,
     water_density: Union[float, np.ndarray] = DEFAULT_WATER_DENSITY,
 ) -> Union[float, np.ndarray]:
-    """Phase speed (m/s) of the Scholte wave: the wave a liquid half-space
-    and a solid one carry along their interface, both lossless.
+    """Return the phase speed (m/s) of the Scholte wave on a liquid-solid interface.
 
-    Jensen et al. (*Computational Ocean Acoustics*, §8.5.4) name the
-    interface wave by its media: "a Scholte wave when propagating along a
-    fluid-solid interface, and a Stoneley wave when associated with a
-    solid-solid boundary"; this is the first. Brekhovskikh & Lysanov,
-    *Fundamentals of Ocean Acoustics*, §3.4.2, eq. 3.4.29: ``(ρ/ρ₁) s²
-    (1 − sq)^½ (1 − sr)^−½ = 4 (1 − s)^½ (1 − sq)^½ − (2 − s)²`` with
-    ``s = (v/c_s)²``, ``q = (c_s/c_p)²``, ``r = (c_s/c)²`` (``c``, ``ρ`` the
-    liquid's; ``c_p``, ``c_s``, ``ρ₁`` the solid's), "which always has one
-    real root s < 1, sr < 1": the wave is slower than both the solid's
-    shear wave and the liquid, its speed does not depend on frequency, and
-    its amplitude decays away from the interface in both media (§3.4.2).
-    ``water_density=0`` gives the Rayleigh wave of the solid's free surface
-    ("in the particular case ϱ/ϱ₁ = 0, (3.4.29) reduces to the equation for
-    the velocity of the Rayleigh wave"). Jensen et al. (§4.10.1) place it at
-    k_r = 0.24 m⁻¹ at 20 Hz (about 524 m/s) for 1500 m/s water over sand of
-    c_p 1800 m/s, c_s 600 m/s and 1800 kg/m³, and at 0.47 m⁻¹ for c_s
-    300 m/s.
-
-    The solid is named as on :func:`reflection_coeff` (``sound_speed``,
-    ``shear_speed``, ``density``), and so is the liquid above it
-    (``water_*``, defaulting to the package's one water): the water, or a
-    fluid sediment layer on an elastic one. Below the root the right-hand
-    side exceeds the left (``2s(1 − q)`` against ``O(s²)`` near 0) and
-    above it the left wins, so bisection on ``(0, min(1, 1/r))`` finds it.
-    The inputs broadcast against each other (numpy rules); a scalar call
-    returns a float.
+    The interface wave, slower than the solid's shear wave and the liquid,
+    independent of frequency; ``water_density=0`` gives the Rayleigh wave. The
+    inputs broadcast.
 
     Parameters
     ----------
     sound_speed : float or array_like
-        Compressional speed of the solid (m/s), > 0.
+        Compressional speed of the solid, m/s, above 0.
     shear_speed : float or array_like
-        Shear speed of the solid (m/s), ≥ 0.
+        Shear speed of the solid, m/s, non-negative.
     density : float or array_like
-        Density of the solid (g/cm³), > 0.
+        Density of the solid, g/cm³, above 0.
     water_sound_speed : float or array_like, optional
-        Sound speed of the liquid (m/s), > 0. Default
-        :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`.
+        Sound speed of the liquid, m/s, above 0. Default is 1500.0.
     water_density : float or array_like, optional
-        Density of the liquid (g/cm³), ≥ 0. Default
-        :data:`~uacpy.core.constants.DEFAULT_WATER_DENSITY`. Only its
-        ratio to ``density`` enters.
+        Density of the liquid, g/cm³, non-negative; only its ratio to
+        ``density`` enters. Default is 1.027.
 
     Returns
     -------
     float or ndarray
-        The Scholte-wave speed (m/s); ``nan`` where the solid carries no
-        shear (``shear_speed = 0``: a liquid-liquid interface carries no
-        interface wave, Jensen et al. §8.5.4 "at least one of the media
-        must be a solid") or where ``shear_speed ≥ (√3/2)·sound_speed``,
-        which no real solid has (elastic stability keeps ``c_s <
-        (√3/2)·c_p``, Garrett, *Understanding Acoustics*, §4.2.3), and
-        where ``2s(1 − q)`` is not positive near 0, so the root is not
-        bracketed.
+        The Scholte-wave speed, m/s, a float for scalars; NaN where the solid
+        carries no shear, where ``shear_speed`` is at least
+        ``(√3/2)·sound_speed``, or where the root is not bracketed.
 
     Raises
     ------
     ConfigurationError
-        A speed or density that is not finite, or outside the ranges above.
+        Without a code: a speed or density not finite or outside the ranges
+        above.
+
+    See Also
+    --------
+    reflection_coeff : The plane-wave reflection of the same solid.
+
+    Examples
+    --------
+    >>> from uacpy.acoustics import scholte_wave_speed
+    >>> round(scholte_wave_speed(1800.0, 600.0, 1.8, water_density=1.0), 1)
+    524.5
     """
     names = ('sound_speed', 'shear_speed', 'density', 'water_sound_speed',
              'water_density')
@@ -359,32 +323,30 @@ def scholte_wave_speed(
 
 
 def pekeris_root(gamma2: np.ndarray) -> np.ndarray:
-    """
-    Return the Pekeris branch of the complex square root.
+    """Return the Pekeris branch of the complex square root.
 
-    ``sqrt(gamma2)`` for ``Re(gamma2) >= 0``, ``i*sqrt(-gamma2)``
-    otherwise — the branch with ``Re(gamma) >= 0`` on the right half
-    plane and continuous across the negative real axis, enforcing
-    exponential decay of the halfspace solution ``exp(-gamma*(z - D))``
-    for trapped modes.
+    The branch that makes a half-space mode decay away from the boundary,
+    continuous across the negative real axis.
 
     Parameters
     ----------
-    gamma2 : ndarray, complex
-        Squared vertical wavenumber, ``gamma^2 = k^2 - k_halfspace^2``.
+    gamma2 : array_like
+        Squared vertical wavenumber, ``k**2 - k_halfspace**2``, complex.
 
     Returns
     -------
-    gamma : ndarray, complex
-        Vertical wavenumber on the Pekeris branch.
+    ndarray
+        The vertical wavenumber on the Pekeris branch, complex.
 
-    References
-    ----------
-    Pekeris, C.L., "Theory of propagation of explosive sound in shallow
-    water," Geol. Soc. Am. Mem. 27 (1948).
+    See Also
+    --------
+    modal_attenuation : Uses the half-space decay it gives.
 
-    Adapted from Acoustics-Toolbox ``Matlab/Kraken/PekerisRoot.m``
-    (M.B. Porter, 04/2009).
+    Examples
+    --------
+    >>> from uacpy.acoustics import pekeris_root
+    >>> pekeris_root([4.0, -4.0]).tolist()
+    [(2+0j), 2j]
     """
     gamma2 = np.asarray(gamma2, dtype=complex)
     return np.where(

@@ -986,7 +986,7 @@ def test_engines_follow_pe_workshop_4c_up_the_slope_and_onto_the_shelf(engine, b
     "4c shelf 21.8 dB too loud (5 km averages); uniform n_segments=60-400 "
     "put the shelf 2.0-4.4 dB quieter than the reference on mean. The automatic decomposition here is the thinned one "
     "(326 asked, 200 kept, unevenly spaced). field.exe's coupled projection is not "
-    "unitary on modes at and above the half-space speed (docs/models/kraken.md 6.6). "
+    "unitary on modes at and above the half-space speed (docs/reference/models/kraken.md, Gotchas). "
     "Remove this marker when fixed."))
 def test_kraken_coupled_modes_keep_the_pe_workshop_4c_shelf_level():
     """Kraken's coupled modes at their defaults should keep the shelf level

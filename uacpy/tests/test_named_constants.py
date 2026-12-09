@@ -7,9 +7,7 @@ import pytest
 
 import uacpy
 from uacpy.core import constants
-from uacpy.core.constants import (
-    NO_ENERGY_DB, PH_MAX, PH_MIN, PRESSURE_FLOOR,
-)
+from uacpy.core.constants import PH_MAX, PH_MIN
 from uacpy.core.boundary import BoundaryProperties
 from uacpy.core._validate import DENSITY_UNITS_SUSPECT
 from uacpy.core.deck_limits import (
@@ -23,7 +21,6 @@ from uacpy.models.base import DEFAULT_RUN_TIMEOUT, PropagationModel
 def test_the_constants_hold_their_values():
     assert DEFAULT_RUN_TIMEOUT == 600.0
     assert (PH_MIN, PH_MAX) == (0.0, 14.0)
-    assert NO_ENERGY_DB == -20.0 * np.log10(PRESSURE_FLOOR) == 600.0
     assert AT_DB_PER_NEPER == 8.6858896
     assert AT_DB_PER_NEPER != constants.NEPER_TO_DB
     assert MAX_ATTENUATION == 8.6858896 * 2.0 * np.pi

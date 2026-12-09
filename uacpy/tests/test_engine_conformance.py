@@ -37,6 +37,7 @@ Engine physics (benchmarks, cross-engine agreement) stays in each engine's
 own test file.
 """
 
+import dataclasses
 import importlib
 import importlib.resources
 import inspect
@@ -47,6 +48,7 @@ import re
 import shutil
 import subprocess
 import sys
+import typing
 import warnings
 from fractions import Fraction
 from pathlib import Path
@@ -119,17 +121,20 @@ def test_a_numeric_knob_refusal_says_the_engine_the_knob_and_the_kind(value,
 
 
 @pytest.mark.parametrize('value, whole, real', [
-    (6, True, True), (np.int64(6), True, True), (np.array(6), True, True),
-    (6.5, False, True), (np.array(6.5), False, True),
-    (Fraction(13, 2), False, True), (np.nan, False, False),
-    (True, False, False), (np.array(True), False, False),
-    ('6', False, False), (np.complex128(6.0), False, False)])
+    (6, 6, True), (np.int64(6), 6, True), (np.array(6), 6, True),
+    (6.0, 6, True), (np.float64(6.0), 6, True),
+    (6.5, None, True), (np.array(6.5), None, True),
+    (Fraction(13, 2), None, True), (np.nan, None, False),
+    (np.inf, None, True), (True, None, False), (np.array(True), None, False),
+    ('6', None, False), (np.complex128(6.0), None, False)])
 def test_the_knob_checks_read_numbers_by_the_one_rule(value, whole, real):
     """The checks a run makes again on reassigned knobs read a number as
-    the constructor does: a 0-d array of an integer is a whole number, a
-    bool, text or a complex value no number at all."""
-    from uacpy.models._knobs import is_real_number, is_whole_number
-    assert is_whole_number(value) is whole
+    the constructor does: a whole number of any numeric type is a count
+    (6.0 is 6), a fraction or inf is not, and a bool, text or a complex
+    value is no number at all."""
+    from uacpy.core._validate import whole_number_or_none
+    from uacpy.models._knobs import is_real_number
+    assert whole_number_or_none(value) == whole
     assert is_real_number(value) is real
 
 
@@ -137,7 +142,7 @@ def test_the_knob_checks_read_numbers_by_the_one_rule(value, whole, real):
     ('Kraken', 'c_high'), ('Kraken', 'n_modes'), ('Scooter', 'rmax_factor'),
     ('SPARC', 'window_sound_speed'), ('Bounce', 'n_angles'), ('RAM', 'dr'),
     ('RAM', 'accuracy'), ('Bellhop', 'r_box'), ('OAST', 'range_max'),
-    ('OASN', 'white_noise_level_dB'), ('OASP', 'freq_max'),
+    ('OASN', 'white_noise_level_dB'), ('OASP', 'fc'),
     ('OASSP', 'rms_roughness'), ('OASS', 'correlation_length'),
     ('OASR', 'plot_angle_step')])
 def test_an_unset_numeric_knob_is_read_by_the_one_rule(cls_name, knob):
@@ -172,6 +177,87 @@ def test_a_numpy_number_or_a_0d_array_is_a_knob_value(key, knob):
             pytest.skip(f"{cls.__name__} binary not available")
         assert getattr(model, knob) == default
         assert type(getattr(model, knob)) is type(default)
+
+
+def _count_knobs():
+    """``(key, knob, per_medium)`` for every count knob of every registered
+    engine: a constructor knob annotated ``int`` (optional or not, and
+    ``per_medium`` when a sequence of them is one per medium)."""
+    knobs = []
+    for key in _KEYS:
+        init = ENGINES[key].load().__init__
+        for name, hint in typing.get_type_hints(init).items():
+            kinds = (set(typing.get_args(hint))
+                     if typing.get_origin(hint) is typing.Union else {hint})
+            if int in kinds and float not in kinds:
+                knobs.append((key, name, any(
+                    typing.get_origin(k) is not None for k in kinds)))
+    return knobs
+
+
+_COUNT_KNOBS = _count_knobs()
+
+
+@pytest.mark.parametrize('key, knob, per_medium', _COUNT_KNOBS,
+                         ids=[f'{k}-{n}' for k, n, _ in _COUNT_KNOBS])
+def test_a_count_given_as_a_whole_float_is_stored_as_the_int(key, knob,
+                                                              per_medium):
+    """A count given as 4.0 is the count given as 4: the engine stores the
+    ``int``, one per medium as a tuple, at construction and when the knob
+    is assigned later, so its attribute and its copy (and the knobs a run
+    records from them) read one value however the count was written."""
+    entry = ENGINES[key]
+
+    def given(value):
+        try:
+            return entry.load()(**{**dict(entry.example_kwargs),
+                                   knob: value})
+        except ExecutableNotFoundError:
+            pytest.skip(f"{entry.class_name} binary not available")
+
+    model = given(4.0)
+    assert type(getattr(model, knob)) is int and getattr(model, knob) == 4
+    assert type(getattr(model.copy(), knob)) is int
+    setattr(model, knob, np.float64(8.0))
+    assert type(getattr(model, knob)) is int and getattr(model, knob) == 8
+    if per_medium:
+        assert getattr(given([4.0, np.int64(5)]), knob) == (4, 5)
+
+
+@pytest.mark.parametrize('key, knob, per_medium', _COUNT_KNOBS,
+                         ids=[f'{k}-{n}' for k, n, _ in _COUNT_KNOBS])
+def test_a_count_knob_reads_numbers_by_the_one_rule(key, knob, per_medium):
+    """A bool or text is no number to a count knob, as to every numeric
+    knob (``value.not_a_number``), each count of a per-medium sequence
+    too; a number that is not a whole count is ``knob.not_a_whole_count``.
+    Each refusal names the knob, for one count of a sequence too."""
+    entry = ENGINES[key]
+    cases = [(True, 'value.not_a_number'), ('x', 'value.not_a_number'),
+             (3.7, 'knob.not_a_whole_count')]
+    if per_medium:
+        cases += [([4, True], 'value.not_a_number'),
+                  ([4, 3.7], 'knob.not_a_whole_count')]
+    for value, code in cases:
+        with pytest.raises(uacpy.ConfigurationError) as excinfo:
+            try:
+                entry.load()(**{**dict(entry.example_kwargs), knob: value})
+            except ExecutableNotFoundError:
+                pytest.skip(f"{entry.class_name} binary not available")
+        assert excinfo.value.code == code, value
+        assert excinfo.value.parameter == knob, value
+
+
+@pytest.mark.requires_binary
+def test_a_count_assigned_after_construction_is_recorded_as_the_int():
+    """The run record carries the count a reassigned knob holds, as the
+    constructor would have stored it."""
+    model = _engine('kraken')
+    model.n_mesh = 400.0
+    env, src, rcv = _carriers('kraken')
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        knobs = model.run_settings(env, src, rcv).engine.knobs
+    assert type(knobs['n_mesh']) is int and knobs['n_mesh'] == 400
 
 
 def _engine(key, **kw):
@@ -438,7 +524,8 @@ def test_run_settings_resolves_every_declared_mode_to_itself(key):
         kw = {}
         if mode == RunMode.TIME_SERIES:
             kw = dict(source_waveform=np.hanning(40), sample_rate=400.0)
-        assert model.run_settings(env, src, rcv, mode, **kw).run_mode is mode
+        assert model.run_settings(env, _mode_source(src, mode), rcv, mode,
+                                  **kw).run_mode is mode
 
 
 @pytest.mark.parametrize('key', _KEYS)
@@ -732,10 +819,9 @@ def test_a_time_series_and_every_snapshot_of_it_answer_coherence_alike(
     pulse = np.hanning(64) * np.sin(2 * np.pi * 100.0 * n / 800.0)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        trace = model.run(env, src, rcv, RunMode.TIME_SERIES,
-                          source_waveform=pulse, sample_rate=800.0,
-                          **({} if model._record_knob() is not None
-                             else dict(output_duration=1.0)))
+        trace = model.run(env, _mode_source(src, RunMode.TIME_SERIES), rcv,
+                          RunMode.TIME_SERIES, source_waveform=pulse,
+                          sample_rate=800.0, output_duration=1.0)
     declared = type(model).outputs[RunMode.TIME_SERIES].coherent
     assert declared is None
     t = float(trace.coords['time'][trace.coords['time'].size // 2])
@@ -780,7 +866,8 @@ def test_a_staged_engine_resolves_its_settings_before_launching(key):
         kw = {}
         if mode == RunMode.TIME_SERIES:
             kw = dict(source_waveform=np.hanning(40), sample_rate=400.0)
-        settings = model.run_settings(env, src, rcv, mode, **kw)
+        settings = model.run_settings(env, _mode_source(src, mode), rcv, mode,
+                                      **kw)
         assert isinstance(settings.engine, EngineSettings)
         assert settings.output == type(model).outputs[mode]
         assert (settings.waveguide.c_min, settings.waveguide.c_max) == \
@@ -803,7 +890,7 @@ def test_every_mode_resolves_through_the_staged_stage_3(key, stage_spy):
         before = len(seen)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            model.run_settings(env, src, rcv, mode, **kw)
+            model.run_settings(env, _mode_source(src, mode), rcv, mode, **kw)
         assert len(seen) > before, mode
 
 
@@ -821,19 +908,23 @@ _RERUN_TOLERANCE = {'bellhop': 1e-5}
 _RUNS = {}
 
 
-def _mode_kwargs(mode, model):
-    """The run keywords a mode needs: TIME_SERIES takes a pulse, and a
-    1 s record unless the engine's own knob fixes the record
-    (``_record_knob``: OASSP's example pins ``n_time_samples``), which
-    refuses an ``output_duration=`` beside it."""
+def _mode_kwargs(mode):
+    """The run keywords a mode needs: TIME_SERIES takes a pulse and a 1 s
+    record."""
     if mode != RunMode.TIME_SERIES:
         return {}
     n = np.arange(64)
-    record = ({} if model._record_knob() is not None
-              else dict(output_duration=1.0))
     return dict(source_waveform=np.hanning(64)
                 * np.sin(2 * np.pi * 100.0 * n / 800.0),
-                sample_rate=800.0, **record)
+                sample_rate=800.0, output_duration=1.0)
+
+
+def _mode_source(src, mode):
+    """``src`` for a run of ``mode``: on TIME_SERIES without its
+    frequencies, since the pulse of :func:`_mode_kwargs` states the band."""
+    if mode != RunMode.TIME_SERIES:
+        return src
+    return dataclasses.replace(src, frequencies=None)
 
 
 def _run(key, mode=None):
@@ -845,8 +936,8 @@ def _run(key, mode=None):
         env, src, rcv = _carriers(key)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            _RUNS[key, mode] = model.run(env, src, rcv, mode,
-                                         **_mode_kwargs(mode, model))
+            _RUNS[key, mode] = model.run(env, _mode_source(src, mode), rcv,
+                                         mode, **_mode_kwargs(mode))
     return _RUNS[key, mode]
 
 
@@ -933,7 +1024,8 @@ def test_every_mode_stamps_the_settings_run_settings_resolves(key, mode):
     model = _engine(key)
     env, src, rcv = _carriers(key)
     stamped = _run(key, mode).run_settings
-    preview = model.run_settings(env, src, rcv, mode, **_mode_kwargs(mode, model))
+    preview = model.run_settings(env, _mode_source(src, mode), rcv, mode,
+                                 **_mode_kwargs(mode))
     assert stamped.notes[:len(preview.notes)] == preview.notes
     assert stamped._replace(notes=preview.notes) == preview
 
@@ -991,12 +1083,12 @@ def test_a_two_depth_source_returns_one_field_over_the_single_depth_runs(key):
     depths, weights = [30.0, 70.0], [1.0, -1.0]
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        field = model.run(env, uacpy.Source(depths=depths, frequencies=100.0,
-                                            weights=weights), rcv, mode,
-                          **_mode_kwargs(mode, model))
-        singles = [model.run(env, uacpy.Source(depths=z, frequencies=100.0),
-                             rcv, mode, **_mode_kwargs(mode, model))
-                   for z in depths]
+        field = model.run(env, _mode_source(uacpy.Source(
+            depths=depths, frequencies=100.0, weights=weights), mode), rcv,
+            mode, **_mode_kwargs(mode))
+        singles = [model.run(env, _mode_source(uacpy.Source(
+            depths=z, frequencies=100.0), mode), rcv, mode,
+            **_mode_kwargs(mode)) for z in depths]
     assert isinstance(field, Field)
     assert list(field.coords)[0] == 'source_depth'
     np.testing.assert_array_equal(field.coords['source_depth'], depths)
@@ -1022,14 +1114,15 @@ def test_a_single_depth_weight_scales_the_unit_run(key):
     unit = _run(key)
     env, _, rcv = _carriers(key)
     w = -0.5 + 0.25j if unit.is_complex else -2.0
-    weighted = uacpy.Source(depths=50.0, frequencies=100.0, weights=w)
+    weighted = _mode_source(
+        uacpy.Source(depths=50.0, frequencies=100.0, weights=w), mode)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         if unit.unit == 'dB':
             with pytest.raises(uacpy.ConfigurationError, match='dB'):
-                model.run(env, weighted, rcv, mode, **_mode_kwargs(mode, model))
+                model.run(env, weighted, rcv, mode, **_mode_kwargs(mode))
             return
-        scaled = model.run(env, weighted, rcv, mode, **_mode_kwargs(mode, model))
+        scaled = model.run(env, weighted, rcv, mode, **_mode_kwargs(mode))
     assert _relative_error(scaled.data, w * unit.data) < \
         _RERUN_TOLERANCE.get(key, 1e-9)
     assert scaled.superposed_sources == {
@@ -1053,7 +1146,8 @@ def _mask_run(key):
         mode = model._default_run_mode()
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')
-            field = model.run(env, src, rcv, mode, **_mode_kwargs(mode, model))
+            field = model.run(env, _mode_source(src, mode), rcv, mode,
+                              **_mode_kwargs(mode))
         _MASK_RUNS[key] = field, [str(w.message) for w in caught]
     return _MASK_RUNS[key]
 
@@ -1069,7 +1163,7 @@ def test_a_field_keeps_the_requested_depth_and_range_axes(key):
 
 @pytest.mark.parametrize('key', _FIELD_RESULT_KEYS)
 def test_a_field_masks_the_cells_no_engine_can_fill(key):
-    """source-receiver.md §7 "The source is at range zero": a point-source
+    """The source is at range zero, and a point-source
     field is singular on its own axis, so the r = 0 column is NaN, with a
     warning naming it; the water-column receiver is finite at every r > 0;
     the receiver below the seabed is either masked or filled across the
@@ -1136,7 +1230,8 @@ def test_an_unpinned_run_leaves_no_directory_behind(key, tmp_path):
     mode = model._default_run_mode()
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        model.run(env, src, rcv, mode, **_mode_kwargs(mode, model))
+        model.run(env, _mode_source(src, mode), rcv, mode,
+                  **_mode_kwargs(mode))
     assert list(tmp_path.iterdir()) == []
 
 
@@ -1148,7 +1243,8 @@ def test_a_pinned_run_that_keeps_its_files_leaves_the_deck(key, tmp_path):
     mode = model._default_run_mode()
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        model.run(env, src, rcv, mode, **_mode_kwargs(mode, model))
+        model.run(env, _mode_source(src, mode), rcv, mode,
+                  **_mode_kwargs(mode))
     assert any(path.is_file() for path in work.rglob('*'))
 
 
@@ -1253,8 +1349,9 @@ def test_run_parallel_returns_what_a_direct_run_returns(key):
     env, src, rcv = _carriers(key)
     mode = model._default_run_mode()
     direct = _run(key)
-    batch = run_parallel([Job(model, env, src, rcv, run_mode=mode,
-                              run_kwargs=_mode_kwargs(mode, model))], n_workers=1)
+    batch = run_parallel([Job(model, env, _mode_source(src, mode), rcv,
+                              run_mode=mode, run_kwargs=_mode_kwargs(mode))],
+                         n_workers=1)
     (result,) = batch.results
     assert type(result) is type(direct)
     assert result.run_settings == direct.run_settings

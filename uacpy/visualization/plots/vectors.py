@@ -15,12 +15,16 @@ import numpy as np
 
 from uacpy.core._validate import (canonical_choice, require_finite,
                                   require_real_array)
+from uacpy.core.acoustics.velocity import _vector_magnitude
 from uacpy.core.environment import Environment
 from uacpy.core.exceptions import ConfigurationError
 from uacpy.core.results import VectorField
+from uacpy.core.results.quantities import (_FLOW_FAMILIES,
+                                           _INTENSITY_FAMILIES)
 from uacpy.core.results.quantities import label as quantity_label
 from uacpy.core.results.quantities import quantity
-from uacpy.core.results.vector import _quantity_words
+from uacpy.core.results.vector import (_NORTH_EAST_DOWN_WORDS,
+                                       _is_north_east_down, _quantity_words)
 from uacpy.core.units import m_to_km
 from uacpy.visualization.plots._credits import _draw_result_credit
 from uacpy.visualization.plots._figure import (_grid_colorbar, _grid_figure,
@@ -175,8 +179,9 @@ def _section(vf: VectorField, who: str, view: str) -> VectorField:
     if why == 'sensor_frame':
         raise ConfigurationError(
             f"{refused}.",
-            remediation="Draw the vector before to_sensor_axes(), or its "
-                        "parts with plot_vector_field(style='levels').",
+            remediation="Draw the vector before to_sensor_axes() or "
+                        "to_north_east_down(), or its parts with "
+                        "plot_vector_field(style='levels').",
             code='plot.sensor_frame', parameter='vf')
     if why == 'not_linear':
         raise ConfigurationError(
@@ -201,11 +206,6 @@ def _section(vf: VectorField, who: str, view: str) -> VectorField:
         code='plot.not_a_section', parameter='vf')
 
 
-def _magnitude(*components) -> np.ndarray:
-    """The size of the vectors whose components are ``components``."""
-    return np.sqrt(sum(np.abs(np.asarray(c)) ** 2 for c in components))
-
-
 def _level_caption(vector_quantity: str, component) -> str:
     """The colorbar label of the level of a vector's size, ``'Velocity
     level (dB re 1 nm/s)'``, ``'Reactive intensity level (dB re 1
@@ -228,9 +228,10 @@ def _arrow_caption(component, arrow_scale: str, dynamic_range_dB: float,
     if arrow_scale == 'dB':
         law = f"arrows linear in level over {dynamic_range_dB:g} dB"
     else:
-        letter = _value_symbol(component).strip('$').split('_')[0]
-        law = (rf"arrows $\propto |{letter}|"
-               rf"{_ARROW_POWERS[arrow_scale][1]}$")
+        # The quantity's own symbol with no axis: |I| of every component.
+        power = _ARROW_POWERS[arrow_scale][1]
+        law = (rf"arrows $\propto$ |{_value_symbol(component, subscript=False)}|"
+               + (f"${power}$" if power else ""))
     return f"{law}, longest {longest:.2g} {component.unit}"
 
 
@@ -421,105 +422,79 @@ def plot_vector_field(vf, ax=None, *, style: Optional[str] = None,
                       env: Optional[Environment] = None,
                       title: Optional[str] = None,
                       figsize: Optional[Tuple[float, float]] = None):
-    """A :class:`~uacpy.core.results.VectorField`, its parts side by side
-    or its particle velocity as arrows, the view chosen by what the vector
-    holds unless ``style`` names one: what ``vf.plot()`` draws of every
-    vector that is no intensity section (:func:`plot_intensity`) and no
-    record of traces
-    (:func:`~uacpy.visualization.plots.vector_traces.plot_vector_traces`),
-    so the two calls draw one picture.
-
-    ``style=None`` (the default) draws the arrows at phase 0 of a velocity
-    on a (depth, range) section — the axes of one frequency
-    (``vf.at(frequency=…)``) or one time sample (``vf.at(time=…)``), in the
-    cylindrical frame, its components linear — and the levels of any other
-    vector.
-
-    ``style='levels'`` draws one :func:`plot_field` panel per part (the
-    pressure first where there is one, then the components in the frame's
-    order), each titled by what the part holds (``'Radial particle
-    velocity'``) and drawn in its default view, a level in dB for a complex
-    part, its values for a real one. The panels of a new figure share their
-    coordinate axes (both on a map, the range or depth of a line cut),
-    never the axis of values: each panel scales its own quantity, a loss
-    running down and a level up.
-
-    ``style='arrows'`` draws the particle velocity of a cylindrical vector
-    on a (depth, range) section as the instantaneous vectors
-    ``Re(V·exp(iφ))`` at ``phase_deg=φ``, over the level of its amplitude
-    (dB re 1 nm/s); a sequence of phases draws one panel per phase, four
-    per row, on one arrow scale and one colour scale, and
-    ``phase_deg=(0, 45, …, 315)`` is the eight snapshots of Fahy, *Sound
-    Intensity*, Fig. 3.11. A time-domain vector is drawn at one time
-    sample, taken first with ``vf.at(time=…)``, and takes no phase. The
-    arrows are thinned to at most 25 along each axis and one per 0.3 inch
-    of the panel, evenly spaced in sample order as the receiver markers are
-    (evenly on the page on an evenly sampled axis) and inset so none is cut
-    by the frame, unless ``arrow_depth_decimation`` /
-    ``arrow_range_decimation`` set that axis; each points along the vector
-    in the drawn
-    coordinates (range in km, depth in m drawn downward, so a vertical
-    component positive down is drawn down), and its length follows
-    ``arrow_scale``, the scale named in the colorbar's caption with the
-    size of the longest arrow.
+    """Draw a VectorField's parts side by side, or its particle velocity as arrows.
 
     Parameters
     ----------
     vf : VectorField
-        The vector. For ``'levels'``, sliced to at most two axes of several
-        values (``vf.at(frequency=...)``), as :func:`plot_field` draws one
-        panel; for ``'arrows'``, a cylindrical velocity on a (depth, range)
-        section of several depths and ranges, at one frequency or one time
-        sample.
-    ax : Axes or sequence of Axes, optional
-        One Axes per panel to draw into: per part for ``'levels'``
-        (``plt.subplots(1, 3)[1]``), per phase for ``'arrows'``; a new
-        figure when omitted.
-    style : {None, 'levels', 'arrows'}, optional
-        The view: ``None`` (default) chooses it by what ``vf`` holds, as
-        above; ``'levels'`` or ``'arrows'`` forces one, ``'arrows'`` refused
-        where it cannot be drawn (a vector off a section, in a sensor's
-        axes, held in dB, or no velocity).
+        At most two axes of several values; for arrows, a cylindrical velocity
+        section.
+    ax : matplotlib.axes.Axes or sequence of Axes, optional
+        One Axes per panel. Default is None: a new figure.
+    style : {'levels', 'arrows'}, optional
+        Default is None: arrows for a velocity section, else levels.
     phase_deg : float or sequence of float, optional
-        The phase (degrees) of each ``'arrows'`` snapshot, the instant
-        ``ωt = φ`` of ``exp(+iωt)``. Default ``0.0``; refused at another
-        value on the levels (asked for, or chosen by ``style=None``) or on
-        a time-domain vector.
+        Snapshot phase ``ωt`` (degrees) of ``exp(+iωt)``. Default is 0.0.
     arrow_scale : {'fourth_root', 'sqrt', 'linear', 'dB'}, optional
-        The length of an arrow against its magnitude ``|v|``:
-        ``∝ |v|^¼`` (default, the scale of Fahy's figures), ``∝ |v|^½``,
-        ``∝ |v|``, or ``'dB'``, linear in level over ``dynamic_range_dB``
-        below the longest, a shorter vector not drawn. ``'arrows'`` only.
+        Arrow length: ``|v|^¼``, ``|v|^½``, ``|v|``, or linear in dB.
+        Default is ``'fourth_root'``.
     dynamic_range_dB : float, optional
-        The span (dB) of ``arrow_scale='dB'``. Default ``20.0``; refused at
-        another value on any other scale.
-    arrow_depth_decimation, arrow_range_decimation : int, optional
-        An arrow on every n-th computed depth / range (``1``: every one),
-        on the samples themselves, from the first far enough from the edge
-        for its arrow to lie whole in the panel, as the receiver markers'
-        ``receiver_depth_decimation`` / ``receiver_range_decimation`` take
-        every n-th receiver. A decimation that leaves one sample on an axis
-        draws the sample nearest the panel's centre, its arrow sized to
-        fit. ``None`` (default) thins that axis
-        automatically, as above. ``'arrows'`` only.
+        Span (dB) of ``arrow_scale='dB'``. Default is 20.0.
+    arrow_depth_decimation : int, optional
+        Arrow on every n-th depth. Default is None: thinned to fit.
+    arrow_range_decimation : int, optional
+        Arrow on every n-th range. Default is None: thinned to fit.
     env : Environment, optional
-        Draws the seabed on every (depth, range) panel; no arrow is drawn
-        below it.
+        Draws the seabed. Default is None.
     title : str, optional
-        Titles the whole figure. ``None`` titles a figure this plotter
-        opens with the coordinates the parts are pinned at (``Frequency =
-        100 Hz``); ``''`` draws no title.
-    figsize : tuple, optional
-        Size (inches) of a new figure. ``None`` (default) sizes it by its
-        panels: 3.5 inches a panel across and one for the colour scale, 10
-        at least, and 4 inches a row (10 × 4 for one or two panels, 15 × 8
-        for eight phases).
+        Figure title, ``''`` for none. Default is None: the pinned coordinates.
+    figsize : (float, float), optional
+        New figure size (inches). Default is None: fitted.
 
     Returns
     -------
-    fig, axes : Figure, ndarray of Axes
-        The figure and its panels: one per part, in the order of
-        ``vf.parts``, or one per phase.
+    fig : matplotlib.figure.Figure
+        The figure.
+    axes : numpy.ndarray of matplotlib.axes.Axes
+        A panel per part (``vf.parts`` order) or phase.
+
+    Raises
+    ------
+    ConfigurationError
+        ``plot.keyword_unused`` (a keyword the view ignores),
+        ``plot.sensor_frame``, ``plot.not_linear``, ``plot.not_a_section``
+        (a sensor-frame, dB or non-section vector), ``plot.not_velocity``,
+        ``plot.time_domain_phase``, ``value.not_a_number``,
+        ``value.not_finite`` and ``value.empty`` (``phase_deg``),
+        ``plot.axes_count``, ``choice.unknown`` (``style``,
+        ``arrow_scale``), ``count.not_whole`` (a decimation below 1 or not
+        whole); without a code: not a VectorField, an ``env`` not an
+        Environment, :func:`~uacpy.plot.plot_field`'s refusals, and input or
+        a keyword matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.plot.plot_intensity : The power flux.
+    uacpy.plot.plot_vector_traces : A record in time.
+    uacpy.VectorField : ``vf.plot()`` calls this.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> grid = {'depth': [10.0, 20.0], 'range': [100.0, 200.0]}
+    >>> vr = uacpy.Field(data=np.full((2, 2), 1e-3 + 0j), coords=grid,
+    ...                  kind='velocity_radial', unit='m/s')
+    >>> vz = uacpy.Field(data=np.full((2, 2), 5e-4j), coords=grid,
+    ...                  kind='velocity_vertical', unit='m/s')
+    >>> vf = uacpy.VectorField({'radial': vr, 'vertical': vz}, frame='cylindrical')
+    >>> fig, axes = uacpy.plot.plot_vector_field(vf, phase_deg=[0.0, 90.0])
+    >>> axes.shape
+    (2,)
+    >>> plt.close(fig)
     """
     return _plot_vector_field(vf, ax, who='plot_vector_field', style=style,
                               phase_deg=phase_deg, arrow_scale=arrow_scale,
@@ -606,10 +581,13 @@ def _default_style(vf) -> Tuple[str, str]:
     section, why = vf._vector_section()
     if section is None:
         return 'levels', _NOT_A_SECTION[why]
-    if vf.quantity != 'velocity':
+    if vf.quantity in _INTENSITY_FAMILIES:
         # A section plot_intensity draws, by the same rule.
         return 'levels', (f"this vector is {_quantity_words(vf.quantity)}, "
                           f"whose vectors plot_intensity draws")
+    if vf.quantity != 'velocity':
+        return 'levels', (f"this vector is {_quantity_words(vf.quantity)}, "
+                          f"which has no arrows to draw")
     return 'arrows', ''
 
 
@@ -628,26 +606,54 @@ def _panel_axes(ax, count: int, who: str, what: str, layout: str):
     return axes
 
 
+def _north_east_down_caption(caption: str, name: str) -> str:
+    """``caption``, a component's long name led by its sensor axis
+    (``'x particle velocity'``, ``'z (down) intensity'``), led by the
+    north, east or down of ``name``'s axis instead."""
+    lead = {'x': 'x ', 'y': 'y ', 'z': 'z (down) '}.get(name)
+    if lead is None or not caption.startswith(lead):
+        return caption
+    return f"{_NORTH_EAST_DOWN_WORDS[name]} {caption[len(lead):]}"
+
+
+def _rename_colorbar(panel, name: str) -> None:
+    """The colourbar of ``panel``'s map, its label led by the sensor axis
+    of component ``name`` (``'x velocity level (dB re 1 nm/s)'``), led by
+    North, East or Down instead."""
+    for artist in (*panel.collections, *panel.images):
+        bar = getattr(artist, 'colorbar', None)
+        if bar is None:
+            continue
+        label = bar.ax.get_ylabel() or bar.ax.get_xlabel()
+        renamed = _north_east_down_caption(label, name)
+        bar.set_label(renamed[:1].upper() + renamed[1:])
+
+
 def _draw_levels(vf, ax, *, who, env, title, figsize):
     """One :func:`plot_field` panel per part of ``vf``."""
     parts = list(vf.parts.items())
+    rows, columns = 1, len(parts)
     owns = ax is None
     if owns:
-        size = (_panels_figsize(1, len(parts)) if figsize is None
+        size = (_panels_figsize(rows, columns) if figsize is None
                 else figsize)
-        fig, grid, _ = _grid_figure(None, 1, len(parts), size, size,
+        fig, grid, _ = _grid_figure(None, rows, columns, size, size,
                                     who=who,
                                     **_shared_axes(parts[0][1], env))
         axes = grid.ravel()
     else:
         axes = _panel_axes(ax, len(parts), who,
                            f"part ({[n for n, _ in parts]})",
-                           f"plt.subplots(1, {len(parts)})[1]")
+                           f"plt.subplots({rows}, {columns})[1]")
         fig = axes[0].figure
     for panel, (name, part) in zip(axes, parts):
         caption = quantity(part.kind).long_names.get(part.unit, name)
-        _draw_field(part, panel, who=who, env=env,
-                    title=caption[:1].upper() + caption[1:])
+        if _is_north_east_down(vf.orientation):
+            caption = _north_east_down_caption(caption, name)
+        caption = caption[:1].upper() + caption[1:]
+        _draw_field(part, panel, who=who, env=env, title=caption)
+        if _is_north_east_down(vf.orientation):
+            _rename_colorbar(panel, name)
     heading = _title_or(title, _pinned_subtitle(parts[0][1]) if owns else '')
     if heading:
         fig.suptitle(heading, fontweight='bold')
@@ -692,7 +698,8 @@ def _draw_velocity_arrows(vf, ax, *, who, phases, arrow_scale,
         axes = _panel_axes(ax, count, who, 'phase',
                            f"plt.subplots(1, {count})[1]")
         fig = axes[0].figure
-    level = radial.replace(data=_magnitude(radial.data, vertical.data))
+    level = radial.replace(
+        data=_vector_magnitude(radial.data, vertical.data))
     label = _level_caption(vf.quantity, radial)
 
     def snapshot(cells, phase):
@@ -700,9 +707,9 @@ def _draw_velocity_arrows(vf, ax, *, who, phases, arrow_scale,
 
     # The caption as drawn, its longest arrow read off the whole section
     # until the lattice is known, so the layout below leaves it its room.
-    whole = max((_largest(_magnitude(snapshot(radial.data, phase),
-                                     snapshot(vertical.data, phase)))
-                 for phase in phases), default=0.0)
+    whole = max((_largest(_vector_magnitude(
+        snapshot(radial.data, phase), snapshot(vertical.data, phase)))
+        for phase in phases), default=0.0)
     meshes = []
     for panel, phase in zip(axes, phases):
         _, _, mesh = _draw_level(
@@ -730,7 +737,7 @@ def _draw_velocity_arrows(vf, ax, *, who, phases, arrow_scale,
                                   range_every)
     snapshots =[(snapshot(radial.data[i, j], phase),
                   snapshot(vertical.data[i, j], phase)) for phase in phases]
-    sizes = [_magnitude(r, z) for r, z in snapshots]
+    sizes = [_vector_magnitude(r, z) for r, z in snapshots]
     peak = max((_largest(s) for s in sizes), default=0.0)
     factor = _level_factor(radial)
     for panel, (along_r, along_z), size in zip(axes, snapshots, sizes):
@@ -757,77 +764,81 @@ def plot_intensity(iv, ax=None, *, style: str = 'arrows',
                    env: Optional[Environment] = None,
                    title: Optional[str] = None,
                    figsize: Tuple[float, float] = (8, 5)):
-    """The mean (active) intensity of a cylindrical
-    :class:`~uacpy.core.results.VectorField` on a (depth, range) section,
-    as the books draw it: its vectors over its level (Fahy, *Sound
-    Intensity*, Figs 4.13-4.16 and 10.8-10.12; Williams, *Fourier
-    Acoustics*, Figs 5.14 and 5.16), or the streamlines of the power flux
-    (Fahy Fig. 10.15). A reactive intensity is drawn the same way (Fahy
-    Figs 4.13b and 4.22); a velocity, with the pressure beside it, is
-    drawn as its active intensity (``vf.intensity()``). The band average
-    of a duct's intensity reads far better than one frequency (Fahy
-    Fig. 4.16): pass ``vf.intensity(average='band')``.
-
-    The arrows are thinned to at most 25 along each axis and one per 0.3
-    inch of the panel, evenly spaced in sample order as the receiver markers
-    are (evenly on the page on an evenly sampled axis) and inset so none is
-    cut by the frame, unless ``arrow_depth_decimation`` /
-    ``arrow_range_decimation`` set that axis; each points along the flow in
-    the drawn coordinates (range in km, depth in m drawn downward, so a
-    flow down the
-    water column is drawn down and an arrow runs parallel to the
-    streamlines and to a ray drawn on the same axes), and its length
-    follows ``arrow_scale``, named with the size of the longest arrow in
-    the colorbar's caption (or the legend's, with no background). What
-    ``iv.plot()`` draws of an intensity on such a section.
+    """Draw the intensity of a section as vectors over its level, or as streamlines.
 
     Parameters
     ----------
     iv : VectorField
-        An active or reactive intensity (or a velocity with its pressure),
-        cylindrical, on a (depth, range) section of several depths and
-        ranges: one frequency (``.at(frequency=…)``), a band average, a
-        time average or one time sample.
+        A cylindrical intensity section, or a velocity with pressure (its active
+        intensity).
     ax : matplotlib.axes.Axes, optional
-        Axes to draw into; a new figure when omitted.
+        Target axes. Default is None: a new figure.
     style : {'arrows', 'streamlines'}, optional
-        The vectors (default), or the streamlines of the flow, its
-        direction marked along each.
+        Vectors or streamlines. Default is ``'arrows'``.
     arrow_scale : {'fourth_root', 'sqrt', 'linear', 'dB'}, optional
-        The length of an arrow against its magnitude ``|I|``: ``∝ |I|^¼``
-        (default, Fahy's scale), ``∝ |I|^½``, ``∝ |I|``, or ``'dB'``,
-        linear in level over ``dynamic_range_dB`` below the longest, a
-        weaker vector not drawn. Arrows only.
+        Arrow length: ``|I|^¼``, ``|I|^½``, ``|I|``, or linear in dB.
+        Default is ``'fourth_root'``.
     dynamic_range_dB : float, optional
-        The span (dB) of ``arrow_scale='dB'``. Default ``20.0``; refused at
-        another value on any other scale.
-    arrow_depth_decimation, arrow_range_decimation : int, optional
-        An arrow on every n-th computed depth / range (``1``: every one),
-        on the samples themselves, from the first far enough from the edge
-        for its arrow to lie whole in the panel, as the receiver markers'
-        ``receiver_depth_decimation`` / ``receiver_range_decimation`` take
-        every n-th receiver. A decimation that leaves one sample on an axis
-        draws the sample nearest the panel's centre, its arrow sized to
-        fit. ``None`` (default) thins that axis
-        automatically, as above. Arrows only.
+        Span (dB) of ``arrow_scale='dB'``. Default is 20.0.
+    arrow_depth_decimation : int, optional
+        Arrow on every n-th depth. Default is None: thinned to fit.
+    arrow_range_decimation : int, optional
+        Arrow on every n-th range. Default is None: thinned to fit.
     background : {'level', 'tl', None}, optional
-        What the flow is drawn over: the level of its magnitude in dB re
-        1 pW/m² (default), the transmission loss of the pressure part of a
-        velocity ``'tl'`` (an intensity holds no pressure, and is refused),
-        or nothing.
+        Its level (dB re 1 pW/m²), the pressure's TL, or nothing. Default is
+        ``'level'``.
     env : Environment, optional
-        Draws the seabed; no arrow or streamline is drawn below it.
+        Draws the seabed. Default is None.
     title : str, optional
-        Title of the axes. ``None`` captions it, over every background, as
-        :func:`plot_field` captions the intensity's level map: the
-        coordinates the section is pinned at (``Frequency = 200 Hz``);
-        ``''`` draws no title.
-    figsize : tuple, optional
-        Size (inches) of a new figure. Default ``(8, 5)``.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (8, 5).
 
     Returns
     -------
-    fig, ax : Figure, Axes
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        ``plot.not_an_intensity`` (no intensity, no velocity with pressure),
+        ``vector.no_pressure`` (``background='tl'`` without pressure),
+        ``plot.keyword_unused`` (arrow keywords with streamlines,
+        ``dynamic_range_dB`` off dB), ``plot.sensor_frame``,
+        ``plot.not_linear``, ``plot.not_a_section`` (a sensor-frame, dB or
+        non-section vector), ``plot.axes_count`` (``ax`` not one Axes),
+        ``choice.unknown`` (``style``, ``arrow_scale``, ``background``),
+        ``count.not_whole`` (a decimation below 1 or not whole); without a
+        code: not a VectorField, an ``env`` not an Environment, and input or
+        a keyword matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.VectorField.intensity : The intensity drawn.
+    uacpy.plot.plot_vector_field : The particle velocity as arrows.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> grid = {'depth': [10.0, 20.0], 'range': [100.0, 200.0]}
+    >>> p = uacpy.Field(data=np.ones((2, 2), complex), coords=grid)
+    >>> vr = uacpy.Field(data=np.full((2, 2), 1e-3 + 0j), coords=grid,
+    ...                  kind='velocity_radial', unit='m/s')
+    >>> vz = uacpy.Field(data=np.full((2, 2), 5e-4j), coords=grid,
+    ...                  kind='velocity_vertical', unit='m/s')
+    >>> vf = uacpy.VectorField({'pressure': p, 'radial': vr, 'vertical': vz},
+    ...                        frame='cylindrical')
+    >>> fig, ax = uacpy.plot.plot_intensity(vf.intensity())
+    >>> type(ax).__name__
+    'Axes'
+    >>> plt.close(fig)
     """
     return _plot_intensity(iv, ax, who='plot_intensity', style=style,
                            arrow_scale=arrow_scale,
@@ -851,6 +862,13 @@ def _plot_intensity(iv, ax=None, *, who: str, style: str = 'arrows',
     """:func:`plot_intensity`, its refusals naming ``who``, the call the
     user made (``VectorField.plot``, ``plot_result``)."""
     _check_vector(iv, who)
+    if iv.quantity not in _FLOW_FAMILIES:
+        raise ConfigurationError(
+            f"{who}: draws an intensity, or a velocity's; this vector is "
+            f"{_quantity_words(iv.quantity)}.",
+            remediation="Draw its levels with plot_vector_field(vf, "
+                        "style='levels').",
+            code='plot.not_an_intensity', parameter='iv')
     style = canonical_choice(style, _INTENSITY_STYLES, who, 'style')
     arrow_scale = canonical_choice(arrow_scale, _ARROW_SCALES, who,
                                    'arrow_scale')
@@ -909,7 +927,8 @@ def _plot_intensity(iv, ax=None, *, who: str, style: str = 'arrows',
         _draw_result_credit(fig, radial, env=env)
         mesh = None
     elif background == 'level':
-        level = radial.replace(data=_magnitude(radial.data, vertical.data))
+        level = radial.replace(
+            data=_vector_magnitude(radial.data, vertical.data))
         fig, ax, mesh = _draw_level(level, ax, who=who, env=env,
                                     figsize=figsize, show_colorbar=True,
                                     title=heading)
@@ -927,7 +946,7 @@ def _plot_intensity(iv, ax=None, *, who: str, style: str = 'arrows',
     i, j, *lattice = _arrow_cells(section, env, ax, depth_every,
                                   range_every)
     along_r, along_z = radial.data[i, j], vertical.data[i, j]
-    size = _magnitude(along_r, along_z)
+    size = _vector_magnitude(along_r, along_z)
     peak = _largest(size)
     lengths = _arrow_lengths(size, peak, arrow_scale, dynamic_range_dB,
                              _level_factor(radial))

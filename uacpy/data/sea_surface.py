@@ -4,8 +4,8 @@ Turns a fetched sea state into the :class:`~uacpy.core.altimetry.Altimetry`
 carrier ``Environment(altimetry=...)`` consumes for rough-surface scattering,
 with the sea state's provenance on its ``data_sources``. The
 observed significant wave height ``Hs`` is inverted to the effective
-Pierson-Moskowitz wind ``U = √(Hs / 0.0214)`` (see :data:`_PM_HS_COEFF` for
-the sources) and handed to
+Pierson-Moskowitz wind ``U = √(Hs / 0.0213)`` (the inverse of
+:data:`uacpy.core.altimetry.PM_WAVE_HEIGHT_COEFFICIENT`) and handed to
 :func:`uacpy.core.altimetry.generate_sea_surface`, so the realization reproduces the
 observed ``Hs`` regardless of whether the sea is fully developed. When no wave
 source is available it falls back to the fetched 10 m wind, scaled to the
@@ -16,7 +16,8 @@ first, then the cached NBS monthly climatology.
 import numpy as np
 
 from uacpy.core.altimetry import Altimetry
-from uacpy.core.altimetry import SEA_SURFACE_CALM_WIND, generate_sea_surface
+from uacpy.core.altimetry import (PM_WAVE_HEIGHT_COEFFICIENT,
+                                  SEA_SURFACE_CALM_WIND, generate_sea_surface)
 from uacpy.core.units import knots_to_mps, mps_to_knots
 from uacpy._log import log_message
 from uacpy.core.geo import as_coordinate
@@ -29,13 +30,6 @@ from uacpy.data.wind_live import WIND_SOURCES
 __all__ = ['fetch_sea_surface', 'hs_to_pm_wind', 'SEA_SURFACE_SOURCES']
 
 SEA_SURFACE_SOURCES = ('waverys', 'ww3', 'nbs', 'local', 'auto')
-#: Pierson-Moskowitz fully-developed significant wave height Hs = 0.21·U²/g
-#: with U at the 19.5 m reference height, the relation used by
-#: :func:`generate_sea_surface`. Etter, *Underwater Acoustic Modeling and
-#: Simulation*, gives it as H(1/3) = 0.566e-2·V² for V in knots, which is
-#: 0.02139 in m/s; integrating Medwin & Clay's Pierson-Moskowitz spectrum
-#: (alpha 8.1e-3, beta 0.74) and taking Hs = 4·h_rms gives 0.02133.
-_PM_HS_COEFF = 0.0214
 #: Wind scaling from the 10 m observation height to the 19.5 m
 #: Pierson-Moskowitz reference height: the inverse of the approximate ratio
 #: v10/v20 ≈ 0.94 (Dobson 1981) of Ainslie, *Principles of Sonar Performance
@@ -49,32 +43,39 @@ _U10_TO_U195 = 1.0 / 0.94
 
 def _pm_wind_ms(hs):
     """The Pierson-Moskowitz wind (m/s, 19.5 m) of significant wave height
-    ``hs`` (m): ``U = √(Hs / _PM_HS_COEFF)``, a negative ``hs`` taken as 0."""
-    return float(np.sqrt(max(float(hs), 0.0) / _PM_HS_COEFF))
+    ``hs`` (m): ``U = √(Hs / PM_WAVE_HEIGHT_COEFFICIENT)``, the inverse of
+    the height :func:`generate_sea_surface` draws at; a negative ``hs`` is
+    taken as 0."""
+    return float(np.sqrt(max(float(hs), 0.0) / PM_WAVE_HEIGHT_COEFFICIENT))
 
 
 def hs_to_pm_wind(hs):
-    """Pierson-Moskowitz wind (knots, at 19.5 m) that raises wave height ``hs``.
+    """Return the Pierson-Moskowitz wind that raises wave height ``hs``, kn.
 
-    Inverts the fully developed ``Hs = 0.0214·U²`` (``U`` in m/s at the 19.5 m
-    PM reference height, not a 10 m wind) and returns ``U`` in knots, the unit
-    of every wind in uacpy and of
-    :func:`~uacpy.core.altimetry.generate_sea_surface`'s ``wind_speed_19_5m_kn``, so
-    the answer feeds it directly::
-
-        from uacpy.core.altimetry import generate_sea_surface
-        wind_kn = uacpy.data.hs_to_pm_wind(2.0)            # 18.8 kn
-        pairs = generate_sea_surface(20000.0, wind_kn)     # Hs ≈ 2.0 m
+    Inverts the fully developed sea's height law; the wind is at the 19.5 m
+    reference height, not 10 m, and feeds
+    :func:`~uacpy.generate_sea_surface`'s ``wind_speed_19_5m_kn``.
 
     Parameters
     ----------
     hs : float
-        Significant wave height (m); a negative value counts as 0.
+        Significant wave height, m; a negative value counts as 0.
 
     Returns
     -------
     float
-        The PM reference wind in knots.
+        The wind at 19.5 m, kn.
+
+    See Also
+    --------
+    fetch_sea_surface : Builds the surface from a fetched ``hs``.
+    uacpy.generate_sea_surface : The realization.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> round(uacpy.data.hs_to_pm_wind(2.0), 1)
+    18.8
     """
     return float(mps_to_knots(_pm_wind_ms(hs)))
 
@@ -84,61 +85,79 @@ def hs_to_pm_wind(hs):
 def fetch_sea_surface(point, *, date, rmax, n_points=None, rng=None,
                       source='auto', max_days=None, timeout=120.0,
                       verbose=False, max_distance_km=None):
-    """Sea-surface altimetry and the provenance of the sea state it came from.
+    """Fetch a sea-surface realization and the provenance of its sea state.
+
+    A Pierson-Moskowitz realization over ``0`` to ``rmax`` from the first
+    source that answers: a wave height, or a wind taken as fully developed.
 
     Parameters
     ----------
-    point : (lat, lon)
-        Site coordinates in decimal degrees.
+    point : (float, float)
+        ``(lat, lon)``, decimal degrees (WGS84).
     date : str or datetime.date
-        Calendar date of the sea state (required; sea state is time-specific).
+        Calendar date of the sea state.
     rmax : float
-        Range extent (m) of the realization — set to the transect length.
+        Range extent of the realization, m: the transect length.
     n_points : int, optional
-        Range samples in the returned altimetry. Default ``None``: size the
-        realization from the sea state by
-        :func:`uacpy.core.altimetry.sea_surface_n_points` — the rule
-        :func:`generate_sea_surface` uses: 8 samples per Pierson-Moskowitz
-        peak wavelength, between 500 and 200 000 (capped with a warning), 500
-        for a calm sea — so the realized wave height tracks the fetched one at
-        any transect length. A pinned count too coarse to resolve the peak
-        warns and returns the aliased (flatter than requested) surface.
+        Range samples. Default is None: 8 per peak wavelength, 500 to
+        200 000.
     rng : numpy.random.Generator, optional
-        Random generator the surface realization draws from; pass one (e.g.
-        ``np.random.default_rng(1)``) for a reproducible surface. ``None``
-        draws a fresh realization on every call.
+        Generator the realization draws from, for a reproducible surface.
+        Default is None: a fresh one each call.
     source : str or sequence of str, optional
-        Catalogue ids, tried in order: ``'waverys'`` (Copernicus WAVERYS) and
-        ``'ww3'`` (WaveWatch III) build from the fetched significant wave
-        height; ``'nbs'`` from the live 10 m wind (fully-developed
-        assumption); ``'local'`` from the cached NBS monthly wind climatology
-        (no network — a mean state, so it understates day-to-day sea state).
-        ``'auto'`` (default) is ``('waverys', 'ww3', 'nbs', 'local')``.
+        ``'waverys'``, ``'ww3'`` (wave height), ``'nbs'`` (live 10 m wind),
+        ``'local'`` (cached wind climatology, a mean state), tried in order.
+        Default is ``'auto'``: all four in that order.
     max_days : int, optional
-        Time tolerance forwarded to the wave source (only WAVERYS reads it);
-        set when a wind source answers, it gives a ``FallbackWarning`` that
-        it was not used.
+        Time tolerance of the WAVERYS read, whole days. Default is None: its
+        own.
     timeout : float, optional
-        Per-request network timeout in seconds. Default 120.
+        Network timeout of each request, s. Default is 120.0.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
     max_distance_km : float, optional
-        Refuse a sea state read farther than this (km) from ``point`` (the
-        offset rule), whichever source answers; ``None`` (default) sets no
+        Refuse a sea state read farther than this, km. Default is None: no
         limit beyond its warning.
 
     Returns
     -------
     Altimetry
-        The realization (``.ranges`` 0 → ``rmax``, ``.heights`` in m),
-        carrying the sea state's provenance like every fetched carrier:
-        ``.data_sources`` is one :class:`~uacpy.data.DataProvenance` whose
-        ``source.id`` is the catalogue id that supplied it (``'waverys'`` /
-        ``'ww3'`` / ``'nbs'``). Its ``data_date`` separates the backends that
-        share an id: the cached NBS climatology reads ``'month MM, <period>'``
-        (the period the cache recorded); a live fetch records the time step
-        it read (the live NBS and WaveWatch III fields are read at 00:00 UTC
-        of ``date``), beside the ``requested_date``.
+        ``.ranges`` 0 to ``rmax``, ``.heights`` (m), and one
+        ``.data_sources`` record of the source that answered.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown source; a ``max_distance_km`` not None or
+        positive; a ``max_days`` not a whole number of days at least 0.
+    DataFetchError
+        No source yields a sea state.
+
+    Warns
+    -----
+    FallbackWarning
+        ``max_days`` when a wind source answered.
+    NumericsWarning
+        A count capped at 200 000, or pinned too coarse for the peak (an
+        aliased, flatter surface).
+    ProvenanceWarning
+        One per call: the sea state read far or stale from the point asked.
+
+    See Also
+    --------
+    hs_to_pm_wind : The wind a wave height stands for.
+    fetch_waves : The sea state alone.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> surface = uacpy.data.fetch_sea_surface(
+    ...     (45.6, -6.2), date='2024-07-15', rmax=20000.0,
+    ...     rng=np.random.default_rng(1))  # doctest: +SKIP
+    >>> round(uacpy.data.hs_to_pm_wind(2.0), 1)
+    18.8
     """
     as_coordinate(point)                       # validate before any request
     limit = checked_max_distance(max_distance_km, 'fetch_sea_surface')

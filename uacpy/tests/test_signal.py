@@ -423,9 +423,9 @@ class TestDecidecadeBands:
         with pytest.raises(ConfigurationError,
                            match=r'(?s)as long as psd along axis=0.*axis='):
             band_levels(est.power, est.frequencies, axis=0)
-        with pytest.raises(ConfigurationError,
-                           match='is not an axis of psd'):
+        with pytest.raises(ConfigurationError) as excinfo:
             band_levels(est.power, est.frequencies, axis=2)
+        assert excinfo.value.code == 'array_axis.out_of_range'
 
     def test_a_multichannel_band_result_plots_the_row_asked_for(self):
         import matplotlib.pyplot as plt
@@ -693,13 +693,17 @@ class TestBandLimitedNoiseLandsInTheRequestedBand:
 
 
 class TestDecidecadePartialBandsAreNaN:
-    """A band the supplied grid does not fully cover reads NaN: the
-    integral over its *covered part* is not that band's level —
-    measured 3.8 dB (first band) and 3.2 dB (last) off their own trend on a
-    flat PSD, and 5.5 dB low on the realistic ``welch() -> band_levels`` path.
-    The coarse-grid warning counts a different condition (bands with <2
+    """A band reaching past the bins of the supplied grid reads NaN: the
+    sum over its *covered part* is the power of a narrower band, not that
+    band's level.
+    The bins end half a spacing past the first and the last sample. The
+    coarse-grid warning counts a different condition (bands with <2
     interior grid points), so it can fire for bands that are fine and stay
     silent for the partial ones; the NaN is their diagnostic."""
+
+    #: Half the spacing of :meth:`_flat`'s grid: how far its end bins reach
+    #: past its end samples.
+    HALF_BIN = 0.125
 
     @staticmethod
     def _flat(freq_min=1.0, freq_max=25000.0, df=0.25):
@@ -715,7 +719,12 @@ class TestDecidecadePartialBandsAreNaN:
             warnings.simplefilter('ignore')
             _, levels = band_levels(psd_flat, frequencies=f)
         lo, _, hi = decidecade_bands(f.min(), f.max())
-        covered = (lo >= f.min()) & (hi <= f.max())
+        covered = ((lo >= f.min() - self.HALF_BIN)
+                   & (hi <= f.max() + self.HALF_BIN))
+        # The first band starts between the first sample and the lower edge
+        # of its bin, so it is covered; the last overhangs the last bin.
+        assert f.min() - self.HALF_BIN < lo[0] < f.min()
+        assert covered[0] and not covered[-1]
         exact = 10.0 * np.log10((hi - lo) / 1e-6 ** 2)
         # The discriminating half: the covered bands must stay exact, so a
         # widened tolerance cannot pass for the NaN rule.
@@ -723,10 +732,10 @@ class TestDecidecadePartialBandsAreNaN:
         assert np.all(np.isnan(levels[~covered]))
 
     def test_the_structural_end_bands_are_nan_and_are_not_warned_about(self):
-        """The band set keeps every band *overlapping* the support, so the
-        first and last are partial on any grid whose ends do not land on
-        decidecade band edges — which no rfftfreq grid does. Their ``nan``
-        level is the diagnostic; a warning about them fires on every
+        """The band set keeps every band *overlapping* the grid, so an end
+        band is partial wherever it reaches past the grid's first or last
+        bin — as the last one normally does on an rfftfreq grid. Its ``nan``
+        level is the diagnostic; a warning about it fires on every
         well-formed call and cannot distinguish a short grid from a call."""
         from uacpy.acoustic_signal.bands import (
             band_levels, decidecade_bands,
@@ -737,7 +746,8 @@ class TestDecidecadePartialBandsAreNaN:
             _, levels = band_levels(psd_flat, frequencies=f)
         assert not any('extend past' in str(c.message) for c in caught)
         lo, _, hi = decidecade_bands(f.min(), f.max())
-        partial = (lo < f.min()) | (hi > f.max())
+        partial = ((lo < f.min() - self.HALF_BIN)
+                   | (hi > f.max() + self.HALF_BIN))
         assert partial.sum() in (1, 2)
         assert np.all(np.isnan(levels[partial]))
 
@@ -872,8 +882,10 @@ def test_synthesize_noise_returns_time_and_signal_like_its_siblings():
 
 
 class TestSynthesizeNoiseNamesTheBandAboveNyquist:
-    """A flat 1e-4 Pa²/Hz target over 10 Hz - 20 kHz synthesised at 8 kHz
-    keeps only the band up to 4 kHz: 0.399 Pa² of the 1.999 asked for."""
+    """A flat 1e-4 Pa²/Hz target sampled at 10 Hz and 20 kHz holds 2.0 Pa²,
+    the bin sum of its two samples up to the top one (integrate_psd).
+    Synthesised at 8 kHz it keeps only the band up to 4 kHz: 1.6 Pa² of it,
+    80 %, is dropped, and the realisation holds 0.399 Pa²."""
 
     f = np.array([10.0, 20000.0])
     p = np.array([1e-4, 1e-4])
@@ -1011,7 +1023,7 @@ class TestMSequenceBounds:
 
 
 class TestMakeMseqProbe:
-    """Structure of the channel-sounding probe (docs/guide/signal.md §8):
+    """Structure of the channel-sounding probe:
     0.2 s zero leader, whole BPSK'd ``m_sequence(10)`` periods at chip rate
     ``(freq_max − freq_min)/2`` on carrier ``(freq_min + freq_max)/2``, normalised to 0.95
     full scale and zero-filled to exactly ``round(duration·fs)`` samples."""
@@ -1345,9 +1357,9 @@ class TestNyquistGuardsSplitGeneratorsFromAnalysers:
     Generators refuse ``f == fs/2``: two samples per cycle carry no phase, so
     a sinusoid there is degenerate. Analysers admit it, because the Nyquist
     bin is a real bin of an ``rfft`` grid and the default analysis grids cap
-    themselves at exactly ``fs/2`` (``docs/guide/signal.md`` states this for
-    ``cwt``). ``require_below_nyquist`` and ``require_at_most_nyquist`` are
-    the two sides, so a new entry point picks one rather than forgetting.
+    themselves at exactly ``fs/2`` (the ``cwt`` default grid ends there).
+    ``require_below_nyquist`` and ``require_at_most_nyquist`` are the two
+    sides, so a new entry point picks one rather than forgetting.
     """
 
     FS = 10000.0
@@ -1802,14 +1814,6 @@ class TestOneMSequenceGenerator:
         np.testing.assert_array_equal(m_sequence(5, [5, 2]), m_sequence(5))
         np.testing.assert_array_equal(m_sequence(7, [7, 1]), m_sequence(7))
 
-    def test_comms_and_acoustic_signal_share_the_one_function(self):
-        import uacpy.acoustic_signal as sig
-        import uacpy.comms as comms
-        assert comms.m_sequence is sig.m_sequence
-        assert not hasattr(sig, 'mseq')
-        from uacpy.comms import coding
-        assert not hasattr(coding, 'm_sequence')
-
     @pytest.mark.parametrize('taps', [None, (5, 3)])
     def test_the_same_call_at_both_ends_recovers_the_symbols(self, taps):
         from uacpy.acoustic_signal.generate import m_sequence
@@ -1929,30 +1933,6 @@ class TestRickerWaveletDelay:
     def test_a_non_finite_delay_raises(self):
         with pytest.raises(ConfigurationError, match='delay must be finite'):
             ricker_wavelet(np.linspace(0, 0.1, 10), 40.0, delay=np.nan)
-
-
-@pytest.mark.parametrize('module, name', [
-    ('uacpy.acoustic_signal', n) for n in (
-        'transfer_function_from_impulse_response', 'arrival_transfer_function',
-        'broadband_loss', 'truncate_response',
-        'uniform_frequency_step', 'tone_phasor', 'simulate_arrival_reception',
-        'rms_delay_spread', 'energy_support', 'coherence_bandwidth',
-        'channel_regime')] + [
-    ('uacpy.comms', 'pulse_shaped_taps'),
-    ('uacpy.acoustics', 'modal_attenuation')])
-def test_the_delegation_label_lives_on_the_private_form(module, name):
-    """``who`` names the entry point in a refusal when a method delegates.
-    It is not physics, so the public signature does not carry it: the
-    private ``_name`` takes it, keyword-only, and the public form refuses
-    under its own name."""
-    import importlib
-    import inspect
-    func = getattr(importlib.import_module(module), name)
-    assert 'who' not in inspect.signature(func).parameters
-    assert 'who' not in (func.__doc__ or '').split('Returns')[0].split()
-    private = getattr(importlib.import_module(func.__module__), '_' + name)
-    param = inspect.signature(private).parameters['who']
-    assert param.kind is inspect.Parameter.KEYWORD_ONLY
 
 
 def _signal_results():
@@ -2322,3 +2302,17 @@ class TestTheAxisGuard:
         with pytest.raises(ConfigurationError,
                            match="f: axis must be an integer; got 'x'"):
             normalize_axis(np.ones(3), 'x', "f")
+
+    @pytest.mark.parametrize('axis', [0.5, True, '1'])
+    def test_an_axis_that_is_not_a_whole_number_is_refused(self, axis):
+        from uacpy.acoustic_signal import welch
+        with pytest.raises(ConfigurationError) as excinfo:
+            welch(np.ones((2, 256)), 1000.0, axis=axis)
+        assert excinfo.value.code == 'array_axis.not_an_integer'
+        assert excinfo.value.parameter == 'axis'
+
+    def test_a_whole_float_axis_is_that_axis(self):
+        from uacpy.acoustic_signal import welch
+        x = np.random.default_rng(0).standard_normal((2, 256))
+        np.testing.assert_array_equal(welch(x, 1000.0, axis=1.0).power,
+                                      welch(x, 1000.0, axis=1).power)

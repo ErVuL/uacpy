@@ -9,6 +9,8 @@ field (Medwin & Clay §11.3.1, "Arrays of sources and receivers in a
 waveguide: mode filters").
 """
 
+import warnings
+
 import numpy as np
 import pytest
 
@@ -72,24 +74,21 @@ def test_at_source_level_reads_a_real_db_field_as_the_loss_it_already_is():
     np.testing.assert_allclose(np.asarray(out.data), 140.0, atol=1e-9)
 
 
-def test_a_cell_no_energy_reached_stays_marked_in_the_level_field():
-    """The loss marker (|TL| = 600 dB for zero pressure) comes back as the
-    level view of the marker, -600 dB, which no_energy_mask recognises —
-    not as SL - 600 = -420 dB, a finite level every mask and metric reads
-    as real."""
-    from uacpy.core.acoustics import no_energy_mask
-    from uacpy.core.constants import NO_ENERGY_DB
+def test_a_cell_no_energy_reached_reads_minus_infinity_in_the_level_field():
+    """The loss of a zero pressure (+inf) comes back as the level -inf,
+    without a warning, beside the finite levels of the other cells."""
     data = np.full((2, 3), 0.01 + 0.0j)
     data[1, 2] = 0.0
     field = Field(data=data,
                   coords={'depth': [10.0, 20.0],
                           'range': [100.0, 200.0, 300.0]},
                   phase_reference='travelling_wave')
-    out = np.asarray(field.at_source_level(180.0).data)
-    assert out[1, 2] == -NO_ENERGY_DB
-    assert no_energy_mask(out).tolist() == [[False] * 3,
-                                            [False, False, True]]
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        out = np.asarray(field.at_source_level(180.0).data)
+    assert out[1, 2] == -np.inf
     np.testing.assert_allclose(out[0], 140.0, atol=1e-9)
+    np.testing.assert_allclose(out[1, :2], 140.0, atol=1e-9)
 
 
 def test_at_source_level_refuses_a_time_domain_trace():
@@ -98,8 +97,10 @@ def test_at_source_level_refuses_a_time_domain_trace():
                   coords={'depth': [10.0, 20.0], 'time': [0.0, 1.0, 2.0, 3.0]},
                   model='Test', frequencies=F0, source_depths=[10.0],
                   phase_reference='time_domain_native')
-    with pytest.raises(ConfigurationError, match='time-domain'):
+    with pytest.raises(ConfigurationError) as excinfo:
         trace.at_source_level(180.0)
+    assert excinfo.value.code == 'field.no_level'
+    assert excinfo.value.parameter == 'coords'
 
 
 def test_a_superposed_total_carries_its_source_level_through():
@@ -260,8 +261,11 @@ def test_at_source_level_defaults_to_the_level_the_source_carried():
 
 
 def test_at_source_level_says_so_when_no_level_is_available():
-    with pytest.raises(ConfigurationError, match='source_level_dB'):
+    """The refusal a signal-excess map gives for the same field."""
+    with pytest.raises(ConfigurationError) as excinfo:
         _complex_field(0.01 + 0.0j).at_source_level()
+    assert excinfo.value.code == 'field.no_source_level'
+    assert excinfo.value.parameter == 'source_level_dB'
 
 
 @pytest.mark.requires_binary
@@ -294,14 +298,23 @@ def test_at_source_level_refuses_a_field_that_is_already_a_level():
         level.at_source_level()          # the stamp makes it argument-free
 
 
-@pytest.mark.parametrize('kind', ['difference', 'ambiguity', 'signal_excess'])
-def test_at_source_level_refuses_a_dB_quantity_that_is_not_a_loss(kind):
+@pytest.mark.parametrize('kind', ['difference', 'ambiguity', 'signal_excess',
+                                  'velocity_radial'])
+def test_at_source_level_refuses_a_quantity_that_is_not_a_loss(kind):
     """Only a loss can be subtracted from a source level. A residual, a
-    normalised ambiguity power and a signal excess are all dB and none of
-    them is a propagation loss."""
-    f = _complex_field(0.01 + 0.0j).to_dB().replace(kind=kind)
-    with pytest.raises(ConfigurationError, match='not a transmission loss'):
+    normalised ambiguity power and a signal excess are dB, a particle
+    velocity is not, and none of them is a propagation loss: the refusal
+    says what the field holds."""
+    from uacpy.core.results.quantities import quantity
+    f = _complex_field(0.01 + 0.0j)
+    f = (f.replace(kind=kind, unit='m/s') if kind == 'velocity_radial'
+         else f.to_dB().replace(kind=kind))
+    with pytest.raises(ConfigurationError) as excinfo:
         f.at_source_level(180.0)
+    assert excinfo.value.code == 'field.not_a_loss'
+    assert excinfo.value.parameter == 'kind'
+    spec = quantity(kind)
+    assert spec.long_names[next(iter(spec.units))] in str(excinfo.value)
 
 
 def test_an_incoherent_sum_of_levels_adds_them_as_levels():
@@ -333,17 +346,41 @@ def test_sources_sampled_at_different_ranges_do_not_join_for_a_sum():
         _over_source_depth([a, b], [10.0, 20.0])
 
 
-def test_an_incoherent_sum_floors_a_null_like_every_other_dB_view():
-    """A zero cell reads the package's dB floor, not ``inf`` — an infinity
-    propagates into colour scales and into every statistic over the field."""
+def test_an_incoherent_sum_of_nulls_is_an_infinite_loss_like_every_dB_view():
+    """A cell zero in every source reads +inf, the loss every dB view gives
+    a zero pressure, without a warning."""
     a = _complex_field(0.0 + 0.0j)
     b = Field(data=np.zeros((2, 3), dtype=complex),
               coords=dict(a.coords), model='Test', frequencies=F0,
               source_depths=[20.0], phase_reference='travelling_wave')
-    out = _over_source_depth([a, b], [10.0, 20.0]).superpose(coherent=False)
-    assert np.all(np.isfinite(np.asarray(out.data))), np.asarray(out.data)
-    np.testing.assert_allclose(np.asarray(out.data),
-                               np.asarray(a.dB), atol=1e-6)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        out = _over_source_depth([a, b], [10.0, 20.0]).superpose(
+            coherent=False)
+    assert np.all(np.asarray(out.data) == np.inf), np.asarray(out.data)
+    np.testing.assert_array_equal(np.asarray(out.data), np.asarray(a.dB))
+
+
+@pytest.mark.parametrize('in_dB', [False, True])
+def test_a_cell_no_source_reaches_stays_silent_in_a_weighted_sum(in_dB):
+    """A weight offsets a level, and a cell with no energy holds none to
+    offset: a cell silent for every source is +inf in the total, from
+    complex pressure and from the same fields stored in dB alike."""
+    silent = [_complex_field(0.0 + 0.0j), _complex_field(0.0 + 0.0j)]
+    if in_dB:
+        silent = [f.to_dB() for f in silent]
+    total = _over_source_depth(silent, [10.0, 20.0]).superpose(
+        weights=[2.0, 2.0], coherent=False)
+    assert np.all(np.asarray(total.data) == np.inf), np.asarray(total.data)
+
+
+def test_a_silent_source_in_dB_adds_nothing_to_a_weighted_sum():
+    heard = _complex_field(1e-3 + 0.0j).to_dB()
+    silent = _complex_field(0.0 + 0.0j).to_dB()
+    total = _over_source_depth([heard, silent], [10.0, 20.0]).superpose(
+        weights=[2.0, 2.0], coherent=False)
+    np.testing.assert_allclose(np.asarray(total.data),
+                               60.0 - 20.0 * np.log10(2.0), atol=1e-9)
 
 
 # ── the tabulation grid keeps the endpoints KRAKEN demands ──────────────

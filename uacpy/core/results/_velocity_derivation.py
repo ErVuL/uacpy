@@ -47,7 +47,7 @@ from uacpy.core.acoustics.velocity import (
 from uacpy.core.environment import Environment
 from uacpy.core.exceptions import ConfigurationError, NumericsWarning
 from uacpy.core.receiver import Receiver
-from uacpy.core.results._base import axis_match_tolerance
+from uacpy.core._grid import axis_match_tolerance
 from uacpy.core.results.vector import VectorField
 from uacpy.core.run_settings import _ON_SAMPLE, RunSettings
 
@@ -57,11 +57,10 @@ from uacpy.core.run_settings import _ON_SAMPLE, RunSettings
 TARGET_DB = 0.5
 
 
-def derive(field, env, *, receiver=None, who: str) -> VectorField:
-    """The particle velocity of ``field`` in ``env``, on its grid or on
-    ``receiver``'s cells of it: :meth:`Field.particle_velocity`, whose
-    refusals name ``who``."""
-    frequency = _refuse_unusable(field, who)
+def _require_environment(env, who: str) -> None:
+    """Refuse an ``env`` that is not an :class:`Environment`
+    (``velocity.not_an_environment``): the density and the media of a
+    velocity or of an energy density come from it."""
     if not isinstance(env, Environment):
         raise ConfigurationError(
             f"{who}: env must be the Environment the field was computed in; "
@@ -71,6 +70,14 @@ def derive(field, env, *, receiver=None, who: str) -> VectorField:
                         "model.projected_environment(env, source, receiver, "
                         "run_mode, ...) where the run collapsed anything.",
             code='velocity.not_an_environment', parameter='env')
+
+
+def derive(field, env, *, receiver=None, who: str) -> VectorField:
+    """The particle velocity of ``field`` in ``env``, on its grid or on
+    ``receiver``'s cells of it: :meth:`Field.particle_velocity`, whose
+    refusals name ``who``."""
+    frequency = _refuse_unusable(field, who)
+    _require_environment(env, who)
     if receiver is not None and not isinstance(receiver, Receiver):
         raise ConfigurationError(
             f"{who}: receiver must be a Receiver whose depths and ranges are "
@@ -96,10 +103,10 @@ def derive(field, env, *, receiver=None, who: str) -> VectorField:
 
     f_max = float(np.max(frequency))
     frequencies = np.atleast_1d(np.asarray(frequency, dtype=float))
+    density, speed = _cell_media(env, media, depths, ranges, rows, cols)
     checks = _Checks(_Derivative(
         depths=depths, ranges=ranges, rows=rows, cols=cols,
-        wavenumber=2.0 * np.pi * f_max / _sound_speed(env, media, depths,
-                                                      ranges, rows, cols),
+        wavenumber=2.0 * np.pi * f_max / speed,
         void=media.void[np.ix_(rows, cols)], f_max=f_max, env=env,
         run_settings=field.run_settings, who=who, frequencies=frequencies,
         limits=_engine_limits(field, env, depths, ranges, frequencies,
@@ -107,7 +114,7 @@ def derive(field, env, *, receiver=None, who: str) -> VectorField:
     v_r, v_z = _differentiate(field, frequency, media, depths, ranges,
                               checks, who)
     checks.warn()
-    return _vector(field, v_r, v_z, rows, cols)
+    return _vector(field, v_r, v_z, rows, cols, (density, speed))
 
 
 # ── refusals ────────────────────────────────────────────────────────────────
@@ -115,7 +122,8 @@ def derive(field, env, *, receiver=None, who: str) -> VectorField:
 def _refuse_unusable(field, who: str):
     """Refuse a Field the gradient of a complex pressure cannot be taken on,
     the specific refusal ahead of the generic one; return its frequency
-    (Hz): the ``frequency`` axis, else the one frequency it holds."""
+    (Hz), the one it states (``Field._stated_frequency``): the
+    ``frequency`` axis, else the one frequency it holds."""
     if 'time' in field.coords or 'time' in field.pinned:
         held = ("a 'time' axis" if 'time' in field.coords else
                 f"sliced at time {field.pinned['time']:g} s")
@@ -129,16 +137,16 @@ def _refuse_unusable(field, who: str):
                         "H.particle_velocity(env).synthesize_time_series("
                         "source_waveform=w, sample_rate=fs).",
             code='velocity.time_domain', parameter='coords')
-    if field.unit == 'Pa·s':
+    if field.kind == 'received_spectrum':
         raise ConfigurationError(
-            f"{who}: this Field is a received spectrum (unit 'Pa·s', the "
-            f"transform of a received pressure trace: source spectrum × "
-            f"channel transfer function), not the pressure of a unit source.",
+            f"{who}: this Field is a received spectrum (the transform of a "
+            f"received pressure trace: source spectrum × channel transfer "
+            f"function), not the pressure of a unit source.",
             remediation="Derive the velocity on the transfer function H(f) "
                         "of the run (RunMode.BROADBAND); the velocity a "
                         "source sends is then synthesize_time_series("
                         "source_waveform=w, sample_rate=fs) of the result.",
-            code='velocity.received_spectrum', parameter='unit')
+            code='velocity.received_spectrum', parameter='kind')
     if field.kind != 'pressure':
         raise ConfigurationError(
             f"{who}: this Field is kind={field.kind!r}; Euler's equation "
@@ -207,21 +215,18 @@ def _refuse_unusable(field, who: str):
                             f"field.coords['{axis}'])), once any repeated "
                             f"label is dropped.",
                 code='axis.not_increasing', parameter='coords')
-    if 'frequency' in field.coords:
-        return np.asarray(field.coords['frequency'], dtype=float)
-    if 'frequency' in field.pinned:
-        return float(field.pinned['frequency'])
-    listed = (np.empty(0) if field.frequencies is None
-              else np.atleast_1d(np.asarray(field.frequencies, dtype=float)))
-    if listed.size != 1:
+    frequency = field._stated_frequency()
+    if frequency is None:
+        listed = (0 if field.frequencies is None
+                  else int(np.size(field.frequencies)))
         raise ConfigurationError(
             f"{who}: ω = 2πf turns the gradient into a velocity, and this "
             f"Field has no frequency axis, no pinned frequency and "
-            f"{listed.size} frequencies in its identity, not one.",
+            f"{listed} frequencies in its identity, not one.",
             remediation="Build the field with frequencies=[f], or slice one "
                         "frequency of a band with at(frequency=f).",
             code='velocity.no_frequency', parameter='frequencies')
-    return float(listed[0])
+    return frequency
 
 
 def _receiver_cells(depths, ranges, receiver):
@@ -364,6 +369,20 @@ def _column_table(column, first_label: int, water_density: float):
                           dtype=float),
         'void': np.array([False] * (n + 1) + [not geoacoustic]),
     }
+
+
+def _cell_media(env, media, depths, ranges, rows, cols
+                ) -> Tuple[np.ndarray, np.ndarray]:
+    """``(density, sound speed)`` of the output cells ``rows`` × ``cols``
+    of the ``depths`` × ``ranges`` grid whose media are ``media``
+    (:func:`_media_on_grid`), each of shape ``(len(rows), len(cols))``: the
+    density in g/cm³ (the water's, or the seabed layer's) and the speed in
+    m/s (:func:`_sound_speed`). A cell in no medium (:class:`_Media`'s
+    ``void``) is NaN in both. The record a derived velocity carries, and
+    the speed its wavenumber checks read."""
+    cells = np.ix_(rows, cols)
+    density = np.where(media.void[cells], np.nan, media.density[cells])
+    return density, _sound_speed(env, media, depths, ranges, rows, cols)
 
 
 def _sound_speed(env, media, depths, ranges, rows, cols) -> np.ndarray:
@@ -1393,10 +1412,22 @@ def _largest_one_sided_kh() -> float:
 
 # ── the result ──────────────────────────────────────────────────────────────
 
-def _vector(field, v_r, v_z, rows, cols) -> VectorField:
+def _position_record(axes, density, sound_speed) -> dict:
+    """The ``density`` and ``sound_speed`` keywords of the vector whose
+    parts are on ``axes``, from the two ``(depth, range)`` arrays of its
+    cells: shaped over the position axes in the order the parts hold them."""
+    if [name for name in axes if name in ('depth', 'range')] == [
+            'range', 'depth']:
+        density, sound_speed = density.T, sound_speed.T
+    return {'density': density, 'sound_speed': sound_speed}
+
+
+def _vector(field, v_r, v_z, rows, cols, medium) -> VectorField:
     """The ``VectorField`` of the pressure and the two components on the
     output cells, each part carrying the field's identity, speeds and
-    derivation record (:meth:`Field.replace`)."""
+    derivation record (:meth:`Field.replace`), and recording ``medium``,
+    the ``(density, sound speed)`` of those cells as the derivation read
+    them (:func:`_cell_media`'s values)."""
     axes = list(field.coords)
     coords = dict(field.coords)
     changes = {}
@@ -1421,4 +1452,6 @@ def _vector(field, v_r, v_z, rows, cols) -> VectorField:
                           ('vertical', 'velocity_vertical', v_z)):
         parts[name] = field.replace(data=cut(v), coords=coords, kind=kind,
                                     unit='m/s', coherent=None, **changes)
-    return VectorField(parts, frame='cylindrical')
+    density, speed = medium
+    return VectorField(parts, frame='cylindrical',
+                       **_position_record(axes, density, speed))

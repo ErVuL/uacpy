@@ -4,7 +4,7 @@ Every model writes its primary output paths (and ``prt_file``) into
 ``result.metadata`` only when the work dir survives the run, i.e. when
 ``cleanup=False``. With ``cleanup=True`` the work dir is wiped after
 the wrapper returns and the ``*_file`` keys are absent from metadata
-— the absence is the documented signal (DOCUMENTATION.md §8) that
+— the absence is the documented signal (``Result.list_metadata``) that
 nothing is on disk to read.
 
 These tests use representative models that don't require multi-second
@@ -41,15 +41,16 @@ def _basic_setup():
 
 
 def _rough_setup():
-    """The geometry OASSP scatters in: a rough seabed, and a source whose
-    frequency sits inside the ``freq_min``/``freq_max`` band the realization
-    is synthesised over."""
+    """The geometry OASSP scatters in: a rough seabed, and a Source band
+    of 42 bins 600/128 Hz apart from 400 Hz, which its sweep runs on
+    NX = 256 samples."""
     from uacpy.tests.conftest import make_pekeris
     env = make_pekeris(
         bathymetry=128.0,
         ssp=uacpy.SoundSpeedProfile(depths=[0, 128], sound_speed=[1500, 1500]),
         sound_speed=2300.0, density=2.65, roughness=0.5)
-    src = uacpy.Source(depths=100.0, frequencies=500.0)
+    src = uacpy.Source(depths=100.0,
+                       frequencies=400.0 + 600.0 / 128.0 * np.arange(42))
     rcv = uacpy.Receiver(depths=np.linspace(60.0, 127.0, 2),
                          ranges=np.array([500.0, 1000.0]))
     return env, src, rcv
@@ -357,7 +358,8 @@ def test_bellhop_broadband_records_its_scratch(tmp_path):
     assert os.path.exists(hf.metadata['arr_file'])
 
     ts = bh.run(
-        env, src, rcv, run_mode=uacpy.RunMode.TIME_SERIES,
+        env, uacpy.Source(depths=src.depths), rcv,
+        run_mode=uacpy.RunMode.TIME_SERIES,
         source_waveform=np.sin(2 * np.pi * 50 * np.arange(256) / 1000.0),
         sample_rate=1000.0,
     )
@@ -406,16 +408,14 @@ def _drift_cases():
         ('Kraken', Kraken, {}, {}),
         ('RAM',     RAM,     {}, {}),
         ('Scooter', Scooter, {}, {}),
-        ('SPARC',   SPARC,   dict(n_time_samples=256), {}),
+        ('SPARC',   SPARC,   {}, {}),
         ('OAST',    OAST,    {}, {}),
         ('OASN',    OASN,    dict(surface_noise_level_dB=70.0),
          dict(run_mode=uacpy.RunMode.COVARIANCE)),
         ('OASR',    OASR,    {}, dict(run_mode=uacpy.RunMode.REFLECTION)),
         ('OASP',    OASP,    {}, dict(run_mode=uacpy.RunMode.BROADBAND)),
         ('OASSP',   OASSP,   dict(correlation_length=5.0,
-                                  spectral_exponent=2.5,
-                                  n_time_samples=256,
-                                  freq_min=400.0, freq_max=600.0),
+                                  spectral_exponent=2.5),
          dict(run_mode=uacpy.RunMode.BROADBAND)),
     ]
     # Each case carries the markers of the installs its registry entry
@@ -486,8 +486,7 @@ def test_metadata_keys_are_all_documented(
         rcv = uacpy.Receiver(depths=rcv.depths, ranges=_sparc_ranges())
     if name == 'OASSP':
         # OASSP scatters off a rough interface; a smooth seabed leaves it
-        # nothing to scatter from, and the source has to sit in the
-        # realization's own frequency band.
+        # nothing to scatter from.
         env, src, rcv = _rough_setup()
     work = tmp_path / f'{name.lower()}_drift'
     model = model_cls(work_dir=work, cleanup=False, verbose=False, **ctor_extras)
@@ -529,7 +528,8 @@ def test_run_facts_are_read_from_the_record_not_metadata(case, tmp_path):
         fs = 2000.0
         _, chirp = lfm_chirp(50.0, 150.0, 0.1, sample_rate=fs)
         result = Bellhop(work_dir=tmp_path, verbose=False).run(
-            env, src, rcv, run_mode=uacpy.RunMode.TIME_SERIES,
+            env, uacpy.Source(depths=36.0), rcv,
+            run_mode=uacpy.RunMode.TIME_SERIES,
             source_waveform=chirp, sample_rate=fs)
         assert result.dt == pytest.approx(1.0 / fs, rel=1e-9)
         assert 'fc' in result.metadata

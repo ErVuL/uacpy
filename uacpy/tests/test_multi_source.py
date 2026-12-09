@@ -14,6 +14,7 @@ on fields that cannot add.
 """
 
 from pathlib import Path
+import warnings
 
 
 import numpy as np
@@ -334,7 +335,9 @@ def test_a_weight_the_declared_output_cannot_take_is_refused_before_a_launch(
                         lambda self, *a, **k: launched.append(1))
     kw = ({'source_waveform': np.hanning(40), 'sample_rate': 400.0}
           if mode == RunMode.TIME_SERIES else {})
-    source = uacpy.Source(depths=depths, frequencies=F0, weights=weights)
+    # A waveform states the band of a TIME_SERIES run on its own.
+    band = None if mode == RunMode.TIME_SERIES else F0
+    source = uacpy.Source(depths=depths, frequencies=band, weights=weights)
     for call in ('validate_inputs', 'run_settings', 'run'):
         with pytest.raises(ConfigurationError, match=match):
             getattr(cls(verbose=False), call)(
@@ -342,8 +345,7 @@ def test_a_weight_the_declared_output_cannot_take_is_refused_before_a_launch(
     assert launched == []
     if mode == RunMode.TIME_SERIES:
         cls(verbose=False).validate_inputs(
-            _env(), uacpy.Source(depths=depths, frequencies=F0,
-                                 weights=[-2.0] * len(depths)),
+            _env(), uacpy.Source(depths=depths, weights=[-2.0] * len(depths)),
             _receiver(), run_mode=mode, **kw)
 
 
@@ -701,8 +703,7 @@ def test_a_time_series_run_over_two_depths_returns_real_traces_per_depth():
     t = np.arange(n) / fs
     waveform = np.sin(2 * np.pi * F0 * t) * np.hanning(n)
     stack = _scooter().run(
-        env, uacpy.Source(depths=[30.0, 70.0],
-                          frequencies=np.linspace(60.0, 140.0, 17)), receiver,
+        env, uacpy.Source(depths=[30.0, 70.0]), receiver,
         run_mode=RunMode.TIME_SERIES,
         source_waveform=waveform, sample_rate=fs,
     )
@@ -722,10 +723,10 @@ def test_a_bellhop_time_series_pair_shares_one_padded_time_axis():
     and the longer plane is the single run untouched."""
     env, receiver, waveform, fs = _bellhop_time_series_setup()
     model = _bellhop()
-    stack = model.run(env, uacpy.Source(depths=[30.0, 70.0], frequencies=F0),
+    stack = model.run(env, uacpy.Source(depths=[30.0, 70.0]),
                       receiver, run_mode=RunMode.TIME_SERIES,
                       source_waveform=waveform, sample_rate=fs)
-    singles = [model.run(env, uacpy.Source(depths=z, frequencies=F0),
+    singles = [model.run(env, uacpy.Source(depths=z),
                          receiver, run_mode=RunMode.TIME_SERIES,
                          source_waveform=waveform, sample_rate=fs)
                for z in (30.0, 70.0)]
@@ -759,7 +760,7 @@ def test_a_window_that_ends_before_the_first_echo_names_its_arrival():
     echoes raises no window notice."""
     env, receiver, waveform, fs = _bellhop_time_series_setup()
     model = _bellhop()
-    source = uacpy.Source(depths=30.0, frequencies=F0)
+    source = uacpy.Source(depths=30.0)
     with pytest.warns(UserWarning,
                       match=r'\[0, 1\] s window.*earliest echo arrives at '
                             r'1\.3\d* s') as record:
@@ -783,12 +784,10 @@ def test_a_window_that_ends_before_the_first_echo_names_its_arrival():
 def test_a_complex_weight_on_a_time_domain_run_is_refused():
     env, receiver, waveform, fs = _bellhop_time_series_setup()
     with pytest.raises(ConfigurationError, match='complex weight cannot'):
-        _bellhop().run(env, uacpy.Source(depths=30.0, frequencies=F0,
-                                         weights=1j),
+        _bellhop().run(env, uacpy.Source(depths=30.0, weights=1j),
                        receiver, run_mode=RunMode.TIME_SERIES,
                        source_waveform=waveform, sample_rate=fs)
-    real = _bellhop().run(env, uacpy.Source(depths=30.0, frequencies=F0,
-                                            weights=-2.0),
+    real = _bellhop().run(env, uacpy.Source(depths=30.0, weights=-2.0),
                           receiver, run_mode=RunMode.TIME_SERIES,
                           source_waveform=waveform, sample_rate=fs)
     assert not real.is_complex
@@ -1049,8 +1048,8 @@ def test_an_incoherent_sum_refuses_time_domain_traces():
 
 class TestAnIntensitySumReadsEachSourceAsWhatItIs:
     """``superpose(coherent=False)`` adds the power behind each source's
-    field: a dB level or loss through its sign, real linear magnitudes in
-    ``'Pa'`` as they stand, and nothing that is not a power."""
+    field: a dB level or loss through its sign, the modulus of complex
+    data, and nothing that is not a power or has no dB form."""
 
     @staticmethod
     def _pair(**field):
@@ -1059,13 +1058,21 @@ class TestAnIntensitySumReadsEachSourceAsWhatItIs:
                          source_depths=[z], **field)
         return _pair(one(10.0), one(20.0))
 
-    def test_real_linear_magnitudes_add_as_magnitudes(self):
-        out = self._pair(data=[[1.0, 2.0]], unit='Pa').superpose(
-            coherent=False)
-        # |p| = sqrt(2) * [1, 2], so TL = -20 log10 of that.
-        np.testing.assert_allclose(
-            out.data, -20.0 * np.log10(np.sqrt(2.0) * np.array([[1.0, 2.0]])),
-            atol=1e-12)
+    def test_real_values_in_a_linear_unit_are_refused_as_their_dB_is(self):
+        """Real data in ``'Pa'`` is not a level: the intensity sum refuses
+        it by the rule ``to_dB()`` refuses it by, and does not read the
+        values as magnitudes."""
+        pair = self._pair(data=[[1.0, 2.0]], unit='Pa')
+        with pytest.raises(ConfigurationError) as excinfo:
+            pair.superpose(coherent=False)
+        assert excinfo.value.code == 'field.no_level'
+        assert excinfo.value.parameter == 'unit'
+        assert str(excinfo.value).startswith(
+            'Field.superpose(coherent=False): ')
+        with pytest.raises(ConfigurationError) as excinfo:
+            pair.to_dB()
+        assert excinfo.value.code == 'field.no_level'
+        assert excinfo.value.parameter == 'unit'
 
     def test_dB_levels_and_losses_add_in_intensity(self):
         level = self._pair(data=[[120.0, 100.0]], kind='level', unit='dB')
@@ -1079,13 +1086,14 @@ class TestAnIntensitySumReadsEachSourceAsWhatItIs:
             [[60.0 - 10 * np.log10(2.0), 80.0 - 10 * np.log10(2.0)]],
             atol=1e-12)
 
-    def test_a_cell_no_energy_reached_keeps_the_no_energy_marker(self):
-        """Two zero-pressure sources sum to the package's no-energy marker
-        (600 dB loss), not to a finite loss 3 dB under it."""
-        from uacpy.core.constants import NO_ENERGY_DB
-        out = self._pair(data=[[0.0 + 0j, 1.0 + 0j]]).superpose(
-            coherent=False)
-        assert out.data[0, 0] == NO_ENERGY_DB
+    def test_a_cell_no_energy_reached_is_an_infinite_loss(self):
+        """Two zero-pressure sources sum to no energy, a loss of +inf,
+        without a warning."""
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            out = self._pair(data=[[0.0 + 0j, 1.0 + 0j]]).superpose(
+                coherent=False)
+        assert out.data[0, 0] == np.inf
         np.testing.assert_allclose(out.data[0, 1], -10 * np.log10(2.0),
                                    atol=1e-12)
 
@@ -1176,6 +1184,33 @@ class TestTheFieldsOfSeveralSourcesJoinOnOneAxis:
         assert 'source_depth' not in planes[1].pinned
         again = stack_fields(planes, pair.coords['source_depth'])
         np.testing.assert_array_equal(again.data, pair.data)
+
+    def test_received_spectra_join_only_at_one_sample_rate(self):
+        """A received spectrum's sample rate places the bins its one-sided
+        level counts once: spectra of records at one rate join and keep
+        it; at two rates they are refused, not stacked under the first."""
+        def spectrum(fs):
+            # 64 ms at fs: 15.625 Hz bins, 500 Hz the Nyquist at 1 kHz.
+            t = np.arange(int(0.064 * fs)) / fs
+            return Field(data=np.sin(2 * np.pi * 100.0 * t)[None, None],
+                         coords={'depth': np.array([10.0]),
+                                 'range': np.array([100.0]), 'time': t},
+                         kind='pressure', unit='Pa').to_transfer_function()
+        a = spectrum(1000.0)
+        assert stack_fields([a, a], [10.0, 20.0]).sample_rate \
+            == a.sample_rate
+        b = spectrum(2000.0).window(frequency=(0.0, 500.0))
+        with pytest.raises(ConfigurationError) as excinfo:
+            stack_fields([a, b], [10.0, 20.0])
+        assert excinfo.value.code == 'stack.sample_rates_differ'
+        assert excinfo.value.parameter == 'sample_rate'
+        # Rates apart by more than the tolerance are named apart, however
+        # close.
+        near = a.replace(sample_rate=1000.00001)
+        with pytest.raises(ConfigurationError,
+                           match='at 1000.00001 Hz') as excinfo:
+            stack_fields([a, near], [10.0, 20.0])
+        assert excinfo.value.code == 'stack.sample_rates_differ'
 
     def test_metadata_the_depths_disagree_on_is_kept_per_depth(self):
         a, b = _complex_slab(10.0, 1.0), _complex_slab(20.0, 2.0)
@@ -1557,28 +1592,26 @@ def test_a_bellhop_time_series_whose_depths_open_apart_runs_every_depth_at_one_s
     t = np.arange(100) / fs
     waveform = np.hanning(t.size) * np.sin(2 * np.pi * 200.0 * t)
     model = _bellhop()
-    starts = [model.run(env, uacpy.Source(depths=z, frequencies=200.0),
+    starts = [model.run(env, uacpy.Source(depths=z),
                         receiver, run_mode=RunMode.TIME_SERIES,
                         source_waveform=waveform,
                         sample_rate=fs).coords['time'][0]
               for z in (20.0, 70.0)]
     assert starts[0] != starts[1], "the depths no longer open apart"
-    field = model.run(env, uacpy.Source(depths=[20.0, 70.0],
-                                        frequencies=200.0),
+    field = model.run(env, uacpy.Source(depths=[20.0, 70.0]),
                       receiver, run_mode=RunMode.TIME_SERIES,
                       source_waveform=waveform, sample_rate=fs)
     t0 = min(starts)
     assert field.coords['time'][0] == t0
     assert any('t_start' in note for note in field.run_settings.notes)
     for plane, z in zip(field.data, (20.0, 70.0)):
-        single = model.run(env, uacpy.Source(depths=z, frequencies=200.0),
+        single = model.run(env, uacpy.Source(depths=z),
                            receiver, run_mode=RunMode.TIME_SERIES,
                            source_waveform=waveform, sample_rate=fs,
                            t_start=t0)
         n = single.coords['time'].size
         np.testing.assert_array_equal(plane[..., :n], single.data)
-    pinned = model.run(env, uacpy.Source(depths=[20.0, 70.0],
-                                         frequencies=200.0),
+    pinned = model.run(env, uacpy.Source(depths=[20.0, 70.0]),
                        receiver, run_mode=RunMode.TIME_SERIES,
                        source_waveform=waveform, sample_rate=fs,
                        t_start=0.5)

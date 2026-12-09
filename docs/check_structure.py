@@ -28,8 +28,8 @@ Usage
 Exit status is non-zero if any problem is found. CI does not call this script:
 ``uacpy/tests/test_documentation.py`` imports it and runs the same check over
 the same default scope — the ``docs/`` tree plus the repo-root
-``DOCUMENTATION.md`` and ``README.md`` — so ``pytest`` and the no-argument
-command line give the same verdict.
+``README.md`` — so ``pytest`` and the no-argument command line give the same
+verdict.
 """
 
 from __future__ import annotations
@@ -179,11 +179,11 @@ def main(argv=None) -> int:
     if args:
         files = list(markdown_files((REPO_ROOT / args[0]).resolve()))
     else:
-        # Default scope: the docs/ tree plus the repo-root pages
-        # (DOCUMENTATION.md, README.md), which live outside it.
+        # Default scope: the docs/ tree plus the repo-root README.md, which
+        # lives outside it.
         files = list(markdown_files(REPO_ROOT / "docs"))
-        files += [REPO_ROOT / name for name in ("DOCUMENTATION.md", "README.md")
-                  if (REPO_ROOT / name).is_file()]
+        if (REPO_ROOT / "README.md").is_file():
+            files.append(REPO_ROOT / "README.md")
 
     n_files = 0
     problems: list[tuple[Path, str, str]] = []

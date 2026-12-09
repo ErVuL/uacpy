@@ -5,8 +5,8 @@ a user reads the record the public reader in :mod:`uacpy.io` builds from the
 same file (:func:`~uacpy.io.read_oast_tl`, :func:`~uacpy.io.read_oasp_trf`,
 :func:`~uacpy.io.read_tl_grid`, :func:`~uacpy.io.read_pcomplex_grid`,
 :func:`~uacpy.io.read_ray_file`, :func:`~uacpy.io.read_modes`). A
-package-internal module (``tests/_internal_modules.py``): its names are
-public across uacpy's packages and not part of the user API.
+package-internal module: its names are public across uacpy's packages and not
+part of the user API.
 """
 
 import struct

@@ -15,6 +15,7 @@ from typing import Optional
 import numpy as np
 
 from uacpy._log import log_message
+from uacpy.core._validate import require_positive_finite_scalar
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.environment import Environment
 from uacpy.core.exceptions import (
@@ -96,8 +97,8 @@ def warn_receiver_below_resolvable(
             f"resolvable depth ({resolvable_depth:.1f} m). It is "
             f"accepted; the result there reflects the model's "
             f"below-domain behaviour, which docs/guide/source-receiver.md "
-            f"lists per engine (a physical transmitted / evanescent field "
-            f"or NaN).",
+            f"(section 'Ask for the field below the seabed') lists per "
+            f"engine (a physical transmitted / evanescent field or NaN).",
             ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
 
@@ -661,6 +662,49 @@ def warn_ignored_run_kwargs(model_name: str, run_mode, reason=None,
     )
 
 
+def refuse_a_band_not_stated_once(model_name: str, source,
+                                  run_mode: 'RunMode',
+                                  source_waveform) -> None:
+    """Stage 1 of a run of engine ``model_name`` in ``run_mode``: refuse a
+    call that does not state its band exactly once. A run's band is the
+    Source's frequencies, or, on a TIME_SERIES run, the band the
+    ``source_waveform`` implies beside a Source that lists none
+    (:func:`~uacpy.models._band.time_series_band`). Both at once is
+    ``run.band_stated_twice``; neither, or a Source without frequencies on
+    another mode, ``source.no_frequencies``."""
+    if source.frequencies is not None and source_waveform is not None:
+        raise ConfigurationError(
+            f"{model_name}.run(run_mode={run_mode.name}): the Source lists "
+            f"{source.n_frequencies} frequenc"
+            f"{'y' if source.n_frequencies == 1 else 'ies'} and "
+            f"source_waveform= gives a pulse, which states the band too; a "
+            f"run states its band once.",
+            remediation=(
+                "Drop the Source's frequencies (Source(depths=...)) to run "
+                "TIME_SERIES on the band the waveform implies; or run "
+                "BROADBAND on the Source's frequencies and call "
+                "Field.synthesize_time_series(source_waveform=..., "
+                "sample_rate=...) per signal."),
+            code='run.band_stated_twice', parameter='source_waveform')
+    if source.frequencies is not None:
+        return
+    if run_mode != RunMode.TIME_SERIES:
+        why = (f"and {run_mode.name} takes its band from the Source alone "
+               f"(a source_waveform states one on a TIME_SERIES run only)")
+    elif source_waveform is None:
+        why = "and the call passes no source_waveform, which would state it"
+    else:
+        return
+    raise ConfigurationError(
+        f"{model_name}.run(run_mode={run_mode.name}): the Source lists no "
+        f"frequencies {why}.",
+        remediation=(
+            "List the frequencies on the Source (Source(depths=..., "
+            "frequencies=...)), or run TIME_SERIES with source_waveform= "
+            "and sample_rate=."),
+        code='source.no_frequencies', parameter='frequencies')
+
+
 def require_timeseries_signal(model_name: str, run_mode: 'RunMode',
                               source_waveform, sample_rate) -> None:
     """Refuse an unusable TIME_SERIES signal pair of a call to engine
@@ -687,38 +731,27 @@ def require_timeseries_signal(model_name: str, run_mode: 'RunMode',
     ):
         raise ConfigurationError(
             f"{model_name}.run(run_mode=TIME_SERIES) requires "
-            f"source_waveform and sample_rate. For the broadband "
-            f"transfer function H(f), use run_mode=RunMode.BROADBAND.",
+            f"source_waveform and sample_rate, beside a Source without "
+            f"frequencies (the waveform states the band). For the "
+            f"broadband transfer function H(f) on the Source's "
+            f"frequencies, use run_mode=RunMode.BROADBAND, then "
+            f"Field.synthesize_time_series(source_waveform=..., "
+            f"sample_rate=...) for the received signal.",
             code='time_series.signal_missing',
             parameter=('source_waveform' if source_waveform is None
                        else 'sample_rate'))
     if run_mode == RunMode.TIME_SERIES and sample_rate is not None:
-        # Refuse a sample rate that is not a positive finite number. The
-        # test is NaN-closed (``not (sr > 0)`` rather than ``sr <= 0``)
-        # because nan compares False both ways and would slip through:
-        # nothing downstream stops it either — pad_waveform_to_duration
-        # and time_series_band (models/_band.py) no-op on a
-        # non-positive rate — so it surfaces as a ZeroDivisionError in
-        # the delay-and-sum, a raw ValueError from the deep guard in
-        # acoustic_signal/_synthesis.py (``waveform_synthesis_setup``),
-        # or a trace on a descending time axis.
-        # One sentence for the three refusals; the code says which it is.
-        refusal = (f"{model_name}.run(run_mode=TIME_SERIES): "
-                   f"sample_rate must be a positive finite number of Hz; "
-                   f"got {sample_rate!r}.")
-        try:
-            sr = float(sample_rate)
-        except (TypeError, ValueError):
-            sr = None
-        if sr is None:
-            raise ConfigurationError(refusal, code='value.not_a_number',
-                                     parameter='sample_rate')
-        if not np.isfinite(sr):
-            raise ConfigurationError(refusal, code='value.not_finite',
-                                     parameter='sample_rate')
-        if not (sr > 0.0):
-            raise ConfigurationError(refusal, code='value.not_positive',
-                                     parameter='sample_rate')
+        # The package's scalar guard: a rate that is not one positive
+        # finite number is refused here, since nothing downstream stops
+        # it — pad_waveform_to_duration and time_series_band
+        # (models/_band.py) no-op on a non-positive rate — and it would
+        # surface as a ZeroDivisionError in the delay-and-sum, a raw
+        # ValueError from the deep guard in acoustic_signal/_synthesis.py
+        # (``waveform_synthesis_setup``), or a trace on a descending time
+        # axis.
+        require_positive_finite_scalar(
+            sample_rate, f"{model_name}.run(run_mode=TIME_SERIES)",
+            'sample_rate', ' Hz')
     if run_mode == RunMode.TIME_SERIES and source_waveform is not None:
         _, problem = _real_pulse(source_waveform)
         if problem is not None:

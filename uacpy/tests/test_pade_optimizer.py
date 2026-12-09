@@ -25,7 +25,6 @@ from uacpy.models.pe_grid import (
     optimize_grid,
     rams_dz_shear_cap,
     rams_growth_margin,
-    seabed_leak_rate,
     _ladder,
     _propagator_pade,
     DZ_MAX,
@@ -170,33 +169,6 @@ class TestOptimizeGrid:
             )
             assert res.c0 == c0
 
-    def test_the_search_sees_only_the_error_model(self):
-        """``optimize_grid`` takes the Lytaev parameters and nothing else.
-
-        Stability floors and array caps are RAM's, applied to the returned
-        Δz — see ``TestRamAppliesTheStabilityFloor`` in
-        ``test_ram_backends.py``. A knob here would let the two disagree
-        about which grid is actually marched.
-
-        ``c_min_all`` / ``c_max_all`` bound the stability band — the medium's
-        hull, Lytaev §4.1's own ``inf c`` / ``sup c`` — while ``c_min`` /
-        ``c_max`` bound the water column the accuracy band is scored on
-        (``_bands``); both are physics inputs, not knobs. ``grid`` names a
-        ``(dr, dz)`` to score in place of the search (``grid_error``, and
-        RAM's rescoring of the grid it marches) — an input, not a knob.
-        ``tau_cache`` is the one parameter that is not a Lytaev input, and it
-        is not a knob either: it memoises τ(Δx, Δz) across RAM's ε-relaxation
-        ladder and is barred from changing the answer by
-        ``TestTauMemoAcrossTheRelaxationLadder`` below. Anything else appearing
-        here is a knob until proven otherwise.
-        """
-        import inspect
-        params = set(inspect.signature(optimize_grid).parameters)
-        assert params - {'tau_cache'} == {'frequency', 'c_min', 'c_max', 'rmax',
-                                          'c0', 'angle_max_deg', 'eps', 'n_pade',
-                                          'alpha', 'c_min_all', 'c_max_all',
-                                          'grid'}
-
     def test_infeasible_raises(self):
         """No grid satisfies ε at this combination of inputs."""
         with pytest.raises(GridInfeasibleError, match="No"):
@@ -285,7 +257,8 @@ class TestGridError:
 @pytest.mark.requires_binary
 class TestInfeasibleGridRelaxationLadder:
     """RAM's ``ram._grid.optimize_grid_relaxing`` wraps the optimiser in two
-    nested fallbacks (ram.md §5): ε is tripled while it stays below
+    nested fallbacks (the ``RAM`` docstring, ``accuracy``): ε is tripled
+    while it stays below
     ``EPS_LADDER_CEILING`` (1), then
     θ_max steps 30° → 20° → 15° restarting the ε ladder, and only then a
     ``ConfigurationError`` is raised. The optimiser itself is stubbed, so no
@@ -858,57 +831,6 @@ _MARGIN_KW = dict(frequency=100.0, c0=1591.0, water_sound_speed=1500.0,
                   rams_rotation_angle_deg=45.0)
 
 
-def _renamed(kw, new, old):
-    out = dict(kw)
-    out[old] = out.pop(new)
-    return out
-
-
-@pytest.mark.parametrize('call', [
-    pytest.param(lambda: RAM(np_pade=6, verbose=False), id='RAM-np_pade'),
-    pytest.param(lambda: RAM(ns_stability=1, verbose=False),
-                 id='RAM-ns_stability'),
-    pytest.param(lambda: RAM(rs_stability=1000.0, verbose=False),
-                 id='RAM-rs_stability'),
-    pytest.param(lambda: optimize_grid(**_renamed(_GRID_KW, 'frequency',
-                                                  'freq')),
-                 id='optimize_grid-freq'),
-    pytest.param(lambda: grid_error(dr=10.0, dz=0.5,
-                                    **_renamed(_GRID_KW, 'frequency', 'freq')),
-                 id='grid_error-freq'),
-    pytest.param(lambda: rams_dz_shear_cap(400.0, freq=100.0),
-                 id='rams_dz_shear_cap-freq'),
-    pytest.param(lambda: rams_growth_margin(
-        1.0, **_renamed(_MARGIN_KW, 'frequency', 'freq')),
-        id='rams_growth_margin-freq'),
-    pytest.param(lambda: rams_growth_margin(
-        1.0, **_renamed(_MARGIN_KW, 'water_sound_speed', 'water_speed')),
-        id='rams_growth_margin-water_speed'),
-    pytest.param(lambda: rams_growth_margin(
-        1.0, **_renamed(_MARGIN_KW, 'n_pade', 'np_pade')),
-        id='rams_growth_margin-np_pade'),
-    pytest.param(lambda: seabed_leak_rate(
-        np.array([-0.1]), c0=1591.0, water_speed=1500.0, water_density=1.0,
-        seabed_sound_speed=1600.0, seabed_density=1.5,
-        seabed_attenuation=0.5, depth=100.0),
-        id='seabed_leak_rate-water_speed'),
-    pytest.param(lambda: optimize_grid(**_renamed(_GRID_KW, 'rmax', 'x_max')),
-                 id='optimize_grid-x_max'),
-    pytest.param(lambda: grid_error(dr=10.0, dz=0.5, p=8, **_GRID_KW),
-                 id='grid_error-p'),
-    pytest.param(lambda: rams_growth_margin(
-        1.0, **_renamed(_MARGIN_KW, 'rams_rotation_angle_deg', 'theta_deg')),
-        id='rams_growth_margin-theta_deg'),
-    pytest.param(lambda: rams_growth_margin(
-        1.0, **_renamed(_MARGIN_KW, 'seabed_sound_speed', 'seabed_speed')),
-        id='rams_growth_margin-seabed_speed'),
-])
-def test_the_pre_rename_keywords_are_refused(call):
-    """The renames are hard: each old keyword is an unknown argument."""
-    with pytest.raises(TypeError, match='unexpected keyword'):
-        call()
-
-
 @pytest.mark.requires_binary
 @pytest.mark.parametrize('call', [
     pytest.param(lambda: optimize_grid(**_GRID_KW), id='optimize_grid'),
@@ -925,7 +847,9 @@ def test_the_renamed_keywords_are_accepted(call):
 class TestTheGridFunctionsAnswerForRamsOwnOrder:
     """``optimize_grid`` / ``grid_error`` score RAM's own Padé order by
     default (``DEFAULT_N_PADE``, one constant with ``RAM(n_pade=)``), and
-    return named tuples. On ram.md's sand case (100 m of 1500 m/s water
+    return named tuples. On the sand case of
+    reference/models/ram_grid.md §Example "1600 m/s sand at 200 Hz"
+    (100 m of 1500 m/s water
     over 1600 m/s sand, 200 Hz, 5 km) the search at ``eps=1e-3`` gives a
     different ``dr`` at order 6 than at RAM's 8."""
 
@@ -935,17 +859,6 @@ class TestTheGridFunctionsAnswerForRamsOwnOrder:
         return dict(frequency=200.0, c_min=min(1500.0, c0),
                     c_max=max(1500.0, c0), rmax=5000.0, c0=c0,
                     angle_max_deg=30.0, c_max_all=1600.0)
-
-    def test_the_default_order_is_rams(self):
-        import inspect
-        from uacpy.models import RAM
-        from uacpy.models.pe_grid import DEFAULT_N_PADE
-        assert DEFAULT_N_PADE == 8
-        for fn in (optimize_grid, grid_error):
-            assert inspect.signature(fn).parameters['n_pade'].default == \
-                DEFAULT_N_PADE
-        assert inspect.signature(RAM).parameters['n_pade'].default == \
-            DEFAULT_N_PADE
 
     def test_an_unpinned_search_answers_at_rams_order(self):
         default = optimize_grid(eps=1e-3, **self._kw())

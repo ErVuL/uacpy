@@ -21,27 +21,56 @@ from uacpy.visualization.plots.signal import _level_unit
 @typed_plot_error
 def plot_wenz(wenz, ax=None, *, show_components=True, title=None, ymin=6,
               ymax=146, figsize=(8, 5), **mpl_kw):
-    """Plot a Wenz ambient-noise spectrum. Consumes a :class:`WenzNoise`
-    result object (reads ``frequencies``/``total``/component arrays).
-    ``**mpl_kw`` styles the total-noise line.
+    """Plot a Wenz ambient-noise spectrum, the total over its components.
 
     Parameters
     ----------
     wenz : WenzNoise
         The spectrum to draw.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     show_components : bool, optional
-        Draw each noise mechanism beside the total. Default True.
+        Draw each noise mechanism beside the total. Default is True.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    ymin, ymax : float, optional
-        Level-axis limits (dB). Default 6 and 146.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(8, 5)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    ymin : float, optional
+        Lower level-axis limit (dB). Default is 6.
+    ymax : float, optional
+        Upper level-axis limit (dB). Default is 146.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (8, 5).
     **mpl_kw
         Matplotlib keywords for the total-noise line.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not a WenzNoise, and input or a keyword matplotlib
+        cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.noise.WenzNoise : The spectrum drawn.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> wenz = uacpy.noise.WenzNoise(np.logspace(1, 4, 50), wind_speed_kn=10.0)
+    >>> fig, ax = uacpy.plot.plot_wenz(wenz)
+    >>> ax.get_xscale(), tuple(float(v) for v in ax.get_ylim())
+    ('log', (6.0, 146.0))
+    >>> plt.close(fig)
     """
     if not hasattr(wenz, 'frequencies') or not hasattr(wenz, 'total'):
         raise ConfigurationError(
@@ -91,36 +120,64 @@ def plot_wenz(wenz, ax=None, *, show_components=True, title=None, ymin=6,
 def plot_weighting(frequencies, weighting_dB=None, ax=None, *, label=None,
                    title=None, ymin=-40.0, ymax=5.0, figsize=(8, 4),
                    **mpl_kw):
-    """Plot a marine-mammal auditory weighting curve ``W(f)`` (dB) on a log
-    frequency axis, the values :func:`uacpy.noise.auditory_weighting`
-    returns. Several groups share one axes through ``ax=``::
+    """Plot a marine-mammal auditory weighting ``W(f)`` in dB on a log frequency axis.
 
-        f = np.logspace(1, 5.5, 400)
-        fig, ax = plot_weighting(f, auditory_weighting(f, 'LF'), label='LF')
-        plot_weighting(f, auditory_weighting(f, 'HF'), ax=ax, label='HF')
+    The values :func:`uacpy.acoustics.auditory_weighting` returns; ``ax`` overlays
+    several hearing groups.
 
     Parameters
     ----------
     frequencies : array_like
         Frequencies (Hz).
     weighting_dB : array_like
-        The weighting at each frequency (dB).
+        The weighting (dB) at each frequency.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     label : str, optional
-        Legend label of the curve (the hearing group, say).
+        Legend label, the hearing group. Default is None.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    ymin, ymax : float, optional
-        Weighting-axis limits (dB). Default -40 and 5; the high-frequency
-        groups fall to -60 to -110 dB at the ends of 10 Hz-200 kHz, below
-        the default floor, so widen it (``ymin=-120``) to see the whole
-        curve.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(8, 4)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    ymin : float, optional
+        Lower axis limit (dB); the high-frequency groups need ``-120``.
+        Default is -40.0.
+    ymax : float, optional
+        Upper axis limit (dB). Default is 5.0.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (8, 4).
     **mpl_kw
         Matplotlib keywords for the curve.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a hearing group's name in place of the curve, the
+        weighting missing, and input or a keyword matplotlib cannot take,
+        leaving no figure.
+
+    See Also
+    --------
+    uacpy.acoustics.auditory_weighting : The curve drawn.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> f = np.logspace(1, 4, 50)
+    >>> fig, ax = uacpy.plot.plot_weighting(f, uacpy.noise.auditory_weighting(f, 'LF'),
+    ...                                     label='LF')
+    >>> ax.get_xscale()
+    'log'
+    >>> plt.close(fig)
     """
     if isinstance(frequencies, str) or (
             isinstance(frequencies, (list, tuple)) and frequencies
@@ -160,35 +217,61 @@ def plot_weighting(frequencies, weighting_dB=None, ax=None, *, label=None,
 @typed_plot_error
 def plot_source_level(frequencies, level_dB, ax=None, *, scaling='band',
                       label=None, title=None, figsize=(8, 4), **mpl_kw):
-    """Plot a ship source-level spectrum, in the ISO 18405 units
-    :mod:`uacpy.noise` states its source levels in: band levels (dB re
-    1 µPa² m² against the band centre, ``scaling='band'``, the default, as
-    ``monopole_source_level`` returns them) or a spectral density (dB re
-    1 µPa² m²/Hz against frequency, ``scaling='density'``, as
-    :func:`~uacpy.noise.ship_source_level_wales_heitmeyer` returns it).
-    The two differ by ``10·log10(bandwidth)`` per band, so the axis labels
+    """Plot a ship source-level spectrum: band levels or a spectral density, in ISO 18405 units.
+
+    Band levels in dB re 1 µPa² m² (``monopole_source_level``), or a density
+    in dB re 1 µPa² m²/Hz
+    (:func:`uacpy.noise.ship_source_level_wales_heitmeyer`); the axis labels
     follow ``scaling``.
 
     Parameters
     ----------
     frequencies : array_like
-        Band centre frequencies (Hz), or the frequencies of a density.
+        Band centres (Hz), or the frequencies of a density.
     level_dB : array_like
-        Source level per band (dB re 1 µPa² m²), or the density level
-        (dB re 1 µPa² m²/Hz).
-    scaling : {'band', 'density'}, optional
-        Which of the two ``level_dB`` is. Default ``'band'``.
+        Level per band (dB re 1 µPa² m²), or the density (dB re 1 µPa² m²/Hz).
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
+    scaling : {'band', 'density'}, optional
+        Which ``level_dB`` holds. Default is ``'band'``.
     label : str, optional
-        Legend label of the line.
+        Legend label, adding a legend. Default is None.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(8, 4)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (8, 4).
     **mpl_kw
         Matplotlib keywords for the line.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown ``scaling``, and input or a keyword
+        matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.noise.ship_source_level_wales_heitmeyer : A density to draw.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_source_level(np.array([100.0, 125.0, 160.0]),
+    ...                                        np.array([170.0, 168.0, 165.0]))
+    >>> ax.get_ylabel()
+    'Source level (dB re 1 µPa² m²)'
+    >>> plt.close(fig)
     """
     if scaling not in ('band', 'density'):
         raise ConfigurationError(
@@ -228,31 +311,63 @@ def plot_source_level(frequencies, level_dB, ax=None, *, scaling='band',
 def plot_cumulative_exposure(exposure, ax=None, *, criterion_dB=None,
                              criterion_label=None, label=None, title=None,
                              figsize=(9, 4), **mpl_kw):
-    """The running sound exposure level of a record against time: the
-    :class:`~uacpy.acoustics.CumulativeExposure`
-    :func:`uacpy.acoustics.cumulative_sound_exposure_level` returns
-    (``exposure.plot()`` draws the same picture).
+    """Plot a record's running sound exposure level against time; ``exposure.plot()``.
+
+    The CumulativeExposure
+    :func:`uacpy.acoustics.cumulative_sound_exposure_level` returns; a
+    criterion is a dashed rule, crossed when it is met.
 
     Parameters
     ----------
     exposure : CumulativeExposure
-        One curve: a single record's, or one channel picked from a block.
+        One curve, of one record or one channel of a block.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     criterion_dB : float, optional
-        An exposure criterion (dB re ``ref²``·s), drawn as a dashed rule:
-        the time the curve crosses it is the time the criterion is met.
+        An exposure criterion (dB re ``ref²``·s) drawn as a rule. Default is
+        None.
     criterion_label : str, optional
-        Legend text of the rule; ``None`` is ``'criterion <value> dB'``.
+        Legend text of the rule. Default is None: ``'criterion <value> dB'``.
     label : str, optional
-        Legend label of the curve.
+        Legend label, adding a legend. Default is None.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(9, 4)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (9, 4).
     **mpl_kw
         Matplotlib keywords for the curve.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not a CumulativeExposure, a block of several curves,
+        and input or a keyword matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.acoustics.cumulative_sound_exposure_level : The curve drawn.
+    uacpy.plot.plot_track_exposure : Exposure around a moving source's track.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> x = np.sin(2 * np.pi * 50.0 * np.arange(1000) / 1000.0)
+    >>> exposure = uacpy.acoustics.cumulative_sound_exposure_level(x, 1000.0, step=0.1)
+    >>> fig, ax = uacpy.plot.plot_cumulative_exposure(exposure, criterion_dB=110.0)
+    >>> ax.get_xlabel(), len(ax.lines)
+    ('Time (s)', 2)
+    >>> plt.close(fig)
     """
     who = 'plot_cumulative_exposure'
     if type(exposure).__name__ != 'CumulativeExposure':

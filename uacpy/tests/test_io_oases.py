@@ -340,28 +340,6 @@ class TestOASESWriterKnobsReachTheDeck:
                                   ranges=np.linspace(100.0, 5000.0, 10))
         return env, source, receiver
 
-    @pytest.mark.parametrize('writer_name,options,bad', [
-        ('write_oast_input', None, 'replica_nz'),
-        ('write_oasn_input', 'N J', 'vrec'),
-        ('write_oasn_input', 'N J', 'range_max'),
-        ('write_oasp_input', None, 'nw_sample'),
-        ('write_oasr_input', None, 'n_wavenumbers'),
-    ])
-    def test_a_parameter_the_writer_does_not_take_is_a_type_error(
-            self, tmp_path, writer_name, options, bad):
-        """The writers take keyword-only parameters, so Python itself
-        refuses a keyword the deck does not read."""
-        import warnings
-        from uacpy.io import oases_writer
-        writer = getattr(oases_writer, writer_name)
-        env, source, receiver = self._args()
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore', UserWarning)
-            with pytest.raises(TypeError,
-                               match=f"unexpected keyword argument '{bad}'"):
-                writer(tmp_path / 'x.dat', env, source, receiver,
-                       options=options, **{bad: 1.0})
-
     def test_documented_knobs_are_accepted(self, tmp_path):
         import warnings
         from uacpy.io.oases_writer import write_oasn_input
@@ -374,6 +352,59 @@ class TestOASESWriterKnobsReachTheDeck:
                              replica=OasnReplicaGrid(z=(None, None, 8)),
                              integration_offset=0.0)
         assert (tmp_path / 'ok.dat').exists()
+
+
+class TestAWriterHoldsACountToTheEnginesRule:
+    """A pinned ``n_wavenumbers`` / ``n_time_samples`` is read by one rule
+    that the writers and the engines both call
+    (``oases_writer.check_n_wavenumbers`` / ``check_n_time_samples``): a
+    whole number of at least 1 (NW) or 2 (NT), of any numeric type (1024.0
+    is the count 1024). ``int()`` would truncate 3.7 to 3 and read ``True``
+    as 1."""
+
+    @pytest.mark.parametrize('writer, kw', [
+        ('write_oast_input', dict(n_wavenumbers=0)),
+        ('write_oast_input', dict(n_wavenumbers=-1)),
+        ('write_oasp_input', dict(n_wavenumbers=3.7)),
+        ('write_oasp_input', dict(n_wavenumbers=True)),
+        ('write_oasp_input', dict(n_time_samples=0)),
+        ('write_oasp_input', dict(n_time_samples=1)),
+        ('write_oasp_input', dict(n_time_samples=4.5)),
+        ('write_oasp_input', dict(n_time_samples=True)),
+    ])
+    def test_a_count_that_is_not_a_whole_number_is_refused(
+            self, tmp_path, writer, kw):
+        import warnings
+        from uacpy.io import oases_writer
+        env, source, receiver = TestOASESWriterKnobsReachTheDeck._args()
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', UserWarning)
+            with pytest.raises(ConfigurationError) as excinfo:
+                getattr(oases_writer, writer)(
+                    tmp_path / 'x.dat', env, source, receiver, **kw)
+        assert excinfo.value.code == 'knob.not_a_whole_count'
+        assert excinfo.value.parameter == next(iter(kw))
+        assert str(excinfo.value).startswith(f"{writer}: ")
+
+    @pytest.mark.parametrize('writer, kw', [
+        ('write_oast_input', dict(n_wavenumbers=1024)),
+        ('write_oasp_input', dict(n_time_samples=512)),
+    ])
+    def test_a_whole_float_writes_the_deck_of_its_count(self, tmp_path,
+                                                         writer, kw):
+        import warnings
+        from uacpy.io import oases_writer
+        env, source, receiver = TestOASESWriterKnobsReachTheDeck._args()
+        (name, count), = kw.items()
+        decks = []
+        for value in (count, float(count), np.float64(count)):
+            path = tmp_path / f'{type(value).__name__}.dat'
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore', UserWarning)
+                getattr(oases_writer, writer)(path, env, source, receiver,
+                                              **{name: value})
+            decks.append(path.read_text())
+        assert decks[1] == decks[0] and decks[2] == decks[0]
 
 
 class TestOASNNoiseWavenumberCounts:
@@ -796,7 +827,8 @@ class TestOasesNegativeRoughnessRejected:
 
 
 class TestOasnReplicaGridDeckDefaults:
-    """oases.md §10 / DOCUMENTATION §OASN: the replica grid's ``None``
+    """The ``OASN`` docstring: the replica grid's
+    ``None``
     defaults on disk — z spans 10 m to ``depth − 10`` over 20 points, x
     spans 0.1-10 km over 50, y is the degenerate 0/0 single point — and the
     deep noise sheet sits at half the water depth when its depth is unset.

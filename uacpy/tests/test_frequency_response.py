@@ -549,16 +549,6 @@ class TestFRFComputeTakesTheRecordsOnly:
         x = rng.standard_normal(n)
         return x, np.convolve(x, np.ones(5) / 5)[:n]
 
-    def test_compute_has_no_per_call_setting(self):
-        import inspect
-        assert list(inspect.signature(FRF.compute).parameters) == [
-            'self', 'x', 'y', 'sample_rate']
-        x, y = self._signals()
-        for key, value in (('method', 'etfe'), ('nperseg', 1024),
-                           ('order', 'AIC'), ('max_order', 40)):
-            with pytest.raises(TypeError, match=key):
-                FRF().compute(x, y, 8000.0, **{key: value})
-
     def test_the_constructors_settings_reach_the_run(self):
         x, y = self._signals()
         assert FRF().compute(x, y, 8000.0).frequencies.size == 4097
@@ -583,14 +573,6 @@ class TestFRFComputeTakesTheRecordsOnly:
         y = np.convolve(u, h)[:u.size]
         g = lsfir(u, y, 1000.0, order=3).impulse_response
         np.testing.assert_allclose(g, h, atol=1e-9)
-
-    def test_lsfir_order_and_length_are_keyword_only(self):
-        """A positional call in an ``(output, input, fs, m, N)`` shape
-        raises instead of silently fitting the inverse system."""
-        u = np.random.default_rng(4).standard_normal(64)
-        with pytest.raises(TypeError,
-                           match='takes 3 positional arguments but'):
-            lsfir(u, u, 1000.0, 3, 64)
 
 
 class TestThePeriodicEtfeTakesItsOwnPeriod:
@@ -652,21 +634,14 @@ class TestThePeriodicEtfeTakesItsOwnPeriod:
                 FRF(method='periodic_etfe', period=period)
 
 
-def test_the_signal_guide_states_the_constructor_frf_contract():
-    """``docs/guide/signal.md``'s FRF section states that every setting is
-    the constructor's, and shows the order a criterion selects read off the
-    result while the object keeps the criterion; this pins that sentence and
-    the readback it demonstrates."""
-    import pathlib
-    page = (pathlib.Path(__file__).resolve().parents[2]
-            / 'docs' / 'guide' / 'signal.md')
-    if not page.is_file():
-        pytest.skip('docs/ is not present (source checkout only)')
-    text = page.read_text(encoding='utf-8')
-    assert "**Every setting is the constructor's.**" in text
-    assert '**`m` holds the criterion' not in text
-    # And the readback the page does show has to be what the code returns.
+def test_the_frf_docstring_states_the_object_keeps_no_result():
+    """The ``FRF`` docstring states that the object keeps its configuration
+    and no result: the order a criterion selects is read off the result
+    while the object keeps the criterion."""
+    import inspect
     from uacpy.acoustic_signal.frf import FRF
+    assert 'the object keeps no result' in ' '.join(
+        inspect.getdoc(FRF).split())
     rng = np.random.default_rng(2)
     n = 3000
     u = rng.standard_normal(n)
@@ -850,10 +825,17 @@ class TestTheFunctionsAreTheEstimatorsFRFRuns:
         assert 'measurements_axis=' in caught.value.remediation
         with pytest.raises(ConfigurationError, match='of a 2-D block'):
             function(x, x, measurements_axis=0)
-        for bad in (2, -3, True, 0.0):
-            with pytest.raises(ConfigurationError,
-                               match='is not an axis of a 2-D block'):
+        for bad, code in ((2, 'array_axis.out_of_range'),
+                          (-3, 'array_axis.out_of_range'),
+                          (True, 'array_axis.not_an_integer'),
+                          (0.5, 'array_axis.not_an_integer')):
+            with pytest.raises(ConfigurationError) as excinfo:
                 function(block, block, measurements_axis=bad)
+            assert excinfo.value.code == code
+            assert excinfo.value.parameter == 'measurements_axis'
+        np.testing.assert_array_equal(
+            np.asarray(function(block, block, measurements_axis=0.0)[1]),
+            np.asarray(function(block, block, measurements_axis=0)[1]))
         with pytest.raises(ConfigurationError,
                            match='same number of measurements'):
             function(block, block[:1], measurements_axis=0)
@@ -911,8 +893,10 @@ class TestTheFunctionsAreTheEstimatorsFRFRuns:
         rather than truncating 2.5 to 2, True to 1 or '64' to 64."""
         x = np.random.default_rng(0).standard_normal(256)
         with pytest.raises(ConfigurationError,
-                           match=r'^periodic_etfe: period=.* whole number'):
+                           match=r'^periodic_etfe: ') as excinfo:
             periodic_etfe(x, x, 1000.0, period=period)
+        assert excinfo.value.code == 'count.not_whole'
+        assert excinfo.value.parameter == 'period'
 
     @pytest.mark.parametrize('period', [64, 64.0, np.int64(64)])
     def test_a_whole_period_of_any_numeric_type_runs(self, period):

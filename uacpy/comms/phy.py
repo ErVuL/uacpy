@@ -47,23 +47,38 @@ def _require_rolloff(who, rolloff):
 
 
 def rrc_pulse(t_symbols, rolloff):
-    """Root-raised-cosine pulse ``g(t)`` at arbitrary times, unnormalised.
+    """Root-raised-cosine pulse ``g(t)`` at any times, unnormalised.
 
-    ``t_symbols`` is time in symbol periods, any shape; the value at
-    ``t = 0`` is ``1 - beta + 4 beta / pi``. This is the continuous pulse
-    :func:`rrc_filter` samples on its ``sps`` grid, exposed so a tap can be
-    placed at a delay that is not a whole number of samples
-    (:meth:`uacpy.core.results.Arrivals.channel_taps` evaluates it at
-    ``k T - tau_i``). Scale by ``sqrt(sum(rrc_filter(...) ** 2))`` of the
-    same ``sps``/``span`` grid to put it on ``rrc_filter``'s unit-energy
-    footing; here the peak is the textbook value and the energy is not one.
+    Its value at ``t = 0`` is ``1 - rolloff + 4*rolloff/pi``.
 
     Parameters
     ----------
     t_symbols : float or array_like
-        Times in symbol periods.
+        Times in symbol periods, any shape.
     rolloff : float
         Excess bandwidth (roll-off factor), in ``[0, 1]``.
+
+    Returns
+    -------
+    float or ndarray
+        The pulse, in the shape of ``t_symbols``.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a ``rolloff`` outside ``[0, 1]``.
+
+    See Also
+    --------
+    rrc_filter : The pulse sampled, at unit energy.
+    rc_pulse : The pulse through its matched filter.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> round(float(comms.rrc_pulse(0.0, 0.25)), 4)
+    1.0683
     """
     _require_rolloff("rrc_pulse", rolloff)
     t = np.asarray(t_symbols, dtype=float)
@@ -91,26 +106,40 @@ def rrc_pulse(t_symbols, rolloff):
 
 
 def rc_pulse(t_symbols, rolloff):
-    """Raised-cosine pulse at arbitrary times, unit peak.
+    """Raised-cosine pulse at any times, unit peak.
 
-    ``sinc(t) cos(pi beta t) / (1 - (2 beta t)^2)`` with ``t_symbols`` in
-    symbol periods, any shape; the removable singularity at
-    ``|t| = 1/(2 beta)`` takes its limit ``(pi/4) sinc(1/(2 beta))``. It is
-    the transmit root-raised-cosine convolved with its matched filter, so
-    it is what a receiver sees at its decision instants: zero at every
-    non-zero integer ``t`` (Nyquist; band-limited pulses with zero crossings
-    at every non-zero multiple of the symbol period are Oppenheim, Willsky
-    & Nawab, *Signals and Systems*, §8.6.2) and, between integers, the
-    inter-symbol interference a path delayed by a fraction of a symbol
-    leaves. :meth:`uacpy.core.results.Arrivals.channel_taps` samples it at
-    ``k T - tau_i`` for its symbol-spaced (``sps=1``) taps.
+    ``sinc(t) cos(pi b t) / (1 - (2 b t)**2)``, ``b`` the roll-off, with its
+    limit ``(pi/4) sinc(1/(2 b))`` at ``|t| = 1/(2 b)``.
 
     Parameters
     ----------
     t_symbols : float or array_like
-        Times in symbol periods.
+        Times in symbol periods, any shape.
     rolloff : float
         Excess bandwidth (roll-off factor), in ``[0, 1]``.
+
+    Returns
+    -------
+    float or ndarray
+        The pulse, in the shape of ``t_symbols``.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a ``rolloff`` outside ``[0, 1]``.
+
+    See Also
+    --------
+    rrc_pulse : Its square-root half.
+    pulse_shaped_taps : Lays arrivals down with it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> g = comms.rc_pulse([0.0, 1.0, 2.0], 0.25)
+    >>> float(g[0]), bool(np.allclose(g[1:], 0.0))
+    (1.0, True)
     """
     _require_rolloff("rc_pulse", rolloff)
     t = np.asarray(t_symbols, dtype=float)
@@ -125,20 +154,43 @@ def rc_pulse(t_symbols, rolloff):
 
 
 def rrc_filter(sps, rolloff, span):
-    """Root-raised-cosine taps: ``span`` symbols, ``sps`` samples/symbol,
-    unit energy.
+    """Root-raised-cosine taps of unit energy, ``span`` symbols at ``sps`` samples a symbol.
 
     :func:`rrc_pulse` sampled at ``(arange(span*sps + 1) - span*sps/2) / sps``
-    symbol periods and scaled to unit energy.
+    symbol periods.
 
     Parameters
     ----------
     sps : int
-        Samples per symbol, >= 1.
+        Samples per symbol, a whole number >= 1.
     rolloff : float
         Excess bandwidth (roll-off factor), in ``[0, 1]``.
     span : int
         Filter length in symbols, >= 1.
+
+    Returns
+    -------
+    ndarray
+        ``span*sps + 1`` taps.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an ``sps`` not whole or below 1, a ``rolloff``
+        outside ``[0, 1]``, a ``span`` below 1.
+
+    See Also
+    --------
+    rrc_pulse : The continuous pulse.
+    pulse_shape : Filters symbols with these taps.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> h = comms.rrc_filter(4, 0.25, 8)
+    >>> h.size, round(float(np.sum(h ** 2)), 6)
+    (33, 1.0)
     """
     _require_rolloff("rrc_filter", rolloff)
     sps = _require_integer_sps("rrc_filter", sps)
@@ -160,18 +212,41 @@ def rrc_filter(sps, rolloff, span):
 
 
 def pulse_shape(symbols, sps, rolloff=0.25, span=8):
-    """Upsample symbols by ``sps`` and root-raised-cosine filter -> baseband samples.
+    """Upsample symbols by ``sps`` and root-raised-cosine filter them to baseband samples.
 
     Parameters
     ----------
     symbols : array_like
         Symbols to shape.
     sps : int
-        Samples per symbol, >= 1.
+        Samples per symbol, a whole number >= 1.
     rolloff : float, optional
-        Excess bandwidth, in ``[0, 1]``. Default 0.25 (uacpy guidance).
+        Excess bandwidth, in ``[0, 1]``; uacpy guidance. Default is 0.25.
     span : int, optional
-        Filter length in symbols. Default 8 (uacpy guidance).
+        Filter length in symbols, >= 1; uacpy guidance. Default is 8.
+
+    Returns
+    -------
+    ndarray of complex
+        ``len(symbols)*sps + span*sps`` samples, the full convolution.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an ``sps`` not whole or below 1, a ``rolloff``
+        outside ``[0, 1]``, a ``span`` below 1.
+
+    See Also
+    --------
+    rrc_matched_filter : The receive half.
+    upconvert : Puts the samples on a carrier.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> comms.pulse_shape([1, -1], 4).size
+    40
     """
     sps = _require_integer_sps("pulse_shape", sps)
     if sps < 1:
@@ -184,26 +259,45 @@ def pulse_shape(symbols, sps, rolloff=0.25, span=8):
 
 
 def rrc_matched_filter(samples, sps, rolloff=0.25, span=8):
-    """Matched root-raised-cosine filter (completes the Nyquist response).
+    """Root-raised-cosine receive filter matched to :func:`pulse_shape`.
 
-    Named for the filter, not for the operation: "matched filter" alone means
-    replica correlation everywhere else in the package
-    (:func:`uacpy.acoustic_signal.matched_filter`, which takes a replica
-    where this takes a samples-per-symbol count), and a bare
-    ``matched_filter`` here would read as that one. ``uacpy.comms`` exports
-    it under this same name.
+    The pair is a raised cosine. Not the replica correlation of
+    :func:`uacpy.acoustic_signal.matched_filter`.
 
     Parameters
     ----------
     samples : array_like
         The received baseband samples.
     sps : int
-        Samples per symbol, >= 1.
+        Samples per symbol, a whole number >= 1.
     rolloff : float, optional
-        The transmit filter's roll-off. Default 0.25 (uacpy guidance, as on
-        :func:`pulse_shape`).
+        Excess bandwidth, in ``[0, 1]``; uacpy guidance. Default is 0.25.
     span : int, optional
-        The transmit filter's length in symbols. Default 8 (uacpy guidance).
+        Filter length in symbols, >= 1; uacpy guidance. Default is 8.
+
+    Returns
+    -------
+    ndarray of complex
+        The full convolution, ``span*sps`` samples longer than ``samples``.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an ``sps`` not whole or below 1, a ``rolloff``
+        outside ``[0, 1]``, a ``span`` below 1.
+
+    See Also
+    --------
+    pulse_shape : The transmit half.
+    symbol_sync : Picks one sample per symbol from the output.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> y = comms.rrc_matched_filter(comms.pulse_shape([1, -1], 4), 4)
+    >>> y.size, round(float(y[32].real), 2)
+    (72, 1.0)
     """
     return np.convolve(np.asarray(samples, dtype=complex),
                        rrc_filter(sps, rolloff, span))
@@ -217,9 +311,31 @@ def upconvert(baseband, sample_rate, fc):
     baseband : array_like
         Complex baseband samples.
     sample_rate : float
-        Sample rate (Hz).
+        Sample rate, Hz.
     fc : float
-        Carrier frequency (Hz), below Nyquist.
+        Carrier frequency, Hz, below the Nyquist frequency.
+
+    Returns
+    -------
+    ndarray
+        ``Re(baseband * exp(2j*pi*fc*n/sample_rate))``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number`` (``sample_rate``); ``frequency.above_nyquist`` (``fc`` at
+        or above ``sample_rate/2``).
+
+    See Also
+    --------
+    downconvert : The inverse, at unit gain.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> np.round(comms.upconvert(np.ones(4), 8000.0, 1000.0), 3).tolist()
+    [1.0, 0.707, 0.0, -0.707]
     """
     sample_rate = _checked_mixer_rate(sample_rate, fc, "upconvert")
     x = np.asarray(baseband, dtype=complex)
@@ -238,20 +354,43 @@ def _checked_mixer_rate(sample_rate, fc, who):
 
 
 def downconvert(passband, sample_rate, fc):
-    """Mix a real passband signal down to complex baseband (image left for the LPF/MF).
+    """Mix a real passband signal down to complex baseband, at unit gain.
 
-    The factor 2 makes the ``upconvert``/``downconvert`` pair unity-gain:
-    ``upconvert`` emits ``Re{b·e^{jwn}} = (b·e^{jwn} + b*·e^{-jwn})/2``, so
-    ``2·x·e^{-jwn} = b + b*·e^{-2jwn}`` and the low-pass part is ``b`` itself.
+    ``2 * x * exp(-2j*pi*fc*n/sample_rate)``: the image at ``-2 fc`` is left
+    for the low-pass or matched filter.
 
     Parameters
     ----------
     passband : array_like
         Real passband samples.
     sample_rate : float
-        Sample rate (Hz).
+        Sample rate, Hz.
     fc : float
-        Carrier frequency (Hz), below Nyquist.
+        Carrier frequency, Hz, below the Nyquist frequency.
+
+    Returns
+    -------
+    ndarray of complex
+        The baseband samples, image included.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number`` (``sample_rate``); ``frequency.above_nyquist`` (``fc`` at
+        or above ``sample_rate/2``); without a code: a complex ``passband``.
+
+    See Also
+    --------
+    upconvert : The forward mix.
+    rrc_matched_filter : Removes the image.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> x = comms.upconvert(np.ones(8), 8000.0, 1000.0)
+    >>> round(float(np.mean(comms.downconvert(x, 8000.0, 1000.0)).real), 6)
+    1.0
     """
     sample_rate = _checked_mixer_rate(sample_rate, fc, "downconvert")
     if np.iscomplexobj(passband):

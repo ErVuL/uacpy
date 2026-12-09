@@ -1,4 +1,4 @@
-"""Figures for ``docs/models/oases.md``.
+"""Figures for ``docs/reference/models/oases.md``.
 
 The code here is the code shown on the page: each builder is the worked
 example, so a figure cannot drift from the snippet that claims to produce it.
@@ -6,14 +6,12 @@ example, so a figure cannot drift from the snippet that claims to produce it.
 
 from __future__ import annotations
 
-import matplotlib.pyplot as plt
 import numpy as np
 
-from figure_scripts._common import SQUARE, WIDE, layered_elastic, shallow_water
+from figure_scripts._common import SQUARE
 
 import uacpy
-from uacpy.models import OAST, OASN, OASP, OASR, RunMode
-from uacpy.plot import shared_colorbar
+from uacpy.models import OASN
 
 
 def elastic_stack():
@@ -30,154 +28,6 @@ def elastic_stack():
     )
 
 
-def rock_seabed(*, elastic: bool):
-    """Bare granite under the water column, with and without shear."""
-    return uacpy.Environment(
-        name='Rock seabed' + (' (elastic)' if elastic else ' (fluid)'),
-        bathymetry=100.0,
-        ssp=[(0.0, 1500.0), (100.0, 1490.0)],
-        bottom=uacpy.BoundaryProperties.from_preset('granite', elastic=elastic),
-    )
-
-
-def oast_tl():
-    """OAST transmission loss over two seabeds, same water column.
-
-    Top: the shared shallow-water channel over a fluid sand half-space, the
-    same case the Bellhop and Kraken pages draw. Bottom: an 8 m sand layer
-    over an elastic granite basement, which only OASES consumes exactly.
-    """
-    env_fluid, source, receiver = shallow_water()
-    env_elastic = elastic_stack()
-
-    fig, axes = plt.subplots(2, 1, figsize=(9.0, 7.0), sharex=True, sharey=True)
-    for ax, env, label in ((axes[0], env_fluid, 'Fluid sand half-space'),
-                           (axes[1], env_elastic,
-                            'Sand layer over elastic granite')):
-        tl = OAST().run(env, source, receiver, run_mode=RunMode.COHERENT_TL)
-        tl.plot(env=env, source=source, ax=ax, show_colorbar=False)
-        ax.set_title(label, fontweight='bold', fontsize=11)
-        if ax is not axes[-1]:
-            ax.set_xlabel('')
-    fig.suptitle('OAST — coherent transmission loss, 200 Hz',
-                 fontweight='bold', fontsize=13)
-    fig.tight_layout()
-    # One bar for the whole column: drawn inside the first panel, it
-    # took that panel's width and left the same range sitting at two
-    # different x positions down a figure whose point is the comparison.
-    # After tight_layout, which would otherwise re-expand the panels
-    # back over the room it had just made for the bar.
-    shared_colorbar(fig, axes, label='TL (dB)')
-    return fig
-
-
-def _range_average(tl_dB, n=15):
-    """Average TL in intensity over ``n`` range cells, returning dB."""
-    kernel = np.ones(n) / n
-    intensity = np.convolve(10.0 ** (-tl_dB / 10.0), kernel, mode='valid')
-    return -10.0 * np.log10(intensity)
-
-
-def shear_loss():
-    """What shear costs: the same rock seabed as a fluid and as a solid.
-
-    Below both critical angles a lossless rock reflects totally (Ainslie,
-    Principles of Sonar Performance Modelling, Sect. 8.1.3.3), so what the
-    rock costs there comes from its attenuations; with a shear speed above
-    the water's, the shear attenuation is an important parameter (Jensen et
-    al., Computational Ocean Acoustics, Sect. 1.6.2). The elastic rock loses
-    a little more at every bounce, and over 10 km of multipath that
-    compounds. The TL cuts are averaged in intensity over 500 m so the trend,
-    rather than the interference pattern, is what you read.
-    """
-    source = uacpy.Source(depths=25.0, frequencies=200.0)
-    receiver = uacpy.Receiver(depths=50.0,
-                              ranges=np.linspace(50.0, 10_000.0, 300))
-    angles = np.linspace(0.0, 90.0, 181)
-
-    fig, axes = plt.subplots(1, 2, figsize=(11.0, 4.2))
-    for elastic, colour, label in ((False, 'C0', 'Fluid (shear dropped)'),
-                                   (True, 'C3', 'Elastic (shear kept)')):
-        env = rock_seabed(elastic=elastic)
-        rc = OASR(angles_deg=angles).run(env, source, receiver)
-        rc.plot(value='loss', ax=axes[0], color=colour, label=label,
-                title='OASR — bottom loss')
-        tl = OAST().run(env, source, receiver, run_mode=RunMode.COHERENT_TL)
-        smoothed = _range_average(tl.dB.ravel())
-        ranges = tl.coords['range'][:len(smoothed)] + 250.0
-        # The range-averaged TL, a Field that keeps the run's identity
-        tl.at(depth=50.0).replace(data=smoothed, coords={'range': ranges},
-                                  unit='dB').plot(
-            ax=axes[1], color=colour, label=label,
-            title='OAST — TL at 50 m depth')
-
-    axes[0].set_ylim(0.0, 3.0)
-    for ax in axes:
-        ax.title.set(fontweight='bold', fontsize=11)
-        ax.legend(fontsize=9)
-
-    fig.suptitle('OASES — a rock seabed with and without shear, 200 Hz',
-                 fontweight='bold', fontsize=13)
-    fig.tight_layout()
-    return fig
-
-
-def oasr_reflection():
-    """Reflection coefficient of the layered seabed, fluid versus elastic."""
-    env_fluid, source, receiver = layered_elastic()
-    angles = np.linspace(0.0, 90.0, 181)
-    cases = ((env_fluid, 'Shear dropped (fluid stack)'),
-             (elastic_stack(), 'Shear kept (elastic stack)'))
-
-    fig, axes = plt.subplots(1, 2, figsize=(11.0, 4.2), sharey=True)
-    for ax, (env, label) in zip(axes, cases):
-        rc = OASR(angles_deg=angles).run(env, source, receiver,
-                                         run_mode=RunMode.REFLECTION)
-        rc.plot(ax=ax, show_phase=True, title=label)
-        ax.set_ylim(0.0, 1.05)
-    fig.suptitle('OASR — plane-wave reflection off sand over granite, 200 Hz',
-                 fontweight='bold', fontsize=13)
-    fig.tight_layout()
-    return fig
-
-
-def oasr_broadband():
-    """|R(θ, f)| over the elastic stack — the sand layer's resonances."""
-    _, source, receiver = layered_elastic()
-    band = uacpy.Source(depths=source.depths,
-                        frequencies=np.linspace(20.0, 2000.0, 120))
-    rc = OASR(angles_deg=np.linspace(0.0, 90.0, 181)).run(
-        elastic_stack(), band, receiver, run_mode=RunMode.REFLECTION)
-    fig, ax = rc.plot(
-        figsize=WIDE,
-        title='OASR — |R(θ, f)| for an 8 m sand layer over elastic granite')
-    return fig
-
-
-def oasp_gather():
-    """An OASP pulse gather: p(t) against range at a near-bottom receiver."""
-    env = elastic_stack()
-    source = uacpy.Source(depths=25.0, frequencies=100.0)
-    receiver = uacpy.Receiver(depths=90.0,
-                              ranges=np.linspace(100.0, 1500.0, 96))
-
-    sample_rate = 800.0
-    t = np.arange(96) / sample_rate
-    t0 = t[len(t) // 2]
-    pulse = (np.sin(2 * np.pi * 100.0 * (t - t0))
-             * np.exp(-((t - t0) ** 2) / (2 * 0.012 ** 2)))
-
-    ts = OASP().run(
-        env, source, receiver, run_mode=RunMode.TIME_SERIES,
-        source_waveform=pulse, sample_rate=sample_rate, output_duration=1.2)
-    gather = ts.at(depth=90.0)
-    peak = float(np.max(np.abs(gather.data)))
-    fig, ax = gather.plot(
-        figsize=WIDE, vmin=-0.25 * peak, vmax=0.25 * peak,
-        title='OASP — pulse gather at 90 m depth, 100 Hz centre frequency')
-    return fig
-
-
 def oasn_covariance():
     """Surface-generated noise as seen by a 24-element vertical array."""
     env = elastic_stack()
@@ -191,51 +41,6 @@ def oasn_covariance():
     return fig
 
 
-def oasn_mfp():
-    """Matched-field localisation from OASN replicas and covariance.
-
-    One OASN run gives the measured covariance of a discrete source in
-    white noise; a second gives the replica field over a candidate grid.
-    Contracting them is matched-field processing.
-    """
-    env = elastic_stack()
-    source = uacpy.Source(depths=40.0, frequencies=100.0)
-    array = uacpy.Receiver(depths=np.linspace(20.0, 90.0, 24), ranges=0.0)
-
-    cov = OASN(
-        white_noise_level_dB=40.0,
-        discrete_sources=[{'depth': 40.0, 'x': 3000.0, 'y': 0.0,
-                           'level_dB': 100.0}],
-    ).compute_covariance(env, source, array)
-    replicas = OASN(
-        replica_xmin=500.0, replica_xmax=6000.0, replica_nx=111,
-        replica_zmin=5.0, replica_zmax=95.0, replica_nz=46,
-    ).compute_replicas(env, source, array)
-
-    # Each processor returns an ambiguity Field on (frequency, depth, x, y),
-    # in dB re its peak; this run has one frequency and one y plane.
-    surfaces = ((cov.bartlett(replicas), 'Bartlett'),
-                (cov.mvdr(replicas), 'MVDR (Capon)'))
-
-    fig, axes = plt.subplots(1, 2, figsize=(10.5, 4.2), sharey=True)
-    for ax, (surface, label) in zip(axes, surfaces):
-        uacpy.plot.plot_matched_field(
-            surface, ax, dynamic_range_dB=15.0,
-            true_position=(3000.0, 40.0), show_colorbar=False,
-            show_legend=ax is axes[0], title=label)
-    uacpy.plot.shared_colorbar(fig, axes,
-                               label='Ambiguity power (dB re peak)')
-    fig.suptitle('OASN — matched-field ambiguity surfaces',
-                 fontweight='bold', fontsize=13)
-    return fig
-
-
 FIGURES = {
-    'oases_oast_tl': oast_tl,
-    'oases_shear_loss': shear_loss,
-    'oases_oasr_reflection': oasr_reflection,
-    'oases_oasr_broadband': oasr_broadband,
-    'oases_oasp_gather': oasp_gather,
     'oases_oasn_covariance': oasn_covariance,
-    'oases_oasn_mfp': oasn_mfp,
 }

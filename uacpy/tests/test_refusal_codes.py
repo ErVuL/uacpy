@@ -18,6 +18,7 @@ from uacpy.core.exceptions import (
     FileFormatError, InvalidDepthError, MissingFileError, ModelExecutionError,
     OutputContractError, UACPYError, UnsupportedFeatureError)
 from uacpy.models import _checks, _knobs
+from uacpy.tests.test_documentation import _load, requires_docs
 
 _PACKAGE = Path(uacpy.__file__).resolve().parent
 
@@ -179,22 +180,61 @@ def test_every_oases_deck_refusal_carries_a_code():
     assert not missing, 'a refusal without code=:\n  ' + '\n  '.join(missing)
 
 
-def test_the_code_sweep_reads_a_call_and_a_class_default():
-    tree = ast.parse(
-        "class AError(Exception):\n"
-        "    code = 'a.default'\n"
-        "class BError(Exception):\n"
-        "    code: str = None\n"
-        "def f(code):\n"
-        "    raise AError('m', code='a.b')\n"
-        "def g(code):\n"
-        "    raise x.BError('m', code=code)\n"
-        "def h():\n"
-        "    raise ValueError('m', code='not.ours')\n")
-    found = [(cls, getattr(value, 'value', None), line)
-             for cls, value, line in _codes_in(tree, {'AError', 'BError'})]
-    assert sorted(found, key=lambda item: item[2]) == [
-        ('AError', 'a.default', 2), ('AError', 'a.b', 6), ('BError', None, 8)]
+# ── the codes in the Raises sections ────────────────────────────────────────
+
+def _package_codes():
+    """Every code a package exception class can carry: the literals of
+    :func:`_codes_in` (the test above refuses a code that is not one)."""
+    trees = _package_trees()
+    error_names = {node.name for _, tree in trees for node in ast.walk(tree)
+                   if isinstance(node, ast.ClassDef)
+                   and node.name.endswith('Error')}
+    return {value.value for _, tree in trees
+            for _, value, _ in _codes_in(tree, error_names)}
+
+
+_RAISES_SECTION = re.compile(r"^Raises\n-+\n(.*?)(?=^\S[^\n]*\n-+\n|\Z)",
+                             re.S | re.M)
+
+
+def _raises_codes(objects):
+    """Every ``dotted.code`` in backticks in a Raises section of the
+    docstrings of ``objects`` and of their members, and the class code of
+    each exception a Raises section names (``MissingFileError`` raises
+    ``file.missing`` unless it says otherwise)."""
+    import inspect
+    codes = set()
+    for obj in objects:
+        items = [obj]
+        if inspect.isclass(obj):
+            items += [v for k, v in vars(obj).items()
+                      if not k.startswith('_') or k == '__init__']
+        for item in items:
+            for section in _RAISES_SECTION.findall(inspect.getdoc(item) or ''):
+                codes |= set(re.findall(
+                    r"``([a-z_0-9]+(?:\.[a-z_0-9]+)+)``", section))
+                for name in re.findall(r"^([A-Z]\w+)\s*$", section, re.M):
+                    cls = getattr(uacpy, name, None)
+                    if isinstance(cls, type) and \
+                            isinstance(cls.__dict__.get('code'), str):
+                        codes.add(cls.code)
+    return codes
+
+
+@requires_docs
+def test_every_refusal_code_is_named_in_a_raises_section():
+    """Each code the package can raise is named in the Raises section of a
+    public entry of the API reference, and each code a Raises section names
+    exists."""
+    api_map = _load('api_map')
+    package = _package_codes()
+    families = {code.split('.')[0] for code in package}
+    # A backticked dotted name in a Raises section is a code when its first
+    # part is a code family; ``field.exe`` or ``uacpy.bin`` is not.
+    documented = {c for c in _raises_codes(api_map.public_names().values())
+                  if c.split('.')[0] in families}
+    assert not package - documented, sorted(package - documented)
+    assert not documented - package, sorted(documented - package)
 
 
 # ── the shared validators ───────────────────────────────────────────────────
@@ -216,6 +256,10 @@ _VALIDATE_REFUSALS = [
      'index.not_whole', 'layer'),
     (lambda: _validate.require_whole_count(0, 'f', 'sps', 'samples'),
      'count.not_whole', 'sps'),
+    (lambda: _validate.whole_count('n_stability', 2.5, 1),
+     'knob.not_a_whole_count', 'n_stability'),
+    (lambda: _validate.whole_count('Kraken: each n_mesh count', 0, 1),
+     'knob.not_a_whole_count', None),
     (lambda: _validate.require_real_scalar(True, 'X'),
      'value.not_a_number', None),
     (lambda: _validate.require_real_scalar('5', 'f: dz', parameter='dz'),
@@ -250,6 +294,8 @@ _VALIDATE_REFUSALS = [
         np.inf, 'f', 'sample_rate'), 'value.not_finite', 'sample_rate'),
     (lambda: _validate.require_positive_finite_scalar(
         np.nan, 'f', 'sample_rate'), 'value.not_finite', 'sample_rate'),
+    (lambda: _validate.require_probability([0.5, np.nan], 'f', 'pf'),
+     'probability.out_of_range', 'pf'),
     (lambda: _validate.require_generator(7, 'f'),
      'rng.not_a_generator', 'rng'),
     (lambda: _validate.refuse_non_finite_samples(
@@ -325,19 +371,15 @@ _KNOB_REFUSALS = [
      'knob.not_a_number', 'rmax_factor'),
     (lambda: _knobs.positive_finite('SPARC: rmax_factor', True),
      'knob.not_a_number', 'rmax_factor'),
-    (lambda: _knobs.non_negative_finite('OASP: freq_min (Hz)', -10.0,
+    (lambda: _knobs.non_negative_finite('OASP: c_low (m/s)', -10.0,
                                         optional=True),
-     'knob.negative', 'freq_min'),
-    (lambda: _knobs.non_negative_finite('OASP: freq_min (Hz)', np.inf),
-     'knob.not_finite', 'freq_min'),
-    (lambda: _knobs.non_negative_finite('OASP: freq_min (Hz)', 'x'),
-     'knob.not_a_number', 'freq_min'),
+     'knob.negative', 'c_low'),
+    (lambda: _knobs.non_negative_finite('OASP: c_low (m/s)', np.inf),
+     'knob.not_finite', 'c_low'),
+    (lambda: _knobs.non_negative_finite('OASP: c_low (m/s)', 'x'),
+     'knob.not_a_number', 'c_low'),
     (lambda: _knobs.boolean_knob('Kraken: leaky_modes', 'no'),
      'knob.not_boolean', 'leaky_modes'),
-    (lambda: _knobs.whole_count('n_stability', 2.5, 1),
-     'knob.not_a_whole_count', 'n_stability'),
-    (lambda: _knobs.whole_count('Kraken: each n_mesh count', 0, 1),
-     'knob.not_a_whole_count', None),
     (lambda: _knobs.refuse_unknown_knob(_Carrier(c_high=None), 'c_hig'),
      'knob.unknown', 'c_hig'),
 ]
@@ -486,9 +528,9 @@ def test_the_positive_guards_give_one_scalar_one_problem(value, problem):
     with pytest.raises(ConfigurationError,
                        match=r'^x must be positive and finite; got '):
         _knobs.positive_finite('x', value)
+    # The pulse-rate check is the scalar guard, naming the run.
     with pytest.raises(ConfigurationError,
-                       match='sample_rate must be a positive finite number '
-                             'of Hz; got '):
+                       match=r'^Kraken\.run\(run_mode=TIME_SERIES\): '):
         _checks.require_timeseries_signal('Kraken', _TIME_SERIES,
                                           np.ones(8), value)
 

@@ -231,11 +231,10 @@ class TestModalModelAgreement:
 
 
 class TestDocumentedModeCounts:
-    """kraken.md pins exact mode counts for its three worked decks: 14 for
-    the shallow-water channel at 200 Hz (§6.1), 28 over the sand-on-granite
-    layered seabed (§6.2), and 27 with ``leaky_modes=True`` on the channel
-    (§6.5 — the 14 trapped plus 13 leaky). The counts are deterministic
-    functions of the decks, so they pin the docs and the solver to each
+    """The Kraken reference page pins exact mode counts: 14 for the
+    shallow-water channel at 200 Hz and 27 with ``leaky_modes=True`` on the
+    channel (the 14 plus 13 leaky). The counts are deterministic functions
+    of the decks, so they pin the docs and the solver to each
     other: a vendored-solver refresh, a changed auto ``c_high``, or a doc
     edit that drifts from the code fails here by an exact integer."""
 
@@ -249,7 +248,7 @@ class TestDocumentedModeCounts:
     _SRC = staticmethod(lambda: uacpy.Source(depths=25.0, frequencies=200.0))
 
     def test_shallow_channel_has_14_modes(self):
-        # kraken.md §6.1 "Fourteen modes at 200 Hz" — in 100 m of water,
+        # reference/models/kraken.md §Example "Fourteen modes at 200 Hz" — in 100 m of water,
         # eleven trapped plus three the default ceiling's 5% overshoot
         # keeps past the 1650 m/s bottom speed.
         modes = Kraken(verbose=False).compute_modes(
@@ -257,9 +256,7 @@ class TestDocumentedModeCounts:
         assert modes.n_modes == 14
 
     def test_sand_over_granite_deck_has_28_modes(self):
-        # kraken.md §6.2 "28 modes here against 14 for the same water column";
-        # the env below is docs/figure_scripts/_common.py
-        # layered_elastic(), verbatim: built fluid (``elastic=False``), so
+        # 8 m of sand on granite, built fluid (``elastic=False``), so
         # the count rides on granite's 5750 m/s *compressional* speed
         # lifting the auto c_high to 6037.5 m/s — the extra steep modes only
         # exist because the basement supports them.
@@ -275,7 +272,7 @@ class TestDocumentedModeCounts:
         assert modes.n_modes == 28
 
     def test_leaky_modes_deck_has_27_modes(self):
-        # kraken.md §6.5 "finds 14 modes; asking for leaky ones finds 27"
+        # reference/models/kraken.md §Gotchas "asking for leaky ones finds 27"
         # — the 13 extra all sit past the bottom-speed
         # line with |Im(k)| one to three orders above the trapped set.
         modes = Kraken(verbose=False, leaky_modes=True).compute_modes(

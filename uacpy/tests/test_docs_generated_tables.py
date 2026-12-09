@@ -50,13 +50,6 @@ def facts(gen):
                   'Mode': {'elastic_media', 'layered_bottom'},
                   'OasA': {'elastic_media'}, 'OasB': set()},
         routes={('layered_bottom', 'Ray')},
-        signatures={
-            'Ray': {'step': None, 'n_beams': 0, 'angles': (-80, 80),
-                    'timeout': 600.0, 'beam': 'G', 'shift': False},
-            'Mode': {'c_low': None, 'c_high': None, 'timeout': 600.0},
-            'Source': {'depths': gen.REQUIRED, 'kind': 'point'},
-            'engines': {'timeout': 600.0},
-        },
         examples={1: 'Basic run', 2: 'A second run'},
     )
 
@@ -99,11 +92,10 @@ def test_a_marker_written_as_inline_code_opens_no_region(gen, facts):
 
 
 def test_the_regions_of_a_page_are_listed_by_what_their_marker_says(gen):
-    page = (_page('defaults Ray complete', '| Name | Default |', '|---|---|')
+    page = (_page('run-modes', '| | Ray |', '|---|:--:|')
             + 'All <!-- generated: example-count -->3<!-- /generated -->.\n'
             + 'Not `<!-- generated: features -->`.\n')
-    assert gen.region_specs(page) == ['defaults Ray complete',
-                                      'example-count']
+    assert gen.region_specs(page) == ['run-modes', 'example-count']
 
 
 def test_an_unknown_kind_and_an_unclosed_region_are_problems(gen, facts):
@@ -134,23 +126,18 @@ def test_a_marker_inside_a_fenced_block_opens_no_region(gen, facts):
 
 
 def test_a_table_indented_in_a_list_keeps_its_indent(gen, facts):
-    page = '\n'.join([
-        '- The knobs:', '', '  <!-- generated: defaults Mode complete -->',
-        '  | Name | Default |', '  |---|---|', '  | `c_low` | `1.0` |',
-        '  <!-- /generated -->', ''])
+    rows = ['  | | Ray | Mode | OASES |', '  |---|:--:|:--:|:--:|',
+            '  | `TL` | ✅ | ✅ | ✅ |', '  | `RAYS` / `EIGENRAYS` | ✅ | ✗ | ✗ |',
+            '  | `MODES` | ✅ | ✗ | ✗ |', '  | `BROADBAND` | ✅ | ✗ | ✅ |']
+    page = '\n'.join(['- The modes:', '', '  <!-- generated: run-modes -->',
+                      *rows, '  <!-- /generated -->', ''])
     new, problems = gen.regenerate(page, facts)
     assert not problems
-    assert new.splitlines()[3:7] == [
-        '  | Name | Default |', '  |---|---|', '  | `c_low` | `None` |',
-        '  | `c_high` | `None` |']
+    rows[4] = '  | `MODES` | ✗ | ✅ | ✗ |'
+    assert new.splitlines()[3:9] == rows
 
 
 @pytest.mark.parametrize('kind, rows, line, what', [
-    ('defaults Ray', ['| Name | Default | Meaning |', '|---|---|---|',
-                      '| `step` | `None` | Step. |', 'A stray sentence.',
-                      '| `beam` | `"G"` | Beam. |'], 7, 'not a table row'),
-    ('defaults Ray', ['| Name | Default | Meaning |', '|---|---|---|',
-                      '| `step` |'], 6, '1 cell(s)'),
     ('capabilities',
      ['| Model | Run modes | Range-dep. | Elastic | Altimetry | Broadband |',
       '|---|---|---|---|---|---|', '| **Ray** | TL |'], 6, '2 cell(s)'),
@@ -269,96 +256,6 @@ def test_a_capability_row_for_no_engine_is_reported(gen, facts):
 
 # ── the Default column of a parameter table ─────────────────────────────────
 
-def _defaults(gen, facts, args, *rows, header='| Name | Default | Meaning |'):
-    page = _page(f'defaults {args}', header,
-                 '|' + '---|' * header.count('|', 1), *rows)
-    new, problems = gen.regenerate(page, facts)
-    return _rows(new)[2:], problems
-
-
-def test_a_stale_default_is_restated_and_its_note_kept(gen, facts):
-    rows, problems = _defaults(
-        gen, facts, 'Ray',
-        '| `step` | `0.5` (derived) | Ray step (m). |',
-        '| `beam` | `"B"` | Beam type. |')
-    assert rows == ['| `step` | `None` (derived) | Ray step (m). |',
-                    "| `beam` | `'G'` | Beam type. |"]
-    assert not problems
-
-
-def test_a_default_that_already_says_the_value_is_kept_as_written(gen, facts):
-    rows, _ = _defaults(gen, facts, 'Ray',
-                        '| `angles` | `(-80.0, 80.0)` | Fan. |',
-                        '| `timeout` | `6e2` | Limit (s). |',
-                        '| `n_beams` | `False` | Count. |')
-    assert rows == ['| `angles` | `(-80.0, 80.0)` | Fan. |',
-                    '| `timeout` | `6e2` | Limit (s). |',
-                    # 0 is not False: a count and a switch read differently.
-                    '| `n_beams` | `0` | Count. |']
-
-
-def test_a_default_cell_that_states_no_literal_is_hand_written(gen, facts):
-    rows, problems = _defaults(gen, facts, 'Ray',
-                               '| `step` | — | Always given. |',
-                               '| — | — | Ray takes no mesh. |')
-    assert rows == ['| `step` | — | Always given. |',
-                    '| — | — | Ray takes no mesh. |']
-    assert not problems
-
-
-def test_a_row_naming_several_parameters_states_each_default(gen, facts):
-    rows, _ = _defaults(gen, facts, 'Ray Mode',
-                        '| `c_low`, `c_high` | `0` | Bounds. |',
-                        '| `step`/`n_beams` | `None`/`None` | Sizes. |',
-                        '| `step`, `shift` | `None` | Mixed. |')
-    assert rows == ['| `c_low`, `c_high` | `None` | Bounds. |',
-                    '| `step`/`n_beams` | `None`/`0` | Sizes. |',
-                    '| `step`, `shift` | `None`, `False` | Mixed. |']
-
-
-def test_a_required_parameter_and_a_dotted_name(gen, facts):
-    rows, problems = _defaults(
-        gen, facts, 'Source',
-        '| `Source.depths` | m | `None` | Depths. |',
-        '| `Source.kind` | — | *required* | Kind. |',
-        header='| Parameter | Unit | Default | Meaning |')
-    assert rows == ['| `Source.depths` | m | *required* | Depths. |',
-                    "| `Source.kind` | — | `'point'` | Kind. |"]
-    assert not problems
-
-
-def test_a_row_for_a_parameter_the_code_lacks_is_reported_not_deleted(
-        gen, facts):
-    rows, problems = _defaults(gen, facts, 'Mode',
-                               '| `c_hig` | `None` | Upper bound. |')
-    assert rows == ['| `c_hig` | `None` | Upper bound. |']
-    assert any('`c_hig`' in p and 'no parameter of Mode' in p
-               for p in problems)
-
-
-def test_parameters_that_disagree_between_the_targets_are_reported(gen,
-                                                                   facts):
-    facts.signatures['Mode']['step'] = 2.0
-    rows, problems = _defaults(gen, facts, 'Ray Mode',
-                               '| `step` | `None` | Step. |')
-    assert rows == ['| `step` | `None` | Step. |']
-    assert any('`step`' in p and 'Ray' in p and 'Mode' in p for p in problems)
-
-
-def test_a_complete_table_gains_a_row_for_each_parameter_it_lacks(gen, facts):
-    rows, problems = _defaults(
-        gen, facts, 'Mode complete',
-        '| `c_low` | m/s | `None` | Lower bound. |',
-        header='| Parameter | Unit | Default | Meaning |')
-    # ``timeout`` is every engine's, so the engines' own table lists it.
-    assert rows == ['| `c_low` | m/s | `None` | Lower bound. |',
-                    '| `c_high` |  | `None` |  |']
-    assert not problems
-    rows, _ = _defaults(gen, facts, 'engines complete',
-                        header='| Parameter | Unit | Default | Meaning |')
-    assert rows == ['| `timeout` |  | `600.0` |  |']
-
-
 # ── the examples index ──────────────────────────────────────────────────────
 
 def test_the_examples_index_follows_the_scripts_on_disk(gen, facts):
@@ -437,11 +334,13 @@ def test_a_rewritten_page_keeps_its_line_endings(gen, facts, tmp_path,
 
 def test_a_problem_fails_the_run_and_the_check_alike(gen, facts, tmp_path,
                                                      capsys):
-    _tree(tmp_path, _page('defaults Mode', '| Name | Default | Meaning |',
-                          '|---|---|---|', '| `c_hig` | `None` | Bound. |'))
+    _tree(tmp_path, _page(
+        'capabilities',
+        '| Model | Run modes | Range-dep. | Elastic | Altimetry | Broadband |',
+        '|---|---|---|---|---|---|', '| **Gone** | TL | no | no | no | no |'))
     assert gen.main([], root=tmp_path, facts=facts) == 1
     assert gen.main(['--check'], root=tmp_path, facts=facts) == 1
-    assert 'no parameter of Mode' in capsys.readouterr().out
+    assert "'**Gone**' names no engine" in capsys.readouterr().out
 
 
 # ── against the real code ───────────────────────────────────────────────────
@@ -449,20 +348,15 @@ def test_a_problem_fails_the_run_and_the_check_alike(gen, facts, tmp_path,
 #: One cell of a real page made stale: (page, kind of its region, the start
 #: of the row, what to replace in that row, with what).
 _STALE_CELLS = [
-    ('docs/models/README.md', 'run-modes', '| `MODES` |', '✅', '✗'),
-    ('docs/models/README.md', 'features', '| Elastic media (shear) |',
+    ('docs/reference/models/index.md', 'run-modes', '| `MODES` |', '✅', '✗'),
+    ('docs/reference/models/index.md', 'features', '| Elastic media (shear) |',
      '✅³', '✗³'),
-    ('docs/models/kraken.md', 'defaults Kraken', '| `leaky_modes` |',
-     '`False`', '`True`'),
-    ('DOCUMENTATION.md', 'capabilities', '| **Scooter** | COHERENT_TL',
-     'COHERENT_TL, BROADBAND', 'COHERENT_TL, MODES, BROADBAND'),
-    ('DOCUMENTATION.md', 'capabilities', '| **RAM** | COHERENT_TL',
-     'yes (`ramsurf`)', 'no (`ramsurf`)'),
-    ('DOCUMENTATION.md', 'defaults engines complete', '| `timeout` |',
-     '`600.0`', '`60.0`'),
-    ('DOCUMENTATION.md', 'defaults Bellhop complete', '| `beam_type` |',
-     "`'G'`", "`'B'`"),
-    ('DOCUMENTATION.md', 'example-count', 'All <!-- generated:',
+    ('docs/reference/models/index.md', 'capabilities',
+     '| **Scooter** | COHERENT_TL', 'COHERENT_TL, BROADBAND',
+     'COHERENT_TL, MODES, BROADBAND'),
+    ('docs/reference/models/index.md', 'capabilities',
+     '| **RAM** | COHERENT_TL', 'yes (`ramsurf`)', 'no (`ramsurf`)'),
+    ('docs/examples.md', 'example-count', 'All <!-- generated:',
      'example-count -->', 'example-count -->1'),
 ]
 
@@ -521,13 +415,6 @@ def test_the_code_facts_cover_every_registered_engine(gen):
     facts = gen.code_facts()
     names = {entry.class_name for entry in ENGINES.values()}
     assert set(facts.modes) == set(facts.features) == names
-    assert names <= set(facts.signatures)
     assert {name for members in facts.columns.values()
             for name in members} == names
-    assert set(facts.signatures['engines']) == {
-        'executable', 'use_tmpfs', 'verbose', 'work_dir', 'cleanup',
-        'timeout', 'collapse'}
-    assert list(facts.signatures['run']) == [
-        'run_mode', 'source_waveform', 'sample_rate', 'output_duration',
-        't_start']
     assert facts.examples and min(facts.examples) == 1

@@ -10,7 +10,7 @@ from typing import Dict, Optional, Sequence, Union
 import numpy as np
 
 from uacpy.core.exceptions import (
-    ConfigurationError, FallbackWarning, ModelExecutionError, NumericsWarning,
+    FallbackWarning, ModelExecutionError, NumericsWarning,
 )
 from uacpy.models._launch import (
     AT_RECEIVER_MOVED_NOTE, BinarySearch, attach_prt_tail, require_output,
@@ -36,7 +36,7 @@ from uacpy.core.results._superposition import (restack_source_depths,
 from uacpy.io.at_codes import boundary_code
 from uacpy.io.grn_reader import read_grn_file
 from uacpy.io.oalib_writer import (
-    write_scooter_env_file, reject_coarse_at_mesh,
+    at_deck_frequency, write_scooter_env_file, reject_coarse_at_mesh,
     reject_unsupported_ssp_interp,
     reject_biological_edges_under_neighbour_interp, single_profile_ssp_interp,
 )
@@ -47,7 +47,7 @@ from uacpy.models._window import (
 )
 from uacpy.models.scooter._plan import (
     _deck_nk,
-    _nk_consequence, check_knobs, deck_frequency, deck_max_frequency,
+    _nk_consequence, check_knobs, deck_max_frequency,
     green_cube_axes, launch_cost_line, mesh_floor_notice,
     refuse_nonpositive_range, solve_work_notice,
     refuse_taper_on_too_few_wavenumbers, refuse_too_few_wavenumbers,
@@ -66,49 +66,118 @@ _BASE_NAME = 'model'
 
 
 class Scooter(PropagationModel):
-    """
-    Scooter finite element FFP (Fast Field Program) model
+    """Wavenumber-integration model: SCOOTER solves the depth-separated Green's function.
 
-    Frequency-domain solver for underwater acoustics.
-    Developed by Michael B. Porter.
+    ``run`` returns a :class:`~uacpy.Field` of complex pressure in Pa re 1 m
+    (``COHERENT_TL``, ``BROADBAND``) or received pressure in Pa
+    (``TIME_SERIES``), from the Green's function's Hankel transform to range.
 
-    Notes
+    Parameters
+    ----------
+    executable : str or Path, optional
+        ``scooter.exe``, made absolute at construction. Default is None: the
+        one in ``uacpy/bin``.
+    c_low : float, optional
+        Lowest phase speed integrated, m/s, positive, below ``c_high``. Default
+        is None: 0.90 x the slowest wave of the problem, shear and Scholte waves
+        included.
+    c_high : float, optional
+        Highest phase speed integrated, m/s, positive. Default is None: 1e9 m/s,
+        unbounded, so the integral starts near ``k = 0``.
+    n_mesh : int or sequence of int, optional
+        Finite-element points per medium (a total, not per wavelength), one
+        count or one per medium, water first, at the deck's lowest frequency.
+        Default is None: 0, Scooter's automatic mesh.
+    rmax_factor : float, optional
+        Spectral ``RMax`` over the farthest receiver range, positive; it sets
+        the wavenumber spacing. Default is None: 2.0.
+    interp_ssp : {'linear', 'n2linear', 'pchip', 'spline'}, optional
+        Sound-speed interpolation, written as given. Default is None:
+        ``'linear'``.
+    wavenumber_spectrum : {'positive', 'negative', 'both'}, optional
+        Wavenumber branch the Hankel transform integrates. Default is
+        ``'positive'``.
+    taper : float, optional
+        Hann roll-off of the kernel over this fraction of the span at each
+        edge, in [0, 0.5). Default is None: 0, off.
+    stabilizing_attenuation_off : bool, optional
+        Remove the contour offset (``Atten = Deltak``) that keeps the modal
+        poles off the integration path. Default is False.
+    use_tmpfs : bool, optional
+        Work in a RAM-backed directory; refused beside ``work_dir``. Default is
+        False.
+    verbose : bool or str, optional
+        Log level: ``True`` or ``'info'`` (logs the resolved ``c_low`` and
+        ``c_high``), or ``'debug'``. Default is False: warnings and errors only.
+    work_dir : str or Path, optional
+        Directory for the run's files. Default is None: a temporary one per
+        run.
+    cleanup : bool, optional
+        Delete the run's files when it returns. Default is None: only a
+        directory uacpy created.
+    timeout : float or None, optional
+        Wall-clock limit per launch, s; None for none. Default is 600.0.
+    collapse : dict, optional
+        Collapse method per feature Scooter does not read (range dependence,
+        altimetry), over the package defaults. Default is None.
+
+    Raises
+    ------
+    ConfigurationError
+        A knob out of range: ``value.not_a_number``, ``knob.not_finite``,
+        ``knob.not_positive``, ``knob.not_a_whole_count``, ``knob.not_boolean``,
+        ``c_low.not_below_c_high`` (again at run, against a derived bound); at
+        run, ``reflection_file.not_irc``. Without a code: ``taper`` outside
+        [0, 0.5), an unknown ``wavenumber_spectrum``; at run, an unknown
+        ``interp_ssp``, an ``n_mesh`` under the toolbox's floor or not one per
+        medium, a receiver with no positive range, fewer than two wavenumbers,
+        a ``taper`` on fewer than four, a Biological layer edge under
+        ``'pchip'`` or ``'spline'``, a peak memory over the host's free memory.
+    UnsupportedFeatureError
+        At run: ``surface.precalc_unsupported``; ``feature.unsupported``,
+        ``interp_ssp='quad'``, a fluid sediment layer below an elastic one.
+    ExecutableNotFoundError
+        ``executable.not_found``: the binary missing or not executable.
+    ModelExecutionError
+        The binary fails or exceeds ``timeout``.
+
+    Warns
     -----
-    Range-independent FFP — single spectral solve over the full
-    wavenumber axis, Hankel-transformed to range. Supports layered
-    and elastic bottoms natively. The Green's-function
-    ``.grn`` is converted to range-domain TL via the in-tree Python
-    Hankel transform (:meth:`~uacpy.core.results.GreensFunction.to_field`).
+    FallbackWarning
+        A feature collapsed; a sea-surface roughness under a surface other
+        than vacuum, dropped; an ``n_mesh`` under the binary's 100-point floor.
+    ValidityWarning
+        ``c_low`` above the slowest speed at a source and a receiver;
+        receivers below the mesh, returned NaN.
+    NumericsWarning
+        ``stabilizing_attenuation_off=True``; a pinned ``c_high`` cutting a
+        path the receivers see; a pinned ``c_low`` above a Scholte wave near
+        the geometry; a solve past 1e8 wavenumber samples; a peak memory over
+        half the host's free memory.
 
-    **Collapse defaults.** The package's (:data:`DEFAULT_COLLAPSE`: the
-    SSP by its track mean); the layer stack is kept since Scooter consumes
-    layered seabed columns natively.
-
-    Defaults auto-derived at ``run()`` time:
-
-    - ``c_low=None`` → 0.90 × the slowest wave of the problem (water,
-      sediment ``cP``, shear speeds, half-spaces, and every Scholte wave):
-      ``scooter.f90:258``'s margin
-      (:func:`~uacpy.core.engine_defaults.default_c_low`)
-    - ``c_high=None`` → the unbounded ``DEFAULT_C_MAX_UNBOUNDED`` (1e9 m/s,
-      ``k_min = 0``) over every bottom, as Jensen et al. (*Computational
-      Ocean Acoustics*, ch. 4 App. 1) recommend
-    - Spectral ``RMax = receiver.range_max × rmax_factor``
-    - ``n_mesh=None`` → 0, Scooter picks from frequency / wavelength, per
-      medium.
-    - TopOpt position 4 reads ``env.absorption``.
-
-    With ``verbose='info'`` the resolved ``c_low`` / ``c_high`` are logged.
-    ``Scooter().run_settings(env, source, receiver).engine`` is the
-    :class:`ScooterSettings` a run would use — the phase-speed window and
-    where each bound came from, ``RMax`` and its multiplier, the mesh, the
-    ``Nk`` count — without launching anything; every result carries its own
-    as ``result.run_settings.engine``.
+    See Also
+    --------
+    uacpy.PropagationModel.run : The run protocol and the refusals every engine shares.
+    SPARC : The same finite-element solver, marched in time.
+    Kraken : Normal modes, for the modes themselves.
+    uacpy.OAST : Wavenumber integration with a full elastic treatment.
 
     Examples
     --------
-    >>> scooter = Scooter()
-    >>> result = scooter.run(env, source, receiver)
+    >>> import numpy as np
+    >>> import uacpy
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1600.0, density=1.5,
+    ...                                     attenuation=0.5))
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> receiver = uacpy.Receiver(depths=np.linspace(5, 95, 10),
+    ...                           ranges=np.linspace(1000, 5000, 5))
+    >>> scooter = uacpy.Scooter()
+    >>> scooter.run_settings(env, source, receiver).engine.rmax
+    10000.0
+    >>> scooter.run(env, source, receiver).dB.shape
+    (10, 5)
     """
 
     # Declarative metadata (see PropagationModel / ModelSpec). Scooter:
@@ -186,145 +255,7 @@ class Scooter(PropagationModel):
         timeout: Optional[float] = DEFAULT_RUN_TIMEOUT,
         collapse: Optional[Dict[str, str]] = None,
     ):
-        """
-        Parameters
-        ----------
-        executable : Path, optional
-            Path to ``scooter.exe``. Auto-detected if ``None``.
-        c_low, c_high : float, optional
-            Phase-speed bounds (m/s), each positive and ``c_low < c_high``.
-            ``None`` ⇒ 0.90 × the slowest wave of the problem: every
-            medium's speed, shear speeds included, and every Scholte wave
-            (Brekhovskikh & Lysanov eq. 3.4.29;
-            ``scooter.f90:258``;
-            :func:`~uacpy.core.engine_defaults.default_c_low`) / the AT
-            "unbounded" sentinel
-            (1e9 m/s, ``doc/bounce.htm``: "CMax to 1.0E9") over every
-            bottom, so the integral starts at ``k_min = omega/c_high ≈ 0``:
-            Jensen et al. (*Computational Ocean Acoustics*, ch. 4 App. 1
-            step 1), "it is recommended to initially include these
-            components by choosing k min = 0" (see
-            :func:`~uacpy.models._window.resolve_window`). That costs
-            wavenumbers — ``Nk`` grows as ``1/c_low − 1/c_high``, 4-11x a
-            window capped at 1.05 x the fastest speed on the cases measured —
-            and a pinned ``c_high``
-            is written as given; one that cuts a direct or surface-reflected
-            path the receivers see warns. Over an elastic seabed the
-            default ``c_low`` sits 10 % under the slowest Scholte wave, so that
-            wave is integrated — 15× the
-            wavenumbers of a water-only window on elastic sand
-            (``docs/models/scooter.md``, "Layered and elastic seabeds"). A
-            pinned ``c_low`` above a Scholte wave warns when the
-            geometry reaches within one of its wavelengths of that
-            interface. A pinned ``c_low`` integrates up to ``k_max =
-            ω/c_low`` (``scooter.f90:123-124``) and leaves every slower
-            phase speed out. That is safe up to c_ref, the larger of the
-            slowest sound speed at the source depths and the slowest at
-            the receivers, each the compressional speed of the medium
-            holding the depth: a slower phase speed is evanescent at the
-            source or the receiver of every pair (Jensen et al.,
-            *Computational Ocean Acoustics*, §2.5.2, §2.4.4.3), so a floor
-            just under the speeds at near-surface sources and receivers in
-            deep water skips the channel's axis-trapped spectrum. Near
-            c_ref the bound is approximate: the evanescent spectrum past
-            ``ω/c_ref`` still counts for a source and a receiver at nearly
-            the same depth (§4.5.2), which the derived floor's 10 % margin
-            keeps (ch. 4 App. 1), so keep a margin under it. A ``c_low``
-            above c_ref gives a ``ValidityWarning`` naming the pair that
-            sets it (:func:`~uacpy.models._window.c_low_floor_notice`): it
-            cuts any wavenumber that propagates at a source and a
-            receiver, and the field can be wrong unless a study of a
-            subset of modes is intended.
-        n_mesh : int or sequence of int, optional
-            Total number of mesh points PER MEDIUM used by the finite-element
-            spectral solver (AT's ``NG`` column on each medium line): one
-            count for every medium, or one per medium, water first. 0 = let
-            Scooter pick automatically from frequency / wavelength, as
-            ``doc/EnvironmentalFile.htm`` documents ("If you type 0 for the
-            number of mesh points, the code will calculate NMESH
-            automatically"; scaled with frequency and floored at 100 points
-            by ``scooter.f90:106-110``).
-            Note: this is NOT a "points per wavelength" density — it is a total
-            point count per medium. Default ``None``: 0, the automatic mesh
-            (``SCOOTER_N_MESH``); a set value, 0 included, is written as
-            given. A count under AT's floor for its medium at the deck's
-            frequency (``misc/ReadEnvironmentMod.f90:110-112``, "Mesh is
-            too coarse") is refused, as is a list whose length is not the
-            deck's number of media.
-        rmax_factor : float, optional
-            Multiplier on ``receiver.ranges.max()`` to set Scooter's spectral
-            ``RMax``, which fixes the wavenumber sampling:
-            ``scooter.f90:69`` takes ``Nk = INT(2000·RMax_km·(kMax−kMin)/π)``,
-            i.e. ``Δk ≈ π/(2·RMax_m)``. Default ``None`` → 2.0 in every run
-            mode, the ratio of the toolbox's own Scooter decks, narrowband
-            and broadband (``tests/Munk/MunkS.env``,
-            ``tests/BroadBand/MunkS.env``: RMax 200 km for receivers to
-            100 km). ``doc/scooter.htm`` asks only that RMax reach the
-            farthest receiver ("You can get increased accuracy by making
-            Rmax larger than the largest receiver range; however, run time
-            will increase in direct proportion").
-        interp_ssp : str, optional
-            SSP connection scheme written into ``TopOpt(1)``. ``None``
-            (default) resolves to ``'linear'`` (C-linear, the manual's choice
-            when unsure: "If your not sure which option to take, I'd suggest
-            you use 'C'.", ``doc/EnvironmentalFile.htm``): Scooter declares
-            no range-dependent-SSP capability, so ``run()`` collapses
-            ``env.ssp`` to 1-D before the deck is written and the
-            range-dependent auto-pick never applies. Explicit values:
-            ``'linear'``, ``'n2linear'``, ``'pchip'``,
-            ``'spline'``, written as given, over an isovelocity profile
-            too.
-        wavenumber_spectrum : {'positive', 'negative', 'both'}, optional
-            FLP Option(2:2) in AT nomenclature. uacpy writes no ``.flp`` —
-            the letter is applied by the in-tree Hankel transform, which
-            follows ``Matlab/Scooter/fieldsco.m:170-181``. 'positive'
-            (default) uses only the positive wavenumber spectrum (fast,
-            recommended: ``doc/fields.htm``, "'P' Positive (recommended)"). 'negative' uses only the negative branch; 'both'
-            integrates along the full k-axis.
-        taper : float, optional
-            Hanning roll-off applied to the wavenumber kernel over this fraction
-            of the spectral span at EACH edge, before the Hankel transform
-            (``fieldsco.m:taper``). ``None`` (default) is ``0`` — OFF, matching
-            the reference implementation, which sets ``cmin=1e-10, cmax=1e30`` and calls the
-            feature "user play (at your own risk)"
-            (``Matlab/Scooter/fieldsco.m:23-32``). COA Sect. 4.5 gives the reason
-            to taper: the wavenumber beyond which the integrand is negligible
-            "will depend on range, and for multiple ranges it is not desirable to
-            truncate at different wavenumbers", so the kernel is instead "forced
-            to gradually vanish" at one fixed edge. The sidelobe rates are
-            standard windowing rather than COA: 6 dB/octave for a rectangular
-            edge against 18 for a Hann one (Abraham, *Underwater Acoustic
-            Signal Processing*, Sect. 4.10), i.e. ``1/x`` against ``1/x^3``.
-
-            The fraction is taken in ``k`` and the bounds are applied as phase
-            speeds, so they are identical at every frequency of a broadband
-            sweep. Tapering smooths an edge; it cannot recover
-            spectrum that was never computed, so widen ``c_high`` as well when the
-            field is built within a few wavelengths of a boundary, where steep and
-            evanescent components still carry energy at the cut.
-
-            COA's criterion is that the taper span "several periods" of
-            ``exp(i k r)``, i.e. ``taper * (kMax-kMin) * r_max >> 2*pi``. One
-            period is ``2*pi / ((kMax-kMin) * r_max)`` of the band: with the
-            default window (``kMax-kMin ≈ omega/c_low``) that is
-            ``c_low / (f * r_max)``, 0.67 % at 200 Hz and 1 km over a
-            ``c_low`` of 1341 m/s, scaling as ``1/(f * r_max)``.
-            Values far above that attenuate real spectrum, which is occasionally
-            what you want (the far evanescent tail is the least well conditioned
-            part of the solve) and is never free. Measure it against something
-            independent before adopting one. A Green's function of fewer
-            than four phase speeds has no room for a roll-off at each edge,
-            and a run that returns one refuses a positive taper.
-        stabilizing_attenuation_off : bool, optional
-            If True, writes ``'0'`` at TopOpt position 7. Scooter then
-            replaces its default ``Atten = Deltak`` with zero
-            (``scooter.f90:81,129-130``). Default ``False``, SCOOTER's own
-            (``doc/EnvironmentalFile.htm``: "Use 0 (zero) to disable
-            stabilizing attenuation in SCOOTER"); leave it unless
-            you know what you're doing — the stabiliser is there to prevent
-            pole-on-contour blow-ups.
-        use_tmpfs, verbose, work_dir, cleanup, timeout, collapse : optional
-            Standard plumbing (see :class:`PropagationModel`).
+        """Store and check the knobs; the class docstring documents them.
         """
         super().__init__(**_host_options(locals()))
 
@@ -451,26 +382,19 @@ class Scooter(PropagationModel):
         broadband = settings.run_mode in BAND_MODES
         deck_frequencies = settings.frequencies if broadband else None
         if broadband:
-            if deck_frequencies is None:
-                raise ConfigurationError(
-                    f"Scooter.run(run_mode={settings.run_mode.name}): the source "
-                    f"pulse implies no frequency grid (it needs at least two "
-                    f"samples).",
-                    remediation="Pass a Source listing the frequencies to "
-                                "set the grid, or a source_waveform of two "
-                                "samples or more.")
             self._log(f"Broadband: {len(deck_frequencies)} frequencies, "
                       f"{np.min(deck_frequencies):.1f}-"
                       f"{np.max(deck_frequencies):.1f} Hz")
 
-        # A pinned n_mesh is checked at the deck's freq0 — the frequency AT
-        # applies its own floor at. misc/ReadEnvironmentMod.f90:103-112 sizes
-        # Nneeded from freq0 during the environment read, and scooter.f90:106
-        # then scales N with freq/freq0 for every swept frequency, so a mesh
-        # that clears the floor at freq0 stays proportionally as fine across
-        # the whole sweep. Testing max(freq) instead rejected meshes the
-        # binary would have run.
-        freq0 = deck_frequency(source, deck_frequencies)
+        # A pinned n_mesh is checked at the deck's freq0, the band's lowest
+        # bin — the frequency AT applies its own floor at.
+        # misc/ReadEnvironmentMod.f90:103-112 sizes Nneeded from freq0
+        # during the environment read, and scooter.f90:106 then scales N
+        # with freq/freq0 for every swept frequency, so a mesh that clears
+        # the floor at freq0 stays proportionally as fine across the whole
+        # sweep. Testing max(freq) instead rejected meshes the binary would
+        # have run.
+        freq0 = at_deck_frequency(source, deck_frequencies)
         n_mesh = SCOOTER_N_MESH if self.n_mesh is None else self.n_mesh
         reject_coarse_at_mesh('Scooter', n_mesh, env, freq0)
 
@@ -584,10 +508,10 @@ class Scooter(PropagationModel):
         write_scooter_env_file(
             deck, inputs.env, inputs.source, inputs.receiver,
             interp_ssp=self.interp_ssp,
-            # The band ascending: scooter.f90:67-69 sizes the wavenumber
-            # grid at the deck's last frequency, which must be its highest;
-            # _to_result puts the bins back in the order of the run.
-            frequencies=(np.sort(settings.frequencies)
+            # The band, which a run lists ascending: scooter.f90:67-69
+            # sizes the wavenumber grid at the deck's last frequency, which
+            # must be its highest.
+            frequencies=(settings.frequencies
                          if settings.run_mode in BAND_MODES else None),
             # TopOpt position 7: '0' zeroes out Scooter's stabilising
             # attenuation (scooter.f90:81,129-130). Left blank otherwise —
@@ -667,8 +591,8 @@ class Scooter(PropagationModel):
             spectrum=self.wavenumber_spectrum, model_name=self.model_name,
             log=self._log)
         if broadband:
-            # The deck carries the band ascending (_write_input); the field
-            # indexes it in the order the run was given.
+            # The field's frequency axis takes the run's own values, in
+            # place of the deck's read back from the .grn.
             result = result.reindex(frequency=settings.frequencies)
         # Each source depth of the deck on its own (a one-depth field is its
         # own one), joined on the source_depth axis again below.

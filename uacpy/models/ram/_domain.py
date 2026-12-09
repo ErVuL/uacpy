@@ -92,8 +92,8 @@ RAMS_CN_DRIFT_BUDGET_DB = 0.5
 #: between writes under ~1 % on the flat sand channel (an order under the λ/16
 #: floor's own error) and costs 0.15–0.28 dB rms on a 200→100 m sand wedge,
 #: where the stride's alignment with the bathymetry staircase moves the field
-#: either way; the measured ladder (3.7 % at a third of the beat) is in
-#: ``docs/models/ram.md`` §6. uacpy guidance (measured).
+#: either way; the measured ladder reads 3.7 % at a third of the beat.
+#: uacpy guidance (measured).
 COLLINS_SAMPLES_PER_BEAT = 6.0
 
 

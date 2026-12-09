@@ -53,27 +53,31 @@ def test_tf_stacked_mag_dB_and_phase():
 def test_the_spectrum_of_a_received_trace_is_drawn_as_its_level():
     """The transform of a received pressure trace is the received spectrum
     (Pa·s, source spectrum × channel transfer function): its dB view is its
-    level +20·log10|x| re 1 Pa·s, drawn upward and captioned so, not TL, and
-    its level view the same; a transfer function H keeps its TL view."""
+    one-sided level 10·log10(2|x|² / 1 µPa²·s/Hz) between 0 Hz and the
+    Nyquist frequency, drawn upward and captioned so, not TL, and its level
+    view the same; a transfer function H keeps its TL view."""
     f = np.linspace(100.0, 1000.0, 10)
     data = 1e-3 * np.exp(1j * f / 100.0) * (1.0 + f / 1000.0)
-    spectrum = Field(data=data, coords={'frequency': f}, kind='pressure',
-                     unit='Pa·s')
-    level = 20.0 * np.log10(np.abs(data))
-    np.testing.assert_allclose(spectrum.dB, level, rtol=0, atol=1e-12)
+    spectrum = Field(data=data, coords={'frequency': f},
+                     kind='received_spectrum', unit='Pa·s',
+                     sample_rate=4000.0)
+    level = 10.0 * np.log10(2.0 * np.abs(data) ** 2 / 1e-12)
+    np.testing.assert_allclose(spectrum.dB, level, rtol=0, atol=1e-9)
     np.testing.assert_allclose(spectrum.view('level'), level, rtol=0,
-                               atol=1e-12)
+                               atol=1e-9)
     fig, ax = spectrum.plot()
-    assert ax.get_ylabel() == 'Received spectrum level (dB re 1 Pa·s)'
+    caption = 'Received spectrum level (dB re 1 µPa²·s/Hz)'
+    assert ax.get_ylabel() == caption
     np.testing.assert_allclose(ax.lines[0].get_ydata(), level, rtol=0,
-                               atol=1e-12)
+                               atol=1e-9)
     assert not ax.yaxis_inverted()
     plt.close(fig)
     fig, (ax_mag, _) = spectrum.plot_transfer_function()
-    assert ax_mag.get_ylabel() == 'Received spectrum level (dB re 1 Pa·s)'
+    assert ax_mag.get_ylabel() == caption
     plt.close(fig)
     transfer = Field(data=data, coords={'frequency': f})
-    np.testing.assert_allclose(transfer.dB, -level, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(transfer.dB, -20.0 * np.log10(np.abs(data)),
+                               rtol=0, atol=1e-12)
     fig, ax = transfer.plot()
     assert ax.get_ylabel() == 'TL (dB)'
     assert ax.yaxis_inverted()

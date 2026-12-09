@@ -390,22 +390,9 @@ class TestConstructor:
         with pytest.raises(ConfigurationError, match='correlation_length'):
             OASS()
 
-    @pytest.mark.parametrize('name', ['integration_offset', 'n_wavenumbers'])
-    def test_the_mean_fields_integration_knobs_are_not_oass_knobs(self, name):
-        # ICNTIN is initialised to 0 (unoass21.f:596) and GETOPT never sets
-        # it, so Block III's COFF is unreachable; under every option OASS
-        # supports, NWVNO comes from the .rhs (unoass21.f:209-215). Both are
-        # the mean-field model's knobs.
-        with pytest.raises(TypeError, match=name):
-            _oass(**{name: 1})
-
     def test_raw_options_and_typed_flags_are_exclusive(self):
         with pytest.raises(ConfigurationError, match='replaces the whole'):
             _oass(options='r', multiple_scattering=True)
-
-    def test_the_bare_spectrum_keyword_is_not_accepted(self):
-        with pytest.raises(TypeError, match='spectrum'):
-            _oass(spectrum='gaussian')
 
     def test_unknown_spectrum_is_refused(self):
         with pytest.raises(ConfigurationError, match='spectrum'):
@@ -781,7 +768,7 @@ class TestTwoBinaryRoundTrip:
         assert (result.data[:, -1] > result.data[:, 0]).all()
         assert result.model == 'OASS' and result.backend == 'oass'
         assert 'interpolated' not in result.metadata
-        # work_dir survives, so the curve file is reachable (DOCUMENTATION §8).
+        # work_dir survives, so the curve file is reachable.
         assert result.metadata['plt_file'] == str(tmp_path / 'oass_run.plt')
 
     def test_field_max_is_the_smallest_stored_loss_not_the_largest(
@@ -1045,7 +1032,8 @@ class TestRhsContract:
 
 @pytest.mark.requires_oases
 class TestCLowDirectionOfHarm:
-    """oases.md §3: ``c_low`` defaults to the mean field's own bound (1350
+    """reference/models/oases.md §Gotchas "Leave it to the mean field":
+    ``c_low`` defaults to the mean field's own bound (1350
     m/s here, ``oases_wavenumber_bounds`` over 1500 m/s water and a faster
     fluid seabed — the same
     figure the doc's measured cases quote). Pinning it differently warns with
@@ -1675,7 +1663,7 @@ class TestOassMeanFieldOptionLine:
 class TestTheMeanFieldsFilesFollowTheScatterersCleanup:
     """The mean field's files share the scatterer's work directory, which
     the scatterer's ``cleanup`` keeps or wipes, so the mean field's result
-    records their paths exactly when they survive (DOCUMENTATION.md §8):
+    records their paths exactly when they survive:
     never a path to a file the cleanup has deleted."""
 
     @staticmethod

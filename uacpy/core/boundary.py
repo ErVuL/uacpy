@@ -42,7 +42,27 @@ __all__ = [
 
 
 class BoundaryType(Enum):
-    """Acoustic boundary types."""
+    """The kinds of acoustic boundary.
+
+    ``VACUUM`` (pressure release), ``RIGID``, ``HALF_SPACE`` (fluid or elastic),
+    ``FILE`` and ``PRECALC`` (a reflection table). A grain size is converted to a
+    half-space at construction.
+
+    Parameters
+    ----------
+    *values : str
+        A member's value, in lower case, such as ``'rigid'``.
+
+    See Also
+    --------
+    BoundaryProperties : A boundary's type and properties.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> uacpy.BoundaryType.from_string('Half-Space')
+    <BoundaryType.HALF_SPACE: 'half-space'>
+    """
     VACUUM = 'vacuum'           # pressure-release (free surface)
     RIGID = 'rigid'
     HALF_SPACE = 'half-space'   # acousto-elastic half-space
@@ -53,23 +73,23 @@ class BoundaryType(Enum):
 
     @classmethod
     def from_string(cls, value: str) -> 'BoundaryType':
-        """
-        Parse a string (or existing ``BoundaryType``) into a ``BoundaryType``.
-
-        Accepts only the members' values — ``'vacuum'``, ``'rigid'``,
-        ``'half-space'``, ``'file'``, ``'precalc'`` — in any letter case.
-        Each type has that one name: ``'halfspace'``, ``'elastic'``, the
-        enum member names and the Acoustics-Toolbox letters are refused.
+        """The member a value names, in any letter case.
 
         Parameters
         ----------
         value : str or BoundaryType
-            Boundary type value (case-insensitive) or enum member.
+            A member's value (``'vacuum'``, ``'rigid'``, ``'half-space'``,
+            ``'file'``, ``'precalc'``) or a member; no other spelling.
 
         Returns
         -------
         BoundaryType
-            Parsed enum value.
+            The member.
+
+        Raises
+        ------
+        ConfigurationError
+            Not a string or a member; any other spelling, such as ``'halfspace'``.
         """
         if isinstance(value, BoundaryType):
             return value
@@ -89,18 +109,17 @@ class BoundaryType(Enum):
     def is_geoacoustic(self) -> bool:
         """Whether a boundary of this type carries seabed geoacoustics.
 
-        Only a half-space does. Vacuum and rigid are parameter-free, and a
-        reflection table ('file', 'precalc') is read by the solver from its
-        file: on all four the cp/ρ/α/cs a :class:`BoundaryProperties` holds
-        are construction-time placeholders, which must not feed a numeric
-        aggregate or a deck's geoacoustic block."""
+        Only a half-space does; on the others the speeds, density and attenuation
+        of a :class:`~uacpy.BoundaryProperties` are placeholders.
+        """
         return self is BoundaryType.HALF_SPACE
 
     @property
     def is_parameter_free(self) -> bool:
-        """Whether this type is defined by no parameters at all (vacuum,
-        rigid): of the acoustic fields only the interfacial ``roughness`` is
-        meaningful on it."""
+        """Whether this type takes no parameter: ``'vacuum'`` and ``'rigid'``.
+
+        Only the interface ``roughness`` means anything on it.
+        """
         return self in (BoundaryType.VACUUM, BoundaryType.RIGID)
 
 
@@ -282,47 +301,58 @@ def _material_bits(node) -> List[str]:
 
 @carrier
 class SedimentLayer(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
-    """
-    Single sediment layer in a layered bottom structure.
+    """One sediment layer of a layered seabed.
+
+    Every argument after ``thickness`` is keyword-only. An assignment rebuilds
+    the layer through the constructor, so it is refused as the constructor
+    refuses.
 
     Parameters
     ----------
     thickness : float
-        Layer thickness in meters.
+        Layer thickness, m, above 0.
     sound_speed : float
-        Compressional wave speed (m/s).
+        Compressional speed, m/s, above 0.
     density : float
-        Density (g/cm³).
-    attenuation : float
-        Compressional attenuation (dB/wavelength). Default 0.5, the value
-        of the default half-space (Jensen's 1984 downslope wedge, Etter
-        §5.3.3.2).
-    shear_speed : float
-        Shear wave speed (m/s). Default 0.0 (fluid layer).
-    shear_attenuation : float
-        Shear attenuation (dB/wavelength). Default 0.0.
-    roughness : float
-        RMS roughness (m) of the interface at the *top* of this layer, so the
-        first layer's value is the seafloor. Default 0.0 (smooth).
+        Density, g/cm³, above 0.
+    attenuation : float, optional
+        Compressional attenuation, dB/λ, at least 0. Default is 0.5.
+    shear_speed : float, optional
+        Shear speed, m/s; 0 for a fluid layer. Default is 0.0.
+    shear_attenuation : float, optional
+        Shear attenuation, dB/λ. Default is 0.0.
+    roughness : float, optional
+        RMS roughness of the interface at the layer's top, m: the first
+        layer's is the seafloor's. Default is 0.0.
     name : str, optional
-        Label for the layer, shown in its repr and in the ``name`` column of
-        the bottom's layer table; no deck reads it.
+        Label in its repr and in the ``name`` column of the bottom's table; no
+        deck reads it. Default is None.
 
-    Notes
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_a_number``, ``value.not_finite``; ``value.not_positive``
+        (``thickness``, ``sound_speed``, ``density``), ``value.negative`` (the
+        others); without a code, a density above 20 g/cm³ (kg/m³ typed).
+
+    Warns
     -----
-    Every argument after ``thickness`` is keyword-only, so a speed and a
-    density cannot swap places. A density above 20 g/cm³ (a kg/m³ value
-    typed into a g/cm³ field) is refused; a shear speed at or above
-    ``(√3/2)·`` the compressional speed, the stability bound of an
-    isotropic solid, raises a ``ValidityWarning`` and is accepted. Both
-    checks run at construction and on assignment: an assignment rebuilds the
-    layer through the constructor, so ``layer.thickness = -1`` is refused as
-    ``SedimentLayer(thickness=-1, …)`` is.
+    ValidityWarning
+        A sound speed under 10 m/s (km/s typed); a shear speed at or above
+        (√3/2) of the compressional speed; an attenuation above 10 dB/λ or
+        past the Acoustics-Toolbox ceiling.
+
+    See Also
+    --------
+    SeabedColumn : Layers over a half-space.
+    BoundaryProperties : The half-space below the layers.
 
     Examples
     --------
-    >>> sand = SedimentLayer(thickness=10, sound_speed=1650, density=1.9, attenuation=0.8)
-    >>> clay = SedimentLayer(thickness=50, sound_speed=1550, density=1.5, attenuation=0.2)
+    >>> import uacpy
+    >>> silt = uacpy.SedimentLayer(5.0, sound_speed=1575.0, density=1.7)
+    >>> print(silt.thickness, silt.attenuation, silt.shear_speed)
+    5.0 0.5 0.0
     """
     thickness: float
     _: KW_ONLY
@@ -369,28 +399,31 @@ class SedimentLayer(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     @classmethod
     def from_preset(cls, name: str, *, thickness: float, elastic: bool = True,
                     **overrides) -> "SedimentLayer":
-        """Build a :class:`SedimentLayer` from a :mod:`uacpy.core.materials`
-        preset (``'sand'``, ``'silt'``, ``'clay'``, …).
+        """A layer from a preset of :data:`uacpy.MATERIALS`, with its thickness.
 
-        ``thickness`` is required (presets only encode acoustic
-        properties, not layer geometry). The layer keeps the preset's shear
-        properties by default, as :meth:`BoundaryProperties.from_preset`
-        does (the reason is given there); ``elastic=False`` drops them. Any
-        additional kwargs override the preset's ``sound_speed`` /
-        ``density`` / ``attenuation`` / ``shear_*`` / ``roughness`` for
-        site-specific tuning.
+        It keeps the preset's shear unless ``elastic=False``; ``overrides`` are
+        applied last.
 
         Parameters
         ----------
         name : str
-            A preset of :mod:`uacpy.core.materials`.
+            A preset name, in any letter case.
         thickness : float
-            Layer thickness (m).
+            Layer thickness, m.
         elastic : bool, optional
-            Keep the preset's shear speed and attenuation. Default True;
-            ``False`` gives the fluid layer.
+            Keep the preset's shear speed and attenuation. Default is True.
         **overrides
-            Properties replacing the preset's.
+            Constructor arguments replacing the preset's values.
+
+        Returns
+        -------
+        SedimentLayer
+            The layer, named after the preset.
+
+        Raises
+        ------
+        ConfigurationError
+            An unknown preset; a ``thickness`` or override the constructor refuses.
         """
         from uacpy.core.materials import get_material
         m = get_material(name)
@@ -420,95 +453,75 @@ _TYPE_NOT_GIVEN: Any = None
 # attribute always holds the resolved type.
 @carrier(init_annotations=dict(acoustic_type=Optional[str]))
 class BoundaryProperties(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
-    """
-    Properties of ocean boundaries (surface or bottom).
+    """One boundary's acoustic properties: a seabed half-space or the sea surface.
 
-    Carries acoustic properties only — boundary geometry lives on
-    ``Environment.bathymetry`` (bottom) or is fixed at z=0 (surface;
-    rough surfaces use ``Environment.altimetry``).
+    The type follows the arguments passed. An assignment rebuilds the boundary
+    through the constructor, so it is refused as the constructor refuses.
 
-    Every argument after ``acoustic_type`` is keyword-only.
-
-    Attributes
+    Parameters
     ----------
-    acoustic_type : str, optional
-        Boundary type: 'vacuum', 'rigid', 'half-space', 'file', 'precalc'.
-        Inferred from the supplied parameters when omitted: ``reflection_file``
-        → ``'file'``, any **explicitly passed** cp/ρ/α/cs →
-        ``'half-space'`` (even a value equal to the documented default —
-        passing ``sound_speed=1600`` means a 1600 m/s half-space, never a
-        vacuum), nothing → ``'vacuum'``. Pass ``acoustic_type='rigid'``
-        explicitly (a parameter-free physical model). To build a bottom from a
-        grain size, use :meth:`from_grain_size` — there is no ``'grain-size'``
-        type.
-    density : float
-        Density (g/cm³)
-    sound_speed : float
-        Compressional wave speed (m/s)
-    attenuation : float
-        Compressional attenuation (dB/wavelength)
-    roughness : float
-        RMS interfacial roughness (m). An interface property of *every*
-        boundary type (a rough pressure-release sea surface is
-        ``BoundaryProperties(roughness=2.0)``), so it never drives the
-        ``acoustic_type`` inference.
-    shear_speed : float
-        Shear wave speed (m/s), 0 = fluid bottom
-    shear_attenuation : float
-        Shear attenuation (dB/wavelength)
-    grain_size_phi : float
-        Mean grain size in Wentworth phi units (e.g. set by
-        :meth:`from_grain_size`). No propagation model reads it — they read
-        the geoacoustic numbers — and it does not by itself define a bottom
-        (see :meth:`from_grain_size`); the seabed-scattering parameters
-        :meth:`uacpy.sonar.BottomParameters.from_bottom` take their roughness
-        and volume-scattering terms from it when it is set, and the
-        geoacoustic ones from the numbers above.
+    acoustic_type : {'vacuum', 'rigid', 'half-space', 'file', 'precalc'}, optional
+        Boundary type, in any letter case. Default is None: ``'file'`` with a
+        ``reflection_file``, ``'half-space'`` when a speed, density or
+        attenuation is passed, else ``'vacuum'``.
+    density : float, optional
+        Density, g/cm³, above 0. Default is None: 1.5 g/cm³.
+    sound_speed : float, optional
+        Compressional speed, m/s, above 0 on a half-space. Default is None:
+        1600 m/s.
+    attenuation : float, optional
+        Compressional attenuation, dB/λ, at least 0. Default is None: 0.5.
+    roughness : float, optional
+        RMS interface roughness, m, on a boundary of any type. Default is
+        None: 0 m.
+    shear_speed : float, optional
+        Shear speed, m/s; 0 for a fluid. Default is None: 0 m/s.
+    shear_attenuation : float, optional
+        Shear attenuation, dB/λ. Default is None: 0.
+    grain_size_phi : float, optional
+        Mean grain size, Wentworth ϕ, as :meth:`from_grain_size` records it;
+        refused alone. Default is None.
     reflection_file : str, optional
-        Path to a precomputed reflection-coefficient table, staged beside the
-        ``.env`` under the name the solver expects: ``.brc`` for a bottom and
-        ``.trc`` for a top with ``acoustic_type='file'``, or ``.irc`` for a
-        bottom with ``acoustic_type='precalc'`` (the internal-reflection
-        table, a different format). Generated by BOUNCE — a BOUNCE run
-        publishes both as ``result.metadata['brc_file']`` and
-        ``['irc_file']`` — or written with
-        :func:`uacpy.io.write_reflection_coefficient`. OASR's ``.trc`` output
-        is a different layout and is not read here.
-        Phase-velocity sampling bounds and range stride are carried by the
-        consuming model (e.g. ``Kraken(c_low=…, c_high=…)``), not by this
-        object.
+        Reflection table staged beside the deck: ``.brc`` (bottom) or ``.trc``
+        (top) for ``'file'``, ``.irc`` (bottom) for ``'precalc'``. Default is
+        None.
+    name : str, optional
+        Label in reprs and tables; no deck reads it. Default is None.
+    data_sources : tuple of DataProvenance, optional
+        Where the values came from. Default is ``()``.
 
-    Notes
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_a_number``, ``value.not_finite``; ``value.not_positive``
+        (``density``, ``sound_speed`` on a half-space), ``value.negative`` (the
+        others). Without a code: a density above 20 g/cm³ (kg/m³ typed), an
+        unknown ``acoustic_type``, a number or table beside ``'vacuum'`` or
+        ``'rigid'``, a ``grain_size_phi`` alone, a ``data_sources`` entry that
+        is no ``DataProvenance``.
+
+    Warns
     -----
-    On a half-space, a density above 20 g/cm³ (a kg/m³ value typed into a
-    g/cm³ field) is refused; a shear speed at or above ``(√3/2)·`` the
-    compressional speed, the stability bound of an isotropic solid, raises a
-    ``ValidityWarning`` and is accepted. Both checks run at
-    construction and on assignment: an assignment rebuilds the boundary
-    through the constructor, so it is refused wherever the constructor
-    refuses the same value.
+    ValidityWarning
+        On a half-space: a sound speed under 10 m/s (km/s typed); a shear
+        speed above the compressional one, or at or above (√3/2) of it. An
+        attenuation above 10 dB/λ or past the Acoustics-Toolbox ceiling.
+
+    See Also
+    --------
+    SedimentLayer : A layer above the half-space.
+    SeabedColumn : Layers over a half-space.
+    BoundaryType : The boundary types.
 
     Examples
     --------
-    Using pre-computed reflection coefficients from BOUNCE:
-
-    (a sketch — it runs the BOUNCE binary, so it is shown rather than
-    executed)::
-
-        import tempfile
-        from uacpy.models import Bounce
-
-        # A temporary work dir, so running this leaves nothing behind
-        with tempfile.TemporaryDirectory() as work_dir:
-            # First, compute reflection coefficients
-            bounce = Bounce(work_dir=work_dir)
-            result = bounce.run(env, source, receiver)
-            brc_file = result.metadata['brc_file']
-
-            # Then use in Bellhop/Kraken/Scooter
-            bottom = BoundaryProperties(acoustic_type='file',
-                                        reflection_file=brc_file)
-            env = Environment(name="test", bathymetry=100, bottom=bottom)
+    >>> import uacpy
+    >>> sand = uacpy.BoundaryProperties(sound_speed=1650.0, density=1.9,
+    ...                                 attenuation=0.8)
+    >>> print(sand.acoustic_type, sand.shear_speed)
+    half-space 0.0
+    >>> uacpy.BoundaryProperties().acoustic_type
+    'vacuum'
     """
 
     acoustic_type: str = _TYPE_NOT_GIVEN
@@ -748,33 +761,46 @@ class BoundaryProperties(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         water_sound_speed: Optional[float] = None,
         water_density: Optional[float] = None,
     ) -> "BoundaryProperties":
-        """Build a half-space bottom from a mean grain size (Wentworth ϕ).
+        """A half-space from a mean grain size on the Wentworth ϕ scale.
 
-        Converts ϕ to explicit ``sound_speed`` / ``density`` / ``attenuation``
-        via :func:`uacpy.core.sediment.grain_size_to_geoacoustics` so the bottom
-        works in *every* model. ``grain_size_phi`` is kept on the boundary
-        (no propagation model reads it; the seabed-scattering parameters do).
-        This is the only supported way to use a grain size — there is no
-        ``'grain-size'`` boundary type.
+        The speed, density and attenuation come from
+        :func:`uacpy.data.grain_size_to_geoacoustics`; ``grain_size_phi`` is kept.
 
         Parameters
         ----------
         grain_size_phi : float
-            Mean grain size on the Wentworth ϕ scale.
+            Mean grain size, Wentworth ϕ, finite.
         model : {'hamilton', 'apl-uw'}, optional
-            Conversion model (see :func:`grain_size_to_geoacoustics`).
-        hamilton_fit : str, optional
-            Which of Hamilton & Bachman's three fits ``'hamilton'`` uses —
-            ``'continental-terrace'`` (the default when ``None``),
-            ``'abyssal-hill'`` or ``'abyssal-plain'``. A deep-ocean seabed
-            wants one of the abyssal fits; nothing infers it, because the
-            paper states no rule for choosing and only the caller knows the
-            site.
+            Conversion model. Default is ``'hamilton'``.
+        hamilton_fit : {'continental-terrace', 'abyssal-hill', 'abyssal-plain'}, optional
+            Hamilton & Bachman's fit that ``'hamilton'`` evaluates; nothing infers
+            it from the site. Default is None: ``'continental-terrace'``.
         roughness : float, optional
-            RMS interface roughness (m).
-        water_sound_speed, water_density : float, optional
-            In-situ seawater properties the ratios scale by (default: the
-            package's one water, the nominal 1500 m/s and 1.027 g/cm³).
+            RMS interface roughness, m. Default is 0.0.
+        water_sound_speed : float, optional
+            In-situ water sound speed the speed ratio scales by, m/s. Default is
+            None: 1500 m/s.
+        water_density : float, optional
+            In-situ water density the density ratio scales by, g/cm³. Default is
+            None: 1.027 g/cm³.
+
+        Returns
+        -------
+        BoundaryProperties
+            A ``'half-space'`` boundary.
+
+        Raises
+        ------
+        ConfigurationError
+            ``choice.unknown`` (``model``, ``hamilton_fit``), ``value.not_finite``
+            (``grain_size_phi``), ``value.negative`` (``roughness``, a negative
+            water speed); without a code, an abyssal fit with ``'apl-uw'``, a
+            water density that gives a seabed above 20 g/cm³.
+
+        Warns
+        -----
+        FallbackWarning
+            A ϕ outside a source's range: the quantity is held at its edge.
         """
         from uacpy.core.sediment import (DEFAULT_GRAIN_SIZE_ENVIRONMENT,
                                          _canonical_grain_size_selection,
@@ -797,38 +823,30 @@ class BoundaryProperties(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 
     @classmethod
     def from_preset(cls, name: str, *, elastic: bool = True, **overrides) -> "BoundaryProperties":
-        """Build a :class:`BoundaryProperties` from a
-        :mod:`uacpy.core.materials` preset.
+        """A half-space from a preset of :data:`uacpy.MATERIALS`.
 
-        Picks ``acoustic_type='half-space'`` automatically, copies every
-        preset field that maps onto :class:`BoundaryProperties` (sound
-        speeds, density, attenuations, ``grain_size_phi`` if defined,
-        ``roughness``), and applies any ``**overrides`` last.
-
-        The boundary keeps the preset's shear speed and attenuation by
-        default. Jensen, Kuperman, Porter & Schmidt, *Computational Ocean
-        Acoustics* §1.6: sediments "are often modeled as fluids … This is
-        often a good approximation since the rigidity (and hence the shear
-        speed) of the sediment is usually considerably less than that of a
-        solid, such as rock. In the latter case, which applies to the ocean
-        basement …, the medium must be modeled as elastic". The shear is read
-        by the solvers that model a shear wave in the seabed (OASES, Scooter,
-        Kraken's ``krakenc``, Bounce, Bellhop through Bounce, RAM's
-        ``rams``; the environment guide's "What ``shear_speed`` changes"
-        table); an engine that models none collapses it to a fluid and says
-        so. ``elastic=False`` drops it (the fluid seabed), and
-        :meth:`uacpy.Environment.without_shear` gives the fluid copy of a
-        whole environment. ``shear_*`` in ``**overrides`` wins regardless.
+        It keeps the preset's shear unless ``elastic=False``; ``overrides`` are
+        applied last.
 
         Parameters
         ----------
         name : str
-            A preset of :mod:`uacpy.core.materials`.
+            A preset name of :func:`uacpy.list_materials`, in any letter case.
         elastic : bool, optional
-            Keep the preset's shear speed and attenuation. Default True;
-            ``False`` gives the fluid half-space.
+            Keep the preset's shear speed and attenuation. Default is True.
         **overrides
-            Properties replacing the preset's.
+            Constructor arguments replacing the preset's values.
+
+        Returns
+        -------
+        BoundaryProperties
+            A ``'half-space'`` named after the preset, with its ``grain_size_phi``
+            when it has one.
+
+        Raises
+        ------
+        ConfigurationError
+            An unknown preset; an override the constructor refuses.
         """
         from uacpy.core.materials import get_material
         m = get_material(name)

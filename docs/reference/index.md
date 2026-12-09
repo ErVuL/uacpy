@@ -1,0 +1,4 @@
+# API reference
+
+```{api-index}
+```

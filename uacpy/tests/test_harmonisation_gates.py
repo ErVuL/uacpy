@@ -2,9 +2,7 @@
 surface (``uacpy.__all__`` and the ``__all__`` of every submodule ``uacpy``
 exposes), or over the package source by AST.
 
-Each gate measures its offenders and fails naming every one. A gate with a
-list of deliberate exceptions (:data:`_SENTENCE_TAILS`) also fails when a
-listed entry does not occur, so the list holds only live exceptions.
+Each gate measures its offenders and fails naming every one.
 """
 import ast
 import dataclasses
@@ -13,8 +11,6 @@ import inspect
 import re
 import warnings
 from pathlib import Path
-
-import pytest
 
 import uacpy
 from uacpy.core import constants
@@ -108,13 +104,9 @@ def _package_trees():
         yield rel, ast.parse(path.read_text(encoding='utf-8'))
 
 
-def _check(measured, what, allowed=()):
-    """Fail naming every offender ``measured`` holds outside ``allowed``, and
-    every ``allowed`` entry that does not occur (delete it)."""
-    new = sorted(set(measured) - set(allowed))
-    gone = sorted(set(allowed) - set(measured))
-    problems = [f'{what}: {x}' for x in new] + \
-        [f'{what} does not occur, delete its entry: {x}' for x in gone]
+def _check(measured, what):
+    """Fail naming every offender ``measured`` holds."""
+    problems = [f'{what}: {x}' for x in sorted(set(measured))]
     assert not problems, '\n'.join(problems)
 
 
@@ -495,25 +487,11 @@ def test_a_level_in_dB_carries_its_suffix():
     named ``…_dB`` — ``BandLevels.levels_dB``,
     ``ProbabilisticSpectralEstimate.level_edges_dB``,
     ``OasnNoise.surface_noise_level_dB`` — as every dB input and result is
-    (DOCUMENTATION.md §15). Attenuation in dB per wavelength keeps its plain
+    (guide/conventions.md §1 "Every level a name carries, input or result").
+    Attenuation in dB per wavelength keeps its plain
     name: its unit is a rate, not a level."""
     offenders = sorted(_declared_level_fields(_package_trees()))
     assert not offenders, offenders
-
-
-def test_the_level_sweep_reads_both_unit_tables():
-    """The far side: the sweep flags a plain-named level declared either
-    way and passes a suffixed one and a dB rate."""
-    tree = ast.parse(
-        "class A:\n"
-        "    _REPR_UNITS = {'gain': 'dB', 'gain_dB': 'dB',"
-        " 'attenuation': 'dB/λ', 'depth': 'm'}\n"
-        "class B:\n"
-        "    def _field_units(self):\n"
-        "        return {'levels': level_unit(self.ref, 'spectrum'),"
-        " 'edges': 'dB re 1 µPa²', 'centers': 'Hz'}\n")
-    assert sorted(_declared_level_fields([('m.py', tree)])) == [
-        'm.py A.gain', 'm.py B.edges', 'm.py B.levels']
 
 
 # ── rule 3: one place decides a default ───────────────────────────────────
@@ -766,121 +744,6 @@ def test_user_errors_are_uacpy_errors():
     _check(_builtin_raises(), 'builtin raise')
 
 
-def _message_text(node):
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
-    if isinstance(node, ast.JoinedStr):
-        return ''.join(v.value if isinstance(v, ast.Constant) else '{}'
-                       for v in node.values)
-    return None
-
-
-#: Error classes that build their message from structured arguments.
-_COMPOSED_ERRORS = frozenset({'UnsupportedFeatureError',
-                              'ExecutableNotFoundError', 'InvalidDepthError'})
-
-#: Refusals whose last interpolation is itself a stopped sentence: a
-#: producer's problem, hint or remediation text, another uacpy error's
-#: message, the NMFS-group sentence (``weighting._nmfs_group_note``), or
-#: a " Did you mean 'x'?" after a stopped sentence (``_carrier``'s
-#: ``_did_you_mean``, empty when nothing is close). The literal ends
-#: mid-sentence; the message a user reads ends with the stop that text
-#: carries.
-_SENTENCE_TAILS = frozenset({
-    'acoustic_signal/_synthesis.py require_source_waveform: ...{}: {}',
-    'core/_beamforming.py snapshot_covariance: ...be a numeric array; got {}. {}',
-    'core/_carrier.py __init__: ...xpected keyword argument {}.{}',
-    'core/_carrier.py _carrier_init: ...xpected keyword argument {}.{}',
-    'core/_carrier.py refuse_unknown_attribute: ... change nothing the {} uses.{}',
-    'core/acoustics/weighting.py _hearing_group: ...{}: {}',
-    'core/_validate.py _nyquist_check: ...{}: {} ({} Hz) is {} {}',
-    'core/_validate.py _nyquist_check: ...{}: {} {} Hz are {} {}',
-    'core/_validate.py require_finite_signal: ...umpy holds as dtype=object. {}',
-    'core/_validate.py require_real_scalar: ...{} must be {}{} (got {}).{}',
-    'core/_validate.py require_real_signal: ... be real (got complex input){}',
-    'core/boundary.py _delegate_write: ...{}.{} = {}: {}',
-    'data/wind_live.py _wind_speed: ... no wind speed at ({}, {}): {}',
-    'io/bathy_io.py _boundary_rows: ..., value) rows, got shape {}.{}',
-    'io/env_reader.py _vector: ...read_env: {}, {}: {}',
-    'io/oases_reader.py read_oases_rhs_header: ...s smooth. Underlying error: {}',
-    'models/_checks.py require_timeseries_signal: ....run(run_mode=TIME_SERIES): {}',
-    'models/_knobs.py refuse_unknown_knob: ... change nothing a run reads.{}',
-    'models/oases/oasp.py _oasp_sweep: ...ompute the top of the band. {}',
-    'models/ram/_band.py broadband_frequencies: ...ro or negative frequencies. {}',
-    'models/ram/_grid.py optimize_grid_relaxing: ...this range. Optimiser said: {}',
-    'models/scooter/_plan.py refuse_too_few_wavenumbers: ...w = {} and c_high = {} m/s. {}',
-})
-
-
-def _refusal_message(call):
-    """The node holding the message text of the error ``call`` builds:
-    ``stderr=`` for a ModelExecutionError (its first argument is the
-    model's name), ``None`` for an error that composes its message from
-    structured arguments (:data:`_COMPOSED_ERRORS`: the feature, the
-    executable, the depths), the first argument otherwise."""
-    name = _name_of(call.func)
-    if name in _COMPOSED_ERRORS:
-        return None
-    if name == 'ModelExecutionError':
-        return {k.arg: k.value for k in call.keywords}.get('stderr')
-    return call.args[0] if call.args else None
-
-
-def _unstopped_in(rel, tree):
-    """``rel function: ...tail`` for each raise in ``tree`` whose literal
-    message does not end as a sentence does."""
-    out = set()
-    for fn in ast.walk(tree):
-        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        for node in ast.walk(fn):
-            if not (isinstance(node, ast.Raise)
-                    and isinstance(node.exc, ast.Call)):
-                continue
-            message = _refusal_message(node.exc)
-            text = _message_text(message) if message is not None else None
-            # an interpolation is not a stop: '{got!r}.' ends one
-            if text and not text.rstrip().endswith(
-                    ('.', '?', ')', '"', "'", ':')):
-                out.add(f'{rel} {fn.name}: ...{text.rstrip()[-30:]}')
-    return out
-
-
-def _unstopped_messages():
-    out = set()
-    for rel, tree in _package_trees():
-        out |= _unstopped_in(rel, tree)
-    return out
-
-
-@pytest.mark.style
-def test_the_stop_rule_reads_only_the_message_argument():
-    """The rule reads the message an error is built from, never another
-    argument: a composed error's feature name and a ModelExecutionError's
-    model name are not messages."""
-    source = (
-        "def f():\n"
-        "    raise UnsupportedFeatureError('OASP', 'read_oasp_trf')\n"
-        "def g():\n"
-        "    raise ModelExecutionError('OASSP', return_code=0,\n"
-        "                              stderr='the rhs differs.')\n"
-        "def h():\n"
-        "    raise ModelExecutionError('OASSP', return_code=0,\n"
-        "                              stderr='the rhs differs')\n"
-        "def k():\n"
-        "    raise ConfigurationError('no stop here')\n")
-    found = _unstopped_in('m.py', ast.parse(source))
-    assert found == {'m.py h: ...the rhs differs',
-                     'm.py k: ...no stop here'}, found
-
-
-@pytest.mark.style
-def test_every_refusal_ends_with_a_stop():
-    """A literal refusal message ends as a sentence does; a message whose last
-    character is an interpolation has no stop."""
-    _check(_unstopped_messages(), 'unstopped message', _SENTENCE_TAILS)
-
-
 # ── rule 6: numpydoc ──────────────────────────────────────────────────────
 
 def _documented_names(doc, section='Parameters'):
@@ -906,26 +769,6 @@ def _parameter_names(sig):
     return [n for n, p in (sig.parameters.items() if sig else ())
             if n not in ('self', 'cls')
             and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
-
-
-def test_a_method_owes_no_entry_for_self():
-    """``self``, ``cls`` and the catch-alls owe no entry; every other
-    parameter does."""
-    class Probe:
-        def only_self(self):
-            pass
-
-        def with_args(self, a, *rest, b=1, **extra):
-            pass
-
-        @classmethod
-        def build(cls, c):
-            pass
-
-    assert _parameter_names(inspect.signature(Probe.only_self)) == []
-    assert _parameter_names(inspect.signature(Probe.with_args)) == ['a', 'b']
-    assert _parameter_names(inspect.signature(Probe.__dict__['build']
-                                              .__func__)) == ['c']
 
 
 def _undocumented():

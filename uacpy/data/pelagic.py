@@ -103,32 +103,45 @@ def _in_siliceous_belt(lat: float, lon: Optional[float]) -> bool:
 
 def pelagic_lithology(depth: float, lat: float,
                       lon: Optional[float] = None) -> str:
-    """Dominant deep-sea surficial lithology from water depth (m) and position.
+    """Return the dominant deep-sea lithology from water depth and position.
 
-    Both facies this returns are **deep-sea**: the siliceous belts and the
-    carbonate compensation depth are open-ocean features. Shelf sediment is
-    terrigenous and this model does not describe it, so a depth above the
-    conventional shelf break warns — the belt test fires first and
-    unconditionally, so a 80 m shelf point at 60 deg gets diatom ooze (phi
-    9.0), identical to a 4800 m abyssal one, and the warning says so.
-
-    ``lon`` restricts the *northern* siliceous belt to the subarctic Pacific
-    sector (see :data:`SILICEOUS_PACIFIC_LON`; the Southern Ocean belt is
-    circumglobal). Omitting it classifies on latitude alone, which counts the
-    carbonate-dominated subpolar North Atlantic as siliceous — pass the
-    longitude whenever the point has one.
-
-    It still returns a value: :func:`fetch_bottom_pelagic` is the last
-    fallback in the ``'auto'`` chain and is documented as never failing.
+    The siliceous belts first, then the carbonate compensation depth; both are
+    open-ocean facies, so the answer is never a shelf sediment. Never fails:
+    the last source of the ``'auto'`` chain.
 
     Parameters
     ----------
     depth : float
-        Water depth (m).
+        Water depth, m.
     lat : float
-        Latitude (deg).
+        Latitude, degrees.
     lon : float, optional
-        Longitude (deg); see below.
+        Longitude, degrees: confines the northern siliceous belt to the
+        subarctic Pacific. Default is None: latitude alone.
+
+    Returns
+    -------
+    str
+        The lithology, such as ``'diatom ooze'``, ``'calcareous ooze'`` or
+        ``'pelagic clay'``.
+
+    Warns
+    -----
+    ValidityWarning
+        A depth above the 200 m shelf break: the deep-sea rule's answer.
+
+    See Also
+    --------
+    pelagic_grain_size : Its ϕ.
+    fetch_seafloor_lithology : A mapped deep-sea lithology.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> uacpy.data.pelagic_lithology(3000.0, 0.0, -140.0)
+    'calcareous ooze'
+    >>> uacpy.data.pelagic_lithology(4800.0, 0.0, -140.0)
+    'pelagic clay'
     """
     if depth < SHELF_BREAK_DEPTH:
         warnings.warn(
@@ -147,19 +160,40 @@ def pelagic_lithology(depth: float, lat: float,
 
 def pelagic_grain_size(depth: float, lat: float,
                        lon: Optional[float] = None) -> float:
-    """Representative mean grain size ϕ for the pelagic lithology at a point.
+    """Return a representative mean grain size (ϕ) for the pelagic lithology.
 
-    ``lon`` is forwarded to :func:`pelagic_lithology` (Pacific-sector test of
-    the northern siliceous belt).
+    The lithology is :func:`pelagic_lithology`'s at the same point.
 
     Parameters
     ----------
     depth : float
-        Water depth (m).
+        Water depth, m.
     lat : float
-        Latitude (deg).
+        Latitude, degrees.
     lon : float, optional
-        Longitude (deg), for the Pacific-sector test.
+        Longitude, degrees, for the Pacific-sector test of the northern
+        siliceous belt. Default is None.
+
+    Returns
+    -------
+    float
+        Mean grain size, ϕ.
+
+    Warns
+    -----
+    ValidityWarning
+        A depth above the 200 m shelf break.
+
+    See Also
+    --------
+    pelagic_lithology : The lithology.
+    grain_size_to_geoacoustics : The ϕ as geoacoustics.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> uacpy.data.pelagic_grain_size(3000.0, 0.0, -140.0)
+    7.5
     """
     return _LITHOLOGY_PHI[pelagic_lithology(depth, lat, lon)]
 

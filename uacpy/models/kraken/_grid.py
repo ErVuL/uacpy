@@ -3,7 +3,6 @@ merged receiver/tabulation depths, the maximum range, the range segments of a
 field run, the size limits of field.exe's tabulation and ``.mod`` file and
 the blocks a band longer than field.exe reads whole runs in."""
 
-import math
 import numpy as np
 from typing import Optional, Tuple, Union
 from uacpy.models._budget import memory_budget
@@ -14,7 +13,7 @@ from uacpy.core.constants import DEFAULT_SOUND_SPEED
 from uacpy.core.exceptions import (ConfigurationError, FallbackWarning,
                                    NumericsWarning)
 from uacpy.io.oalib_writer import (
-    plan_multi_profile_media, at_mesh_count, at_mesh_floor, at_env_media,
+    plan_multi_profile_media, at_mesh_floor,
     reject_coarse_at_mesh, deck_depth, SOURCE_TYPE_CODE as _SOURCE_TYPE_CODE,
 )
 from uacpy.models.kraken._settings import KrakenLaunch
@@ -406,23 +405,6 @@ def single_profile_n_mesh(env, pinned_n_mesh, freq0
     return int(pinned_n_mesh)
 
 
-def band_mesh_floor_notice(counts, *, deck_frequency, lowest_frequency,
-                           model_name) -> Notice:
-    """``(note, warning)`` for an ``n_mesh`` of 0 the caller set on a band
-    deck where :func:`band_n_mesh` would give ``counts``: some medium is
-    solved on fewer than AT's 10 points at the band's lowest frequency."""
-    freq0, lowest = float(deck_frequency), float(lowest_frequency)
-    return Notice(
-        f"n_mesh=0 leaves a medium under 10 points at {lowest:g} Hz",
-        f"{model_name}(n_mesh=0): AT sizes each medium at the deck's "
-        f"frequency line, {freq0:g} Hz, and solves the band's {lowest:g} Hz "
-        f"on that count x {lowest:g}/{freq0:g} (kraken.f90:75, "
-        f"krakenc.f90:77), under the 10 points per medium "
-        f"misc/ReadEnvironmentMod.f90:105 requires. Leave n_mesh unset for "
-        f"the counts that keep 10 points there ({counts}, water first).",
-        NumericsWarning)
-
-
 def multi_profile_n_mesh(segments, freq, *, pinned_n_mesh) -> int:
     """``NG`` mesh count written on every medium line of a multi-profile
     ``.env``.
@@ -465,39 +447,6 @@ def multi_profile_n_mesh(segments, freq, *, pinned_n_mesh) -> int:
                         f"itself.",
         )
     return int(pinned_n_mesh)
-
-
-#: AT's least mesh count per medium, ``Nneeded = MAX( Nneeded, 10 )``
-#: (``misc/ReadEnvironmentMod.f90:105``).
-_AT_MESH_MIN_POINTS = 10
-
-
-def band_n_mesh(env, *, deck_frequency, lowest_frequency
-                ) -> Union[int, Tuple[int, ...]]:
-    """``NG`` of a band deck whose ``n_mesh`` is unset: one count per
-    medium, water first, or ``0`` when every medium is left to the binary.
-
-    AT sizes each medium once, at the deck's frequency line ``freq0``:
-    ``Nneeded = MAX( INT( thickness / ( c / freq0 / 20 ) ), 10 )``
-    (``misc/ReadEnvironmentMod.f90:101-108``, :func:`~uacpy.io.oalib_writer.
-    at_mesh_count`), and solves every frequency of
-    the band on ``INT( NG * NV * freq / freq0 )`` points
-    (``Kraken/kraken.f90:75``, ``Kraken/krakenc.f90:77``), so a frequency
-    below ``freq0`` gets fewer points than the 10 the reader requires. A
-    medium whose own ``Nneeded`` leaves fewer than 10 at the band's lowest
-    frequency gets the least count that leaves 10 there, computed as the
-    binary computes ``N``; every other medium gets 0 and the binary's own
-    count. ``(thickness, c)`` per medium is :func:`at_env_media`.
-    """
-    freq0 = float(deck_frequency)
-    lowest = float(lowest_frequency)
-    count = math.ceil(_AT_MESH_MIN_POINTS * freq0 / lowest)
-    while int(count * lowest / freq0) < _AT_MESH_MIN_POINTS:
-        count += 1
-    counts = tuple(
-        count if count > at_mesh_count(thickness, c, freq0) else 0
-        for thickness, c in at_env_media(env))
-    return counts if any(counts) else 0
 
 
 def multi_profile_media(segments):

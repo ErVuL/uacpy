@@ -39,28 +39,31 @@ frequency = 2000.0
 ranges = np.linspace(100.0, 60000.0, 600)
 alpha_dB_per_m = float(np.ravel(
     uacpy.Thorp().table(frequency, units='dB/m').data)[0])
-# The TL curve as a 1-D Field over range, the form a model returns
+# The TL curve as a 1-D Field over range, the form a model returns. It
+# carries its source's level, here the target's radiated level.
 tl = uacpy.Field(data=20.0 * np.log10(ranges) + alpha_dB_per_m * ranges,
-                 coords={'range': ranges}, kind='pressure', unit='dB')
+                 coords={'range': ranges}, kind='pressure', unit='dB',
+                 source_level_dB=140.0)
 
 # Detection threshold for Pd=0.5, Pf=1e-4 over a 100 Hz / 1 s integration.
 threshold = sonar.detection_threshold_energy(0.5, 1e-4, bandwidth=100.0,
                                              integration_time=1.0)
 
 passive_se = sonar.passive_signal_excess_field(
-    tl, source_level_dB=140.0, noise_level_dB=60.0, directivity_index_dB=15.0,
+    tl, noise_level_dB=60.0, directivity_index_dB=15.0,
     detection_threshold_dB=threshold)
 
-# Active: the echo competes with bottom reverberation as well as noise. The
-# grazing angle is set by a sonar 100 m above the seafloor.
+# Active: the same loss from the sonar's own 220 dB projector. The echo
+# competes with bottom reverberation as well as noise. The grazing angle is
+# set by a sonar 100 m above the seafloor.
 grazing = np.rad2deg(np.arctan2(100.0, ranges))
 reverberation = sonar.boundary_reverberation(
     ranges, 220.0, sonar.lambert_bottom(grazing), pulse_length=0.05,
     horizontal_beamwidth=0.1, tl_dB=tl.data)
 active_se = sonar.active_signal_excess_field(
-    tl, source_level_dB=220.0, target_strength_dB=10.0, noise_level_dB=60.0,
-    directivity_index_dB=15.0, reverberation_level_dB=reverberation,
-    detection_threshold_dB=threshold)
+    tl.replace(source_level_dB=220.0), target_strength_dB=10.0,
+    noise_level_dB=60.0, directivity_index_dB=15.0,
+    reverberation_level_dB=reverberation, detection_threshold_dB=threshold)
 print(f"  DT = {threshold:.1f} dB → passive detection range "
       f"{sonar.detection_ranges_field(passive_se) / 1000:.2f} km, active "
       f"{sonar.detection_ranges_field(active_se) / 1000:.2f} km")
@@ -88,7 +91,10 @@ env = uacpy.Environment(
     bottom=uacpy.BoundaryProperties(sound_speed=1600.0, density=1.5,
                                     attenuation=0.5),
     absorption=uacpy.Thorp())       # the volume loss Part 1's curve carries
-source = uacpy.Source(depths=18.0, frequencies=frequency)   # inside the duct
+# Inside the duct. Its level is the target's radiated level, which the
+# run's TL field carries to the passive budget.
+source = uacpy.Source(depths=18.0, frequencies=frequency,
+                      source_level_dB=125.0)
 # Ranges start at 200 m, where the seafloor patch is seen at 42° grazing,
 # inside the 45° Lambert's law holds to.
 receiver = uacpy.Receiver(depths=np.linspace(0.0, 200.0, 201),
@@ -99,15 +105,17 @@ tl_field = uacpy.Bellhop(backend='fortran').run(
     env, source, receiver, run_mode=uacpy.RunMode.INCOHERENT_TL)
 
 se_passive = sonar.passive_signal_excess_field(
-    tl_field, source_level_dB=125.0, noise_level_dB=75.0, directivity_index_dB=15.0,
+    tl_field, noise_level_dB=75.0, directivity_index_dB=15.0,
     detection_threshold_dB=threshold)
 # A geometric-regime target strength (Urick Table 9.1) instead of an assumed
 # number: a 1.5 m × 5 m rigid cylinder at broadside.
 target_strength = sonar.ts_cylinder(1.5, 5.0, frequency=frequency)
+# The active budget reads the same TL field at the projector's 190 dB.
 # Reverberation uses the same modelled TL as the echo, evaluated at the
 # seafloor where the scattering patch sits. The 18 m source is 182 m above it.
 se_active = sonar.active_signal_excess_field(
-    tl_field, source_level_dB=190.0, target_strength_dB=target_strength,
+    tl_field.replace(source_level_dB=190.0),
+    target_strength_dB=target_strength,
     noise_level_dB=75.0, directivity_index_dB=15.0,
     reverberation_level_dB=sonar.boundary_reverberation(
         np.hypot(receiver.ranges, 182.0), 190.0,        # slant range to the seabed

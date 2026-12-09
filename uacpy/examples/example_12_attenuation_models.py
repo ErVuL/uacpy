@@ -138,7 +138,7 @@ fig.savefig(OUT / 'example_12c_unit_conversions.png', dpi=150,
 plt.close(fig)
 
 # α(z, f): a depth axis on Francois-Garrison, T, S, pH held constant, so only
-# the pressure terms vary (docs/guide/environment.md): α(f) at four depths
+# the pressure terms vary: α(f) at four depths
 fg_depths = np.linspace(0.0, 4000.0, 81)
 deep_francois = uacpy.FrancoisGarrison(temperature=TEMPERATURE,
                                        salinity=SALINITY, pH=PH)

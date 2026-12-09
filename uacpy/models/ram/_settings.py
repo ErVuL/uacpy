@@ -196,11 +196,14 @@ class RamSettings(EngineSettings):
     c0_origin : str
         ``'RAM(c0=…)'`` or Lytaev (2023) Eq. (15).
     fc, q_factor, record_duration : float or None
-        The ``(fc, Q, T)`` sweep the band is marched as (mpiramS reads it
-        from ``in.pe``; the Collins loop marches its bins). ``(fc, 1e6, 1)``
-        on an mpiramS TL run, whose sweep is the one bin at fc. ``None`` on a
-        Collins TL run, and ``q_factor`` / ``record_duration`` ``None`` for a non-uniform Collins
-        band, which no sweep describes.
+        The ``(fc, Q, T)`` sweep the band is marched as, derived from the
+        band (:func:`~uacpy.models.ram._band.array_sweep`): mpiramS reads it
+        from ``in.pe`` and marches its bins, a superset of the band's that
+        the result is trimmed back to; the Collins backends march the band's
+        own bins, one launch each. ``(fc, 1e6, 1)`` on an mpiramS TL run,
+        whose sweep is the one bin at fc. ``None`` on a Collins TL run, and
+        ``q_factor`` / ``record_duration`` ``None`` for a non-uniform
+        Collins band, which no sweep describes.
     bandwidth, df : float or None
         Width (Hz) of the marched band and its bin spacing; ``df`` is
         ``None`` for a non-uniform band. ``None`` on a TL run.
@@ -499,8 +502,6 @@ class RamKnobs:
     attribute is ``None``)."""
     model_name: str
     backend: Optional[str]
-    q_factor: Optional[float]
-    record_duration: Optional[float]
     accuracy: float
     accuracy_pinned: bool
     absorber_attenuation: Optional[float]

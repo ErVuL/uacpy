@@ -96,7 +96,8 @@ class TestOASTWarnings:
         said = [str(w.message) for w in rec
                 if 'native FFT range grid' in str(w.message)]
         # The one-wavelength threshold is labelled as uacpy's guidance; the
-        # measured errors live in docs/models/oases.md.
+        # measured errors live in
+        # reference/models/oases.md §Gotchas "OAST interpolates in dB".
         assert "uacpy's guidance" in said[0] and 'p90' not in said[0]
 
 
@@ -124,10 +125,7 @@ class TestOASPOptionGuard:
     @staticmethod
     def _run(options):
         env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
-        # A multi-frequency Source, so the option guard (which raises before
-        # any solver runs) isn't preceded by the auto-derived-frequencies
-        # warning — keeps this guard test free of incidental warnings.
-        src = uacpy.Source(depths=20.0, frequencies=np.array([40.0, 60.0]))
+        src = uacpy.Source(depths=20.0)
         rcv = uacpy.Receiver(depths=np.array([50.0]), ranges=np.array([1000.0]))
         OASP(options=options).run(
             env, src, rcv, run_mode=RunMode.TIME_SERIES,
@@ -171,7 +169,8 @@ class TestOASPOptionGuard:
 
     @pytest.mark.parametrize("options", ['N', 'N T', 'NT'])
     def test_custom_options_without_J_under_auto_sampling_raise(self, options):
-        """oases.md §11: dropping 'J' under automatic wavenumber sampling
+        """The ``OASP`` docstring, Raises: dropping 'J' under automatic
+        wavenumber sampling
         enables the complex frequency contour (OMEGIM ≠ 0) by the back
         door — the same offset 'O' applies — which the time-series
         synthesis cannot undo. Only the OASSP twin of this guard was
@@ -342,7 +341,7 @@ class TestOASPNearestBinSubstitution:
                       rms_roughness=0.5, mean_field=mean)
         t = np.arange(40) / 400.0
         broadband = (RunMode.BROADBAND, [90.0, 100.0, 110.0], {})
-        time_series = (RunMode.TIME_SERIES, 100.0, dict(
+        time_series = (RunMode.TIME_SERIES, None, dict(
             source_waveform=np.hanning(40) * np.sin(2 * np.pi * 100.0 * t),
             sample_rate=400.0, output_duration=0.1))
         # BROADBAND, TIME_SERIES, BROADBAND: each run's notice follows its
@@ -882,8 +881,8 @@ class TestTheOaspDeckIsWrittenFromTheResolvedSettings:
                                ranges=[200.0, 600.0, 1000.0]))
 
     def test_block_viii_is_the_settings_sweep(self, tmp_path):
-        model = OASP(verbose=False, n_time_samples=256, work_dir=tmp_path)
-        carriers = self._carriers()
+        model = OASP(verbose=False, work_dir=tmp_path)
+        carriers = self._carriers(np.linspace(30.5, 71.25, 9))
         engine = model.run_settings(*carriers, RunMode.BROADBAND).engine
         _quiet_run(model.run, *carriers, RunMode.BROADBAND)
         deck = (tmp_path / 'oasp_run.dat').read_text().splitlines()
@@ -898,15 +897,13 @@ class TestTheOaspDeckIsWrittenFromTheResolvedSettings:
         (dict(run_mode=RunMode.BROADBAND), 100.0),
         (dict(run_mode=RunMode.BROADBAND), np.linspace(30.5, 71.25, 9)),
         (dict(), 100.0),
-        # The pinned n_time_samples fixes the record: output_duration=
-        # beside it is refused, naming both.
         (dict(run_mode=RunMode.TIME_SERIES,
               source_waveform=np.hanning(40) * np.sin(
                   2 * np.pi * 100.0 * np.arange(40) / 400.0),
-              sample_rate=400.0), 100.0),
+              sample_rate=400.0), None),
     ], ids=['default-sweep', 'band', 'coherent-tl', 'time-series'])
     def test_the_settings_frequencies_are_the_trf_axis(self, kw, frequencies):
-        model = OASP(verbose=False, n_time_samples=64)
+        model = OASP(verbose=False)
         carriers = self._carriers(frequencies)
         want = _quiet_run(model.run_settings, *carriers, **kw)
         result = _quiet_run(model.run, *carriers, **kw)

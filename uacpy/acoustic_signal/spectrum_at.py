@@ -42,71 +42,55 @@ _COINCIDENT_IMAGE_TOL = 1e-9
 
 def tone_phasor(data, times, frequency, *, window: str = _TONE_WINDOW,
                 axis: int = -1):
-    """Complex amplitude and phase of one tone in a record: the weighted
-    least-squares fit of ``Re(A·e^{2πift})`` at the known ``frequency``.
+    """Complex amplitude of one tone in a record: the windowed least-squares fit of ``Re(A e^(2 pi i f t))``.
 
-    For a complex record (baseband or analytic) the fit is the windowed
-    transform evaluated **at** ``frequency``,
-
-    .. math::
-        A = \\frac{1}{\\sum w}\\sum_n x_n w_n e^{-2\\pi i f t_n},
-
-    since ``A·e^{2πift}`` puts all of ``A`` at ``+f``; an analytic signal
-    ``data + i·H{data}`` returns the same phasor as its real part, and
-    ``frequency`` may be negative.
-
-    For a real record the tone is ``(A·e^{2πift} + A*·e^{-2πift})/2``, so
-    twice that transform, ``E = 2·X/Σw``, is ``A + A*·ρ`` with
-    ``ρ = Σ w e^{-4πift} / Σ w`` the weight of the negative-frequency image.
-    Solving that pair of equations, ``A = (E − E*·ρ)/(1 − |ρ|²)``, is the
-    least-squares fit of ``α₁cos + α₂sin`` at the known frequency, weighted
-    by the window: Kay, *Fundamentals of Statistical Signal Processing*
-    Vol. III, Algorithm 9.2 (``(HᵀH)⁻¹Hᵀx``), whose approximation
-    ``(2/N)·Σ x e^{-j2πf0n}`` "is recognized as the Fourier transform of the
-    data", and of which Algorithm 9.3 says the matrix form is needed "to
-    avoid the 'interference' for the complex components of the real
-    sinusoid at frequencies near 0 or 1/2". Away from 0 Hz and Nyquist
-    ``|ρ|`` is negligible and ``A`` is ``E``; near them it is not — under
-    Hann on a 1 s record (1 Hz bins), ``|ρ|`` is 0.85 at 0.25 Hz, 0.50 at
-    0.5 Hz, 0.17 at 0.75 Hz, 0.024 at 1.25 Hz and 0.008 at 1.75 Hz
-    (measured), and the same distance below Nyquist gives the same. At
-    0 Hz, and at Nyquist on a uniform grid, ``|ρ| = 1``: the image coincides
-    with the tone and only its in-phase part is observable, so ``A = E/2``
-    (the in-phase part, quadrature zero) with a ``NumericsWarning`` saying
-    so.
-
-    The transform is evaluated **at** ``frequency``, not sampled at the
-    nearest DFT bin. Off a bin, ``X[k]`` is a leakage sample of the window
-    transform — neither the phasor at ``frequency`` nor the one at
-    ``freqs[k]``. A model-produced trace picks its own ``nt`` and ``fs``,
-    so the frequency of interest is essentially never on a bin, and the
-    nearest-bin answer is wrong by a growing amount across the bin:
-    measured against this sum, ``-0.056 dB`` and ``18°`` at a tenth of a
-    bin, ``-1.418 dB`` and ``89.8°`` at half of one. **The phase reaches
-    90° before the level has moved 1.5 dB**, which is why a level check
-    alone does not find it.
+    Evaluated at ``frequency``, not at the nearest DFT bin; a real record's
+    negative-frequency image is solved out.
 
     Parameters
     ----------
     data : array_like
-        The record. ``axis`` is time; every other axis is carried through.
+        The record, real or complex; ``axis`` is time.
     times : array_like
-        Time of each sample (s), one per sample along ``axis``. Passed
-        rather than derived, so a record that does not start at zero
-        carries its own offset into the phase.
+        Time of each sample, s, one per sample along ``axis``.
     frequency : float
-        The tone (Hz).
+        The tone, Hz; may be negative for a complex record.
     window : {'hann', 'hamming', 'blackman', 'tukey', 'boxcar'}, optional
-        Window across the record, the weights of the fit. Default
-        ``'hann'``, which ``None`` also selects; ``'boxcar'`` is the
-        unweighted fit.
-    axis : int, default -1
-        Time axis.
+        Weights of the fit; None is ``'hann'``, ``'boxcar'`` unweighted.
+        Default is ``'hann'``.
+    axis : int, optional
+        Time axis. Default is -1.
 
     Returns
     -------
     ndarray or complex
-        The phasor, with ``axis`` removed.
+        The phasor, ``axis`` removed.
+
+    Raises
+    ------
+    ConfigurationError
+        ``array_axis.not_an_integer``, ``array_axis.out_of_range``; without a code: ``data`` without a time axis, ``times`` not
+        one per sample, a non-finite ``frequency``, an unknown window, a span
+        too short for it.
+
+    Warns
+    -----
+    NumericsWarning
+        A real tone at 0 Hz or the Nyquist frequency (in-phase part only), or
+        a span too narrow to taper.
+
+    See Also
+    --------
+    waveform_spectrum_at : A waveform's spectrum at any frequencies.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> t = np.arange(1000) / 1000.0
+    >>> A = sig.tone_phasor(np.cos(2 * np.pi * 50.0 * t + 0.3), t, 50.0)
+    >>> round(float(abs(A)), 6), round(float(np.angle(A)), 6)
+    (1.0, 0.3)
     """
     return _tone_phasor(data, times, frequency, window=window, axis=axis)
 
@@ -182,46 +166,44 @@ def _chirp_step(freqs: np.ndarray, n: int, sample_rate: float) -> Optional[float
 def waveform_spectrum_at(
     waveform: np.ndarray, sample_rate: float, frequencies: np.ndarray,
 ) -> np.ndarray:
-    """Spectrum ``S(f)`` of a sampled waveform, at arbitrary frequencies.
+    """Spectrum ``S(f) = (1/fs) sum w[n] exp(-2 pi i f n/fs)`` of a sampled waveform, at any frequencies.
 
-    The vector counterpart of :func:`tone_phasor`: that one gives the
-    phasor of a single tone in a record, this one gives the waveform's own
-    spectrum wherever you ask for it. Both evaluate the transform AT the
-    frequency rather than sampling a DFT bin.
-
-    Evaluates the DTFT of the sampled waveform directly::
-
-        S(f) = (1/fs) * sum_n w[n] exp(-2 pi i f n / fs)
-
-    which reproduces ``rfft(w)/fs`` exactly on the waveform's own DFT grid and
-    stays exact off it. Interpolating the rfft samples instead is only correct
-    when the two grids coincide: linear interpolation is a convolution with a
-    triangular kernel in frequency, i.e. a ``sinc^2(pi df_src t)`` taper
-    anchored at ``t = 0`` plus periodisation at ``1/df_src`` in time. On a
-    half-bin-offset grid that is a >100% median error in ``S(f)``.
-
-    Every waveform is evaluated on ``[-fs/2, fs/2]``; frequencies outside it
-    return 0 — a band-limited source carries no out-of-band energy, and the
-    DTFT would alias there. A real waveform's transform is conjugate
-    symmetric, ``S(-f) = conj(S(f))`` (Oppenheim, Willsky & Nawab, *Signals
-    and Systems*, §5.3.4; Abraham, *Underwater Acoustic Signal Processing*,
-    §7.3.1), and the sum above gives exactly that at a negative frequency:
-    redundant with the positive half, not zero. A complex (baseband or
-    analytic) waveform has independent content at ``-f`` and ``+f``.
+    Equals ``rfft(w)/fs`` on the waveform's own bins and stays exact off
+    them; zero outside ``[-fs/2, fs/2]``.
 
     Parameters
     ----------
     waveform : array_like
-        The sampled waveform, real or complex, 1-D, non-empty and finite.
+        The waveform, real or complex, 1-D, non-empty, finite.
     sample_rate : float
-        Sample rate (Hz), finite and > 0.
+        Sample rate, Hz.
     frequencies : array_like
-        Frequencies (Hz) to evaluate at, finite.
+        Frequencies to evaluate at, Hz, finite.
 
     Returns
     -------
     ndarray
-        Complex ``S(f)``, one entry per ``frequencies``.
+        Complex ``S(f)``, one per frequency.
+
+    Raises
+    ------
+    ConfigurationError
+        ``signal.not_an_array``, ``signal.empty``, ``signal.not_finite`` (``waveform``), ``value.not_positive``, ``value.not_finite``, ``value.not_a_number`` (``sample_rate``); without a code:
+        a waveform not 1-D, non-finite ``frequencies``.
+
+    See Also
+    --------
+    tone_phasor : One tone's phasor in a record.
+    synthesize_time_series : Uses it for the source spectrum.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> S = sig.waveform_spectrum_at(np.array([1.0, 0.0, 0.0, 0.0]), 1000.0,
+    ...                              np.array([0.0, 100.0]))
+    >>> np.round(np.abs(S), 6).tolist()
+    [0.001, 0.001]
     """
     who = "waveform_spectrum_at"
     fs = require_positive_finite_scalar(sample_rate, who, "sample_rate",

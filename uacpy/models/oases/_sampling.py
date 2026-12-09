@@ -8,10 +8,7 @@ from typing import NamedTuple, Optional, Tuple
 
 import numpy as np
 
-from uacpy.models._knobs import whole_count
-from uacpy.core.exceptions import ConfigurationError
-from uacpy.io.oases_writer import (_OASES_MAX_TIME_SAMPLES,
-                                    _OASES_MAX_WAVENUMBERS)
+from uacpy.io.oases_writer import _OASES_MAX_WAVENUMBERS
 
 
 # OASES' wavenumber-array bound ``_OASES_MAX_WAVENUMBERS`` (imported from the
@@ -504,33 +501,3 @@ def _oasp_marched_frequencies(n_time_samples: int, freq_min: float,
     return np.array([(k - 1) / (grid.time_step * grid.n_time_samples)
                      for k in range(grid.first_bin, grid.last_bin + 1)],
                     dtype=np.float64)
-
-
-def check_power_of_two_time_samples(name: str, n_time_samples) -> None:
-    """Refuse an ``n_time_samples`` the deck cannot carry as given: not a
-    whole number of at least 2, not a power of two, or past the transform
-    bound ``2*NP``. oasp.tex:129 states ``NT = 2^M``, and OASP changes any
-    other count to the next power of two (unoasp22.f:222-232) and clamps it
-    to ``2*NP`` (unoasp22.f:234), the writer's checks
-    (:func:`~uacpy.io.oases_writer._check_n_time_samples`), made here
-    before the deck is written."""
-    whole_count(name, n_time_samples, 2)
-    n = int(n_time_samples)
-    if n > _OASES_MAX_TIME_SAMPLES:
-        raise ConfigurationError(
-            f"{name}={n} exceeds OASES' transform bound 2*NP = "
-            f"{_OASES_MAX_TIME_SAMPLES} (oases/src/compar.f:37-38); the "
-            f"binary clamps NX to it silently (unoasp22.f:234), so every bin "
-            f"would sit at another spacing than {n} implies.",
-            remediation=(f"Pass n_time_samples <= {_OASES_MAX_TIME_SAMPLES}, "
-                         f"or lengthen time_step to cover the same "
-                         f"duration."),
-            code='time_samples.above_bound', parameter='n_time_samples')
-    if n & (n - 1):
-        up = 1 << (n - 1).bit_length()
-        raise ConfigurationError(
-            f"{name}={n} is not a power of two: oasp.tex:129 states "
-            f"NT = 2^M, and OASP changes any other count to the next one "
-            f"(unoasp22.f:222-232).",
-            remediation=f"Pass n_time_samples={up} or {up // 2}.",
-            code='time_samples.not_power_of_two', parameter='n_time_samples')

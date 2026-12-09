@@ -46,36 +46,47 @@ _cache.register_cache(_CLIM.clear)
 
 def download_wind_db(cache_dir=None, *, url: Optional[str] = None,
                      timeout=300.0, verbose=False):
-    """Cache NOAA/NCEI's published wind climatology and return its path.
+    """Cache NOAA/NCEI's 1991-2020 monthly wind climatology.
 
-    Downloads :data:`NBS_CLIMATOLOGY_URL` and writes
-    ``<cache>/wind/wind_climatology.npz`` (arrays ``lat``, ``lon``, ``speed``
-    of shape ``(12, nlat, nlon)``, and ``years``). One request for a file NOAA
-    has already averaged over 1991-2020.
-
-    The file carries ``u_wind``, ``v_wind``, ``mask`` and ``windspeed`` on a
-    ``(month, zlev, lat, lon)`` grid; only ``windspeed`` is cached, and the
-    ``zlev`` axis (one level, 10 m) is dropped, so the cache keeps
-    ``(12, nlat, nlon)``. The download itself is deleted afterwards: it is
-    237 MB against the ~28 MB the cache keeps.
-
-    ``url`` fetches that address instead of :data:`NBS_CLIMATOLOGY_URL` — a
-    mirror, or a copy staged on an http server of your own. It has to carry
-    the same ``windspeed`` variable on the same ``(month, zlev, lat, lon)``
-    grid, and :data:`NBS_CLIMATOLOGY_YEARS` still names the period recorded
-    in the cache.
+    Writes ``wind_climatology.npz``: ``lat``, ``lon``, ``speed`` of shape
+    ``(12, nlat, nlon)`` (the 10 m ``windspeed`` only) and ``years``. The
+    237 MB download is deleted after; the cache keeps about 28 MB.
 
     Parameters
     ----------
-    cache_dir : str or Path, optional
-        Directory to write into; ``None`` is the dataset's own directory under
-        the cache root (:func:`dataset_root`).
+    cache_dir : str or path-like, optional
+        Directory to write into. Default is None: ``dataset_root('wind')``.
     url : str, optional
-        The one address to fetch; ``None`` is :data:`NBS_CLIMATOLOGY_URL`.
+        The one address to fetch (a mirror); it must carry the same
+        ``windspeed`` grid, and ``NBS_CLIMATOLOGY_YEARS`` still names the
+        period. Default is None: ``NBS_CLIMATOLOGY_URL``.
     timeout : float, optional
-        Network timeout in seconds. Default 300.
+        Network timeout of the download, s. Default is 300.0.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
+
+    Returns
+    -------
+    pathlib.Path
+        The path: the climatology file.
+
+    Raises
+    ------
+    DataFetchError
+        The download fails.
+
+    See Also
+    --------
+    fetch_wind : Reads it with ``source='local'``.
+    dataset_root : Where it is written.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> path = uacpy.data.download_wind_db()  # doctest: +SKIP
+    >>> uacpy.data.dataset_root('wind').name
+    'wind'
     """
     from uacpy.data._netcdf import netcdf_lock, open_netcdf
 

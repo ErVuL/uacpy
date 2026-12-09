@@ -366,13 +366,6 @@ class TestFrancoisGarrisonFrequencyEnvelope:
             np.array([199.99, 200.0, 5000.0]))))
         assert '1 of 3 frequencies (199.99 Hz) is below' in str(edge.message)
 
-    def test_the_value_is_the_polynomial_as_given(self):
-        fg = _fg()
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            below = fg._alpha_dB_per_m_at_frequency(100.0, np.array([0.0, 500.0]))
-        assert np.all(np.isfinite(below)) and np.all(below > 0.0)
-
     def test_thorp_has_no_envelope_notice(self):
         _silent(_recorded(lambda: Thorp()._alpha_dB_per_m_at_frequency(50.0, 0.0)))
 

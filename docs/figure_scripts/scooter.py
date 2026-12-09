@@ -1,4 +1,4 @@
-"""Figures for ``docs/models/scooter.md``.
+"""Figures for ``docs/reference/models/scooter.md``.
 
 The code here is the code shown on the page: each builder is the worked
 example, so a figure cannot drift from the snippet that claims to produce it.
@@ -7,20 +7,16 @@ example, so a figure cannot drift from the snippet that claims to produce it.
 from __future__ import annotations
 
 import tempfile
-import warnings
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 
-from figure_scripts._common import (
-    WIDE, layered_elastic, shallow_water, sloping_shelf,
-)
+from figure_scripts._common import WIDE, shallow_water
 
-import uacpy
 from uacpy.io import read_grn_file
-from uacpy.models import Bellhop, Kraken, RunMode, Scooter
-from uacpy.plot import plot_greens_function, shared_colorbar
+from uacpy.models import Kraken, RunMode, Scooter
+from uacpy.plot import plot_greens_function
 
 
 
@@ -118,214 +114,7 @@ def greens_function():
     return fig
 
 
-def phase_speed_window():
-    """What ``c_low`` / ``c_high`` include in the wavenumber integral.
-
-    The window is the integration interval: ``k`` runs from ``ω/c_high`` to
-    ``ω/c_low``, and everything outside it is simply not computed. Raising
-    ``c_low`` truncates the high-``k`` end (the best-trapped modes);
-    lowering ``c_high`` truncates the low-``k`` end (near-cutoff modes and
-    the continuum that leaks into the seabed).
-    """
-    env, source, _ = shallow_water()
-    line = uacpy.Receiver(depths=50.0, ranges=np.linspace(50.0, 5000.0, 400))
-    cases = [('default — 1341 m/s to unbounded', {}, 'C0'),
-             ('c_high=1600', {'c_high': 1600.0}, 'C1'),
-             ('c_low=1520', {'c_low': 1520.0}, 'C2')]
-    freq = float(source.frequencies[0])
-
-    fig, axes = plt.subplots(1, 2, figsize=(11.0, 4.4))
-    for label, knobs, colour in cases:
-        tl, grn = run_with_greens_function(env, source, line, **knobs)
-        k = grn.wavenumbers()
-        if not knobs:
-            plot_greens_function(grn, ax=axes[0],
-                                 depth=float(grn.receiver_depths[0]),
-                                 title='What each window leaves out')
-            axes[0].lines[-1].set(color=colour, linewidth=0.9, zorder=3)
-            k_full = k
-        else:
-            span = ((k_full[0], k[0]) if 'c_high' in knobs
-                    else (k[-1], k_full[-1]))
-            axes[0].axvspan(*span, color=colour, alpha=0.22, zorder=1,
-                            label=f'excluded by {label}')
-        tl.plot(ax=axes[1], color=colour, linewidth=1.0,
-                label=f"{label} — {len(grn.phase_speeds)} k-samples",
-                title='Resulting TL at 50 m depth')
-
-    axes[0].set_xlim(k_full[0], k_full[-1])
-    axes[0].title.set(fontweight='bold', fontsize=11)
-    axes[0].set_ylim(-60, 3)
-    axes[0].legend(fontsize=8, loc='lower center')
-    top = axes[0].secondary_xaxis(
-        'top', functions=(lambda x: 2.0 * np.pi * freq / np.maximum(x, 1e-9),
-                          lambda c: 2.0 * np.pi * freq / np.maximum(c, 1e-9)))
-    # The window runs to k = 0 (c_high unbounded), where c = ω/k diverges:
-    # name the phase speeds worth reading rather than let the locator
-    # crowd ticks into the k -> 0 end.
-    top.set_xticks(PHASE_SPEED_TICKS)
-    top.set_xlabel('Phase speed $c = \\omega/k$ (m/s)')
-
-    axes[1].title.set(fontweight='bold', fontsize=11)
-    axes[1].legend(fontsize=8)
-
-    fig.suptitle('Scooter — the phase-speed window bounds the wavenumber '
-                 'integral', fontweight='bold', fontsize=13)
-    fig.tight_layout()
-    return fig
-
-
-def elastic_seabed():
-    """A layered seabed, and what turning its shear on costs.
-
-    Top: the shared 8 m-sand-over-granite column, layer stack intact —
-    Scooter meshes the sediment as a second medium instead of collapsing
-    it. Bottom: the same presets rebuilt with ``elastic=True``, so the
-    granite carries a 3000 m/s shear speed and the sand a slow one. Shear
-    opens a loss channel no fluid seabed has.
-    """
-    env, source, receiver = layered_elastic()
-    tl = Scooter().run(env, source, receiver)
-    elastic = uacpy.Environment(
-        name='Layered seabed, shear on',
-        bathymetry=env.bathymetry, ssp=env.ssp,
-        bottom=uacpy.SeabedColumn.from_presets(
-            layers=[('sand', 8.0)], halfspace='granite', elastic=True),
-    )
-    line = uacpy.Receiver(depths=50.0, ranges=np.linspace(50.0, 5000.0, 400))
-
-    fig, axes = plt.subplots(2, 1, figsize=(9.0, 6.8),
-                             gridspec_kw={'height_ratios': [1.5, 1.0]})
-    tl.plot(env=env, source=source, ax=axes[0], show_colorbar=True)
-    axes[0].set_title('8 m sand layer over a granite basement, 200 Hz',
-                      fontweight='bold', fontsize=11)
-    for label, e, colour in (('fluid seabed (no shear)', env, 'C0'),
-                             ('elastic=True — $c_s$ = 3000 m/s in the '
-                              'granite', elastic, 'C3')):
-        Scooter().run(e, source, line).plot(
-            ax=axes[1], color=colour, linewidth=1.0, label=label,
-            title='TL at 50 m depth, with and without shear')
-    axes[1].title.set(fontweight='bold', fontsize=11)
-    axes[1].legend(fontsize=8)
-    # The cut IS the map's own row at 50 m, so the two range axes have to line
-    # up; the map's colourbar was taken out of its width alone. An invisible
-    # bar takes the identical slice out of the cut.
-    fig.colorbar(axes[0].collections[0], ax=axes[1],
-                 fraction=0.046, pad=0.02).ax.set_visible(False)
-    fig.suptitle('Scooter — layered and elastic seabeds, meshed directly',
-                 fontweight='bold', fontsize=13)
-    fig.tight_layout()
-    return fig
-
-
-def benchmark():
-    """Scooter as the reference: two approximations measured against it.
-
-    Kraken discards the continuous spectrum and keeps a finite mode sum;
-    Bellhop replaces the wave equation with rays. Scooter does neither, so
-    the gap to it is the error each approximation costs.
-    """
-    env, source, _ = shallow_water()
-    line = uacpy.Receiver(depths=50.0, ranges=np.linspace(50.0, 5000.0, 400))
-    reference = Scooter().run(env, source, line)
-    others = [('Kraken (normal modes)', Kraken(), 'C1'),
-              ('Bellhop (hat beams)', Bellhop(n_beams=3000), 'C2')]
-
-    # The lower panel is as tall as its axis caption needs.
-    fig, axes = plt.subplots(2, 1, figsize=(9.5, 7.6), sharex=True,
-                             gridspec_kw={'height_ratios': [1.5, 1.0]})
-    reference.plot(ax=axes[0], color='C0', linewidth=1.4,
-                   label='Scooter (wavenumber integration)')
-    for label, model, colour in others:
-        tl = model.run(env, source, line)
-        tl.plot(ax=axes[0], color=colour, linewidth=0.9, alpha=0.85,
-                label=label, title='Transmission loss at 50 m depth')
-        uacpy.metrics.tl_difference(tl, reference).plot(
-            ax=axes[1], color=colour, linewidth=0.9, label=label,
-            title='Departure from the reference')
-    axes[0].set_xlabel('')
-    for ax in axes:
-        ax.title.set(fontweight='bold', fontsize=11)
-        ax.legend(fontsize=8)
-
-    fig.suptitle('Scooter — the answer the other models are checked against, '
-                 '200 Hz', fontweight='bold', fontsize=13)
-    fig.tight_layout()
-    return fig
-
-
-def range_collapse():
-    """What a stratified solver does with a sloping shelf.
-
-    Scooter integrates over one horizontal wavenumber axis, which only
-    exists if the medium is stratified. uacpy collapses the bathymetry to a
-    single depth and warns; the panels are the price of that collapse.
-    """
-    env, source, receiver = sloping_shelf()
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore')
-        flat = Scooter().run(env, source, receiver)
-        sloped = Bellhop(n_beams=3000).run(env, source, receiver)
-
-    fig, axes = plt.subplots(2, 1, figsize=(9.0, 6.6), sharex=True,
-                             sharey=True)
-    flat.plot(ax=axes[0], env=env, seabed='line', source=source,
-              show_colorbar=False)
-    axes[0].set_title(f"Scooter — flat {env.depth:.0f} m "
-                      "(collapse method='max'); line = the real seafloor",
-                      fontweight='bold', fontsize=11)
-    axes[0].set_xlabel('')
-
-    sloped.plot(env=env, source=source, ax=axes[1], show_colorbar=False)
-    axes[1].set_title('Bellhop — the same shelf, range dependence kept',
-                      fontweight='bold', fontsize=11)
-
-    fig.suptitle('Scooter — range dependence is collapsed, not modelled, '
-                 '100 Hz', fontweight='bold', fontsize=13)
-    fig.tight_layout()
-    # Both panels are TL and the pair exists to be read against each other:
-    # the shared bar puts them on one scale -- a bar inside the top one alone
-    # made it narrower and put the same range at two x positions.
-    shared_colorbar(fig, axes, label='TL (dB)')
-    return fig
-
-
-def broadband():
-    """Exact ``H(f)``, one full wavenumber solve per frequency.
-
-    Bellhop synthesises the same band from a single arrivals run by phasing
-    ray delays. Where the two agree, the ray approximation is safe here;
-    where they part, it is not.
-    """
-    env, _, _ = shallow_water()
-    source = uacpy.Source(depths=25.0,
-                          frequencies=np.linspace(150.0, 450.0, 128))
-    point = uacpy.Receiver(depths=60.0, ranges=3000.0)
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore')
-        H_exact = Scooter().run(env, source, point, run_mode=RunMode.BROADBAND)
-        H_rays = Bellhop(n_beams=3000).run(env, source, point,
-                                           run_mode=RunMode.BROADBAND)
-
-    fig, ax = plt.subplots(figsize=WIDE)
-    for H, label, colour, width in (
-            (H_exact, 'Scooter — 128 wavenumber solves', 'C0', 1.4),
-            (H_rays, 'Bellhop — one arrivals run, phased', 'C2', 1.0)):
-        H.plot(ax=ax, value='level', color=colour, linewidth=width,
-               label=label,
-               title='Scooter — broadband transfer function at (3 km, 60 m)')
-    ax.title.set(fontweight='bold', fontsize=12)
-    ax.legend(fontsize=8)
-    fig.tight_layout()
-    return fig
-
-
 FIGURES = {
     'scooter_tl': tl_field,
     'scooter_greens_function': greens_function,
-    'scooter_phase_speed_window': phase_speed_window,
-    'scooter_elastic': elastic_seabed,
-    'scooter_benchmark': benchmark,
-    'scooter_range_collapse': range_collapse,
-    'scooter_broadband': broadband,
 }

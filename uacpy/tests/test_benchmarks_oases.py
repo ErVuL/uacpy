@@ -71,10 +71,15 @@ def test_oasp_broadband_bin_matches_pekeris_modal_sum_at_the_bin_frequency():
     """
     from uacpy.models import OASP
     src, rcv = _modal_src_rcv()
-    field = _quiet(OASP(n_time_samples=512, timeout=300).run,
+    # The ladder of NX = 512 samples up to FR2 = 60 Hz, bins 120/512 Hz
+    # apart: OASP lifts the band's top by NX/(NX - 2)·(1 + 1e-6) to FR2
+    # (uacpy.models.oases.oasp._oasp_sweep).
+    step = 120.0 / 512
+    top = 60.0 * 510.0 / 512.0 / (1.0 + 1e-6)
+    field = _quiet(OASP(timeout=300).run,
                    _pekeris_env(),
                    Source(depths=src.depths,
-                          frequencies=np.linspace(40.0, 60.0, 21)),
+                          frequencies=top - step * np.arange(85)[::-1]),
                    rcv, run_mode=RunMode.BROADBAND)
     f_axis = np.asarray(field.coords['frequency'], dtype=float)
     ib = int(np.argmin(np.abs(f_axis - FREQ)))
@@ -384,11 +389,16 @@ def _oassp_realisation(rms, realization):
     """Scattered ``H(f)`` (n_range, n_freq) at the receivers 50 m above the
     rough seabed, and the frequency axis, for one seeded realisation."""
     from uacpy.models import OASSP
+    # The 52 bins 148.4-248.0 Hz of NX = 256 up to FR2 = 250 Hz: OASP lifts
+    # the band's top by NX/(NX - 2)·(1 + 1e-6) to FR2 and starts the ladder
+    # one bin below the band (uacpy.models.oases.oasp._oasp_sweep).
+    step = 250.0 / 128
+    top = 250.0 * 254.0 / 256.0 / (1.0 + 1e-6)
     res = _quiet(OASSP(correlation_length=_SCAT_L, rms_roughness=rms,
-                       n_time_samples=256, freq_min=150.0, freq_max=250.0,
                        realization=realization, timeout=300).run,
                  _rough_seabed_env(),
-                 Source(depths=_OASSP_WATER - _SCAT_HEIGHT, frequencies=_SCAT_F),
+                 Source(depths=_OASSP_WATER - _SCAT_HEIGHT,
+                        frequencies=top - step * np.arange(51)[::-1]),
                  Receiver(depths=[_OASSP_WATER - 50.0], ranges=_OASSP_RANGES),
                  run_mode=RunMode.BROADBAND)
     return (np.asarray(res.data)[0],

@@ -42,6 +42,7 @@ from uacpy.visualization.plots._values import (_ENVELOPE_VALUES,
                                                _envelope_view, _floored_dB,
                                                _frame_wrapped_phase,
                                                _no_energy_as_gap,
+                                               _silent_on_floor,
                                                _VALUE_LABELS)
 from uacpy.core.results.quantities import label as quantity_label
 from uacpy.visualization.style import (
@@ -230,31 +231,59 @@ _FK_WAVENUMBER_AXIS = {
 def draw_sound_cone(ax, freq_max, k_max, sound_speed, *, color="w", ls="--",
                     lw=1.1, alpha=0.85, annotate=True,
                     wavenumber_unit="rad/m"):
-    """Overlay the acoustic cone of speed ``sound_speed`` onto an f-k axis.
+    """Draw the acoustic cone of a speed on f-k axes.
 
-    With ``wavenumber_unit='rad/m'`` (the default, matching
-    :func:`fk_transform`) the abscissa is the angular wavenumber ``k`` and the
-    cone is ``f = c·k/2π``; with ``'cycles/m'`` it is ``ν = k/2π`` and the cone
-    is ``f = c·ν``. ``k_max`` is the axis edge in the same unit.
+    In ``'rad/m'`` the cone is ``f = c·k/2π``, in ``'cycles/m'`` ``f = c·ν``;
+    ``k_max`` is the axis edge in the same unit.
 
     Parameters
     ----------
     ax : matplotlib.axes.Axes
-        The f-k axes to draw on.
+        The f-k axes drawn on.
     freq_max : float
         Top of the frequency axis (Hz).
     k_max : float
         Edge of the wavenumber axis, in ``wavenumber_unit``.
     sound_speed : float
         Speed (m/s) of the cone.
-    color : str, optional
-        Line and text colour. Default white.
-    ls, lw, alpha : optional
-        Line style, width and opacity.
+    color : color, optional
+        Line and text colour. Default is ``'w'``.
+    ls : str, optional
+        Line style. Default is ``'--'``.
+    lw : float, optional
+        Line width (points). Default is 1.1.
+    alpha : float, optional
+        Opacity. Default is 0.85.
     annotate : bool, optional
-        Write the speed beside the line. Default True.
+        Write the speed beside the line. Default is True.
     wavenumber_unit : {'rad/m', 'cycles/m'}, optional
-        Unit of the wavenumber axis. Default ``'rad/m'``.
+        Unit of the wavenumber axis. Default is ``'rad/m'``.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown ``wavenumber_unit``, and input or a
+        keyword matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.plot.plot_fk : The f-k panel it overlays.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_fk(np.array([10.0, 20.0, 30.0]),
+    ...                              np.array([-0.1, 0.0, 0.1]),
+    ...                              np.full((3, 3), 1e-6), scaling='density')
+    >>> before = len(ax.lines)
+    >>> uacpy.plot.draw_sound_cone(ax, 30.0, 0.1, 1500.0)
+    >>> len(ax.lines) - before
+    2
+    >>> plt.close(fig)
     """
     c = float(sound_speed)
     if wavenumber_unit not in _FK_WAVENUMBER_AXIS:
@@ -329,8 +358,8 @@ def _fk_colorbar_label(scaling, wavenumber_unit, ref):
 # window every pixel sits above vmax and the figure is one uniform block — the
 # transform sums over the gather, so the level moves with its size. Scaled to
 # the data min..max instead, the window reaches the cells hundreds of dB under
-# the peak (rounding, or the -600 dB no-energy marker) and the signal sits in
-# its top tenth.
+# the peak (rounding) and the signal sits in its top tenth. A cell with no
+# energy (-inf) is drawn at the window's floor.
 @typed_plot_error
 def plot_fk(frequencies, wavenumbers=None, power=None, ax=None, *,
             scaling=None, wavenumber_unit="rad/m",
@@ -338,62 +367,83 @@ def plot_fk(frequencies, wavenumbers=None, power=None, ax=None, *,
             vmax=None, dynamic_range_dB=None, cmap=None,
             sound_speed=None, title=None, figsize=(10, 6), show_colorbar=True,
             **mpl_kw):
-    """Image an f-k panel (dB). Consumes :func:`fk_transform` output.
-
-    Handed the result itself — ``plot_fk(fk_transform(gather, fs, dx))`` — the
-    colour axis follows the result's ``scaling``: a calibrated density
-    (``scaling='density'``) is labelled "PSD" in Pa² per Hz per wavenumber unit,
-    the raw ``|FK|²`` panel (``scaling='raw'``) is labelled as unnormalised
-    power. Handed bare ``(frequencies, wavenumbers, power)`` arrays the
-    transform's choice is not recoverable, so ``scaling=`` (``'density'`` or
-    ``'raw'``) must state it; given alongside a result it must agree.
+    """Image an f-k panel in dB; the output of :func:`uacpy.acoustic_signal.fk_transform`.
 
     Parameters
     ----------
-    frequencies : ndarray or FKResult
-        The frequency axis (Hz), or the whole :class:`FKResult`, in which case
-        ``wavenumbers`` and ``power`` are taken from it.
-    wavenumbers : ndarray, optional
-        Angular wavenumber ``k`` (rad/m), as :func:`fk_transform` returns it.
-    power : ndarray, optional
-        The panel ``(len(frequencies), len(wavenumbers))``.
-    scaling : {'density', 'raw'}, optional
-        Which unit ``power`` is in; ``None`` reads it from an ``FKResult``.
-    wavenumber_unit : {'rad/m', 'cycles/m'}
-        Abscissa unit. ``'cycles/m'`` divides the axis by 2π and, for a
-        density, multiplies the panel by 2π so that ``ΣP·Δf·Δν`` still equals
-        the gather's mean square; a raw panel is left as it is.
-    sound_speed : float, optional
-        Draws the acoustic cone ``ω = c·k`` (or ``f = c·ν``) of that speed.
+    frequencies : FKResult or array_like
+        The result, or its frequency axis (Hz).
+    wavenumbers : array_like, optional
+        Wavenumbers ``k`` (rad/m), with array input. Default is None.
+    power : array_like, optional
+        The ``(n_frequencies, n_wavenumbers)`` panel, with array input.
+        Default is None.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
+    scaling : {'density', 'raw'}, optional
+        What ``power`` holds. Default is None: the result's.
+    wavenumber_unit : {'rad/m', 'cycles/m'}, optional
+        Abscissa unit; ``'cycles/m'`` rescales density by 2π. Default is
+        ``'rad/m'``.
     ref : float, optional
-        Reference of the dB scale, in the gather's unit: 1 µPa by default.
-        The water (1 µPa) and air (20 µPa) pressure references label the
-        colour axis in Pa; any other value labels it in the gather's own
-        unit, which the result does not record.
-    reference : {None, 'peak'}, optional
-        ``'peak'`` draws the panel in dB re its own peak (0 dB at the
-        strongest cell, ``ref`` unused and refused when set), for comparing
-        shapes rather than levels. ``None`` (default) is the absolute level
-        re ``ref``.
-    vmin, vmax : float, optional
-        Colour limits (dB). ``vmax=None`` (default) is the panel's largest
-        finite level; ``vmin=None`` (default) is ``vmax - dynamic_range_dB``.
+        Reference for dB, in the gather's unit. Default is 1e-06.
+    reference : {'peak', None}, optional
+        Decibels re the panel's peak (``'peak'``) or re ``ref`` (None). Default
+        is None.
+    vmin : float, optional
+        Lower colour limit (dB). Default is None: ``vmax - dynamic_range_dB``.
+    vmax : float, optional
+        Upper colour limit (dB). Default is None: the peak level.
     dynamic_range_dB : float, optional
-        Depth (dB) of the colour window below ``vmax``; ``None`` (default)
-        is 60 dB (:data:`SPECTROGRAM_DYNAMIC_RANGE_DB`, uacpy guidance, the
-        spectrogram's window), on the absolute level and re the peak alike.
+        Default window depth (dB) below ``vmax``. Default is None: 60 dB.
     cmap : str, optional
-        Colormap; ``None`` takes matplotlib's default.
+        Colormap. Default is None: matplotlib's default.
+    sound_speed : float, optional
+        Speed (m/s) of an acoustic cone drawn. Default is None.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(10, 6)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (10, 6).
     show_colorbar : bool, optional
-        Draw the colorbar, labelled with the scaling and the reference.
-        Default True.
+        Draw the colorbar. Default is True.
+    **mpl_kw
+        Matplotlib keywords for the image.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: arrays and a result mixed or incomplete, ``scaling``
+        missing with arrays or contradicting the result, an unknown
+        ``scaling`` or ``wavenumber_unit``, ``ref`` with
+        ``reference='peak'``, the result spread into ``ax``
+        (``plot_fk(*result)``), and input or a keyword matplotlib cannot
+        take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.acoustic_signal.fk_transform : The panel drawn.
+    uacpy.plot.draw_sound_cone : A speed's cone.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_fk(np.array([10.0, 20.0, 30.0]),
+    ...                              np.array([-0.1, 0.0, 0.1]),
+    ...                              np.full((3, 3), 1e-6), scaling='density')
+    >>> ax.get_xlabel(), ax.get_ylabel()
+    ('Wavenumber k (rad/m)', 'Frequency (Hz)')
+    >>> plt.close(fig)
     """
     # One FKResult in place of the three arrays: read the axes, the panel and
     # its scaling from it. The result's fourth element is the spectrum, so
@@ -440,7 +490,8 @@ def plot_fk(frequencies, wavenumbers=None, power=None, ax=None, *,
     # Edge-aligned: the axes are FFT bin centres, and draw_sound_cone below
     # places the cone at true coordinates, so a half-bin shift would offset
     # the image against the very line used to read it.
-    im = ax.imshow(fk_dB, extent=_cell_edge_extent(k_axis, frequencies),
+    im = ax.imshow(_silent_on_floor(fk_dB, vmin),
+                   extent=_cell_edge_extent(k_axis, frequencies),
                    origin="lower", aspect="auto",
                    vmin=vmin, vmax=vmax, cmap=cmap, **mpl_kw)
     if sound_speed is not None:
@@ -493,43 +544,71 @@ def plot_radon(moveout, taus=None, R=None, ax=None, *, kind=None,
                vmin=None,
                vmax=None, cmap=None, title=None, figsize=(8, 6),
                show_colorbar=True, **mpl_kw):
-    """Image ``|R|`` (moveout on x, intercept time on y). Consumes
-    :func:`radon_transform` output.
+    """Image a Radon panel ``|R|``, moveout against intercept time; the output of :func:`uacpy.acoustic_signal.radon_transform`.
 
-    ``kind`` is the moveout family the panel was scanned in —
-    ``'parabolic'`` (curvature, drawn in s/km²) or ``'hyperbolic'``
-    (velocity, m/s) — and sets the axis's name and scale. A
-    :class:`RadonResult` carries its own; given alongside one, ``kind=`` must
-    agree with it. Bare arrays need it. Any other value is refused: drawn
-    under a fallback axis it would put the panel on a scale nobody chose. A
-    linear (slant-stack) panel is :func:`plot_taup`'s.
+    ``kind`` names the moveout family and scales its axis: a parabolic
+    curvature in s/km², a hyperbolic velocity in m/s. A linear (slant-stack)
+    panel is :func:`~uacpy.plot.plot_taup`'s.
 
     Parameters
     ----------
     moveout : RadonResult or array_like
-        The result itself, or its moveout axis.
+        The result, or its moveout axis.
     taus : array_like, optional
-        Intercept times (s), with array input.
+        Intercept times (s), with array input. Default is None.
     R : array_like, optional
-        The ``(n_moveout, n_tau)`` panel, with array input.
+        The ``(n_moveout, n_tau)`` panel, with array input. Default is None.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     kind : {'parabolic', 'hyperbolic'}, optional
-        The moveout family (see above); required with bare arrays.
-    vmin, vmax : float, optional
-        Colour limits of the amplitude; ``None`` is 0 and the panel's peak.
+        The moveout family; required with arrays, must agree with a result.
+        Default is None: the result's.
+    vmin : float, optional
+        Lower colour limit of the amplitude. Default is None: 0.
+    vmax : float, optional
+        Upper colour limit of the amplitude. Default is None: the panel's peak.
     cmap : str, optional
-        Colormap; ``None`` (default) is the house style's slant-stack map,
-        ``'jet'``.
+        Colormap. Default is None: ``'jet'``.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(8, 6)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (8, 6).
     show_colorbar : bool, optional
-        Draw the colorbar. Default True.
+        Draw the colorbar. Default is True.
     **mpl_kw
         Matplotlib keywords for the image.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: arrays and a result mixed or incomplete, ``kind``
+        missing with arrays, unknown, or contradicting the result, and input
+        or a keyword matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.acoustic_signal.radon_transform : The panel drawn.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_radon(np.array([0.0, 1e-6, 2e-6]),
+    ...                                 np.array([0.0, 0.1, 0.2]), np.ones((3, 3)),
+    ...                                 kind='parabolic')
+    >>> ax.get_xlabel()
+    'Curvature q (s/km²)'
+    >>> plt.close(fig)
     """
     # One RadonResult in place of the arrays — the same call
     # ``RadonResult.plot()`` makes, so the two spellings agree.
@@ -579,24 +658,52 @@ def plot_radon(moveout, taus=None, R=None, ax=None, *, kind=None,
 
 def draw_slowness_line(ax, tau_max, sound_speed, *, color="w", ls="--",
                        lw=1.1, alpha=0.85, annotate=True):
-    """Mark slowness ``p = +/-1/c`` (s/km) of a reference speed on a tau-p axis.
+    """Draw the slowness ``p = ±1/c`` (s/km) of a speed on tau-p axes.
 
     Parameters
     ----------
     ax : matplotlib.axes.Axes
-        The tau-p axes to draw on.
+        The tau-p axes drawn on.
     tau_max : float
         Intercept time (s) the annotation sits at.
     sound_speed : float
         Reference speed (m/s).
-    color : str, optional
-        Line and text colour. Default white.
-    ls, lw, alpha : optional
-        Line style, width and opacity.
+    color : color, optional
+        Line and text colour. Default is ``'w'``.
+    ls : str, optional
+        Line style. Default is ``'--'``.
+    lw : float, optional
+        Line width (points). Default is 1.1.
+    alpha : float, optional
+        Opacity. Default is 0.85.
     annotate : bool, optional
-        Write the speed beside the ``+1/c`` line, on its ``p = 0`` side,
-        which a tau-p panel (symmetric in ``p``) always holds, so the text
-        stays inside the axes. Default True.
+        Write the speed beside the ``+1/c`` line, on its ``p = 0`` side.
+        Default is True.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: input or a keyword matplotlib cannot take, leaving
+        no figure.
+
+    See Also
+    --------
+    uacpy.plot.plot_taup : The tau-p panel it overlays.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_taup(np.array([-5e-4, 0.0, 5e-4]),
+    ...                                np.array([0.0, 0.1, 0.2]), np.ones((3, 3)))
+    >>> before = len(ax.lines)
+    >>> uacpy.plot.draw_slowness_line(ax, 0.2, 1500.0)
+    >>> len(ax.lines) - before
+    2
+    >>> plt.close(fig)
     """
     p_skm = 1000.0 / float(sound_speed)          # 1/c in s/m → s/km
     for sgn in (-1.0, 1.0):
@@ -612,35 +719,65 @@ def plot_taup(slownesses, taus=None, taup=None, ax=None, *, vmin=None,
               cmap=None, sound_speed=None, title=None,
               figsize=(8, 6),
               show_colorbar=True, **mpl_kw):
-    """Image a tau-p panel (slowness s/km on x, intercept time on y). Consumes
-    :func:`taup_transform` output.
+    """Image a tau-p panel, slowness (s/km) against intercept time; the output of :func:`uacpy.acoustic_signal.taup_transform`.
 
     Parameters
     ----------
     slownesses : TauPResult or array_like
-        The result itself, or its slowness axis (s/m).
+        The result, or its slowness axis (s/m).
     taus : array_like, optional
-        Intercept times (s), with array input.
+        Intercept times (s), with array input. Default is None.
     taup : array_like, optional
-        The ``(n_slownesses, n_tau)`` panel, with array input.
+        The ``(n_slownesses, n_tau)`` panel, with array input. Default is None.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
-    vmin, vmax : float, optional
-        Colour limits of the amplitude; ``None`` is 0 and the panel's peak.
+        Target axes. Default is None: a new figure.
+    vmin : float, optional
+        Lower colour limit of the amplitude. Default is None: 0.
+    vmax : float, optional
+        Upper colour limit of the amplitude. Default is None: the panel's peak.
     cmap : str, optional
-        Colormap; ``None`` (default) is the house style's slant-stack map,
-        ``'jet'``.
+        Colormap. Default is None: ``'jet'``.
     sound_speed : float, optional
-        Mark ``p = ±1/c`` of this speed (m/s).
+        Marks ``p = ±1/c`` of this speed (m/s). Default is None.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(8, 6)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (8, 6).
     show_colorbar : bool, optional
-        Draw the colorbar. Default True.
+        Draw the colorbar. Default is True.
     **mpl_kw
         Matplotlib keywords for the image.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: arrays and a result mixed or incomplete, and input
+        or a keyword matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.acoustic_signal.taup_transform : The panel drawn.
+    uacpy.plot.draw_slowness_line : The slowness of a speed, drawn over it.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_taup(np.array([-5e-4, 0.0, 5e-4]),
+    ...                                np.array([0.0, 0.1, 0.2]), np.ones((3, 3)))
+    >>> ax.get_xlabel()
+    'Slowness p (s/km)'
+    >>> plt.close(fig)
     """
     # One TauPResult in place of the arrays — the same call
     # ``TauPResult.plot()`` makes, so the two spellings agree.
@@ -744,90 +881,75 @@ def plot_waveform(signal, sample_rate, ax=None, *, value='real',
                   t_start=0.0, reference='peak', dynamic_range_dB=None,
                   time_unit='s',
                   label=None, title=None, figsize=(10, 4), **mpl_kw):
-    """Line plot of a signal against time — the waveform, or its envelope.
+    """Plot a signal against time: the waveform, its envelope, or the envelope in dB.
 
-    The elementary time-domain view, for a bare array and its sample rate.
-    A gridded result plots itself (``Field`` over ``{'time'}`` does it through
-    :meth:`~uacpy.core.results.Field.plot`); this is the door for a waveform
-    that is not one — a generator's output, a synthesised burst, a recording.
-
-    Several signals go on one axis the way the rest of the family does it, by
-    handing back the axis::
-
-        _fig, ax = plot_waveform(sent, fs, label='Transmitted')
-        plot_waveform(received, fs, ax, label='Received')
-
-    ``value`` picks the view:
-
-    - ``'real'`` — the waveform itself, the samples as handed in (a time
-      ``Field``'s name for the same view). The default.
-    - ``'envelope'`` — ``|analytic signal|``
-      (:func:`uacpy.acoustic_signal.envelope`), the shape under the carrier.
-      At 40 kHz over 60 ms the waveform alone is 2 400 cycles of solid ink
-      and the envelope is the only thing a reader can take from it.
-    - ``'envelope_dB'`` — the same in decibels, which is where a tail shows.
-      On a linear axis a channel that smears 1 % of a pulse into the next
-      slot draws the same as one that smears none.
-
-    The envelope views call :func:`uacpy.acoustic_signal.envelope` on the
-    signal handed in; a caller who wants the numbers calls it the same way.
-    The plotter's own part is the dB view's reference and floor,
-    ``dynamic_range_dB``: ``20*log10`` of a silence is minus infinity and takes
-    the axis with it, so the dB view is floored, exactly as
-    :func:`~uacpy.plot.plot_channel` floors its null.
+    For a bare array and its rate; a time Field draws itself.
 
     Parameters
     ----------
     signal : array_like
-        The 1-D waveform. The generators return a ``(time, signal)`` pair, so
-        pass the signal alone — ``tone_burst(...)[1]``.
+        The real 1-D waveform, not a ``(time, signal)`` pair.
     sample_rate : float
-        Hz. Positive and finite.
-    t_start : float, default 0.0
-        Time of the first sample, in seconds. A bare array carries no time
-        origin the way a ``Field`` over ``{'time'}`` does, so an excerpt, a
-        trace that starts after a travel time, or two signals being lined up
-        on a common instant need one stated. Signed.
+        Sample rate (Hz), positive and finite.
     ax : matplotlib.axes.Axes, optional
-        Draw here instead of a new figure.
-    value : {'real', 'envelope', 'envelope_dB'}, default 'real'
-    reference : {'peak', None} or float, default 'peak'
-        ``'envelope_dB'`` only. ``'peak'`` references each trace to its own
-        peak, which compares SHAPES; ``None`` draws the absolute level, dB
-        re 1 µPa² for a trace in Pa; a positive number references every
-        trace to that amplitude, in the trace's unit, and the axis caption
-        states it in Pa, the unit of a pressure trace (``2e-5`` draws dB re
-        (20 µPa)²). The last two compare LEVELS. ``'peak'`` and ``None`` are
-        the ``reference=`` of the other level plotters (``plot_fk``,
-        ``plot_constant_q_spectrogram`` …); the number is what those take
-        as ``ref=``. Two traces normalised separately cannot be
-        read against each other for level, so the axis label says which it
-        is. Refused with any other ``value``, which has no dB axis.
+        Target axes. Default is None: a new figure.
+    value : {'real', 'envelope', 'envelope_dB'}, optional
+        The samples, ``|analytic signal|``, or the same in dB. Default is
+        ``'real'``.
+    t_start : float, optional
+        Time (s) of the first sample, signed. Default is 0.0.
+    reference : {'peak', None} or float, optional
+        ``'envelope_dB'`` only: re each trace's peak, absolute (dB re 1 µPa²
+        in Pa), or re this amplitude. Default is ``'peak'``.
     dynamic_range_dB : float, optional
-        ``'envelope_dB'`` only: how far below the trace's peak level the
-        axis reaches, a positive number of dB (60 when unset), whatever the
-        ``reference``. Refused with any other ``value``, which has no dB
-        axis to floor.
-    time_unit : {'s', 'ms'}, default 's'
-        ``'s'`` is what a ``Field`` over ``{'time'}`` draws; ``'ms'`` is
-        readable for a burst tens of milliseconds long.
-    label, title, figsize, **mpl_kw
-        As elsewhere in the family; ``label`` is for the legend the caller
-        draws.
+        ``'envelope_dB'`` only: reach (dB) of the axis under the peak level.
+        Default is None: 60 dB.
+    time_unit : {'s', 'ms'}, optional
+        Time-axis unit. Default is ``'s'``.
+    label : str, optional
+        Legend label, adding a legend. Default is None.
+    title : str, optional
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (10, 4).
+    **mpl_kw
+        Matplotlib keywords for the line.
 
     Returns
     -------
-    (fig, ax)
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
 
     Raises
     ------
     ConfigurationError
-        A ``(time, signal)`` pair, an empty or non-1-D signal, a non-positive
-        sample rate, an unknown ``value`` or ``time_unit``, a non-finite
-        ``t_start``, a non-positive ``dynamic_range_dB`` or one given without
-        ``value='envelope_dB'``, a ``reference`` that is not ``'peak'``,
-        ``None`` or a positive amplitude, or one other than ``'peak'`` given
-        without ``value='envelope_dB'``, or an all-zero signal in dB.
+        Without a code: a ``(time, signal)`` pair, an empty, complex or
+        non-1-D signal, a ``sample_rate`` not positive and finite, an
+        unknown ``value`` or ``time_unit``, a non-finite ``t_start``,
+        ``dynamic_range_dB`` not positive or ``reference`` not ``'peak'``,
+        None or a positive amplitude, either of them without
+        ``value='envelope_dB'``, an all-zero signal in dB, and input or a
+        keyword matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.acoustic_signal.envelope : The envelope drawn.
+    uacpy.plot.plot_spectrogram : The signal in time and frequency.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> x = np.sin(2 * np.pi * 50.0 * np.arange(200) / 1000.0)
+    >>> fig, ax = uacpy.plot.plot_waveform(x, 1000.0, value='envelope_dB')
+    >>> len(ax.lines), ax.get_ylabel()
+    (1, 'Envelope (dB re peak)')
+    >>> plt.close(fig)
     """
     who = "plot_waveform"
     if isinstance(signal, tuple) or (
@@ -915,56 +1037,79 @@ def plot_psd(frequencies, psd_linear=None, ax=None, *,
              ref=REFERENCE_PRESSURE_WATER, scaling=None, label=None, ymin=None,
              ymax=None, title=None, figsize=(10, 6), freq_scale="log",
              **mpl_kw):
-    """Line plot of a power spectral density (dB). Consumes
-    :func:`uacpy.acoustic_signal.welch` or
-    :func:`uacpy.acoustic_signal.constant_q` output.
+    """Plot a power spectral density or band power in dB against frequency.
 
-    Named for the quantity, not the estimator that produced it — it draws
-    either, and a third estimator would need no new plotter.
-
-    Handed the result itself — ``plot_psd(welch(x, fs, scaling='spectrum'))`` — the axis
-    follows the estimator: Pa² and "Power spectrum" for band power, Pa²/Hz and
-    "Power spectral density" for a density. Handed bare arrays the estimator's
-    choice is not recoverable, so ``scaling=`` states it and defaults to
-    ``'density'``. The two differ by the window's noise-equivalent bandwidth —
-    18.5 dB for a 1024-point Hann at 48 kHz — so an axis reading "/Hz" over
-    band power is wrong by more than any plot convention.
-
-    ``freq_scale`` is ``'log'`` by default, which is what spaces constant-Q's
-    geometric bins evenly and what a decade-spanning soundscape wants;
-    ``'linear'`` reads a narrow band the way a spectrum analyser does.
-
-    ``ymin`` / ``ymax`` (dB) pin the level axis; an edge left ``None`` is
-    fitted to the finite levels drawn, at least 5 dB beyond them and on a
-    multiple of 10 dB — the one rule of this module's level plotters
-    (:func:`plot_ppsd`, :func:`plot_band_levels`).
+    Draws :func:`uacpy.acoustic_signal.welch` or
+    :func:`uacpy.acoustic_signal.constant_q` output; the axis follows its
+    scaling (Pa²/Hz for a density, Pa² for band power), which bare arrays state
+    with ``scaling``.
 
     Parameters
     ----------
     frequencies : SpectralEstimate or array_like
-        The estimate itself, or its frequency axis (Hz).
+        The estimate, or its frequency axis (Hz).
     psd_linear : array_like, optional
-        Power per bin, linear, with array input.
+        Power per bin, linear, with array input. Default is None.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     ref : float, optional
-        Reference pressure (Pa) of the dB scale. Default 1 µPa.
+        Reference pressure (Pa) for dB. Default is 1e-06.
     scaling : {'density', 'spectrum'}, optional
-        What bare arrays hold (see above); ``None`` is ``'density'``.
+        What arrays hold; must agree with an estimate. Default is None: the
+        estimate's, else ``'density'``.
     label : str, optional
-        Legend label of the line.
-    ymin, ymax : float, optional
-        Level-axis limits (dB); an edge left ``None`` is fitted to the levels
-        drawn (see above).
+        Legend label, adding a legend. Default is None.
+    ymin : float, optional
+        Lower level-axis limit (dB). Default is None: fitted, at least 5 dB
+        under the levels, on a multiple of 10 dB.
+    ymax : float, optional
+        Upper level-axis limit (dB). Default is None: fitted likewise.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(10, 6)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (10, 6).
     freq_scale : {'log', 'linear'}, optional
-        Frequency-axis scale. Default ``'log'``.
+        Frequency-axis scale. Default is ``'log'``.
     **mpl_kw
         Matplotlib keywords for the line.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: arrays and an estimate mixed or incomplete,
+        ``scaling`` unknown or contradicting the estimate, an unknown
+        ``freq_scale``, and input or a keyword matplotlib cannot take,
+        leaving no figure.
+
+    Warns
+    -----
+    FallbackWarning
+        Every sample outside the plotted y range.
+
+    See Also
+    --------
+    uacpy.acoustic_signal.welch : A density estimate to draw.
+    uacpy.plot.plot_ppsd : The spread of the levels over time.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_psd(np.array([10.0, 100.0, 1000.0]),
+    ...                               np.array([1e-10, 1e-11, 1e-12]))
+    >>> ax.get_xscale(), ax.get_ylabel()
+    ('log', 'Level (dB re 1 µPa²/Hz)')
+    >>> plt.close(fig)
     """
     method = None
     _unpacked = _carrier_or_arrays(
@@ -1110,46 +1255,80 @@ def plot_ppsd(result, ax=None, *, ymin=None, ymax=None, vmin=0, vmax=None,
               statistics=_HISTOGRAM_STATISTICS, cmap=None, title=None,
               figsize=(10, 6), show_colorbar=True,
               **mpl_kw):
-    """2-D histogram of spectral levels. Consumes a
-    :class:`~uacpy.acoustic_signal.ProbabilisticSpectralEstimate`, from
-    ``probabilistic_welch``, ``probabilistic_sound_exposure`` or
-    ``probabilistic_constant_q``: named for the quantity, not the estimator,
-    as :func:`plot_psd` is. The frequency axis is logarithmic, which spaces
-    constant-Q's geometric bins evenly, and the default title names a
-    constant-Q estimate as such.
+    """Draw a probabilistic spectrum: the histogram of spectral levels over a log frequency axis.
 
-    The level axis is named from the reference the result carries, so a caller
-    who ran the estimator against a Pascal reference is not handed a µPa axis
-    120 dB out. An unset ``ymin`` / ``ymax`` is fitted to the levels drawn, as
-    :func:`plot_psd` states.
+    Draws a ProbabilisticSpectralEstimate (``probabilistic_welch``,
+    ``probabilistic_sound_exposure``, ``probabilistic_constant_q``); the level
+    axis is named from the reference it carries.
 
     Parameters
     ----------
     result : ProbabilisticSpectralEstimate
         A Welch, sound-exposure or constant-Q histogram.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
-    ymin, ymax : float, optional
-        Level-axis limits (dB); an edge left ``None`` is fitted to the levels
-        drawn (see above).
-    vmin, vmax : float, optional
-        Colour limits of the probability density; ``vmax=None`` is
-        ``1/level_step_dB``, the largest attainable. Default ``vmin`` 0.
+        Target axes. Default is None: a new figure.
+    ymin : float, optional
+        Lower level-axis limit (dB). Default is None: fitted, at least 5 dB
+        under the levels, on a multiple of 10 dB.
+    ymax : float, optional
+        Upper level-axis limit (dB). Default is None: fitted likewise.
+    vmin : float, optional
+        Lower colour limit of the probability density. Default is 0.
+    vmax : float, optional
+        Upper colour limit. Default is None: ``1/level_step_dB``, the largest
+        attainable.
     statistics : tuple of {'mean', 'std'}, optional
-        The lines drawn over the histogram: the mean level and the ±1 STD
-        pair. Default both; ``()`` draws the histogram alone.
+        Lines over the histogram, the mean and the ±1 STD pair; ``()`` for
+        none. Default is ('mean', 'std').
     cmap : str, optional
-        Colormap; ``None`` (default) is the house style's PPSD map,
-        ``'jet'``.
+        Colormap. Default is None: ``'jet'``.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(10, 6)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (10, 6).
     show_colorbar : bool, optional
-        Draw the colorbar. Default True.
+        Draw the colorbar. Default is True.
     **mpl_kw
         Matplotlib keywords for the image.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not a probabilistic estimate, unknown
+        ``statistics``, and input or a keyword matplotlib cannot take,
+        leaving no figure.
+
+    Warns
+    -----
+    FallbackWarning
+        Every sample outside the plotted y range.
+
+    See Also
+    --------
+    uacpy.acoustic_signal.probabilistic_welch : A histogram to draw.
+    uacpy.plot.plot_psd : One spectrum.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> from uacpy.acoustic_signal import probabilistic_welch
+    >>> x = np.random.default_rng(0).normal(size=4000)
+    >>> fig, ax = uacpy.plot.plot_ppsd(probabilistic_welch(x, 1000.0,
+    ...                                                    segment_duration=0.5))
+    >>> ax.get_xscale(), len(ax.lines)
+    ('log', 3)
+    >>> plt.close(fig)
     """
     if not hasattr(result, 'frequencies') or not hasattr(result, 'level_edges_dB'):
         raise ConfigurationError(
@@ -1217,80 +1396,86 @@ def plot_spectrogram(frequencies, times=None, Sxx=None, ax=None, *,
                      cmap=None, title=None, figsize=(10, 6),
                      show_colorbar=True, scaling=None, mode=None,
                      reference=None, **mpl_kw):
-    """Spectrogram colormap (dB). Consumes :func:`spectrogram` output, or
-    :func:`stft` output drawn as ``|coefficients|²``.
-
-    ``scaling`` (``'density'`` Pa²/Hz or ``'spectrum'`` Pa²) and ``mode``
-    say what the panel holds, and the colour bar is labelled from them; a
-    :class:`~uacpy.acoustic_signal.SpectrogramResult` (``'psd'``) or an
-    :class:`~uacpy.acoustic_signal.STFTResult` (``'complex'``) carries both,
-    and bare arrays default to the ``spectrogram`` defaults (``'density'``,
-    ``'psd'``). A ``'magnitude'`` or ``'complex'`` panel is drawn as its
-    square, which carries no one-sided doubling: it is the two-sided
-    density (or band power), 3.01 dB below the ``'psd'`` panel off DC and
-    Nyquist, and the colour bar says "two-sided". An ``'angle'`` /
-    ``'phase'`` panel is not a level and is refused.
-
-    The panel is drawn as an image with matplotlib's antialiased rendering:
-    thousands of frequency rows share each pixel row, and the filter blends
-    every row into the pixels it covers, so a one-bin tonal stays on the
-    figure, blended with the rows around it; ``freq_max=`` or a taller figure
-    shows it at its own level. A grid that is not evenly spaced is drawn as a
-    mesh, each row at its own frequency.
-
-    ``freq_min`` / ``freq_max`` bound the frequency axis (Hz; the level window is
-    ``vmin`` / ``vmax``, as on every image plotter) and are symmetric: ``None``
-    on either end takes the record's own first / last bin, so ``freq_min=None``
-    drops the 1 Hz clamp the default applies. That 1 Hz (uacpy guidance) is
-    the low end every log frequency axis of the spectral plotters takes, where
-    DC cannot be drawn (``plot_psd``, ``plot_ppsd``); kept on the
-    spectrogram's linear axis, it hides the 0 Hz row alone. A clamp that sits above the record's
-    whole band would reverse the axis, so such a band starts at its own first
-    positive bin instead.
+    """Image a spectrogram in dB: ``spectrogram`` output, or ``|stft|²``.
 
     Parameters
     ----------
     frequencies : SpectrogramResult or array_like
-        The result itself, or its frequency axis (Hz).
+        The result, or its frequency axis (Hz).
     times : array_like, optional
-        Frame times (s), with array input.
+        Frame times (s), with array input. Default is None.
     Sxx : array_like, optional
-        The ``(n_frequencies, n_times)`` panel, with array input.
+        The ``(n_frequencies, n_times)`` panel, with array input. Default is
+        None.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     ref : float, optional
-        Reference pressure (Pa) of the dB scale. Default 1 µPa.
-    freq_min, freq_max : float, optional
-        Frequency-axis bounds (Hz; see above). Default 1 Hz and the last
-        bin.
-    vmin, vmax : float, optional
-        Colour limits (dB). ``vmax=None`` (default) is the panel's largest
-        finite level; ``vmin=None`` (default) is ``vmax - dynamic_range_dB``,
-        so the window follows the record rather than a fixed 0-200 dB.
+        Reference pressure (Pa) for dB. Default is 1e-06.
+    freq_min : float, optional
+        Lowest frequency (Hz), None the first bin. Default is 1.
+    freq_max : float, optional
+        Highest frequency (Hz). Default is None: the last bin.
+    vmin : float, optional
+        Lower colour limit (dB). Default is None: ``vmax - dynamic_range_dB``.
+    vmax : float, optional
+        Upper colour limit (dB). Default is None: the peak level.
     dynamic_range_dB : float, optional
-        Depth (dB) of the default window below ``vmax``; ``None`` (default)
-        is 60 dB (:data:`SPECTROGRAM_DYNAMIC_RANGE_DB`).
+        Default window depth (dB) below ``vmax``. Default is None: 60 dB.
     cmap : str, optional
-        Colormap; ``None`` (default) is the house style's level-image map,
-        ``'viridis'`` (perceptually uniform).
+        Colormap. Default is None: ``'viridis'``.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(10, 6)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (10, 6).
     show_colorbar : bool, optional
-        Draw the colorbar. Default True.
+        Draw the colorbar. Default is True.
     scaling : {'density', 'spectrum'}, optional
-        What the panel holds (see above).
+        Pa²/Hz or Pa². Default is None: the result's, else ``'density'``.
     mode : str, optional
-        The spectrogram mode (see above).
-    reference : {None, 'peak'}, optional
-        ``'peak'`` draws the panel in dB re its own peak (0 dB at the
-        strongest cell, the window ``-dynamic_range_dB`` … 0; ``ref`` unused
-        and refused when set), for comparing shapes rather than levels.
-        ``None`` (default) is the absolute level re ``ref``.
+        Spectrogram mode. Default is None: the result's, else ``'psd'``.
+    reference : {'peak', None}, optional
+        Decibels re the panel's peak (``'peak'``) or re ``ref`` (None). Default
+        is None.
     **mpl_kw
         Matplotlib keywords for the image.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: arrays and a result mixed or incomplete, a phase
+        ``mode``, an unknown ``scaling``, ``ref`` with ``reference='peak'``,
+        and input or a keyword matplotlib cannot take, leaving no figure.
+
+    Warns
+    -----
+    FallbackWarning
+        Samples outside the plotted y range or colour window.
+
+    See Also
+    --------
+    uacpy.acoustic_signal.spectrogram : The panel.
+    uacpy.plot.plot_constant_q_spectrogram : Geometric bins.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_spectrogram(np.array([0.0, 10.0, 20.0]),
+    ...                                       np.array([0.0, 0.5, 1.0]),
+    ...                                       np.full((3, 3), 1e-10))
+    >>> ax.get_ylabel()
+    'Frequency (Hz)'
+    >>> plt.close(fig)
     """
     # One SpectrogramResult in place of the arrays — the same call
     # ``SpectrogramResult.plot()`` makes, so the two spellings agree.
@@ -1348,7 +1533,8 @@ def plot_spectrogram(frequencies, times=None, Sxx=None, ax=None, *,
         t_edges, f_edges = _cell_edges(times, 0.5), _cell_edges(frequencies, 0.5)
         mpl_kw.setdefault('interpolation', 'antialiased')
         mpl_kw.setdefault('interpolation_stage', 'rgba')
-        pcm = ax.imshow(Sxx_dB, origin='lower', aspect='auto',
+        pcm = ax.imshow(_silent_on_floor(Sxx_dB, vmin), origin='lower',
+                        aspect='auto',
                         extent=(t_edges[0], t_edges[-1],
                                 f_edges[0], f_edges[-1]),
                         cmap=LEVEL_IMAGE_COLORMAP if cmap is None else cmap,
@@ -1356,7 +1542,7 @@ def plot_spectrogram(frequencies, times=None, Sxx=None, ax=None, *,
     else:
         # imshow spaces rows evenly (``_is_uniform_axis``); a mesh puts each
         # cell on its own sample.
-        pcm = ax.pcolormesh(times, frequencies, Sxx_dB,
+        pcm = ax.pcolormesh(times, frequencies, _silent_on_floor(Sxx_dB, vmin),
                             cmap=LEVEL_IMAGE_COLORMAP if cmap is None else cmap,
                             shading="auto", vmin=vmin, vmax=vmax, **mpl_kw)
     if show_colorbar:
@@ -1381,33 +1567,58 @@ def plot_spectrogram(frequencies, times=None, Sxx=None, ax=None, *,
 def plot_constant_q_transform(frequencies, coefficients=None, ax=None, *,
                               label=None, title=None, figsize=(10, 6),
                               **mpl_kw):
-    """Line plot of one constant-Q frame's magnitude (log frequency). Consumes
-    :func:`constant_q_transform` output ``(frequencies, coefficients)``.
+    """Plot one constant-Q frame's magnitude against log frequency; the output of ``constant_q_transform``.
 
-    Linear amplitude, not dB, and deliberately: the coefficients are the
-    analytic band amplitude ``A/2``, while the one-sided band power the rest of
-    the family reports is ``2*|X_cq|**2``. Read levels off
-    :func:`plot_psd` of a ``constant_q`` estimate, whose estimator applies
-    that conversion; this
-    panel shows the raw transform a single frame returns.
+    Linear amplitude, the analytic band amplitude ``A/2``: levels are read
+    from :func:`~uacpy.plot.plot_psd` of a ``constant_q`` estimate.
 
     Parameters
     ----------
     frequencies : CQTResult or array_like
-        The result itself, or its bin centres (Hz).
+        The result, or its bin centres (Hz).
     coefficients : array_like, optional
-        One complex coefficient per bin, with array input.
+        One complex coefficient per bin, with array input. Default is None.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     label : str, optional
-        Legend label of the line.
+        Legend label, adding a legend. Default is None.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(10, 6)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (10, 6).
     **mpl_kw
         Matplotlib keywords for the line.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: arrays and a result mixed or incomplete, not one
+        coefficient per bin, and input or a keyword matplotlib cannot take,
+        leaving no figure.
+
+    See Also
+    --------
+    uacpy.plot.plot_constant_q_spectrogram : Every frame.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_constant_q_transform(
+    ...     np.array([10.0, 100.0, 1000.0]), np.array([1.0, 0.5j, 0.1]))
+    >>> ax.get_xscale(), len(ax.lines)
+    ('log', 1)
+    >>> plt.close(fig)
     """
     # One CQTResult in place of the arrays — the same call
     # ``CQTResult.plot()`` makes, so the two spellings agree.
@@ -1447,51 +1658,80 @@ def plot_constant_q_spectrogram(frequencies, times=None, power=None,
                                 dynamic_range_dB=None,
                                 cmap=None, title=None,
                                 figsize=(10, 6), show_colorbar=True, **mpl_kw):
-    """Constant-Q spectrogram colormap (dB, log frequency). Consumes
-    :func:`constant_q_spectrogram` output ``(frequencies, times, power)``, or
-    the :class:`CQSpectrogramResult` itself. ``scaling`` sets the unit,
-    ``Pa²/Hz`` (density) or ``Pa²`` (band power); ``None`` reads it off a
-    result passed whole and is ``'density'`` for bare arrays — the
-    estimator's own default — so pass the value used there with arrays.
+    """Image a constant-Q spectrogram in dB on a log frequency axis; the output of ``constant_q_spectrogram``.
 
     Parameters
     ----------
     frequencies : CQSpectrogramResult or array_like
-        The result itself, or its bin centres (Hz).
+        The result, or its bin centres (Hz).
     times : array_like, optional
-        Frame times (s), with array input.
+        Frame times (s), with array input. Default is None.
     power : array_like, optional
-        The ``(n_frequencies, n_times)`` power, with array input.
+        The ``(n_frequencies, n_times)`` power, with array input. Default is
+        None.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     ref : float, optional
-        Reference pressure (Pa) of the dB scale. Default 1 µPa.
+        Reference pressure (Pa) for dB. Default is 1e-06.
     scaling : {'density', 'spectrum'}, optional
-        The unit (see above).
-    reference : {None, 'peak'}, optional
-        ``'peak'`` draws the panel in dB re its own peak (0 dB at the
-        strongest cell, ``ref`` unused and refused when set), as
-        :func:`plot_spectrogram` does. ``None`` (default) is the absolute
-        level re ``ref``.
-    vmin, vmax : float, optional
-        Colour limits (dB). ``vmax=None`` (default) is the panel's largest
-        finite level; ``vmin=None`` (default) is ``vmax - dynamic_range_dB``,
-        so the window follows the record rather than a fixed 0-200 dB.
+        The unit, Pa²/Hz or Pa²; pass the estimator's with arrays. Default is
+        None: the result's, else ``'density'``.
+    reference : {'peak', None}, optional
+        Decibels re the panel's peak (``'peak'``) or re ``ref`` (None). Default
+        is None.
+    vmin : float, optional
+        Lower colour limit (dB). Default is None: ``vmax - dynamic_range_dB``.
+    vmax : float, optional
+        Upper colour limit (dB). Default is None: the peak level.
     dynamic_range_dB : float, optional
-        Depth (dB) of the default window below ``vmax``; ``None`` (default)
-        is 60 dB (:data:`SPECTROGRAM_DYNAMIC_RANGE_DB`).
+        Default window depth (dB) below ``vmax``. Default is None: 60 dB.
     cmap : str, optional
-        Colormap; ``None`` (default) is the house style's level-image map,
-        ``'viridis'`` (perceptually uniform).
+        Colormap. Default is None: ``'viridis'``.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(10, 6)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (10, 6).
     show_colorbar : bool, optional
-        Draw the colorbar. Default True.
+        Draw the colorbar. Default is True.
     **mpl_kw
         Matplotlib keywords for the image.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: arrays and a result mixed or incomplete, an unknown
+        ``scaling``, ``ref`` with ``reference='peak'``, and input or a
+        keyword matplotlib cannot take, leaving no figure.
+
+    Warns
+    -----
+    FallbackWarning
+        Every level outside the colour window.
+
+    See Also
+    --------
+    uacpy.plot.plot_spectrogram : Linear frequency bins.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_constant_q_spectrogram(
+    ...     np.array([10.0, 100.0, 1000.0]), np.array([0.0, 0.5, 1.0]),
+    ...     np.full((3, 3), 1e-10))
+    >>> ax.get_yscale()
+    'log'
+    >>> plt.close(fig)
     """
     _panel_reference("plot_constant_q_spectrogram", reference, ref)
     # One CQSpectrogramResult in place of the arrays — the same call
@@ -1523,7 +1763,7 @@ def plot_constant_q_spectrogram(frequencies, times=None, power=None,
     vmin, vmax = _level_window(power_dB, vmin, vmax, dynamic_range_dB)
     fig, ax = fig_ax(ax, figsize)
     x, y, shading = _log_axis_mesh(times, frequencies)
-    pcm = ax.pcolormesh(x, y, power_dB,
+    pcm = ax.pcolormesh(x, y, _silent_on_floor(power_dB, vmin),
                         cmap=LEVEL_IMAGE_COLORMAP if cmap is None else cmap,
                         shading=shading, vmin=vmin, vmax=vmax, **mpl_kw)
     if show_colorbar:
@@ -1545,47 +1785,70 @@ def plot_constant_q_spectrogram(frequencies, times=None, power=None,
 def plot_cwt(frequencies, W=None, sample_rate=None, ax=None, *,
              reference=None, dynamic_range_dB=None, cmap=None,
              title=None, figsize=(10, 6), show_colorbar=True, **mpl_kw):
-    """Scalogram ``|W|`` (time on x, frequency on y, a log axis, as
-    :func:`plot_constant_q_spectrogram` draws its geometric bins: the
-    default :func:`cwt` frequencies are geometric too). Consumes
-    :func:`cwt` output.
+    """Image a scalogram ``|W|``, time against log frequency; the output of :func:`uacpy.acoustic_signal.cwt`.
 
-    Takes either a whole :class:`~uacpy.acoustic_signal.CWTResult`,
-    ``plot_cwt(result)`` — the call ``CWTResult.plot()`` makes, drawn on the
-    time axis the result carries — or the arrays plus a rate,
-    ``plot_cwt(f, W, fs)``, whose time axis is ``arange(n) / fs``.
+    A CWTResult is drawn on its own time axis (``CWTResult.plot()``); arrays
+    with a rate on ``arange(n) / fs``.
 
     Parameters
     ----------
     frequencies : CWTResult or array_like
-        The result itself, or its analysis frequencies (Hz).
+        The result, or its analysis frequencies (Hz).
     W : array_like, optional
         The ``(n_frequencies, n_samples)`` coefficients, with array input.
+        Default is None.
     sample_rate : float, optional
-        Sample rate (Hz) of the time axis, with array input.
+        Sample rate (Hz) of the time axis, with array input. Default is None.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
-    reference : {None, 'peak'}, optional
-        ``'peak'`` draws ``20·log10(|W| / max|W|)``, dB re the scalogram's
-        peak, on the window ``-dynamic_range_dB`` … 0, a value below it drawn
-        on the floor. ``None`` (default) draws the linear ``|W|``.
+        Target axes. Default is None: a new figure.
+    reference : {'peak', None}, optional
+        ``'peak'`` draws ``20·log10(|W| / max|W|)``, floored; None the linear
+        ``|W|``. Default is None.
     dynamic_range_dB : float, optional
-        ``reference='peak'`` only: the depth of the window below the peak,
-        a positive number of dB. Default 60 (uacpy guidance, the
-        spectrogram's window); refused on the linear view, which has no
-        floor.
+        ``reference='peak'`` only: depth (dB) of the window. Default is None:
+        60 dB.
     cmap : str, optional
-        Colormap; ``None`` (default) is the house style's level-image map,
-        ``'viridis'`` (perceptually uniform).
+        Colormap. Default is None: ``'viridis'``.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(10, 6)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (10, 6).
     show_colorbar : bool, optional
-        Draw the colorbar. Default True.
+        Draw the colorbar. Default is True.
     **mpl_kw
         Matplotlib keywords for the image.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: arrays and a result mixed or incomplete, ``W`` of
+        another shape, ``sample_rate`` with a result, ``dynamic_range_dB``
+        on the linear view, and input or a keyword matplotlib cannot take,
+        leaving no figure.
+
+    See Also
+    --------
+    uacpy.acoustic_signal.cwt : The scalogram drawn.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_cwt(np.array([10.0, 100.0, 1000.0]),
+    ...                               np.ones((3, 8)), 100.0)
+    >>> ax.get_yscale(), ax.get_xlabel()
+    ('log', 'Time (s)')
+    >>> plt.close(fig)
     """
     _panel_reference('plot_cwt', reference)
     if dynamic_range_dB is not None and reference != 'peak':
@@ -1655,36 +1918,62 @@ def _log_axis_mesh(times, frequencies):
 def plot_wigner_ville(frequencies, times=None, W=None, ax=None, *,
                       cmap=None, title=None,
                       figsize=(10, 6), show_colorbar=True, **mpl_kw):
-    """Wigner-Ville distribution image. Consumes :func:`wigner_ville` output
-    ``(frequencies, times, W)``.
+    """Image a Wigner-Ville distribution; the output of :func:`uacpy.acoustic_signal.wigner_ville`.
+
+    The distribution is signed, so it is drawn on a diverging map within
+    ``±max|W|`` unless ``vmin``, ``vmax`` or ``norm`` are passed.
 
     Parameters
     ----------
     frequencies : WignerVilleResult or array_like
-        The result itself, or its frequency axis (Hz).
+        The result, or its frequency axis (Hz).
     times : array_like, optional
-        Times (s), with array input.
+        Times (s), with array input. Default is None.
     W : array_like, optional
         The ``(n_frequencies, n_times)`` distribution, with array input.
+        Default is None.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     cmap : str, optional
-        Colormap; ``None`` (default) is the house style's signed linear map,
-        ``'seismic'``. The distribution is signed — its interference terms
-        "include positive and negative oscillations" (Mallat, *A Wavelet
-        Tour of Signal Processing*, §4.5.2) — so it is drawn as every signed
-        linear view is: on a diverging map whose limits, unless ``vmin=`` /
-        ``vmax=`` / ``norm=`` are passed, are ``±max|W|``, zero at its
-        centre.
+        Colormap. Default is None: ``'seismic'``.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(10, 6)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (10, 6).
     show_colorbar : bool, optional
-        Draw the colorbar. Default True.
+        Draw the colorbar. Default is True.
     **mpl_kw
         Matplotlib keywords for the image.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: arrays and a result mixed or incomplete, and input
+        or a keyword matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.acoustic_signal.wigner_ville : The distribution drawn.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_wigner_ville(np.array([0.0, 10.0, 20.0]),
+    ...                                        np.array([0.0, 0.5, 1.0]), np.eye(3))
+    >>> ax.get_xlabel(), ax.get_ylabel()
+    ('Time (s)', 'Frequency (Hz)')
+    >>> plt.close(fig)
     """
     # One WignerVilleResult in place of the arrays — the same call
     # ``WignerVilleResult.plot()`` makes, so the two spellings agree.
@@ -1726,33 +2015,58 @@ def plot_wigner_ville(frequencies, times=None, W=None, ax=None, *,
 @typed_plot_error
 def plot_cepstrum(cepstrum, ax=None, *, sample_rate=None, title=None,
                   figsize=(9, 4), **mpl_kw):
-    """Line plot of a cepstrum vs quefrency.
+    """Plot a cepstrum against quefrency.
 
-    Takes a whole :class:`~uacpy.acoustic_signal.Cepstrum` (what
-    :func:`cepstrum` returns, drawn on the quefrency axis it carries: the
-    call ``Cepstrum.plot()`` makes), a whole
-    :class:`~uacpy.acoustic_signal.ComplexCepstrum` (the call
-    ``ComplexCepstrum.plot()`` makes), or a bare cepstrum array, drawn in
-    seconds when ``sample_rate`` is given and in samples otherwise. Both
-    carriers are two wide, so ``plot_cepstrum(*result)`` would land the
-    second field in ``ax=`` and is refused by name rather than failing
-    inside matplotlib.
+    A Cepstrum or ComplexCepstrum is drawn on its own quefrency axis
+    (``.plot()``); a bare array in seconds with ``sample_rate``, else in
+    samples. ``plot_cepstrum(*result)`` is refused by name.
 
     Parameters
     ----------
     cepstrum : Cepstrum, ComplexCepstrum or array_like
-        The cepstrum (see above).
+        The cepstrum.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     sample_rate : float, optional
-        Sample rate (Hz) for a bare array's quefrency axis in seconds.
+        Sample rate (Hz) of a bare array's quefrency axis. Default is None:
+        samples.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(9, 4)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (9, 4).
     **mpl_kw
         Matplotlib keywords for the line.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``sample_rate`` with a carrier, a carrier spread
+        into ``ax``, and input or a keyword matplotlib cannot take, leaving
+        no figure.
+
+    See Also
+    --------
+    uacpy.acoustic_signal.cepstrum : The cepstrum drawn.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_cepstrum(np.array([1.0, 0.5, 0.2, 0.1]),
+    ...                                    sample_rate=1000.0)
+    >>> ax.get_xlabel()
+    'Quefrency (s)'
+    >>> plt.close(fig)
     """
     _refuse_spread_carrier(
         ax, 'plot_cepstrum', 'second field',
@@ -1802,59 +2116,77 @@ def plot_band_levels(centers, levels_dB=None, ax=None, *, lower=None,
                      upper=None, ref=None, band_type=None, duration=None,
                      ymin=None, ymax=None, title=None, figsize=(10, 5),
                      **mpl_kw):
-    """Band levels (dB) as bars, each spanning its own band's edges on a log
-    frequency axis, the level window fitted to the bars.
-
-    Draws either band record, or bare arrays:
-
-    * a :class:`~uacpy.acoustic_signal.BandLevels` (``band_levels``):
-      levels already in dB re ``ref²``, its band edges ``lower`` /
-      ``upper``, its ``ref`` and ``band_type``; ``result.plot()`` is this
-      call;
-    * a banded :class:`~uacpy.acoustic_signal.SpectralEstimate` (one
-      computed with a ``band_type``, such as ``sound_exposure`` output): its
-      band power in Pa², Pa²·s or Pa²/Hz, converted to dB re ``ref²``
-      (1 µPa unless ``ref=`` is given), its unit and default title read off
-      its ``scaling`` — an exposure is integrated over the record (SEL), a
-      spectrum is per band, a density per hertz of the band's own width;
-      ``result.plot()`` is this call;
-    * arrays: band ``centers`` (Hz) and ``levels_dB`` (dB re ``ref²``), with
-      the band edges ``lower=`` / ``upper=`` (Hz).
-
-    ``ref`` and ``band_type`` are read off a record passed whole (a
-    contradicting keyword is refused); with arrays ``None`` is 1 µPa and
-    ``'decidecade'``, the defaults of
-    :func:`~uacpy.acoustic_signal.band_levels`. The ticks read the
-    standardised nominal centre frequencies (400, 1600, 3150 Hz …, not the
-    exact 398, 1585, 3162). An unset ``ymin`` / ``ymax`` is fitted to the
-    levels drawn, as :func:`plot_psd` states.
+    """Draw band levels in dB as bars, each spanning its band's edges on a log frequency axis.
 
     Parameters
     ----------
     centers : BandLevels, SpectralEstimate or array_like
-        A band record, or the band centre frequencies (Hz).
+        A band record, or the band centres (Hz).
     levels_dB : array_like, optional
-        Band levels (dB re ``ref``²), with array input.
+        Band levels (dB re ``ref²``), with array input. Default is None.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
-    lower, upper : array_like, optional
-        Band edges (Hz), with array input.
+        Target axes. Default is None: a new figure.
+    lower : array_like, optional
+        Lower band edges (Hz), with array input. Default is None.
+    upper : array_like, optional
+        Upper band edges (Hz), with array input. Default is None.
     ref : float, optional
-        Reference pressure (Pa) of the dB scale (see above).
+        Reference pressure (Pa); must agree with a record. Default is None:
+        the record's, else 1 µPa.
     band_type : str, optional
-        The band ladder (see above).
+        The band ladder; must agree with a record. Default is None: the
+        record's, else ``'decidecade'``.
     duration : float, optional
-        Record duration (s), named in the default title.
-    ymin, ymax : float, optional
-        Level-axis limits (dB); an edge left ``None`` is fitted to the
-        levels drawn.
+        Record duration (s), named in the default title. Default is None.
+    ymin : float, optional
+        Lower level-axis limit (dB). Default is None: fitted, at least 5 dB
+        under the levels, on a multiple of 10 dB.
+    ymax : float, optional
+        Upper level-axis limit (dB). Default is None: fitted likewise.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(10, 5)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (10, 5).
     **mpl_kw
         Matplotlib keywords for the bars.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: arrays not one value per band, no band edges with
+        arrays, an estimate with no ``band_type``, ``ref`` or ``band_type``
+        contradicting the record, neither a record nor arrays, and input or
+        a keyword matplotlib cannot take, leaving no figure.
+
+    Warns
+    -----
+    FallbackWarning
+        Every sample outside the plotted y range.
+
+    See Also
+    --------
+    uacpy.acoustic_signal.band_levels : A record to draw.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_band_levels(
+    ...     np.array([100.0, 125.0]), np.array([90.0, 95.0]),
+    ...     lower=np.array([89.1, 112.2]), upper=np.array([112.2, 141.3]))
+    >>> ax.get_xscale(), len(ax.patches)
+    ('log', 2)
+    >>> plt.close(fig)
     """
     who = 'plot_band_levels'
     given = centers
@@ -1979,65 +2311,75 @@ def plot_matched_field(field, ax=None, *, dynamic_range_dB=None,
                        cmap=None, true_position=None, mark_peak=True,
                        title=None, figsize=(8, 5), show_colorbar=True,
                        show_legend=True, env=None, **mpl_kw):
-    """Matched-field ambiguity surface over its candidate grid, in dB re its
-    peak.
+    """Draw a matched-field ambiguity surface over its candidate grid, in dB re its peak.
 
-    Consumes the ambiguity Field a processor returns —
-    :func:`uacpy.sonar.bartlett` / :func:`~uacpy.sonar.mvdr` over a replica
-    bank, :meth:`~uacpy.core.results.Covariance.bartlett` /
-    :meth:`~uacpy.core.results.Covariance.mvdr` over OASN replicas, or
-    :func:`~uacpy.sonar.ambiguity_field` of an array-level surface —
-    and draws its candidate ``depth`` against its horizontal axis
-    (``'range'`` or OASN's ``'x'``), labelled with that axis's name.
-    ``true_position`` is a ``(horizontal, depth)`` pair (m), marked with
-    the package's source star for comparison, and ``**mpl_kw`` goes to the
-    pcolormesh. ``Field.plot()`` of such a surface draws it here.
-
-    Any other axis — a ``'frequency'`` of a multi-frequency covariance, an
-    OASN ``'y'`` — must hold one value: choosing a frequency or a ``y``
-    plane is the caller's decision (``field.at(frequency=…, y=…)``), and a
-    plotter making it silently would draw one slice of a search under a
-    title claiming the whole of it.
-
-    A degenerate candidate position -- one the forward model put no energy at
-    -- is part of the contract, not a broken surface: ``mvdr`` leaves it NaN
-    and ``bartlett`` scores it ``-inf`` dB. Both are drawn, the NaN as the
-    colormap's "bad" colour and the ``-inf`` on the floor.
-    ``show_legend=False`` drops the marker key, for a grid of panels that
-    needs it once.
+    The Field of :func:`uacpy.sonar.bartlett`, :func:`uacpy.sonar.mvdr`,
+    ``Covariance.bartlett`` or :func:`~uacpy.core.results.ambiguity_field`: depth
+    against its horizontal axis (``'range'`` or OASN's ``'x'``); any other axis
+    holds one value. A NaN candidate is the bad colour, ``-inf`` the floor.
 
     Parameters
     ----------
     field : Field
-        An ambiguity Field (see above).
+        An ambiguity Field on one ``(depth, range)`` or ``(depth, x)`` plane.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     dynamic_range_dB : float, optional
-        Decibels below the peak the colour scale spans; ``None`` (default)
-        is 20 dB (uacpy guidance).
+        Span (dB) of the colour scale below the peak. Default is None: 20 dB.
     cmap : str, optional
-        Colormap; ``None`` is the registered ambiguity map.
+        Colormap. Default is None: the registered ambiguity map.
     true_position : (float, float), optional
-        ``(horizontal, depth)`` (m) to mark.
+        ``(horizontal, depth)`` (m) marked with the source star. Default is
+        None.
     mark_peak : bool, optional
-        Mark the surface's peak. Default True.
+        Mark the surface's peak. Default is True.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(8, 5)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (8, 5).
     show_colorbar : bool, optional
-        Draw the colorbar. Default True.
+        Draw the colorbar. Default is True.
     show_legend : bool, optional
-        Draw the marker key. Default True.
+        Draw the marker key. Default is True.
     env : Environment, optional
-        Draws the seabed over the surface, as :func:`plot_field` does.
+        Draws the seabed over the surface. Default is None.
     **mpl_kw
-        Matplotlib keywords for the pcolormesh.
+        Matplotlib keywords for ``pcolormesh``.
 
-    The surface's model — the one its covariance came from, when it carries
-    one (``Covariance.bartlett`` / ``.mvdr``) — and the data sources of
-    ``env`` are credited in the figure's footnote, as by :func:`plot_field`.
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not an ambiguity Field, a surface off one candidate
+        plane, ``vmin`` or ``vmax`` (use ``dynamic_range_dB``), and input or
+        a keyword matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.sonar.bartlett : A surface to draw.
+    uacpy.plot.plot_replicas : The replicas behind it, on the same axes.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> surface = uacpy.Field(data=np.array([[0.0, -3.0, -10.0], [-1.0, -6.0, -20.0]]),
+    ...                       coords={'depth': [10.0, 50.0],
+    ...                               'range': [100.0, 200.0, 300.0]},
+    ...                       kind='ambiguity', unit='dB')
+    >>> fig, ax = uacpy.plot.plot_matched_field(surface)
+    >>> ax.get_xlabel(), ax.get_ylabel()
+    ('Candidate range (km)', 'Candidate depth (m)')
+    >>> plt.close(fig)
     """
     span_dB = _checked_dynamic_range_dB(
         'plot_matched_field',
@@ -2130,40 +2472,67 @@ def plot_ambiguity(delays, doppler_shifts=None, chi=None, ax=None, *,
                    reference=None,
                    dynamic_range_dB=None, cmap=None,
                    title=None, figsize=(8, 6), show_colorbar=True, **mpl_kw):
-    """Range-Doppler ambiguity surface ``|chi|``. Consumes
-    :func:`ambiguity_function` output. ``reference='peak'`` shows it in dB
-    relative to its peak over ``dynamic_range_dB`` decibels (40 when unset),
-    as :func:`plot_cwt` and :func:`plot_spectrogram` spell their re-peak
-    view; the default linear ``|chi|`` has no dB axis to bound, and
-    ``dynamic_range_dB=`` is refused there.
+    """Image a range-Doppler ambiguity surface ``|chi|``; the output of :func:`uacpy.acoustic_signal.ambiguity_function`.
 
     Parameters
     ----------
     delays : AmbiguityResult or array_like
-        The result itself, or its delay axis (s).
+        The result, or its delay axis (s).
     doppler_shifts : array_like, optional
-        Doppler shifts (Hz), with array input.
+        Doppler shifts (Hz), with array input. Default is None.
     chi : array_like, optional
         The ``(n_doppler_shifts, n_delays)`` surface, with array input.
+        Default is None.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
-    reference : {None, 'peak'}, optional
-        ``None`` (default) draws the linear ``|chi|``; ``'peak'`` its level
-        in dB re the surface's peak.
+        Target axes. Default is None: a new figure.
+    reference : {'peak', None}, optional
+        ``'peak'`` draws dB re the surface's peak; None the linear ``|chi|``.
+        Default is None.
     dynamic_range_dB : float, optional
-        Decibels the re-peak view spans; 40 when unset. Refused on the
-        linear view.
+        Span (dB) of the re-peak view; refused on the linear one. Default is
+        None: 40 dB.
     cmap : str, optional
-        Colormap; ``None`` is the registered ambiguity map.
+        Colormap. Default is None: the registered ambiguity map.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(8, 6)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (8, 6).
     show_colorbar : bool, optional
-        Draw the colorbar. Default True.
+        Draw the colorbar. Default is True.
     **mpl_kw
         Matplotlib keywords for the image.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: arrays and a result mixed or incomplete,
+        ``dynamic_range_dB`` on the linear view, a peak not positive with
+        ``reference='peak'``, and input or a keyword matplotlib cannot take,
+        leaving no figure.
+
+    See Also
+    --------
+    uacpy.acoustic_signal.ambiguity_function : The surface drawn.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_ambiguity(np.array([-0.01, 0.0, 0.01]),
+    ...                                     np.array([-5.0, 0.0, 5.0]), np.eye(3))
+    >>> ax.get_xlabel(), ax.get_ylabel()
+    ('Delay (ms)', 'Doppler (Hz)')
+    >>> plt.close(fig)
     """
     # One AmbiguityResult in place of the arrays — the same call
     # ``AmbiguityResult.plot()`` makes, so the two spellings agree.
@@ -2212,10 +2581,11 @@ def plot_ambiguity(delays, doppler_shifts=None, chi=None, ax=None, *,
     # ``cmap_for_field(..., dB=True)`` for both views, the linear default
     # included, and that is not a description of the view: |chi| is a
     # magnitude, unsigned at either scaling, so it wants the quantity's own
-    # ordered map both times. cmap_for_field's dB=False arm returns
-    # LINEAR_VIEW_COLORMAP, the signed diverging map every linear *Field*
-    # view takes, which would spend half its range on negative values this
-    # surface cannot hold. The flag selects the map, not the axis.
+    # ordered map both times. cmap_for_field's dB=False arm returns, for a
+    # kind with no linear map of its own, LINEAR_VIEW_COLORMAP, the signed
+    # diverging map of a signed Field's linear views, which would spend half
+    # its range on negative values this surface cannot hold. The flag selects
+    # the map, not the axis.
     if cmap is None:
         cmap = cmap_for_field('ambiguity', dB=True)
     fig, ax = fig_ax(ax, figsize)
@@ -2237,40 +2607,74 @@ def plot_ambiguity(delays, doppler_shifts=None, chi=None, ax=None, *,
 def plot_frf(frequencies, tf=None, ax=None, *, label=None, ymin=None,
              ymax=None, title=None, figsize=(8, 6), dynamic_range_dB=None,
              **mpl_kw):
-    """Transfer-function magnitude (dB) over phase (radians, wrapped), on a
-    log frequency axis — the convention ``Field.plot_transfer_function``
-    draws a modelled ``H(f)`` in, so a measured and a modelled FRF share one
-    pair of axes. Consumes an ``FRFResult`` itself, or its
-    ``(frequencies, transfer_function)``. ``ax`` may be a 2-tuple
-    ``(ax_mag, ax_phase)``.
+    """Plot a measured frequency response: magnitude in dB over wrapped phase, on a log frequency axis.
+
+    The convention :func:`~uacpy.plot.plot_transfer_function` draws a modelled
+    ``H(f)`` in, so the two share one pair of axes; an FRFResult or its
+    ``(frequencies, transfer_function)``.
 
     Parameters
     ----------
     frequencies : FRFResult or array_like
-        The result itself, or its frequencies (Hz).
+        The result, or its frequencies (Hz).
     tf : array_like, optional
-        The complex transfer function, with array input.
+        The complex transfer function, with array input. Default is None.
     ax : (Axes, Axes), optional
-        The ``(ax_mag, ax_phase)`` pair; a new two-panel figure when
-        omitted.
+        The ``(ax_mag, ax_phase)`` pair. Default is None: a new two-panel
+        figure.
     label : str, optional
-        Legend label of the line.
-    ymin, ymax : float, optional
-        Magnitude-axis limits (dB); ``None`` (default) autoscales that end
-        to the drawn magnitude.
+        Legend label, adding a legend. Default is None.
+    ymin : float, optional
+        Lower magnitude-axis limit (dB). Default is None: autoscaled.
+    ymax : float, optional
+        Upper magnitude-axis limit (dB). Default is None: autoscaled.
     title : str, optional
-        Title of the magnitude panel. ``None`` draws the default caption,
-        "Frequency response", as :func:`plot_transfer_function` does;
-        ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(8, 6)`` by default, as
-        :func:`plot_transfer_function`'s; unused when ``ax`` is given.
+        Title of the magnitude panel, ``''`` for none. Default is None:
+        ``'Frequency response'``.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (8, 6).
     dynamic_range_dB : float, optional
-        Depth (dB) below the peak ``|tf|`` at which the magnitude is
-        floored, a null drawn on the floor; ``None`` is 120 dB, as on
-        :func:`plot_transfer_function`.
+        Floor (dB) below the peak ``|tf|``, where a null is drawn. Default is
+        None: 120 dB.
     **mpl_kw
         Matplotlib keywords for both lines.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure drawn in.
+    axes : numpy.ndarray of matplotlib.axes.Axes
+        The ``(ax_mag, ax_phase)`` pair.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: neither a result nor both arrays, an ``ax`` that is
+        not a pair, and input or a keyword matplotlib cannot take, leaving
+        no figure.
+
+    Warns
+    -----
+    FallbackWarning
+        Every sample outside the plotted y range.
+
+    See Also
+    --------
+    uacpy.plot.plot_transfer_function : A modelled response on the same axes.
+    uacpy.plot.plot_coherence : The coherence of a ``frf_welch`` estimate.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, axes = uacpy.plot.plot_frf(np.array([10.0, 100.0, 1000.0]),
+    ...                                 np.array([1.0, 0.5j, 0.1]))
+    >>> axes.shape
+    (2,)
+    >>> plt.close(fig)
     """
     _unpacked = _carrier_or_arrays(
         frequencies, (tf,), count=2, who="plot_frf",
@@ -2329,32 +2733,64 @@ def _draw_frf_pair(ax_mag, ax_phase, frequencies, level_dB, phase, *,
 def plot_coherence(frequencies, coherence=None, ax=None, *, label=None,
                    title=None, ymin=0.75, ymax=1.01, figsize=(10, 4),
                    **mpl_kw):
-    """Coherence vs frequency, of an ``FRFResult`` that carries one
-    (``frf_welch``) — ``plot_coherence(result)`` — or of the two arrays.
-
-    ``ymin`` / ``ymax`` default to the near-unity window a well-conditioned
-    FRF lives in; widen it (``ymin=0``) to see a poorly coherent band, which
-    would otherwise fall entirely below the default axes.
+    """Plot coherence against frequency, of an FRFResult that carries one or of two arrays.
 
     Parameters
     ----------
     frequencies : FRFResult or array_like
-        The result itself, or the frequencies (Hz).
+        The result (``frf_welch``), or the frequencies (Hz).
     coherence : array_like, optional
-        Coherence per frequency, 0-1, with array input.
+        Coherence per frequency, 0 to 1, with array input. Default is None.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     label : str, optional
-        Legend label of the line.
+        Legend label, adding a legend. Default is None.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    ymin, ymax : float, optional
-        Axis limits (see above). Default 0.75 and 1.01.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(10, 4)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    ymin : float, optional
+        Lower axis limit; ``0`` shows a poorly coherent band. Default is 0.75.
+    ymax : float, optional
+        Upper axis limit. Default is 1.01.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (10, 4).
     **mpl_kw
         Matplotlib keywords for the line.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a result with no coherence, neither a result nor
+        both arrays, and input or a keyword matplotlib cannot take, leaving
+        no figure.
+
+    Warns
+    -----
+    FallbackWarning
+        Every sample outside the plotted y range.
+
+    See Also
+    --------
+    uacpy.plot.plot_frf : The response the coherence qualifies.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_coherence(np.array([10.0, 100.0, 1000.0]),
+    ...                                     np.array([0.99, 0.95, 0.9]))
+    >>> tuple(float(v) for v in ax.get_ylim())
+    (0.75, 1.01)
+    >>> plt.close(fig)
     """
     if _is_frf_result(frequencies):
         _refuse_axes_after_carrier('plot_coherence', frequencies,
@@ -2404,31 +2840,56 @@ def _is_frf_result(value) -> bool:
 def plot_lsfir_diagnostics(information_matrix, information_vector=None,
                            impulse_response=None, *, title=None,
                            figsize=None, fig=None):
-    """LS-FIR diagnostics, three panels: the normal equations' information
-    matrix and information vector, and the fitted impulse response — of an
-    ``lsfir`` ``FRFResult`` (``plot_lsfir_diagnostics(result)``) or the
-    three arrays, named as the result's attributes.
+    """Draw the LS-FIR diagnostics: the information matrix, the information vector and the fitted impulse response.
+
+    Of an ``lsfir`` FRFResult, or its three arrays, named as its attributes.
 
     Parameters
     ----------
     information_matrix : FRFResult or array_like
         An ``lsfir`` result, or its ``information_matrix``.
     information_vector : array_like, optional
-        The ``information_vector``, with array input.
+        The ``information_vector``, with array input. Default is None.
     impulse_response : array_like, optional
-        The ``impulse_response``, with array input.
+        The ``impulse_response``, with array input. Default is None.
     title : str, optional
-        Title of the matrix panel. ``None`` draws the default caption.
-    figsize : tuple, optional
-        Size (inches) of a new figure; ``None`` is ``(12, 8)``.
-    fig : Figure or SubFigure, optional
-        Draw the three panels into this (a panel of a larger figure)
-        instead of a new figure; its size is then the caller's.
+        Title of the matrix panel. Default is None: the default caption.
+    figsize : (float, float), optional
+        Size (inches) of a new figure. Default is None: (12, 8).
+    fig : matplotlib.figure.Figure or SubFigure, optional
+        Figure the panels are drawn into. Default is None: a new figure.
 
     Returns
     -------
-    fig, axes : Figure, ndarray of Axes
-        The matrix, vector and impulse-response axes.
+    fig : matplotlib.figure.Figure
+        The figure drawn in.
+    axes : numpy.ndarray of matplotlib.axes.Axes
+        The matrix, vector and impulse-response panels.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a result of another method or of several
+        measurements, neither a result nor the three arrays, ``figsize``
+        beside ``fig``, and input or a keyword matplotlib cannot take,
+        leaving no figure.
+
+    See Also
+    --------
+    uacpy.plot.plot_frf : The fitted response.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, axes = uacpy.plot.plot_lsfir_diagnostics(
+    ...     np.eye(3), np.ones(3), np.array([1.0, 0.5, 0.25]))
+    >>> axes.shape
+    (3,)
+    >>> plt.close(fig)
     """
     who = 'plot_lsfir_diagnostics'
     if (_is_frf_result(information_matrix) and information_vector is None

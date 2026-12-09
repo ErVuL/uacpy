@@ -406,12 +406,14 @@ def _pekeris_elastic_broadband_at_fc() -> Scenario:
 
     def rams_bb(env_unused, src_, rcv_):
         # Only the fc=50 Hz slice is asserted, and each band frequency is an
-        # independent PE solve — so sample the band coarsely (Δf=1/T=5 Hz) while
-        # keeping fc exactly on the grid (offset to fc = fc·T/Q = 5, integer).
-        # 101 → 11 PE marches (~10× faster); the fc-slice TL is unchanged.
+        # independent PE solve — so sample the band coarsely (Δf = 5 Hz)
+        # with fc on the grid: 11 PE marches, the fc-slice TL unchanged.
         ram = RAM(verbose=False, n_pade=6, dr=2.0, dz=0.25, zmax=400.0,
-                  rams_rotation_angle_deg=45.0, q_factor=2.0, record_duration=0.2)
-        hf = ram.run(env_layered, src_, rcv_, run_mode=RunMode.BROADBAND)
+                  rams_rotation_angle_deg=45.0)
+        hf = ram.run(env_layered,
+                     Source(depths=src_.depths,
+                            frequencies=np.linspace(25.0, 75.0, 11)),
+                     rcv_, run_mode=RunMode.BROADBAND)
         return hf.at(frequency=50.0).to_dB()
 
     return Scenario(
@@ -471,13 +473,14 @@ def _altimetry_broadband_at_fc() -> Scenario:
 
     def ramsurf_bb(env_, src_, rcv_):
         # Only the fc=200 Hz slice is asserted; sample the band coarsely
-        # (Δf=1/T=5 Hz) and narrowly (Q=8: 175-225 Hz) while keeping fc on
-        # the grid (offset = fc·T/Q = 5). 11 PE marches on the dz that
-        # resolves the keel; the fc-slice statistics are those of the Q=4
-        # sweep to 0.001 dB.
-        ram = RAM(verbose=False, n_pade=6, dr=5.0, dz=0.0625, zmax=400.0,
-                  q_factor=8.0, record_duration=0.2)
-        hf = ram.run(env_, src_, rcv_, run_mode=RunMode.BROADBAND)
+        # (Δf = 5 Hz) and narrowly (175-225 Hz) with fc on the grid. 11 PE
+        # marches on the dz that resolves the keel; the fc-slice statistics
+        # are those of a 150-250 Hz band to 0.001 dB.
+        ram = RAM(verbose=False, n_pade=6, dr=5.0, dz=0.0625, zmax=400.0)
+        hf = ram.run(env_,
+                     Source(depths=src_.depths,
+                            frequencies=np.linspace(175.0, 225.0, 11)),
+                     rcv_, run_mode=RunMode.BROADBAND)
         return hf.at(frequency=200.0).to_dB()
 
     return Scenario(
@@ -562,7 +565,7 @@ def _sand_over_rock(basement: str, krakenc_tolerance_dB: float,
     KRAKENC's leg holds on a mesh that keeps every mode, not at every mesh.
     On this seabed its root search loses modes at some meshes, which the
     binary does not say and the run's lost-mode check warns of
-    (docs/models/kraken.md §7 "krakenc can lose modes").
+    (reference/models/kraken.md §Gotchas "KRAKENC can lose modes").
     Measured on one build, on 37 meshes, every hundred points from 1000 to
     4000 and 1950, 1990, 1995, 2005, 2010 and 2050: over limestone it keeps
     the seven modes of the converged solution at 23 of them and two to six
@@ -585,9 +588,8 @@ def _sand_over_rock(basement: str, krakenc_tolerance_dB: float,
     applies interface conditions at the water-seabed boundary only, so the
     jump is not resolved: 7.8 dB RMSE (median 6.2) from OAST over limestone
     and 6.6 dB (median 5.6) over chalk, with the grid it chooses. That
-    limit is documented, not guarded: ``docs/models/ram.md``, "Reach for
-    something else when", the row on a sharp jump in shear stiffness
-    between two solid layers.
+    limit is documented, not guarded:
+    reference/models/ram.md §Gotchas "jump in shear stiffness between two".
     """
     column = SeabedColumn(
         layers=[SedimentLayer.from_preset('sand', thickness=10.0)],

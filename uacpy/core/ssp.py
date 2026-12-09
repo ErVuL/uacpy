@@ -6,7 +6,7 @@ import numbers
 import warnings
 
 import numpy as np
-from typing import List, Tuple, Optional, Union
+from typing import TYPE_CHECKING, List, Tuple, Optional, Union
 from dataclasses import replace as _replace_fields
 
 from uacpy.core._repr import axis, build, extent
@@ -21,8 +21,8 @@ from uacpy.core._grid import (
 )
 from uacpy.core._validate import (
     real_array_or_none, refuse_depth_above_the_surface, refuse_two_columns,
-    scalar_or_none, require_positive, require_real_array, require_real_scalar,
-    require_non_negative, require_strictly_increasing,
+    scalar_or_none, require_finite, require_positive, require_real_array,
+    require_real_scalar, require_non_negative, require_strictly_increasing,
     warn_speed_typed_in_km_per_s, water_pairs, water_property,
 )
 from uacpy.core.collapse import RANGE_COLLAPSE_METHODS, _method_list
@@ -32,6 +32,9 @@ from uacpy.core._carrier import (
     DeepCopyMixin, RevalidateOnAssignMixin, carrier,
 )
 from uacpy.core._export import CarrierExport
+
+if TYPE_CHECKING:
+    from uacpy.core.acoustics.ducts import SSPDiagnostics
 
 __all__ = [
     'SoundSpeedProfile',
@@ -82,32 +85,58 @@ def _columns_on_union_axis(columns, depths=None):
 # eq=False: a dataclass __eq__ over ndarray fields raises; compare by identity.
 @carrier(eq=False)
 class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
-    """
-    Unified sound-speed profile (1-D or 2-D).
+    """Sound-speed profile, m/s, on a depth axis and an optional range axis.
 
-    Stores the full grid as a 2-D array ``sound_speed[n_depth, n_range]``.
-    Range-independent profiles use ``n_range = 1`` and ``ranges = None``;
-    range-dependent profiles set ``ranges`` to a monotonically-increasing
-    metres vector of length ``n_range``.
+    ``sound_speed`` is stored as ``(n_depth, n_range)``; a range-independent
+    profile has one column and ``ranges=None``.
 
-    Attributes
+    Parameters
     ----------
-    depths : ndarray, shape (N,)
-        Depth axis in metres, positive down, monotonically increasing. It
-        may start above 0 m (the top boundary, as in an Acoustics Toolbox
-        deck) when it also runs below 0 m; samples all at or above 0 m,
-        some above it (a z-up axis), are refused.
-    sound_speed : ndarray, shape (N, M)
-        Sound speed in m/s. ``M = 1`` for 1-D profiles.
-    ranges : ndarray, shape (M,), optional
-        Range axis in **metres**, monotonically increasing. ``None`` for 1-D.
-    kind : str
-        Declaration of what the data represents:
-        ``'measured'`` (default), ``'isovelocity'`` or ``'munk'``. Every
-        value is informational metadata: the model's ``interp_ssp`` kwarg
-        drives the AT character (over a constant sound speed every scheme
-        gives the same speed), and its scheme names (``'analytic'``,
-        ``'n2linear'``) are refused here, naming ``interp_ssp=``.
+    depths : array_like, shape (N,)
+        Depths, m, positive down, increasing by more than 1e-6 m; it may start
+        above 0 m only if it also runs below it.
+    sound_speed : array_like, shape (N,) or (N, M)
+        Sound speed, m/s, positive; one column per range.
+    ranges : array_like, shape (M,), optional
+        Ranges, m, non-negative, increasing by more than 1 mm. Default is
+        None: one column.
+    kind : {'measured', 'isovelocity', 'munk'}, optional
+        What the data represent, a label in any letter case;
+        ``'isovelocity'`` is checked to be constant. Default is ``'measured'``.
+    data_sources : tuple of DataProvenance, optional
+        Where the values came from. Default is ``()``.
+    formula : {'teos10', 'unesco', 'delgrosso', 'mackenzie'}, optional
+        Equation that built the speeds from T/S, which
+        :func:`~uacpy.data.extend_ssp_below_data` continues. Default is None.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_a_number``, ``value.complex``, ``value.not_finite``,
+        ``value.not_positive``, ``value.negative``, ``axis.not_increasing``,
+        ``axis.step_too_small``; ``choice.unknown`` (``formula``). Without a
+        code: shapes that disagree, no sample, every depth at or above 0 m
+        (a z-up axis), an interpolation scheme (``'n2linear'``,
+        ``'analytic'``) or another word as ``kind``, an ``'isovelocity'``
+        profile that varies.
+
+    Warns
+    -----
+    ValidityWarning
+        A speed under 10 m/s, which reads as km/s.
+
+    See Also
+    --------
+    Environment : Takes a profile, one speed or ``(depth, speed)`` pairs.
+    uacpy.acoustics.ssp_diagnostics : Channel axis, ducts and critical depth.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> ssp = uacpy.SoundSpeedProfile.from_pairs(
+    ...     [(0.0, 1520.0), (100.0, 1500.0), (200.0, 1490.0)])
+    >>> ssp.sound_speed_at([50.0, 150.0]).tolist()
+    [1510.0, 1495.0]
     """
     depths: np.ndarray
     sound_speed: np.ndarray
@@ -252,32 +281,30 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     _plotter = 'plot_ssp'
 
     def plot(self, ax=None, **kwargs):
-        """Plot the sound-speed profile ``c(z)`` (depth increasing downward).
+        """Draw the profile c(z), depth increasing downward.
 
-        The carrier counterpart of :meth:`Result.plot` — any uacpy object you
-        plot on its own has ``.plot()``. A range-dependent profile draws one
-        line per range column. ``ax`` draws into an existing Axes, spelled the
-        way every other uacpy plot method spells it; the remaining ``kwargs``
-        are forwarded to :func:`uacpy.plot.plot_ssp`.
+        A range-dependent profile draws one line per range column.
 
         Parameters
         ----------
         ax : matplotlib.axes.Axes, optional
-            Existing axes; a new figure is made when omitted.
+            Axes to draw into. Default is None: a new figure.
         **kwargs
-            Keywords of :func:`uacpy.plot.plot_ssp`.
+            Keywords of :func:`~uacpy.plot.plot_ssp`.
+
+        Returns
+        -------
+        fig : matplotlib.figure.Figure
+            The figure drawn in.
+        ax : matplotlib.axes.Axes
+            The axes drawn on.
         """
         return plotter('plot_carrier')(self, ax=ax, **kwargs)
 
     @property
     def is_range_dependent(self) -> bool:
-        """True when the profile carries more than one range column.
-
-        A structural test (node count on the ranged axis), like ``Bottom`` /
-        ``Surface``: a 2-D profile whose columns are identical still counts
-        as range-dependent. Contrast ``Bathymetry.varies_with_range`` /
-        ``Altimetry.varies_with_range``, which test whether the *values*
-        actually vary with range."""
+        """Whether the profile holds more than one range column, equal or not.
+        """
         return self.ranges is not None and self.sound_speed.shape[1] > 1
 
     @property
@@ -289,33 +316,44 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         return int(self.sound_speed.shape[1])
 
     def to_pairs(self) -> np.ndarray:
-        """Return ``(N, 2)`` ``(depth, c)`` array of the 1-D form.
+        """The ``(depth, speed)`` rows of the first column, shape (N, 2).
 
-        For range-dependent profiles, returns the range-0 column. Use
-        ``at(range=)`` / ``eval(range=)`` for an explicit slice or
-        ``collapse_range`` for a chosen reduction.
+        On a range-dependent profile that is the range-0 column; :meth:`at`,
+        :meth:`eval` or :meth:`collapse_range` select another.
+
+        Returns
+        -------
+        ndarray, shape (N, 2)
+            Depth, m, and sound speed, m/s.
         """
         return np.column_stack([self.depths, self.sound_speed[:, 0]])
 
     def at(
         self, *, depth: Optional[float] = None, range: Optional[float] = None,
     ) -> 'SoundSpeedProfile':
-        """Nearest-sample slice at the requested depth and/or range.
+        """The stored samples nearest a depth and/or a range, as a profile.
 
-        Returns the closest stored grid sample on each axis — **never
-        fabricates** a value (the grid-library invariant shared with
-        ``Field.at`` et al.). For interpolated evaluation use :meth:`eval`;
-        for an integer-index slice use :meth:`isel`.
-
-        On a range-dependent profile a depth-only slice is ambiguous and
-        raises: pin the range too, or :meth:`collapse_range` the range axis first.
+        Never interpolated: :meth:`eval` interpolates, :meth:`isel` selects by
+        position.
 
         Parameters
         ----------
         depth : float, optional
-            Depth (m) to slice at.
+            Depth, m. Default is None: every depth.
         range : float, optional
-            Range (m) to slice at; required on a range-dependent profile.
+            Range, m; required with ``depth`` on a range-dependent profile.
+            Default is None: every range.
+
+        Returns
+        -------
+        SoundSpeedProfile
+            The selection, a copy.
+
+        Raises
+        ------
+        ConfigurationError
+            ``ssp.range_not_pinned``: ``depth`` alone on a range-dependent
+            profile. Without a code: a label that is not one finite number.
         """
         return self._slice(depth=depth, range=range, method='nearest',
                            call='at')
@@ -324,27 +362,33 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         self, *, depth: Optional[float] = None, range: Optional[float] = None,
         method: str = 'linear',
     ) -> 'SoundSpeedProfile':
-        """Interpolated slice at the requested depth and/or range.
+        """The profile interpolated at a depth and/or a range.
 
-        ``method`` is the interpolation scheme — ``'linear'`` (default),
-        ``'nearest'``, or ``'cubic'`` — with constant extrapolation outside
-        ``[ranges[0], ranges[-1]]``. The interpolating counterpart of
-        :meth:`at` (which is always nearest), and subject to the same
-        pin-the-range rule on a range-dependent profile.
-
-        It returns a ``SoundSpeedProfile`` narrowed to the slice, not a
-        number: ``ssp.eval(depth=1300.0).sound_speed`` holds the value. For
-        the speed at one depth or an array of depths, as an array, call
-        :meth:`sound_speed_at`.
+        Held constant past the ends of the range axis. It returns a profile:
+        ``ssp.eval(depth=z).sound_speed`` holds the value, and
+        :meth:`sound_speed_at` returns an array.
 
         Parameters
         ----------
         depth : float, optional
-            Depth (m) to slice at.
+            Depth, m. Default is None: every depth.
         range : float, optional
-            Range (m) to slice at; required on a range-dependent profile.
+            Range, m; required with ``depth`` on a range-dependent profile.
+            Default is None: every range.
         method : {'linear', 'nearest', 'cubic'}, optional
-            Interpolation scheme. Default ``'linear'``.
+            Interpolation scheme. Default is ``'linear'``.
+
+        Returns
+        -------
+        SoundSpeedProfile
+            The selection, a copy.
+
+        Raises
+        ------
+        ConfigurationError
+            ``ssp.range_not_pinned``: ``depth`` alone on a range-dependent
+            profile. Without a code: an unknown ``method``, too few samples for
+            ``'cubic'``, a label that is not one finite number.
         """
         return self._slice(depth=depth, range=range, method=method,
                            call='eval')
@@ -352,26 +396,35 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     def sound_speed_at(
         self, depths, *, range: float = 0.0, method: str = 'linear',
     ) -> np.ndarray:
-        """Sound speed (m/s) at ``depths`` (m), on the profile's column at
-        ``range`` (m) when it is range-dependent, as an array.
+        """Sound speed, m/s, at the given depths, as an array.
 
-        ``method`` interpolates across range and depth: ``'linear'``
-        (default), ``'nearest'`` or ``'cubic'``. A depth outside the profile
-        takes the nearest end's value, with a
-        :class:`~uacpy.core.exceptions.FallbackWarning` naming the span: the
-        value is held flat, not fabricated. A ``range`` outside a
-        range-dependent profile's range axis reads its end column, as
-        :meth:`eval` holds it, without a warning; check ``ranges`` when the
-        column read matters.
+        On a range-dependent profile, read on the column at ``range``; a range
+        past the range axis reads its end column, without a warning.
 
         Parameters
         ----------
         depths : float or array_like
-            Depths (m).
+            Depths, m.
         range : float, optional
-            Range (m) of the column read. Default 0.
+            Range, m, of the column read. Default is 0.0.
         method : {'linear', 'nearest', 'cubic'}, optional
-            Interpolation scheme. Default ``'linear'``.
+            Interpolation across range and depth. Default is ``'linear'``.
+
+        Returns
+        -------
+        ndarray
+            Sound speed, m/s, one per depth.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: an unknown ``method``, too few samples for
+            ``'cubic'``.
+
+        Warns
+        -----
+        FallbackWarning
+            A depth outside the profile, given the nearest end's speed.
         """
         column = (self.eval(range=range, method=method)
                   if self.is_range_dependent else self)
@@ -390,6 +443,59 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         return np.array([collapse_axis(
             c, z, float(x), method, axis=0, name='depth',
             who="SoundSpeedProfile.sound_speed_at")[0] for x in held])
+
+    def diagnostics(
+        self, *, range: Optional[float] = None,
+        seafloor_depth: Optional[float] = None,
+    ) -> 'SSPDiagnostics':
+        """Channel diagnostics of one column of the profile.
+
+        Sound-channel axis, sonic layer, surface-duct cutoff, critical depth,
+        depth excess and convergence-zone range, as
+        :func:`~uacpy.acoustics.ssp_diagnostics` defines them.
+
+        Parameters
+        ----------
+        range : float, optional
+            Range, m, of the column read, interpolated as :meth:`eval` reads it;
+            required on a range-dependent profile. Default is None.
+        seafloor_depth : float, optional
+            Seafloor depth, m, at that range; the profile is read down to it.
+            Default is None: the profile's last depth.
+
+        Returns
+        -------
+        SSPDiagnostics
+            The diagnostics, a :class:`~uacpy.acoustics.SSPDiagnostics`.
+
+        Raises
+        ------
+        ConfigurationError
+            ``value.not_a_number``, ``value.not_finite`` (``range``);
+            ``ssp.range_not_pinned`` (no ``range`` on a range-dependent profile);
+            ``value.not_positive`` (``seafloor_depth``); a column
+            :func:`~uacpy.acoustics.ssp_diagnostics` refuses.
+        """
+        from uacpy.core.acoustics.ducts import _ssp_diagnostics
+        who = 'SoundSpeedProfile.diagnostics'
+        if range is not None:
+            range = require_real_scalar(range, f"{who}: range", hint='m',
+                                        parameter='range')
+            require_finite(range, f"{who}: range", hint='m',
+                           parameter='range')
+        if self.is_range_dependent:
+            if range is None:
+                raise ConfigurationError(
+                    f"{who}: a range-dependent profile has one set of "
+                    f"diagnostics per column ({self.n_ranges} range "
+                    f"columns); pass range=….",
+                    code='ssp.range_not_pinned', parameter='range')
+            column = self.eval(range=range)
+        else:
+            column = self
+        return _ssp_diagnostics(
+            column.depths, column.sound_speed[:, 0],
+            seafloor_depth=seafloor_depth, who=who)
 
     def _replace(self, **changes) -> 'SoundSpeedProfile':
         """A copy through the constructor with ``changes`` applied.
@@ -413,21 +519,34 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
                 f"SoundSpeedProfile.{who}: a depth-only slice of a "
                 f"range-dependent profile is ambiguous ({self.n_ranges} range "
                 f"columns). Pin the range too ({who}(depth=…, range=…)) or "
-                f"collapse the range axis first (collapse_range('r0'|'mean'|…))."
-            )
+                f"collapse the range axis first (collapse_range('r0'|'mean'|…)).",
+                code='ssp.range_not_pinned', parameter='range')
 
     def isel(
         self, *, depth: Optional[int] = None, range: Optional[int] = None,
     ) -> 'SoundSpeedProfile':
-        """Integer-index slice on the depth and/or range axis — the positional
-        counterpart of :meth:`at`, subject to the same pin-the-range rule.
+        """The samples at a depth index and/or a range index, as a profile.
 
         Parameters
         ----------
         depth : int, optional
-            Depth index.
+            Depth index. Default is None: every depth.
         range : int, optional
-            Range index; required on a range-dependent profile.
+            Range index; required with ``depth`` on a range-dependent profile.
+            Default is None: every range.
+
+        Returns
+        -------
+        SoundSpeedProfile
+            The selection.
+
+        Raises
+        ------
+        ConfigurationError
+            ``ssp.range_not_pinned``: ``depth`` alone on a range-dependent
+            profile.
+        IndexError
+            An index out of range.
         """
         if depth is not None and range is None:
             self._require_pinned_range('isel')
@@ -502,11 +621,11 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 
     @property
     def value(self) -> float:
-        """The single sound speed this profile represents, when unambiguous.
+        """The one sound speed, m/s, of a profile that does not vary.
 
-        Valid for an isovelocity profile (every sample equal) or one
-        collapsed to a single ``(depth, range)`` cell via
-        ``at(depth=, range=)``. Raises if the profile actually varies."""
+        An isovelocity profile, or one cell selected with ``at(depth=, range=)``;
+        on a profile that varies, a ``ConfigurationError``.
+        """
         if self.sound_speed.size > 1 and np.ptp(self.sound_speed) > 0:
             raise ConfigurationError(
                 f"SoundSpeedProfile.value: profile varies (shape "
@@ -515,28 +634,23 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         return float(self.sound_speed.flat[0])
 
     def collapse_range(self, method: str = 'mean') -> 'SoundSpeedProfile':
-        """Collapse a 2-D profile to 1-D using ``method``.
-
-        Returns a copy, also when the profile is already 1-D (as
-        :meth:`Bottom.collapse_range` and :meth:`at` do), so editing the
-        result never edits this profile.
+        """The profile reduced to one column, as a copy.
 
         Parameters
         ----------
         method : {'r0', 'rmax', 'mean', 'median'}, optional
-            The reduction (see above). Default ``'mean'``, the reduction
-            every engine that solves one profile applies to a
-            range-dependent SSP by default (``collapse={'ssp': 'mean'}``),
-            so the method and a run answer the same call the same way.
+            The first or last column, or the depth-wise mean or median over the
+            columns, each weighing the same. Default is ``'mean'``.
 
-        Methods
+        Returns
         -------
-        ``'r0'``     : keep the range-0 column.
-        ``'mean'``   : depth-wise mean over the range columns, each column
-                       weighing the same whatever its spacing (a node mean,
-                       not a range average).
-        ``'median'`` : depth-wise median over the range columns.
-        ``'rmax'``   : keep the last (farthest range) column.
+        SoundSpeedProfile
+            A range-independent copy, also of a profile that already is one.
+
+        Raises
+        ------
+        ConfigurationError
+            An unknown ``method``, on every profile.
         """
         # Validated before the early return: a range-independent
         # carrier has nothing to reduce, and returning before the check
@@ -557,33 +671,28 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         return self._replace(sound_speed=col.reshape(-1, 1), ranges=None)
 
     def extend_to(self, depth_max: float) -> 'SoundSpeedProfile':
-        """Return a copy with the deepest sample sitting exactly at
-        ``depth_max``.
+        """A copy whose deepest sample sits exactly at ``depth_max``.
 
-        Three cases:
-
-        * ``depth_max == depths[-1]`` — return ``self`` unchanged.
-        * ``depth_max > depths[-1]`` — append a new sample at
-          ``depth_max`` carrying the deepest existing sound speed
-          (constant extrapolation, the AT writer convention).
-        * ``depth_max < depths[-1]`` — truncate samples below
-          ``depth_max`` and interpolate a final sample exactly at
-          ``depth_max`` so writers that require ``ssp[-1] == env.depth``
-          (Bellhop / Kraken) round-trip without manual alignment. When the
-          deepest surviving sample already sits within
-          ``AT_LAST_SSP_POINT_EPS`` of ``depth_max`` it is *moved* onto it
-          instead, for the reason the comment below gives.
-
-        ``depth_max`` must be a finite depth below the profile's first
-        sample (outside the epsilon windows above): the returned profile's
-        deepest sample sits exactly at ``depth_max``, so a target at or
-        above ``depths[0]`` would leave no sample to keep and raises
-        ``ConfigurationError``.
+        Deeper: the last speed is held down to it. Shallower: the samples below
+        are cut and one is interpolated there.
 
         Parameters
         ----------
         depth_max : float
-            Depth (m) the deepest sample is placed at.
+            Depth, m, finite and below the first sample.
+
+        Returns
+        -------
+        SoundSpeedProfile
+            The profile; this one within 1e-9 m. A last sample within the
+            Acoustics Toolbox's last-point window (1.19e-5 m) is moved, not doubled.
+
+        Raises
+        ------
+        ConfigurationError
+            ``axis.not_increasing``, ``axis.step_too_small``: a moved sample too
+            near the one above. Without a code: ``depth_max`` not one finite
+            number, or at or above the first sample.
         """
         try:
             depth_max = float(depth_max)
@@ -664,34 +773,28 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     def coerce(
         cls, value, *, depth_max: float,
     ) -> 'SoundSpeedProfile':
-        """Coerce the user-facing ``ssp=`` shorthand into a profile.
-
-        Mirrors :meth:`Bathymetry.coerce` / :meth:`Altimetry.coerce` so
-        :class:`~uacpy.core.environment.Environment` delegates instead of
-        hand-rolling the dispatch:
-
-        * ``None`` — isovelocity 1500 m/s spanning ``0..depth_max``.
-        * scalar (m/s), in any spelling — a Python number, a numpy scalar or
-          a 0-d array — isovelocity at that speed spanning ``0..depth_max``.
-        * ``(depth, c)`` pairs — linear profile via :meth:`from_pairs`. A
-          tuple of two 1-D columns ``(depths, speeds)`` is refused, naming
-          ``from_pairs(np.column_stack([depths, speeds]))``: shape
-          ``(2, N)`` with ``N != 2``, and two 1-D numpy arrays or a tuple
-          of two lists at any length. A list of tuples, a 2x2 nested list or
-          a 2x2 array is two pairs ``[(z0, c0), (z1, c1)]``.
-        * a :class:`SoundSpeedProfile` — returned as-is (by reference).
-
-        ``None`` policy: an isovelocity 1500 m/s water column — a usable
-        default profile, since every environment has *some* sound speed.
-
-        ``depth_max`` (m) sets the column extent for the isovelocity cases.
+        """A :class:`SoundSpeedProfile` from an ``Environment(ssp=...)`` value.
 
         Parameters
         ----------
         value : None, float, array_like or SoundSpeedProfile
-            The ``ssp=`` value (see above).
+            None (1500 m/s), one speed in m/s (isovelocity), ``(depth, speed)``
+            pairs of shape (N, 2) (a 2 x 2 input is two pairs), or a profile,
+            returned as is.
         depth_max : float
-            Depth (m) an isovelocity profile spans.
+            Depth, m, an isovelocity profile spans from 0.
+
+        Returns
+        -------
+        SoundSpeedProfile
+            The profile.
+
+        Raises
+        ------
+        ConfigurationError
+            ``table.two_columns``: ``(depths, speeds)`` columns;
+            ``value.not_a_number``: a bool; the constructor's codes. Without a
+            code: a flat sequence of numbers, text, a 0-d array of text.
         """
         if value is None:
             return cls.from_isovelocity(depth_max, DEFAULT_SOUND_SPEED)
@@ -739,14 +842,26 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     def from_isovelocity(
         cls, depth_max: float, sound_speed: float = DEFAULT_SOUND_SPEED
     ) -> 'SoundSpeedProfile':
-        """Constant-``sound_speed`` (m/s) profile spanning 0 to ``depth_max`` (m).
+        """A constant-speed profile from 0 to ``depth_max``.
 
         Parameters
         ----------
         depth_max : float
-            Depth (m) the profile spans.
+            Depth, m, the profile spans, positive.
         sound_speed : float, optional
-            Sound speed (m/s). Default :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`.
+            Sound speed, m/s. Default is ``DEFAULT_SOUND_SPEED``, 1500 m/s.
+
+        Returns
+        -------
+        SoundSpeedProfile
+            Two samples, ``kind='isovelocity'``.
+
+        Raises
+        ------
+        ConfigurationError
+            ``value.not_a_number``; ``value.not_positive`` (``sound_speed``);
+            ``axis.not_increasing`` (``depth_max`` 0). Without a code: a negative
+            ``depth_max``.
         """
         who = "SoundSpeedProfile.from_isovelocity"
         depth_max = require_real_scalar(depth_max, f"{who}: depth_max",
@@ -766,18 +881,25 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         pairs: Union[List[Tuple[float, float]], np.ndarray],
         kind: str = 'measured',
     ) -> 'SoundSpeedProfile':
-        """Build a 1-D profile from ``[(depth, c), …]`` pairs.
-
-        ``kind`` is informational metadata (``'measured'`` default);
-        see :class:`SoundSpeedProfile`. The model's ``interp_ssp`` kwarg
-        drives the sample-connection scheme.
+        """A range-independent profile from ``(depth, speed)`` rows.
 
         Parameters
         ----------
-        pairs : array_like
-            ``(depth, sound_speed)`` rows, shape ``(N, 2)``.
-        kind : str, optional
-            Informational label. Default ``'measured'``.
+        pairs : array_like, shape (N, 2)
+            Depth, m, and sound speed, m/s, per row.
+        kind : {'measured', 'isovelocity', 'munk'}, optional
+            What the data represent, a label. Default is ``'measured'``.
+
+        Returns
+        -------
+        SoundSpeedProfile
+            The profile.
+
+        Raises
+        ------
+        ConfigurationError
+            ``value.not_a_number`` and the constructor's codes. Without a code:
+            another shape, a (2, N) input named as two columns.
         """
         arr = require_real_array(pairs, "SoundSpeedProfile.from_pairs: pairs")
         if arr.ndim != 2 or arr.shape[1] != 2:
@@ -803,19 +925,28 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         matrix: np.ndarray,
         kind: str = 'measured',
     ) -> 'SoundSpeedProfile':
-        """Build a 2-D profile from a depth axis, range axis (metres),
-        and ``c(depth, range)`` matrix of shape ``(n_depth, n_range)``.
+        """A range-dependent profile from its two axes and a speed matrix.
 
         Parameters
         ----------
-        depths : ndarray
-            Depth axis (m).
-        ranges : ndarray
-            Range axis (m).
-        matrix : ndarray
-            ``(n_depth, n_range)`` sound speeds (m/s).
-        kind : str, optional
-            Informational label. Default ``'measured'``.
+        depths : array_like, shape (N,)
+            Depth axis, m.
+        ranges : array_like, shape (M,)
+            Range axis, m.
+        matrix : array_like, shape (N, M)
+            Sound speed, m/s.
+        kind : {'measured', 'isovelocity', 'munk'}, optional
+            What the data represent, a label. Default is ``'measured'``.
+
+        Returns
+        -------
+        SoundSpeedProfile
+            The profile.
+
+        Raises
+        ------
+        ConfigurationError
+            The constructor's refusals.
         """
         return cls(depths=depths, sound_speed=matrix, ranges=ranges,
                    kind=kind)
@@ -829,55 +960,36 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         depths=None,
         kind: str = 'measured',
     ) -> 'SoundSpeedProfile':
-        """Build a range-dependent profile from sound-speed casts that each
-        carry their own depth grid.
+        """A range-dependent profile from casts that each have their own depths.
 
-        Field data rarely shares one depth axis: a shelf cast stops at 60 m
-        beside an 800 m slope cast, and a raw down/up cast repeats and
-        unorders depths. Each cast is sorted by depth, samples taken at the
-        same depth are averaged, and every cast is interpolated linearly onto
-        one common axis — ``depths`` if given, otherwise the union of all the
-        casts' depths, so no cast loses a node. A cast shorter than the axis
-        holds its deepest value below its last sample, and one starting
-        below the axis's top holds its shallowest value above it (constant
-        extension, the rule the transect fetchers of :mod:`uacpy.data`
-        apply to fetched columns); extend a cast under a sound-speed
-        formula first if the deep gradient matters.
+        Each cast is sorted by depth, repeated depths averaged, and read linearly
+        onto one depth axis, its end values held beyond its own depths.
 
         Parameters
         ----------
         ranges : array_like
-            Range of each cast (m), strictly increasing, one per cast.
+            Range of each cast, m, increasing.
         casts : sequence of array_like or SoundSpeedProfile
-            One ``(n_i, 2)`` array — or list of ``(depth, sound_speed)``
-            pairs — per cast: rows, as :meth:`from_pairs` takes them; or a
-            one-column :class:`SoundSpeedProfile` (its depths and speeds,
-            :meth:`to_pairs`), such as :meth:`from_temperature_salinity`
-            builds from one CTD cast or a :mod:`uacpy.data` fetcher returns;
-            a profile of several columns is refused (it is several casts).
-            The profile cast's ``data_sources`` join the result's, each
-            record stamped with its cast's range, and the ``formula`` every
-            cast shares is the result's (``None`` when the casts differ or
-            one is an array), so :func:`~uacpy.data.extend_ssp_below_data`
-            continues the stack under that equation. A
-            cast given as a tuple of two equal-length columns
-            ``(depths, speeds)`` longer than 2 is refused naming
-            ``np.column_stack``; a 2x2 cast is always two rows, as in
-            ``Environment(ssp=...)``.
+            Per cast, ``(depth, speed)`` rows of shape (n, 2), or a one-column
+            profile whose ``data_sources`` join the result's, with its range.
         depths : array_like, optional
-            Common depth axis (m). Default the union of the casts' depths.
-        kind : str, optional
-            Informational metadata, as on :meth:`from_pairs`.
+            The common depth axis, m. Default is None: the union of the casts'
+            depths, so no cast loses a node.
+        kind : {'measured', 'isovelocity', 'munk'}, optional
+            What the data represent, a label. Default is ``'measured'``.
 
-        Examples
-        --------
-        >>> shelf = [(0.0, 1500.0), (60.0, 1495.0)]
-        >>> slope = [(0.0, 1502.0), (100.0, 1490.0), (800.0, 1485.0)]
-        >>> ssp = SoundSpeedProfile.from_casts([0.0, 5000.0], [shelf, slope])
-        >>> ssp.depths
-        array([  0.,  60., 100., 800.])
-        >>> ssp.sound_speed[:, 0]
-        array([1500., 1495., 1495., 1495.])
+        Returns
+        -------
+        SoundSpeedProfile
+            The profile; its ``formula`` is the one every cast shares, else None.
+
+        Raises
+        ------
+        ConfigurationError
+            ``value.not_a_number``, ``axis.not_increasing`` and the constructor's
+            codes. Without a code: not one range per cast, fewer than 2 casts, a
+            cast of several columns, a ``(depths, speeds)`` tuple of columns longer
+            than 2, a cast of another shape or holding a NaN.
         """
         who = "SoundSpeedProfile.from_casts"
         r = np.atleast_1d(require_real_array(ranges, f"{who}: ranges",
@@ -943,25 +1055,25 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     def from_munk(
         cls, depth_max: float, n_points: int = 101
     ) -> 'SoundSpeedProfile':
-        """Munk canonical profile with axis at 1300 m, c_min = 1500 m/s.
-
-        ``c(z) = 1500·[1 + ε(z̃ − 1 + e^−z̃)]`` with ``ε = 0.00737`` and
-        ``z̃ = 2(z − 1300)/1300``, i.e. Jensen, Kuperman, Porter & Schmidt,
-        *Computational Ocean Acoustics*, §5.6 "A Deep Water Problem: The Munk
-        Profile". ``z̃ − 1 + e^−z̃`` is zero at ``z̃ = 0`` and positive
-        elsewhere, so 1500 m/s is the sound-channel minimum, on the axis.
+        """The Munk deep-water profile: channel axis at 1300 m, 1500 m/s on it.
 
         Parameters
         ----------
         depth_max : float
-            Depth (m) the profile spans.
+            Depth, m, the profile spans from 0.
         n_points : int, optional
-            Depth samples. Default 101.
+            Depth samples, evenly spaced, at least 2. Default is 101.
 
-        References
-        ----------
-        Munk, W. H. (1974). "Sound channel in an exponentially stratified ocean,
-        with application to SOFAR." JASA 55(2), 220-226.
+        Returns
+        -------
+        SoundSpeedProfile
+            The profile, ``kind='munk'``.
+
+        Raises
+        ------
+        ConfigurationError
+            ``value.not_a_number`` (``depth_max``) and the constructor's codes.
+            Without a code: ``n_points`` not an integer of at least 2.
         """
         who = "SoundSpeedProfile.from_munk"
         depth_max = require_real_scalar(depth_max, f"{who}: depth_max",
@@ -996,60 +1108,45 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         formula: Optional[str] = None,
         latitude: Optional[float] = None,
     ) -> 'SoundSpeedProfile':
-        """Build a profile from in-situ ``T(z)`` and ``S(z)``.
+        """A profile computed from in-situ temperature and salinity.
 
-        ``temperature`` and ``salinity`` each follow the water-property
-        rule (:func:`uacpy.core._validate.water_property`): exactly one of a
-        single value (constant water), an array of exactly the shape of
-        ``depths`` (one value per depth), or ``(depth, value)`` pairs of
-        shape ``(M, 2)`` (a profile on depths of its own, interpolated
-        linearly onto the profile's depths, end values held). Any other
-        array is refused. The profile's depths are ``depths``, or, given
-        ``None``, the union of the pairs' depths.
-
-        ``formula`` selects the equation and defaults to
-        ``DEFAULT_SOUND_SPEED_FORMULA`` (TEOS-10), the same default every
-        ``fetch_ssp*`` route carries, so an in-memory profile and a fetched
-        one agree unless you ask otherwise. ``formula='mackenzie'`` selects
-        Mackenzie's equation, which sits about 0.2 m/s from the default at
-        4 km.
-
-        Three of the four equations are stated in **pressure**; Mackenzie is
-        stated in depth and is evaluated on ``depths`` directly. The
-        conversion is Leroy & Parthiot's standard ocean and needs a latitude,
-        which defaults to the equation's own reference 45 deg — see
-        ``REFERENCE_LATITUDE`` for what that costs. The array-level
-        function is :func:`uacpy.acoustics.sound_speed_at_depth`.
-
-        The profile records ``formula``, so
-        :func:`uacpy.data.extend_ssp_below_data` continues it under the same
-        equation that built it.
+        ``temperature`` and ``salinity`` each take one value, an array of
+        ``depths``' shape, or ``(depth, value)`` pairs read onto ``depths``.
 
         Parameters
         ----------
-        depths : ndarray or None
-            Depths (m, positive down) of the profile; a negative depth,
-            above the surface, is refused, here or in the pairs' depths.
-            ``None`` takes the union of the pairs' depths (then at least
-            one property must be pairs).
-        temperature : float, ndarray of ``depths``' shape or (M, 2) pairs
-            In-situ temperature (°C).
-        salinity : float, ndarray of ``depths``' shape or (M, 2) pairs
-            Salinity (PSU).
-        formula : str, optional
-            Sound-speed equation; ``None`` is the package default (TEOS-10).
+        depths : array_like or None
+            Depths, m, non-negative; None takes the union of the pairs' depths.
+        temperature : float or array_like
+            In-situ temperature, °C: a value, one per depth, or (M, 2) pairs.
+        salinity : float or array_like
+            Salinity, PSU: a value, one per depth, or (M, 2) pairs.
+        formula : {'teos10', 'unesco', 'delgrosso', 'mackenzie'}, optional
+            Sound-speed equation, recorded on the profile. Default is None:
+            ``'teos10'``, the fetchers' default.
         latitude : float, optional
-            Latitude (deg) of the depth-to-pressure conversion; ``None`` is
-            45. Not used by ``formula='mackenzie'``, stated in depth: a value
-            given is announced.
+            Latitude, degrees, of the depth-to-pressure conversion, which
+            ``'mackenzie'`` does not use. Default is None: 45.
 
-        Examples
-        --------
-        >>> ssp = SoundSpeedProfile.from_temperature_salinity(
-        ...     None, [(0.0, 22.0), (60.0, 12.0), (200.0, 10.0)], 35.0,
-        ...     formula='mackenzie')
-        >>> ssp.depths.tolist()
-        [0.0, 60.0, 200.0]
+        Returns
+        -------
+        SoundSpeedProfile
+            One column, its ``formula`` recorded.
+
+        Raises
+        ------
+        ConfigurationError
+            ``depth.above_surface``, ``water_profile.negative_depth`` (a negative
+            depth), ``water_property.wrong_shape``, ``water_property.ragged``,
+            ``value.not_a_number``, ``choice.unknown`` (``formula``). Without a
+            code: ``depths=None`` with no pairs, a speed not positive (kelvin).
+
+        Warns
+        -----
+        ValidityWarning
+            Water outside the equation's validated range.
+        FallbackWarning
+            A ``latitude`` given to ``'mackenzie'``, which does not use it.
         """
         from uacpy.core._water import WaterProfile
         from uacpy.core.acoustics.seawater import (

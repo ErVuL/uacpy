@@ -20,8 +20,8 @@ from uacpy.io.bellhop_writer import (
     BELLHOP_RAY_BOX_FACTOR, cerveny_knobs, validate_beam_shape,
     validate_beam_type,
 )
-from uacpy.core._validate import equally_spaced
-from uacpy.models._knobs import is_real_number, whole_count
+from uacpy.core._validate import equally_spaced, whole_count
+from uacpy.models._knobs import is_real_number
 from uacpy.io.refl_io import read_source_beam_pattern
 from uacpy.io.input_checks import launch_angle_limits
 from uacpy.models.bellhop._plan import _STEP_PER_DEPTH
@@ -67,20 +67,11 @@ def check_knobs(*, beam_type, beam_width_type, beam_curvature, component,
                           beam_curvature=beam_curvature, component=component)
     validate_beam_shape(shape['beam_width_type'], shape['beam_curvature'],
                         shape['component'], 'Bellhop')
-    if n_beams is not None and (
-            isinstance(n_beams, bool)
-            or not isinstance(n_beams, (int, np.integer))):
-        raise ConfigurationError(
-            f"Bellhop(n_beams={n_beams!r}) must be an integer beam "
-            f"count. The deck writer emits int(n_beams), so a "
-            f"fractional value would silently truncate toward zero."
-        )
-    if n_beams is not None and n_beams < 0:
-        raise ConfigurationError(
-            f"Bellhop(n_beams={n_beams}) must be >= 0. angleMod.f90:38 "
-            f"auto-estimates the beam count only on an exact 0; a "
-            f"negative value reaches ALLOCATE unchecked."
-        )
+    # The deck writer emits int(n_beams), so a fraction would truncate in
+    # silence; angleMod.f90:38 auto-estimates the beam count only on an
+    # exact 0, and a negative count reaches ALLOCATE unchecked.
+    if n_beams is not None:
+        whole_count('Bellhop: n_beams', n_beams, 0)
     # angleMod.f90:80-83 stops unless 1 <= iSingle_alpha <= Nalpha; with a
     # pinned count the bound is known before the run, with n_beams=0 the
     # binary's own count is, and its stop is the run's error.
@@ -128,7 +119,7 @@ def check_knobs(*, beam_type, beam_width_type, beam_curvature, component,
                 f"extent the rays must cover. bellhop.f90:571-572 drops a ray once "
                 f"ABS(x) exceeds the box, so a box at or below zero "
                 f"drops every ray and the run returns a field of exact "
-                f"zeros (the 600 dB no-energy marker) at exit 0."
+                f"zeros (a loss of +inf, no energy) at exit 0."
             )
 
 
@@ -225,7 +216,7 @@ def reject_source_outside_the_medium(env, source) -> None:
     the boundaries"* and returns — *"source must be within the medium"*.
     Every beam is then one point long, so the run exits 0 with a field of
     exact zeros (``U`` is zeroed before the beam sum, ``bellhop.f90:240-241``;
-    the 600 dB no-energy marker), zero arrivals and 1-point rays, and warns
+    a loss of +inf, no energy), zero arrivals and 1-point rays, and warns
     about none of it.
     The test is ``<= 0``, so **on** the boundary already counts as outside.
 
@@ -249,7 +240,7 @@ def reject_source_outside_the_medium(env, source) -> None:
             f"the source is on or outside a boundary "
             f"(Bellhop/bellhop.f90:488-492, 'source must be within the "
             f"medium'), so the run would return a field of exact zeros "
-            f"(the 600 dB no-energy marker) at exit 0.",
+            f"(a loss of +inf, no energy) at exit 0.",
             remediation="Move the source above the seafloor, or use "
                         "Kraken / Scooter, which resolve a source at or "
                         "below the seabed.")
@@ -263,8 +254,8 @@ def reject_source_on_the_top_boundary(env, source) -> None:
     z = -height(0) with altimetry (``bellhop_writer`` writes the .ati depth
     column as -heights: env.altimetry is positive-up, the .ati
     positive-down), so a source at or above it has every ray terminated at
-    step 1 and the run returns a field of exact zeros (the 600 dB
-    no-energy marker) at exit 0."""
+    step 1 and the run returns a field of exact zeros (a loss of +inf, no
+    energy) at exit 0."""
     zs = np.atleast_1d(np.asarray(source.depths, dtype=float))
     top = 0.0
     if env.altimetry is not None:
@@ -277,7 +268,7 @@ def reject_source_on_the_top_boundary(env, source) -> None:
             f"when the source is on or outside a boundary "
             f"(Bellhop/bellhop.f90:488-492, 'source must be within the "
             f"medium'), so the run would return a field of exact zeros "
-            f"(the 600 dB no-energy marker) at exit 0.",
+            f"(a loss of +inf, no energy) at exit 0.",
             remediation="Move the source below the sea surface (below "
                         "the altimetry crest at r = 0, if any).")
 
@@ -392,7 +383,7 @@ def check_beam_type_supports_receiver_grid(receiver, *, beam_type,
             f"the receiver index to Pos%NRr (influence.f90:339,351), so "
             f"irA == irB at every step and influence.f90:354 skips the "
             f"whole ray — the run exits 0 with a field of exact zeros "
-            f"(the 600 dB no-energy marker), zero eigenrays and zero "
+            f"(a loss of +inf, no energy), zero eigenrays and zero "
             f"arrivals.",
             remediation="Use beam_type='G' or 'B', which walk the range "
                         "index with a bracket test, or give "
@@ -502,7 +493,7 @@ def ray_box_notice(env, receiver, mode, z_box, r_box) -> Optional[str]:
         said.append(
             f"r_box={r_box:g} m stops short of the farthest receiver at "
             f"{receiver.range_max:g} m, so the receivers beyond it get no "
-            f"ray (the 600 dB no-energy marker)")
+            f"ray (a loss of +inf, no energy)")
     if not said:
         return None
     return (f"Bellhop: BELLHOP drops a ray once it leaves the ray box "

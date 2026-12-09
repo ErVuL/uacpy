@@ -11,6 +11,7 @@ import numpy as np
 
 from uacpy.core._export import ExportRecord
 from uacpy.core._provenance import coerce_data_sources
+from uacpy.core._validate import whole_number_or_none
 from uacpy.data.sources import DataProvenance
 from uacpy.core.provenance import _point_in_words
 
@@ -131,16 +132,13 @@ def checked_max_days(max_days, who: str) -> int:
     ``ConfigurationError`` naming ``who``. Every time-specific source (Argo,
     Copernicus) and every fetcher that forwards ``max_days`` validates it
     here, so one value means one thing in every source of a chain."""
-    whole = (not isinstance(max_days, bool)
-             and isinstance(max_days, (int, float, np.integer, np.floating))
-             and bool(np.isfinite(max_days)) and float(max_days).is_integer()
-             and max_days >= 0)
-    if not whole:
+    days = whole_number_or_none(max_days)
+    if days is None or days < 0:
         raise ConfigurationError(
             f"{who}: max_days must be a whole number of days >= 0; got "
             f"{max_days!r}.",
             remediation="Pass e.g. max_days=15 (0 = the requested day only).")
-    return int(max_days)
+    return days
 
 
 def checked_n_points(n_points, label: str, *, allow_auto: bool = False,
@@ -181,14 +179,12 @@ def checked_n_points(n_points, label: str, *, allow_auto: bool = False,
     forms = ("an integer >= 2, or 'auto'" if allow_auto else "an integer >= 2")
     remediation = (f"Pass {name} as an int (e.g. {name}=50)"
                    + (f" or {name}='auto'." if allow_auto else "."))
-    msg = (f"{label}: {name}={n_points!r} is not a sample count. "
-           f"Valid forms: {forms}.")
-    try:
-        value = int(n_points)
-    except (TypeError, ValueError) as exc:
-        raise ConfigurationError(msg, remediation=remediation) from exc
-    if value != n_points:            # a fraction (2.7) is refused, not truncated
-        raise ConfigurationError(msg, remediation=remediation)
+    # A fraction (2.7) is refused, not truncated.
+    value = whole_number_or_none(n_points)
+    if value is None:
+        raise ConfigurationError(
+            f"{label}: {name}={n_points!r} is not a sample count. "
+            f"Valid forms: {forms}.", remediation=remediation)
     if value < 2:
         raise ConfigurationError(
             f"{label}: {name} must be >= 2, got {n_points}.",
@@ -314,18 +310,13 @@ def require_month(month, who: str) -> int:
     """``month`` as an int in 1-12, or ``ConfigurationError``: a bool, a
     fraction (``6.7``) or a non-number is refused rather than truncated to a
     month the caller never asked for."""
-    if isinstance(month, (bool, np.bool_)):
-        raise ConfigurationError(f"{who}: month={month!r} is a bool, not a month (1-12).")
-    try:
-        value = float(month)
-    except (TypeError, ValueError):
+    value = whole_number_or_none(month)
+    if value is None or not 1 <= value <= 12:
         raise ConfigurationError(
-            f"{who}: month={month!r} is not a number; pass an integer 1-12.") from None
-    if not value.is_integer() or not 1 <= value <= 12:
-        raise ConfigurationError(
-            f"{who}: month={month!r} is not an integer month 1-12; a fraction "
-            f"would be truncated to a month you did not ask for.")
-    return int(value)
+            f"{who}: month={month!r} is not an integer month 1-12; a "
+            f"fraction, a bool or text would be read as a month you did not "
+            f"ask for.")
+    return value
 
 
 def plain_lon_box(lon_range, who):
@@ -473,29 +464,50 @@ def run_boundary_indices(keys) -> 'list[int]':
 
 @dataclass(frozen=True, eq=False)
 class AlongTrack(ExportRecord):
-    """One quantity sampled at the waypoints of a ``start`` → ``end``
-    transect, as the scalar transect fetchers return it, with one source
-    record per waypoint.
+    """One quantity sampled at the waypoints of a transect.
 
-    Attributes
+    What the scalar transect fetchers return, with one source record per
+    waypoint.
+
+    Parameters
     ----------
     ranges : ndarray
-        The waypoints' great-circle distance from ``start`` (m).
+        The waypoints' great-circle distance from ``start``, m.
     lats, lons : ndarray
-        The waypoints (decimal degrees).
+        The waypoints, decimal degrees.
     data : ndarray
-        The quantity at each waypoint; ``NaN`` where the source has none.
+        The quantity at each waypoint; NaN where the source has none.
     unit : str
         The unit of ``data``.
     quantity : str
-        What ``data`` is (``'sediment_thickness'``, ``'seabed_density'``,
-        ``'sea_ice_concentration'``, ``'wind_speed'``).
-    provenance : tuple of DataProvenance
-        One record per waypoint, in waypoint order: the source, the node or
-        cell each value was read from (``offset_km`` its distance from the
-        waypoint) and the date of the data, as the SSP and bottom transects
-        record their columns. The transect fetchers always set it; ``()``
-        (default) is user-supplied data, which draws no credit.
+        What ``data`` is: ``'sediment_thickness'``, ``'seabed_density'``,
+        ``'sea_ice_concentration'``, ``'wind_speed'``.
+    provenance : tuple of DataProvenance, optional
+        One record per waypoint, in order: the source, the node or cell read
+        (``offset_km`` its distance) and the data's date. Default is ():
+        data of your own, no credit drawn.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: one record instead of a tuple; a record count other
+        than the waypoints'.
+
+    See Also
+    --------
+    fetch_sediment_thickness_transect : A fetcher returning one.
+    citations : Its credit.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> track = uacpy.data.AlongTrack(
+    ...     ranges=np.array([0.0, 1000.0]), lats=np.array([45.0, 45.0]),
+    ...     lons=np.array([-6.0, -5.99]), data=np.array([120.0, 130.0]),
+    ...     unit='m', quantity='sediment_thickness')
+    >>> track.data.shape, track.provenance
+    ((2,), ())
     """
 
     ranges: np.ndarray

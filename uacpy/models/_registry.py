@@ -81,10 +81,8 @@ ENGINES: Dict[str, EngineEntry] = {
                         requires=_OASES_INSTALL),
     'oasp': EngineEntry('uacpy.models.oases', 'OASP',
                         requires=_OASES_INSTALL),
-    # A 256-sample FFT grid keeps the example run to a few seconds.
     'oassp': EngineEntry('uacpy.models.oases', 'OASSP',
-                         (('correlation_length', 5.0),
-                          ('n_time_samples', 256)),
+                         (('correlation_length', 5.0),),
                          example_bottom=_ROUGH_HALF_SPACE,
                          requires=_OASES_INSTALL),
     'oass': EngineEntry('uacpy.models.oases', 'OASS',

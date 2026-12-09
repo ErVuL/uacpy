@@ -42,6 +42,8 @@ from uacpy.core._warn_frames import USER_FRAME_SKIP
 # Combined RNL measurement uncertainty by band (ISO 17208-2:2019 §5), in dB.
 # Reference figures to report alongside a measured level; no function here
 # applies them, since the uncertainty of a *modelled* level is the model's.
+#: ISO 17208-2:2019 RNL measurement uncertainty, dB, by band: ``'low'``
+#: 10-100 Hz, ``'mid'`` 125 Hz-16 kHz, ``'high'`` above 20 kHz.
 RNL_UNCERTAINTY_DB = {
     "low": 5.0,     # 10 Hz - 100 Hz bands
     "mid": 3.0,     # 125 Hz - 16 kHz bands
@@ -50,18 +52,36 @@ RNL_UNCERTAINTY_DB = {
 
 
 def radiated_noise_level(received_spl_dB, distance):
-    """Radiated Noise Level from a far-field SPL measurement (ISO 17208-1).
-
-    ``L_RN = L_p + 20*log10(r)`` — the received decidecade-band SPL plus spherical
-    (``20 log r``) spreading. ``distance`` is the slant range from the ship
-    reference point to the hydrophone. Returns dB re 1 µPa² m².
+    """Return the radiated noise level ``L_p + 20*log10(r)`` of a far-field measurement, ISO 17208-1.
 
     Parameters
     ----------
     received_spl_dB : float or array_like
-        Received decidecade-band SPL (dB re 1 µPa²).
+        Received decidecade-band SPL, dB re 1 µPa²; ``-inf`` (a silent band)
+        stays ``-inf``.
     distance : float or array_like
-        Slant range (m) from the ship reference point.
+        Slant range from the ship's reference point to the hydrophone, m,
+        each above 0 and finite.
+
+    Returns
+    -------
+    float or ndarray
+        Radiated noise level, dB re 1 µPa² m².
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a distance not above 0 or not finite.
+
+    See Also
+    --------
+    monopole_source_level : The source level under the surface image.
+
+    Examples
+    --------
+    >>> from uacpy.noise import radiated_noise_level
+    >>> float(radiated_noise_level(100.0, 1000.0))
+    160.0
     """
     r = np.asarray(distance, dtype=float)
     # Written as the negation of the admissible condition so NaN is refused
@@ -74,19 +94,37 @@ def radiated_noise_level(received_spl_dB, distance):
             f"radiated_noise_level: distance must be > 0 m and finite; got "
             f"{int(np.count_nonzero(~(np.isfinite(r) & (r > 0))))} bad "
             f"value(s) of {r.size}, first {float(np.ravel(r)[np.argmax(~(np.isfinite(r) & (r > 0)).ravel())])!r}.")
-    return np.asarray(received_spl_dB, dtype=float) + 20.0 * np.log10(r)
+    spl = np.asarray(received_spl_dB, dtype=float)
+    return (spl + 20.0 * np.log10(r))[()]
 
 
 def nominal_source_depth(draught):
-    """Nominal monopole source depth ``d_s = 0.7 * draught`` (ISO 17208-2 Formula 1).
-
-    ``draught`` may be one draught (a float comes back) or an array of
-    them (a fleet).
+    """Return the nominal monopole source depth ``0.7 * draught``, ISO 17208-2 Formula 1.
 
     Parameters
     ----------
     draught : float or array_like
-        Ship draught (m).
+        Ship draught, m, above 0 and finite: one, or one per ship.
+
+    Returns
+    -------
+    float or ndarray
+        Source depth, m.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a draught not above 0 or not finite.
+
+    See Also
+    --------
+    lloyd_mirror_correction : The surface-image correction at that depth.
+
+    Examples
+    --------
+    >>> from uacpy.noise import nominal_source_depth
+    >>> float(nominal_source_depth(10.0))
+    7.0
     """
     d = np.asarray(draught, dtype=float)
     if not np.all(np.isfinite(d) & (d > 0)):
@@ -97,26 +135,42 @@ def nominal_source_depth(draught):
 
 
 def lloyd_mirror_correction(frequency, source_depth, sound_speed=DEFAULT_SOUND_SPEED):
-    """ISO 17208-2 Formula 3 surface-image correction ``ΔL = L_s - L_RN`` [dB].
+    """Return the surface-image correction ``ΔL = L_s - L_RN``, dB, ISO 17208-2 Formula 3.
 
-    Pressure-release sea surface (Lloyd's mirror), broadside aspect:
-
-    ``ΔL = -10 log10[ (2(kd)^4 + 14(kd)^2) / (14 + 2(kd)^2 + (kd)^4) ]``,
-    ``k = 2πf/c``, ``d = d_s``.
-
-    ``frequency`` is the decidecade band centre [Hz]. ΔL → -3.01 dB at high
-    frequency (incoherent source+image) and grows large and positive at low
-    frequency (the surface dipole suppresses radiation). ``frequency`` and
-    ``source_depth`` broadcast against each other.
+    A pressure-release surface seen broadside: -3.01 dB at high frequency, large
+    and positive at low frequency; the inputs broadcast.
 
     Parameters
     ----------
     frequency : float or array_like
-        Decidecade band centre (Hz).
+        Decidecade band centre, Hz.
     source_depth : float or array_like
-        Source depth (m).
+        Source depth, m, at least 0 and finite.
     sound_speed : float, optional
-        Sound speed (m/s). Default :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`.
+        Sound speed, m/s, above 0 and finite. Default is 1500.0.
+
+    Returns
+    -------
+    float or ndarray
+        ``ΔL``, dB.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``,
+        ``value.not_a_number`` (``sound_speed``); without a code, a
+        ``source_depth`` negative or not finite.
+
+    See Also
+    --------
+    monopole_source_level : Adds it to a radiated noise level.
+    nominal_source_depth : The depth to use.
+
+    Examples
+    --------
+    >>> from uacpy.noise import lloyd_mirror_correction
+    >>> round(float(lloyd_mirror_correction(1000.0, 7.0)), 2)
+    -3.04
     """
     # ``kd`` enters only as even powers, so a negative depth returns exactly
     # what its positive twin does: an upstream sign error would be invisible.
@@ -143,21 +197,41 @@ def lloyd_mirror_correction(frequency, source_depth, sound_speed=DEFAULT_SOUND_S
 
 
 def monopole_source_level(rnl_dB, frequency, source_depth, sound_speed=DEFAULT_SOUND_SPEED):
-    """Equivalent Monopole Source Level ``L_s = L_RN + ΔL`` (ISO 17208-2 Formula 2).
-
-    ``frequency`` is the decidecade band centre(s) [Hz]; ``source_depth`` the
-    nominal source depth (``0.7 * draught``). Returns dB re 1 µPa² m².
+    """Return the equivalent monopole source level ``L_s = L_RN + ΔL``, ISO 17208-2 Formula 2.
 
     Parameters
     ----------
     rnl_dB : float or array_like
-        Radiated noise level (dB re 1 µPa² m²).
+        Radiated noise level, dB re 1 µPa² m².
     frequency : float or array_like
-        Decidecade band centre(s) (Hz).
+        Decidecade band centres, Hz.
     source_depth : float or array_like
-        Nominal source depth (m).
+        Nominal source depth, m (``0.7 * draught``), at least 0 and finite.
     sound_speed : float, optional
-        Sound speed (m/s). Default :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`.
+        Sound speed, m/s, above 0 and finite. Default is 1500.0.
+
+    Returns
+    -------
+    float or ndarray
+        Source level, dB re 1 µPa² m².
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``,
+        ``value.not_a_number`` (``sound_speed``); without a code, a
+        ``source_depth`` negative or not finite.
+
+    See Also
+    --------
+    radiated_noise_level : The RNL from a measurement.
+    ship_source_level_wales_heitmeyer : A mean ship spectrum instead.
+
+    Examples
+    --------
+    >>> from uacpy.noise import monopole_source_level
+    >>> round(float(monopole_source_level(170.0, 1000.0, 7.0)), 2)
+    166.96
     """
     return np.asarray(rnl_dB, dtype=float) + lloyd_mirror_correction(
         frequency, source_depth, sound_speed)
@@ -179,66 +253,41 @@ def _wh02_mean(f_hz):
 
 
 def ship_source_level_wales_heitmeyer(frequency):
-    """Mean merchant-ship source spectral density level, dB re 1 µPa² m²/Hz.
+    """Return the mean merchant-ship monopole source spectral density, dB re 1 µPa² m²/Hz.
 
-    A level per hertz of the monopole source spectrum: the Wales and
-    Heitmeyer (2002) ensemble mean. A band level is this density integrated
-    over the band (below).
-
-    Ainslie (*Principles of Sonar Performance Modelling*, 2010, sect.
-    8.3.1.3, Eq. 8.195) gives it as::
-
-        SL_mp,f = 230.0 - 35.94·log10 f + 9.17·log10[1 + (f/340)²]
-
-    with ``f`` in Hz: the mean of the monopole source spectra Wales and
-    Heitmeyer measured on 272 ships in the Mediterranean Sea and the eastern
-    Atlantic, between 30 Hz and 1200 Hz. Above 1200 Hz it continues with
-    the gradient Ainslie uses to extrapolate it (sect. 8.3.1.4), ``-23·log10
-    f``, joined at 1200 Hz, up to 15 kHz; that gradient was chosen to match
-    one cargo ship measured by Arveson and Vendittis (2000) at low speed,
-    and the extrapolated curve agrees with that ship near 6.2 m/s (12 kn)
-    (Fig. 8.16). A monopole level is what a propagation model takes as the
-    source level of a point source at the ship's nominal source depth
-    (:func:`nominal_source_depth`); a measured ship's is
-    :func:`monopole_source_level`.
-
-    It is an ensemble mean, not one ship's spectrum, and has no speed or
-    length term: Ainslie states none for it. One ship's spectrum moves with
-    its speed (Fig. 8.16 shows the Overseas Harriette at several speeds),
-    and the Scrimger and Heitmeyer (1991) mean over 50 ships approaching
-    Genoa at 7.2 m/s (14 kn) lies 6-12 dB above this one, a difference
-    Ainslie attributes in part to the propagation loss each measurement
-    subtracted.
-
-    A band level is this density integrated over the band: about the level
-    at the band centre plus ``10·log10(bandwidth)`` for a decidecade band
-    (``uacpy.acoustics.band_level`` integrates it exactly).
-
-    Outside 30 Hz-15 kHz the same expressions are evaluated — Eq. 8.195
-    below 30 Hz, where nothing was measured, and the ``-23·log10 f`` line
-    above 15 kHz, where the extrapolation has no data to agree with — with
-    one :class:`~uacpy.core.exceptions.ValidityWarning` naming the measured
-    and the extrapolated bands: the judgement is the user's, as for the
-    other empirical formulas.
+    The Wales and Heitmeyer (2002) ensemble mean, extended above 1200 Hz with
+    Ainslie's ``-23·log10 f``; no speed or length term.
 
     Parameters
     ----------
     frequency : float or array_like
-        Frequency (Hz), positive.
+        Frequency, Hz, above 0 and finite.
 
     Returns
     -------
     float or ndarray
-        dB re 1 µPa² m²/Hz, shaped like ``frequency``.
+        Source spectral density level, dB re 1 µPa² m²/Hz, shaped like
+        ``frequency``.
 
     Raises
     ------
     ConfigurationError
-        An empty, non-finite or non-positive frequency (the spectrum is a
-        function of ``log10 f``).
+        Without a code: an empty, non-finite or non-positive frequency.
+
+    Warns
+    -----
+    ValidityWarning
+        A frequency outside 30 Hz to 15 kHz, measured below 1200 Hz and
+        extrapolated above.
+
+    See Also
+    --------
+    nominal_source_depth : The depth a propagation model places it at.
+    uacpy.acoustics.band_level : Integrates it over a band.
 
     Examples
     --------
+    >>> from uacpy.noise import ship_source_level_wales_heitmeyer
     >>> round(float(ship_source_level_wales_heitmeyer(100.0)), 2)
     158.45
     """

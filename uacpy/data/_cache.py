@@ -122,10 +122,27 @@ DATASETS = {
 
 
 def cache_root() -> Path:
-    """Root of the offline data cache.
+    """Return the root of the offline data cache.
 
-    ``$UACPY_DATA_CACHE`` if set, else the repo's ``data_cache/`` in a
-    checkout, else the per-user cache directory (wheel installs).
+    ``$UACPY_DATA_CACHE`` if set, else the repository's ``data_cache/`` in a
+    checkout, else the per-user cache directory (a wheel install).
+
+    Returns
+    -------
+    pathlib.Path
+        The root, which may not exist yet.
+
+    See Also
+    --------
+    dataset_root : One dataset's directory under it.
+    is_installed : Whether a dataset is there.
+
+    Examples
+    --------
+    >>> import pathlib
+    >>> import uacpy
+    >>> isinstance(uacpy.data.cache_root(), pathlib.Path)
+    True
     """
     env = os.environ.get('UACPY_DATA_CACHE')
     return Path(env).expanduser() if env else _default_cache_root()
@@ -142,14 +159,33 @@ def _dataset(name: str, label: str):
 
 
 def dataset_root(name: str) -> Path:
-    """Directory a given dataset is expected to live in (may not exist yet).
-
-    An unknown ``name`` raises ``ConfigurationError`` listing the known ones.
+    """Return the directory a cached dataset lives in, which may not exist yet.
 
     Parameters
     ----------
     name : str
-        A dataset of the cache catalogue.
+        A dataset of the cache catalogue, such as ``'gebco'`` or ``'woa23'``.
+
+    Returns
+    -------
+    pathlib.Path
+        The directory under :func:`cache_root`.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown ``name`` (the known ones listed).
+
+    See Also
+    --------
+    cache_root : The cache's root.
+    is_installed : Whether the dataset is there.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> uacpy.data.dataset_root('woa23').name
+    'woa23'
     """
     return cache_root() / _dataset(name, 'dataset_root').subdir
 
@@ -195,20 +231,38 @@ def require(name: str, *relative: str) -> Path:
 
 
 def is_installed(name: str, *relative: str) -> bool:
-    """Whether a cached dataset (or one file inside it) is present.
+    """Return whether a cached dataset, or one file inside it, is present.
 
-    The predicate behind :func:`require`'s raise, for code that picks a source
-    rather than failing on a missing one. An unknown dataset name is a caller
-    error, not an uninstalled dataset, so it raises rather than answering
-    ``False``.
+    For code that picks a source rather than failing on a missing one. An
+    unknown dataset name is a caller error, not an uninstalled dataset.
 
     Parameters
     ----------
     name : str
         A dataset of the cache catalogue.
     *relative : str
-        Path components of one file inside the dataset's directory; none
-        asks about the directory itself.
+        Path components of one file inside the dataset's directory; none asks
+        about the directory itself.
+
+    Returns
+    -------
+    bool
+        Whether the path exists.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown ``name``.
+
+    See Also
+    --------
+    dataset_root : The directory it checks.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> isinstance(uacpy.data.is_installed('gebco'), bool)
+    True
     """
     _dataset(name, 'is_installed')
     try:

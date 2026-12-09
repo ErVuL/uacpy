@@ -50,8 +50,30 @@ class WignerVilleResult(PlottedResult,
                         namedtuple("WignerVilleResult", "frequencies times distribution")):
     """Wigner-Ville distribution over ``frequencies`` and ``times``.
 
-    The tuple is the measurement, so ``frequencies, times, distribution = ...``
-    keeps working; :meth:`plot` is the one obvious way to draw it.
+    Unpacks as ``frequencies, times, distribution``; ``plot()`` draws it.
+
+    Parameters
+    ----------
+    frequencies : ndarray
+        Frequency axis, Hz.
+    times : ndarray
+        Time axis, s.
+    distribution : ndarray
+        Real ``(NF, n)``.
+
+    See Also
+    --------
+    wigner_ville : Builds it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> x = np.sin(2 * np.pi * 100.0 * np.arange(1000) / fs)
+    >>> f, t, d = sig.wigner_ville(x[:256], fs)
+    >>> f.shape, t.shape
+    ((256,), (256,))
     """
 
     __slots__ = ()
@@ -65,21 +87,42 @@ class WignerVilleResult(PlottedResult,
 
 class CWTResult(PlottedResult,
                 namedtuple("CWTResult", "frequencies times coefficients")):
-    """Continuous wavelet transform: the analysis ``frequencies``, the
-    ``times`` of the samples, and the ``coefficients`` over both.
+    """Continuous wavelet transform: ``frequencies``, sample ``times``, ``coefficients``.
 
-    The tuple is the measurement, so
-    ``frequencies, times, coefficients = cwt(x, fs)`` unpacks it, in the
-    order :class:`SpectrogramResult` uses; :meth:`plot` is the one obvious
-    way to draw it. A multichannel record's ``coefficients`` carry its
-    channel axes first, then ``(frequencies, times)``.
+    Unpacks three-wide; the forward settings ride on attributes, so
+    :func:`inverse_cwt` takes it whole. ``plot()`` draws it.
 
-    The forward call's settings ride on attributes, which
-    :func:`inverse_cwt` reads back so the result goes back whole:
-    ``sample_rate`` (Hz), ``wavelet``, and the shape setting that wavelet
-    reads — ``w0`` for ``'morlet'``, ``order`` for ``'paul'`` / ``'dog'``,
-    the other ``None``. Filtered coefficients keep them through
-    ``result._replace(coefficients=filtered)``.
+    Parameters
+    ----------
+    frequencies : ndarray
+        Analysis frequencies, Hz.
+    times : ndarray
+        Sample times, s.
+    coefficients : ndarray
+        Complex ``(..., n_frequencies, n_times)``.
+    sample_rate : float
+        The forward sample rate, Hz.
+    wavelet : {'morlet', 'paul', 'dog'}
+        The analysing wavelet.
+    w0 : float, optional
+        The Morlet frequency, None for the others. Default is None.
+    order : int, optional
+        The Paul or DOG order, None for Morlet. Default is None.
+
+    See Also
+    --------
+    cwt : Builds it.
+    inverse_cwt : Inverts it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> x = np.sin(2 * np.pi * 100.0 * np.arange(1000) / fs)
+    >>> W = sig.cwt(x, fs, wavelet='dog')
+    >>> W.wavelet, W.order, W.w0
+    ('dog', 2, None)
     """
 
     _attrs = ("sample_rate", "wavelet", "w0", "order")
@@ -116,12 +159,34 @@ class SpectrogramResult(PlottedResult,
                                    "frequencies times power")):
     """Spectrogram: ``frequencies``, ``times`` and the ``power`` panel.
 
-    The tuple is the measurement, so ``frequencies, times, power = ...``
-    keeps working; :meth:`plot` is the one obvious way to draw it. What the
-    panel holds rides on the ``scaling`` attribute, as on
-    :class:`SpectralEstimate`: ``'density'`` (Pa²/Hz) or ``'spectrum'``
-    (Pa²). :meth:`level_dB` gives the panel as levels in dB re a reference
-    pressure.
+    Unpacks as ``frequencies, times, power``; ``plot()`` draws it, and
+    ``scaling`` says what the panel holds.
+
+    Parameters
+    ----------
+    frequencies : ndarray
+        Frequency axis, Hz.
+    times : ndarray
+        Segment centres, s.
+    power : ndarray
+        The panel ``(..., frequency, time)``.
+    scaling : {'density', 'spectrum'}, optional
+        Pa²/Hz or Pa². Default is ``'density'``.
+
+    See Also
+    --------
+    spectrogram : Builds it.
+    uacpy.plot.plot_spectrogram : Draws it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> x = np.sin(2 * np.pi * 100.0 * np.arange(1000) / fs)
+    >>> S = sig.spectrogram(x, fs, nperseg=100)
+    >>> S.scaling, S.level_dB().shape
+    ('density', (51, 19))
     """
 
     _attrs = ("scaling",)
@@ -135,20 +200,19 @@ class SpectrogramResult(PlottedResult,
         return self
 
     def level_dB(self, ref=REFERENCE_PRESSURE_WATER):
-        """The panel as levels in dB re the reference pressure ``ref`` (Pa,
-        1 µPa by default): :func:`~uacpy.core.acoustics.power_to_dB` of
-        ``power``, in dB re 1 µPa²/Hz under ``scaling='density'`` and
-        dB re 1 µPa² under ``'spectrum'`` — the levels :meth:`plot` draws.
+        """Return the panel in dB re ``ref``, the levels ``plot()`` draws.
+
+        dB re ``ref**2``/Hz under ``'density'``, dB re ``ref**2`` under ``'spectrum'``.
 
         Parameters
         ----------
         ref : float, optional
-            Reference pressure (Pa).
+            Reference pressure, Pa. Default is 1e-06.
 
         Returns
         -------
         numpy.ndarray
-            The levels, shaped as ``power``.
+            The levels, the shape of ``power``.
         """
         return power_to_dB(self.power, ref)
 
@@ -159,25 +223,48 @@ class SpectrogramResult(PlottedResult,
 
 class STFTResult(PlottedResult,
                  namedtuple("STFTResult", "frequencies times coefficients")):
-    """Short-time Fourier transform: ``frequencies``, ``times`` and the
-    complex ``coefficients`` panel, one column per segment.
+    """Short-time Fourier transform: ``frequencies``, ``times`` and complex ``coefficients``.
 
-    The tuple is the measurement, so ``frequencies, times, coefficients =
-    stft(x, fs)`` unpacks it. ``scaling`` rides as an attribute and names
-    the coefficients' unit: the windowed transform scaled by the square root
-    of the scaling's factor, Pa/√Hz under ``'density'`` and Pa under
-    ``'spectrum'`` (a tone of amplitude A reads A/2), with no one-sided
-    doubling. ``np.abs`` gives the magnitude and ``np.angle`` the phase in
-    radians. :meth:`plot` draws ``|coefficients|²``, the two-sided density
-    (or band power), with :func:`~uacpy.plot.plot_spectrogram`, which reads
-    the panel kind from :attr:`mode`.
+    Unpacks three-wide; the segmentation rides on attributes, so
+    :func:`inverse_stft` takes it whole. ``plot()`` draws ``|coefficients|**2``.
 
-    The segmentation :func:`stft` used rides along too — ``sample_rate``
-    (Hz), ``window`` (as given), ``nperseg``, ``noverlap`` and ``nfft``
-    (samples, resolved) and ``detrend`` — and :func:`inverse_stft` reads it
-    back, so the result goes back whole; edited coefficients keep it through
-    ``result._replace(coefficients=edited)``. A result built by hand holds
-    ``None`` there and cannot be inverted.
+    Parameters
+    ----------
+    frequencies : ndarray
+        Frequency axis, Hz.
+    times : ndarray
+        Segment centres, s.
+    coefficients : ndarray
+        Complex panel, one column per segment, Pa/√Hz or Pa.
+    scaling : {'density', 'spectrum'}, optional
+        The coefficients' unit. Default is ``'density'``.
+    sample_rate : float, optional
+        The forward sample rate, Hz. Default is None: not invertible.
+    window : str, tuple or array_like, optional
+        The forward window, as given. Default is None.
+    nperseg : int, optional
+        The resolved segment length. Default is None.
+    noverlap : int, optional
+        The resolved overlap. Default is None.
+    nfft : int, optional
+        The resolved FFT length. Default is None.
+    detrend : str, callable or bool, optional
+        The forward detrend, False for none. Default is None.
+
+    See Also
+    --------
+    stft : Builds it.
+    inverse_stft : Inverts it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> x = np.sin(2 * np.pi * 100.0 * np.arange(1000) / fs)
+    >>> Z = sig.stft(x, fs, nperseg=100, detrend=False)
+    >>> Z.nperseg, Z.detrend
+    (100, False)
     """
 
     _attrs = ("scaling", "sample_rate", "window", "nperseg", "noverlap",
@@ -220,15 +307,39 @@ def _real_record(data, axis, who, why):
 
 
 def analytic_signal(data, *, axis=-1):
-    """Analytic signal ``data + j*Hilbert(data)`` of a real signal, along
-    ``axis``; the output has the shape of ``data``.
+    """Return the analytic signal ``data + j*Hilbert(data)`` of a real signal.
 
     Parameters
     ----------
     data : array_like
-        A real signal, time along ``axis``; every other axis is a channel.
+        Real signal, time along ``axis``; every other axis is a channel.
     axis : int, optional
-        The time axis. Default ``-1``.
+        The time axis. Default is -1.
+
+    Returns
+    -------
+    ndarray
+        Complex, the shape of ``data``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``signal.complex``, ``signal.wrong_dimension``, ``signal.not_an_array``,
+        ``signal.empty``, ``signal.not_finite``; without a code: a scalar.
+
+    See Also
+    --------
+    envelope : Its magnitude.
+    instantaneous_frequency : Its phase rate.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> x = np.sin(2 * np.pi * 100.0 * np.arange(1000) / fs)
+    >>> sig.analytic_signal(x).dtype
+    dtype('complex128')
     """
     return _analytic_signal(data, "analytic_signal", axis)
 
@@ -244,34 +355,79 @@ def _analytic_signal(data, who, axis=-1):
 
 
 def envelope(data, *, axis=-1):
-    """Instantaneous amplitude envelope ``|analytic_signal(data)|``, along
-    ``axis``; the output has the shape of ``data``.
+    """Return the instantaneous amplitude ``|analytic_signal(data)|``.
 
     Parameters
     ----------
     data : array_like
-        A real signal, time along ``axis``; every other axis is a channel.
+        Real signal, time along ``axis``; every other axis is a channel.
     axis : int, optional
-        The time axis. Default ``-1``.
+        The time axis. Default is -1.
+
+    Returns
+    -------
+    ndarray
+        The envelope, the shape of ``data``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``signal.complex``, ``signal.wrong_dimension``, ``signal.not_an_array``,
+        ``signal.empty``, ``signal.not_finite``; without a code: a scalar.
+
+    See Also
+    --------
+    analytic_signal : The complex signal.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> x = np.sin(2 * np.pi * 100.0 * np.arange(1000) / fs)
+    >>> round(float(sig.envelope(x)[500]), 3)
+    1.0
     """
     return np.abs(_analytic_signal(data, "envelope", axis))
 
 
 def instantaneous_frequency(data, sample_rate: float, *, axis=-1):
-    """Instantaneous frequency (Hz) from the analytic-signal phase derivative.
+    """Return the instantaneous frequency (Hz) from the analytic-signal phase.
 
-    Returns an array of the shape of ``data`` (centred differences of the
-    unwrapped phase via :func:`numpy.gradient` along ``axis``, time-aligned
-    with ``data``).
+    Centred differences of the unwrapped phase, time-aligned with ``data``.
 
     Parameters
     ----------
     data : array_like
-        A real signal, time along ``axis``; every other axis is a channel.
+        Real signal, time along ``axis``; every other axis is a channel.
     sample_rate : float
-        Sample rate (Hz).
+        Sample rate, Hz, positive and finite.
     axis : int, optional
-        The time axis. Default ``-1``.
+        The time axis. Default is -1.
+
+    Returns
+    -------
+    ndarray
+        Frequency, Hz, the shape of ``data``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``signal.complex``, ``signal.wrong_dimension``, ``signal.not_an_array``,
+        ``signal.empty``, ``signal.not_finite``, ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: a scalar.
+
+    See Also
+    --------
+    analytic_signal : The complex signal.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> x = np.sin(2 * np.pi * 100.0 * np.arange(1000) / fs)
+    >>> round(float(sig.instantaneous_frequency(x, fs)[500]), 1)
+    100.0
     """
     fs = require_positive_finite_scalar(
         sample_rate, "instantaneous_frequency", "sample_rate", " Hz")
@@ -341,67 +497,62 @@ _WIGNER_NEGATIVE_ENERGY_MAX = 1e-3
 
 def wigner_ville(data, sample_rate: float, *, analytic: Optional[bool] = None,
                  lag_smoothing=None, time_smoothing=None, nfft=None):
-    """Discrete (smoothed-pseudo-) Wigner-Ville distribution of a 1-D signal.
+    """Return the discrete (smoothed-pseudo-) Wigner-Ville distribution of a 1-D signal.
 
-    Returns a :class:`WignerVilleResult` ``(frequencies, times, distribution)``
-    with the distribution real, shape ``(NF, n)``; ``f`` spans
-    ``[0, fs/2)``. The kernel ``z(t+tau)z*(t-tau)`` doubles the apparent
-    frequency, so the physical frequency axis is ``k*fs/(2*NF)``, and the
-    discrete distribution is periodic in frequency with period ``fs/2``:
-    content at ``-f`` lands at ``fs/2 - f``. The axis is therefore alias-free
-    only for a signal whose spectrum sits in ``[0, fs/2)`` — the analytic
-    signal of a real record, or a complex signal with no negative-frequency
-    content.
-
-    The Wigner-Ville distribution is Mallat, *A Wavelet Tour of Signal
-    Processing*, §4.5.1, Eq. 4.108. Mallat's discrete computation (§4.5.4)
-    interpolates the signal at half-integer samples; this integer-lag kernel
-    keeps the samples and halves the alias-free band instead, as above.
-
-    A quadratic energy distribution — there is no routine inverse (like a
-    spectrogram, it maps a signal to a 2-D density, not reversibly).
+    Real, on ``[0, fs/2)`` at ``k*fs/(2*NF)`` and periodic in frequency with
+    period ``fs/2``: alias-free for content in ``[0, fs/2)`` only. Not
+    invertible.
 
     Parameters
     ----------
-    data : 1-D array
-        Real or complex signal. A complex signal carrying more than 0.1 %
-        of its energy at negative frequencies is refused: its ridges would
-        be drawn at ``fs/2 - f``.
-        Shift a complex baseband signal whose band sits in
-        ``(-fs/4, fs/4)`` up by ``fs/4`` (``z * exp(2j*pi*(fs/4)*t)``) and
-        subtract ``fs/4`` from the returned frequencies.
+    data : array_like
+        1-D signal, real, or complex with under 0.1 % of its energy at negative
+        frequencies.
     sample_rate : float
-        Sample rate (Hz).
+        Sample rate, Hz, positive and finite.
     analytic : bool, optional
-        Use the analytic signal for real input (unset: ``True``),
-        suppressing cross-terms with the negative spectrum. ``False`` runs
-        the raw signal, whose ``-f`` image draws a second ridge at
-        ``fs/2 - f`` and whose ``±f`` cross-term draws a third at 0 Hz (a
-        100 Hz cosine at ``fs = 1`` kHz shows ridges at 0, 100 and 400 Hz).
-        Not read when ``data`` is already complex: a given one then gets a
-        ``FallbackWarning``.
-    lag_smoothing : None, int, or 1-D array
-        Lag-domain smoothing window ``h(tau)`` — the *pseudo*-WVD. Smooths
-        along frequency and limits the lag extent (shorter window -> more
-        cross-term suppression, coarser frequency resolution). ``None`` is the
-        full-lag WVD. An int ``L`` gives a symmetric Hann window of length
-        ``L``. The window is centred on its middle sample, so an even
-        length (int or array) is refused.
-    time_smoothing : None, int, or 1-D array
-        Time-domain smoothing window ``g`` — the *smoothed*-pseudo-WVD. Averages
-        the instantaneous autocorrelation over neighbouring times (more
-        cross-term suppression, coarser time resolution). ``None`` disables it.
-        Odd lengths only, as ``lag_smoothing``.
+        Use the analytic signal of real input; not read for complex input.
+        Default is None: True.
+    lag_smoothing : int or array_like, optional
+        Lag window ``h(tau)``, odd length (an int is a Hann of that length): the
+        pseudo-WVD. Default is None: full lag.
+    time_smoothing : int or array_like, optional
+        Time window ``g``, odd length: the smoothed pseudo-WVD. Default is
+        None: none.
     nfft : int, optional
-        Zero-pad the lag FFT to ``nfft >= n`` bins (finer frequency spacing).
-        ``None`` uses ``n``.
+        Zero-padded lag FFT length, at least ``n``. Default is None: ``n``.
 
     Returns
     -------
     WignerVilleResult
-        ``(frequencies, times, distribution)``: frequency axis (Hz), time axis
-        (s), and the distribution ``(NF, n)`` — the same axis order as
-        :class:`SpectrogramResult`.
+        ``(frequencies, times, distribution)``: Hz, s, real ``(NF, n)``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``signal.not_an_array``, ``signal.empty``, ``signal.not_finite``,
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: data not 1-D, ``nfft`` below ``n``, past
+        2**27 cells, too much negative-frequency energy, a smoothing window
+        even, empty or not 1-D.
+
+    Warns
+    -----
+    FallbackWarning
+        ``analytic`` given with complex data, and not used.
+
+    See Also
+    --------
+    spectrogram : The cross-term-free, coarser panel.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> x = np.sin(2 * np.pi * 100.0 * np.arange(1000) / fs)
+    >>> V = sig.wigner_ville(x[:256], fs)
+    >>> V.distribution.shape
+    (256, 256)
     """
     xc = np.asarray(data)
     if xc.ndim != 1:
@@ -602,64 +753,66 @@ def _reconstruction_constants(wavelet, w0, order):
 
 def cwt(data, sample_rate, *, frequencies=None, wavelet="morlet", w0=None,
         order=None, n_frequencies=64, axis=-1):
-    """Continuous wavelet transform with a selectable wavelet (FFT-based).
+    """Return the continuous wavelet transform of a real signal, by FFT.
 
-    At each scale the signal is filtered by the chosen analysing wavelet
-    (Mallat, *A Wavelet Tour of Signal Processing*, Ch. 4; scale<->frequency
-    factors from Torrence & Compo 1998). Linear in time, logarithmic in
-    frequency — well suited to dispersive / transient ocean-acoustic arrivals.
+    Linear in time, logarithmic in frequency; the record is treated as
+    periodic, so each end wraps round to the other.
 
     Parameters
     ----------
     data : array_like
         Real signal, time along ``axis``; every other axis is a channel.
     sample_rate : float
-        Sample rate (Hz).
-    frequencies : array, optional
-        Frequencies (Hz) to analyse. Default: ``n_frequencies`` (64)
-        log-spaced points from ``4*fs/N`` (four cycles per record) to
-        ``fs/2`` (uacpy guidance).
-    wavelet : {'morlet', 'paul', 'dog'}
-        Analysing wavelet. ``'morlet'`` (complex, best frequency resolution),
-        ``'paul'`` (complex, best time resolution), ``'dog'`` (real Derivative
-        Of Gaussian; ``order=2`` is the Mexican-hat / Ricker wavelet).
+        Sample rate, Hz, positive and finite.
+    frequencies : array_like, optional
+        Analysis frequencies, Hz, positive, under Nyquist. Default is None:
+        ``n_frequencies`` log-spaced from ``4*fs/N`` to ``fs/2``.
+    wavelet : {'morlet', 'paul', 'dog'}, optional
+        Complex Morlet (frequency resolution), complex Paul (time resolution),
+        real derivative of Gaussian. Default is ``'morlet'``.
     w0 : float, optional
-        Morlet central (non-dimensional) frequency, used as given. Unset, 6,
-        which Torrence & Compo (1998, §3b, Eq. 1) take "to satisfy the
-        admissibility condition (Farge 1992)". ``'paul'`` and
-        ``'dog'`` do not read it: a given one gets a ``FallbackWarning``.
+        Morlet non-dimensional frequency. Default is None: 6.
     order : int, optional
-        Wavelet order ``m``. Unset, 4 for ``'paul'``, 2 for ``'dog'``.
-        ``'morlet'`` does not read it: a given one gets a
-        ``FallbackWarning``.
-    n_frequencies : int
-        Number of log-spaced frequencies when ``frequencies`` is None.
+        Paul or DOG order (``'dog'`` 2 is the Ricker). Default is None: 4 for
+        ``'paul'``, 2 for ``'dog'``.
+    n_frequencies : int, optional
+        Frequencies of the default axis. Default is 64.
     axis : int, optional
-        The time axis of ``data``. Default ``-1``.
-
-    Notes
-    -----
-    **Periodic borders.** The transform is one FFT of the record at its own
-    length, so the record is treated as periodic — the convention Mallat
-    adopts for finite signals ("we treat f[n] and the wavelets as periodic
-    signals of period N", *A Wavelet Tour of Signal Processing*, sect. 4.3).
-    Near each end the wavelet reaches round to the other end: a unit
-    impulse five samples before the end of a 2048-sample record at 8 kHz
-    reads 0.999, 0.992 and 0.812 of its own peak at ``t = 0`` at 50, 200 and
-    1000 Hz. Read the edges of a scalogram over about one wavelet width —
-    wider at low frequency — as border, and zero-pad the record yourself
-    when a transient sits near an end.
+        The time axis. Default is -1.
 
     Returns
     -------
     CWTResult
-        ``(frequencies, times, coefficients)``: the analysis frequencies
-        (Hz), the time (s) of each sample, ``arange(len(data)) /
-        sample_rate``, counted from the first sample of ``data`` (add a
-        record's own start, a time Field's ``times[0]``, to read it on its
-        time axis), and the complex CWT coefficients, shape
-        ``(n_frequencies, n_samples)`` for one record — the channel axes of
-        a multichannel one first; ``abs(coefficients)`` is the scalogram.
+        ``(frequencies, times, coefficients)``: Hz; s from the first sample;
+        complex ``(..., n_frequencies, n_samples)``. ``abs`` is the scalogram.
+
+    Raises
+    ------
+    ConfigurationError
+        ``frequency.above_nyquist``, ``signal.complex``, ``signal.wrong_dimension``, ``signal.not_an_array``,
+        ``signal.empty``, ``signal.not_finite``, ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: a
+        frequency not above 0, an unknown wavelet, a scalogram past 1 GiB, a
+        record too short for the default axis.
+
+    Warns
+    -----
+    FallbackWarning
+        ``w0`` given to ``'paul'`` or ``'dog'``, ``order`` to ``'morlet'``.
+
+    See Also
+    --------
+    inverse_cwt : Back to the signal.
+    spectrogram : The fixed-resolution panel.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> x = np.sin(2 * np.pi * 100.0 * np.arange(1000) / fs)
+    >>> W = sig.cwt(x, fs)
+    >>> W.coefficients.shape, W.w0
+    ((64, 1000), 6.0)
     """
     xr, axis = _real_record(data, axis, "cwt",
                             why="; the transform analyses a real signal.")
@@ -718,33 +871,48 @@ def cwt(data, sample_rate, *, frequencies=None, wavelet="morlet", w0=None,
 
 
 def inverse_cwt(W):
-    """Inverse CWT (Torrence & Compo 1998, eq. 11).
+    """Return the signal of a :class:`CWTResult` (Torrence & Compo 1998, eq. 11).
 
-    ``x_n = dj/(C_delta*psi0(0)) * sum_j Re(W_n(s_j))/sqrt(s_j)`` with ``dj``
-    the log2 scale spacing. The reconstruction constants ``C_delta`` and
-    ``psi0(0)`` are derived for the wavelet order actually in use
-    (:func:`_reconstruction_constants`), so non-default ``w0`` / ``order``
-    reconstruct at the right amplitude. Amplitude is recovered to the
-    accuracy of the scale coverage (a band-limited scale set reconstructs
-    only the band it spans). The quadrature assumes the scale grid is
-    **uniform in log2** — true of :func:`cwt`'s default log-spaced
-    frequencies; a non-uniform grid (e.g. linearly spaced frequencies, or a
-    single frequency) biases the amplitude and raises a ``NumericsWarning``.
+    Constants are derived for the wavelet and order in use; only the band the
+    scales span comes back, and the sum assumes scales uniform in log2.
 
     Parameters
     ----------
     W : CWTResult
-        What :func:`cwt` returned, whole: its ``coefficients`` (any leading
-        channel axes, then ``(n_frequencies, n_time)``) over its
-        ``frequencies``, with the ``sample_rate``, ``wavelet``, ``w0`` and
-        ``order`` the forward call used. Filtered coefficients go back as
+        What :func:`cwt` returned, whole; filtered coefficients go back as
         ``W._replace(coefficients=filtered)``.
 
     Returns
     -------
     ndarray
-        The reconstructed signal, one per channel: the leading channel axes
-        of ``coefficients``, then time.
+        The signal, one per channel: channel axes, then time.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: not a :class:`CWTResult`, coefficients not
+        ``(..., n_frequencies, n_time)``, an unknown wavelet, an odd ``'dog'``
+        order (``psi0(0) = 0``).
+
+    Warns
+    -----
+    NumericsWarning
+        A scale grid not uniform in log2, or a single scale.
+    FallbackWarning
+        A ``w0`` or ``order`` the wavelet does not read.
+
+    See Also
+    --------
+    cwt : The forward transform.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> x = np.sin(2 * np.pi * 100.0 * np.arange(1000) / fs)
+    >>> sig.inverse_cwt(sig.cwt(x, fs)).shape
+    (1000,)
     """
     if not isinstance(W, CWTResult):
         raise ConfigurationError(
@@ -830,12 +998,31 @@ class Cepstrum(PlottedResult,
                namedtuple("Cepstrum", "quefrencies cepstrum")):
     """A real cepstrum and its quefrency axis.
 
-    The tuple is the measurement, so ``quefrencies, c = cepstrum(x)``
-    unpacks it. ``sample_rate`` rides as an attribute: given, the
-    quefrencies are in seconds (``arange(n) / sample_rate``); ``None``, in
-    samples (``arange(n)``). It survives pickling and copying and takes no
-    part in equality. A multichannel record's ``cepstrum`` carries its
-    channel axes first and the quefrencies last.
+    Unpacks as ``quefrencies, c``; ``sample_rate`` is an attribute, kept
+    through pickling and copying, not part of equality.
+
+    Parameters
+    ----------
+    quefrencies : ndarray
+        ``arange(n) / sample_rate``, s, or ``arange(n)``, samples.
+    cepstrum : ndarray
+        The cepstrum; channel axes first, quefrency last.
+    sample_rate : float, optional
+        The record's sample rate, Hz. Default is None: quefrencies in samples.
+
+    See Also
+    --------
+    cepstrum : Builds it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> x = np.sin(2 * np.pi * 100.0 * np.arange(1000) / fs)
+    >>> quefrencies, c = sig.cepstrum(x, fs)
+    >>> c.shape
+    (1000,)
     """
 
     _attrs = ("sample_rate",)
@@ -858,41 +1045,55 @@ class Cepstrum(PlottedResult,
 
 def cepstrum(data, sample_rate=None, *, window="boxcar", nfft=None,
              lifter=None, axis=-1):
-    """Real cepstrum ``irfft(log|rfft(data)|)``, as a :class:`Cepstrum`.
+    """Return the real cepstrum ``irfft(log|rfft(data)|)``.
 
-    Not invertible: discards phase. Use :func:`complex_cepstrum` /
-    :func:`inverse_complex_cepstrum` for a reversible homomorphic transform.
+    Discards phase, so not invertible; :func:`complex_cepstrum` is.
 
     Parameters
     ----------
     data : array_like
         Real signal, time along ``axis``; every other axis is a channel.
     sample_rate : float, optional
-        Sample rate (Hz) of ``data``. Given, the quefrencies are in seconds;
-        ``None``, in samples.
+        Sample rate, Hz; the quefrencies are then in s. Default is None:
+        quefrencies in samples.
     window : str or tuple, optional
-        :func:`scipy.signal.get_window` spec applied before the FFT to curb
-        spectral leakage. Default ``'boxcar'``, no taper, which ``None``
-        also selects.
+        ``scipy.signal.get_window`` taper before the FFT; None is ``'boxcar'``.
+        Default is ``'boxcar'``.
     nfft : int, optional
-        Zero-pad the FFT to ``nfft >= n_samples`` bins (finer quefrency
-        spacing). ``None`` uses the record length.
-    lifter : None, int, or 1-D array
-        Quefrency liftering. ``None`` returns the raw cepstrum; a positive
-        int ``L`` keeps the quefrencies ``|q| <= L`` samples (spectral
-        envelope) and zeros the rest; a negative int zeros ``|q| <= |L|``
-        and keeps the rest (pitch / echo structure); an array of one weight
-        per quefrency multiplies the cepstrum element-wise (a symmetric
-        weighting is the caller's).
+        Zero-padded FFT length, at least the record length. Default is None:
+        the record length.
+    lifter : int or array_like, optional
+        A positive ``L`` keeps ``|q| <= L`` samples, a negative one zeros them;
+        an array weights each quefrency. Default is None: no liftering.
     axis : int, optional
-        The time axis of ``data``. Default ``-1``.
+        The time axis. Default is -1.
 
     Returns
     -------
     Cepstrum
-        ``(quefrencies, cepstrum)``, both of length ``nfft`` along the
-        quefrency axis; a multichannel ``cepstrum`` carries the channel axes
-        first and the quefrencies last.
+        ``(quefrencies, cepstrum)``, length ``nfft``; channel axes first,
+        quefrency last.
+
+    Raises
+    ------
+    ConfigurationError
+        ``signal.complex``, ``signal.wrong_dimension``, ``signal.not_an_array``,
+        ``signal.empty``, ``signal.not_finite``, ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: a scalar, ``nfft`` below the record
+        length, a lifter array not one weight per quefrency.
+
+    See Also
+    --------
+    complex_cepstrum : The invertible, phase-keeping form.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> x = np.sin(2 * np.pi * 100.0 * np.arange(1000) / fs)
+    >>> c = sig.cepstrum(x, fs)
+    >>> c.quefrencies.shape, float(c.quefrencies[1])
+    ((1000,), 0.001)
     """
     xr, axis = _real_record(
         data, axis, "cepstrum",
@@ -922,16 +1123,33 @@ def cepstrum(data, sample_rate=None, *, window="boxcar", nfft=None,
 
 class ComplexCepstrum(PlottedResult,
                       namedtuple("ComplexCepstrum", "cepstrum delay")):
-    """Complex cepstrum and the ``delay`` its phase unwrapping removed.
+    """A complex cepstrum and the linear-phase ``delay`` its unwrapping removed.
 
-    The tuple is the measurement, so ``cepstrum, delay = ...``
-    keeps working; :meth:`plot` is the one obvious way to draw it.
+    Unpacks as ``cepstrum, delay``; ``plot()`` draws it.
 
-    ``sample_rate`` rides as an attribute and :attr:`quefrencies` is the
-    axis of ``cepstrum``: ``arange(n) / sample_rate`` seconds when the rate
-    was given, ``arange(n)`` samples otherwise, as :func:`cepstrum`'s are. A
-    multichannel ``cepstrum`` carries the channel axes first and the
-    quefrencies last, and ``delay`` then holds one integer per channel.
+    Parameters
+    ----------
+    cepstrum : ndarray
+        Complex cepstrum; channel axes first, quefrency last.
+    delay : int or ndarray
+        Linear-phase samples removed, one per channel.
+    sample_rate : float, optional
+        The record's sample rate, Hz. Default is None: quefrencies in samples.
+
+    See Also
+    --------
+    complex_cepstrum : Builds it.
+    inverse_complex_cepstrum : Inverts it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> x = np.sin(2 * np.pi * 100.0 * np.arange(1000) / fs)
+    >>> cc = sig.complex_cepstrum(x[:256])
+    >>> cc.cepstrum.dtype, cc.quefrencies.shape
+    (dtype('complex128'), (256,))
     """
 
     _attrs = ("sample_rate",)
@@ -946,8 +1164,8 @@ class ComplexCepstrum(PlottedResult,
 
     @property
     def quefrencies(self):
-        """The quefrency of each entry of ``cepstrum`` along its last axis:
-        seconds when ``sample_rate`` is set, samples otherwise."""
+        """The quefrency of each cepstrum entry, s with ``sample_rate``, else samples.
+        """
         n = np.shape(self.cepstrum)[-1]
         return (np.arange(n, dtype=float) if self.sample_rate is None
                 else np.arange(n) / float(self.sample_rate))
@@ -970,41 +1188,46 @@ class ComplexCepstrum(PlottedResult,
 
 
 def complex_cepstrum(data, sample_rate=None, *, axis=-1):
-    """Complex cepstrum with the linear-phase (rotation) term removed.
+    """Return the complex cepstrum with its linear-phase (rotation) term removed.
 
-    Returns ``ComplexCepstrum(cepstrum, delay)``. ``delay`` is the integer
-    number of samples of linear phase taken out: the unwrapped phase at the
-    half-length bin over pi, rounded. It moves with the signal (shifting
-    ``data`` by d samples adds d) but it is not the signal's onset, since the
-    phase of every zero of the transform outside the unit circle is in it
-    too; a band-limited burst starting at sample 500 can report 601.
-    :func:`inverse_complex_cepstrum` needs it to reconstruct ``data``. Where
-    the spectrum has fallen to the numerical floor before that bin, the
-    unwrapped phase there is rounding noise and ``delay`` is arbitrary (the
-    caveat MATLAB's ``cceps`` carries).
-
-    Without the removal the unwrapped phase carries a ramp whose inverse
-    transform is a ``1/q`` tail that swamps the echo structure the cepstrum
-    exists to show, and makes the result depend on the signal's absolute
-    arrival time rather than on its echo delays.
-
-    The cepstrum stays **complex**: unwrapping breaks the Hermitian symmetry
-    of ``log(fft(x))``, and the imaginary part is what makes the homomorphic
-    transform reversible. Its quefrency axis is the result's
-    :attr:`~ComplexCepstrum.quefrencies`: ``np.arange(len(data)) /
-    sample_rate`` seconds when ``sample_rate`` is given, samples otherwise.
+    Kept complex, which makes it reversible by :func:`inverse_complex_cepstrum`;
+    ``delay`` moves with the signal but is not its onset.
 
     Parameters
     ----------
     data : array_like
-        Real signal, time along ``axis``; every other axis is a channel, as
-        on :func:`cepstrum`.
+        Real signal, time along ``axis``; every other axis is a channel.
     sample_rate : float, optional
-        Sample rate (Hz) of ``data``, for the quefrency axis in seconds.
+        Sample rate, Hz, for quefrencies in s. Default is None: in samples.
     axis : int, optional
-        The time axis of ``data``. Default ``-1``. A multichannel result
-        carries the channel axes first and the quefrencies last, with one
-        ``delay`` per channel.
+        The time axis. Default is -1.
+
+    Returns
+    -------
+    ComplexCepstrum
+        ``(cepstrum, delay)``: channel axes first, quefrency last; ``delay``,
+        whole samples, one per channel.
+
+    Raises
+    ------
+    ConfigurationError
+        ``signal.complex``, ``signal.wrong_dimension``, ``signal.not_an_array``,
+        ``signal.empty``, ``signal.not_finite``, ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: a scalar.
+
+    See Also
+    --------
+    inverse_complex_cepstrum : Back to the signal.
+    cepstrum : The real, phase-free form.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> x = np.sin(2 * np.pi * 100.0 * np.arange(1000) / fs)
+    >>> cc = sig.complex_cepstrum(x[:256])
+    >>> bool(np.allclose(sig.inverse_complex_cepstrum(cc), x[:256]))
+    True
     """
     xr, axis = _real_record(
         data, axis, "complex_cepstrum",
@@ -1033,21 +1256,38 @@ def complex_cepstrum(data, sample_rate=None, *, axis=-1):
 
 
 def inverse_complex_cepstrum(cepstrum):
-    """Invert :func:`complex_cepstrum`: ``x = real(ifft(exp(fft(cepstrum))))``.
+    """Return the real signal of a :class:`ComplexCepstrum`, ``real(ifft(exp(fft(c))))``.
 
-    Takes the :class:`ComplexCepstrum` namedtuple :func:`complex_cepstrum`
-    returns (the imaginary part of its ``cepstrum`` field is significant —
-    see there) and reconstructs the real signal ``x``. Both fields are
-    required: the ``delay`` restores the linear-phase term the forward
-    transform removed, without which the signal comes back at the wrong
-    arrival time.
+    ``delay`` restores the linear phase the forward transform removed.
 
     Parameters
     ----------
     cepstrum : ComplexCepstrum
-        What :func:`complex_cepstrum` returned, both fields; a multichannel
-        one (quefrencies last, one ``delay`` per channel) gives back one
-        signal per channel, time last.
+        What :func:`complex_cepstrum` returned, both fields.
+
+    Returns
+    -------
+    ndarray
+        The signal, one per channel, time last.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not a :class:`ComplexCepstrum`, a ``delay`` not one
+        whole number per channel.
+
+    See Also
+    --------
+    complex_cepstrum : The forward transform.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> x = np.sin(2 * np.pi * 100.0 * np.arange(1000) / fs)
+    >>> sig.inverse_complex_cepstrum(sig.complex_cepstrum(x[:256])).shape
+    (256,)
     """
     if not isinstance(cepstrum, ComplexCepstrum):
         raise ConfigurationError(
@@ -1121,64 +1361,74 @@ def _short_time_panel(data, sample_rate, *, window, nperseg, noverlap, nfft,
 def spectrogram(data, sample_rate, *, window=_SHORT_TIME_WINDOW,
                 nperseg=None, noverlap=None, nfft=None,
                 detrend="constant", scaling="density", axis=None):
-    """Short-time power spectral density. Returns a
-    :class:`SpectrogramResult` ``(frequencies, times, power)``, in Pa²/Hz
-    under the default ``scaling='density'`` and Pa² per bin under
-    ``'spectrum'``. ``times`` (s) are the segment centres, counted from the
-    first sample of ``data``: add a record's own start (a time Field's
-    ``times[0]``) to read them on its time axis.
+    """Return the short-time power spectral density of a record.
 
-    ``window='hann'`` under both scalings, where :func:`welch` takes flat-top
-    for ``scaling='spectrum'``: a spectrogram is read for where the energy
-    sits in time and frequency, which hann's main lobe resolves (its
-    noise-equivalent bandwidth is 1.50 bins against flat-top's 3.77); a tone
-    half a bin off centre reads 1.42 dB low under it, so read tone levels
-    from ``welch(scaling='spectrum')``.
-
-    ``nperseg=None`` (default) takes 8192 samples (uacpy guidance), or the
-    whole record when it is shorter, or an array ``window``'s own length, as
-    on :func:`welch`; a given ``nperseg`` is used as given, and refused when
-    longer than the record. ``noverlap=None`` (default) is the window's
-    overlap on that segment, as on :func:`welch` (half a segment for hann);
-    pass an int from 0 to ``nperseg - 1`` to override. ``nfft`` (zero-pad length) and ``detrend`` mirror
-    :func:`uacpy.acoustic_signal.welch`: ``detrend`` is ``'constant'``
-    (subtract each segment's mean, scipy's default), ``'linear'``, a
-    callable, or ``False``. A segment holding part of a pulse has a mean the
-    pulse does not have, and subtracting it adds a step across the segment
-    that puts energy into the lowest bins; pass ``detrend=False`` for pulses
-    and model time series. The complex short-time transform itself (its
-    magnitude, its phase) is :func:`stft`'s. For logarithmic / constant-Q
-    frequency resolution, see
-    :func:`uacpy.acoustic_signal.constant_q_spectrogram`.
-
-    **Complex input** is accepted, unlike :func:`cwt` or
-    :func:`analytic_signal`, but returns a two-sided spectrum on an unsorted
-    frequency axis (``0 .. fs/2`` then ``-fs/2 .. 0``) rather than the
-    one-sided density above; a ``ValidityWarning`` says so.
-
-    ``axis`` is the time axis of a multichannel ``data``, as on
-    :func:`welch`: ``power`` then carries ``(..., frequency, time)``. The
-    result records ``.scaling`` so its plot labels the unit it holds.
+    Pa²/Hz under ``'density'``, Pa² per bin under ``'spectrum'``; Hann under
+    both. The complex transform is :func:`stft`'s.
 
     Parameters
     ----------
     data : array_like
-        Pressure record (Pa) with time along ``axis``.
+        Pressure record, Pa, time along ``axis``.
     sample_rate : float
-        Sample rate (Hz).
+        Sample rate, Hz, positive and finite.
     window : str, tuple or array_like, optional
-        Segment taper: a :func:`scipy.signal.get_window` name or
-        ``(name, *params)`` tuple, or an array. Default ``'hann'``, which
-        ``None`` also selects; ``'boxcar'`` is no taper.
+        Segment taper: a ``scipy.signal.get_window`` spec or an array; None is
+        ``'hann'``, ``'boxcar'`` no taper. Default is ``'hann'``.
     nperseg : int, optional
-        Segment length, an integer number of samples. Unset: 8192 (uacpy
-        guidance), or the whole record when shorter (see above).
-    noverlap, nfft, detrend : optional
-        Overlap, zero-pad length and per-segment detrending (see above).
+        Segment length, samples, at least 1 and no longer than the record.
+        Default is None: 8192, the record if shorter, an array window's length.
+    noverlap : int, optional
+        Segment overlap, 0 to ``nperseg - 1``. Default is None: the window's
+        overlap, half a segment for Hann.
+    nfft : int, optional
+        Zero-padded FFT length. Default is None: ``nperseg``.
+    detrend : str, callable or bool, optional
+        Per-segment detrend: ``'constant'`` (the mean), ``'linear'``, a
+        callable, or False (pulses, model series). Default is ``'constant'``.
     scaling : {'density', 'spectrum'}, optional
-        Pa²/Hz or Pa² per bin. Default ``'density'``.
+        Pa²/Hz or Pa² per bin. Default is ``'density'``.
     axis : int, optional
-        The time axis of a multichannel ``data``, as on :func:`welch`.
+        Time axis of a multichannel ``data``; a 2-D ``(n_samples, n_channels)``
+        array is refused without ``axis=0``. Default is None: the last axis.
+
+    Returns
+    -------
+    SpectrogramResult
+        ``(frequencies, times, power)``: Hz; segment centres, s, from the
+        first sample; ``power`` ``(..., frequency, time)``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``signal.not_an_array``, ``signal.empty``, ``signal.not_finite``,
+        ``axis.ambiguous``, ``array_axis.not_an_integer``,
+        ``array_axis.out_of_range``, ``value.not_positive``,
+        ``value.not_finite``, ``value.not_a_number``; without a code:
+        ``nperseg`` not a whole count or longer than the record, an array
+        window longer or of another length, ``noverlap`` out of range, an
+        unknown ``scaling``.
+
+    Warns
+    -----
+    ValidityWarning
+        Complex input: the spectrum is two-sided, on an unsorted axis
+        ``0 .. fs/2, -fs/2 .. 0``.
+
+    See Also
+    --------
+    stft : The complex short-time transform.
+    uacpy.acoustic_signal.constant_q_spectrogram : Logarithmic frequency resolution.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> x = np.sin(2 * np.pi * 100.0 * np.arange(1000) / fs)
+    >>> S = sig.spectrogram(x, fs, nperseg=100)
+    >>> S.power.shape, float(S.frequencies[np.argmax(S.power[:, 0])])
+    ((51, 19), 100.0)
     """
     f, t, Sxx, _ = _short_time_panel(
         data, sample_rate, window=window, nperseg=nperseg, noverlap=noverlap,
@@ -1190,41 +1440,75 @@ def spectrogram(data, sample_rate, *, window=_SHORT_TIME_WINDOW,
 def stft(data, sample_rate, *, window=_SHORT_TIME_WINDOW,
          nperseg=None, noverlap=None, nfft=None,
          detrend="constant", scaling="density", axis=None):
-    """Short-time Fourier transform on :func:`spectrogram`'s segments.
-    Returns an :class:`STFTResult` ``(frequencies, times, coefficients)``.
+    """Return the short-time Fourier transform on :func:`spectrogram`'s segments.
 
-    The coefficients are the windowed transform of each segment
-    (:func:`scipy.signal.spectrogram` with ``mode='complex'``), scaled by
-    the square root of the scaling's factor: Pa/√Hz under the default
-    ``scaling='density'``, Pa under ``'spectrum'``, where a tone of
-    amplitude A reads A/2. They carry no one-sided doubling, so
-    ``|coefficients|²`` is the two-sided density — half
-    :func:`spectrogram`'s ``power`` off DC and Nyquist. ``np.abs`` gives the
-    magnitude and ``np.angle`` the phase (radians).
-
-    Every parameter is :func:`spectrogram`'s, with the same defaults and the
-    same meaning: ``window`` (``'hann'``, which ``None`` also selects;
-    ``'boxcar'`` is no taper), ``nperseg`` (unset: 8192 samples, uacpy
-    guidance, or the whole record when shorter; a given one longer than the
-    record is refused), ``noverlap`` (the window's overlap), ``nfft``, ``detrend``
-    (``'constant'``; pass ``False`` for pulses), ``scaling`` and ``axis``
-    (the time axis of a multichannel ``data``: ``coefficients`` then carries
-    ``(..., frequency, time)``).
-
-    The result records the segmentation, and :func:`inverse_stft` returns
-    the record from it. The default ``detrend='constant'`` removes each
-    segment's mean, which the coefficients then do not hold: pass
-    ``detrend=False`` for a transform to invert (``None`` runs the same no
-    detrending, and the result records it as ``False``).
+    Scaled by the root of the scaling's factor, with no one-sided doubling:
+    ``|coefficients|**2`` is half :func:`spectrogram`'s ``power`` off DC and
+    Nyquist. The result records its segmentation for :func:`inverse_stft`.
 
     Parameters
     ----------
     data : array_like
-        Pressure record (Pa) with time along ``axis``.
+        Pressure record, Pa, time along ``axis``.
     sample_rate : float
-        Sample rate (Hz).
-    window, nperseg, noverlap, nfft, detrend, scaling, axis : optional
-        As on :func:`spectrogram`.
+        Sample rate, Hz, positive and finite.
+    window : str, tuple or array_like, optional
+        Segment taper: a ``scipy.signal.get_window`` spec or an array; None is
+        ``'hann'``, ``'boxcar'`` no taper. Default is ``'hann'``.
+    nperseg : int, optional
+        Segment length, samples, at least 1 and no longer than the record.
+        Default is None: 8192, the record if shorter, an array window's length.
+    noverlap : int, optional
+        Segment overlap, 0 to ``nperseg - 1``. Default is None: the window's
+        overlap, half a segment for Hann.
+    nfft : int, optional
+        Zero-padded FFT length. Default is None: ``nperseg``.
+    detrend : str, callable or bool, optional
+        Per-segment detrend: ``'constant'`` (the mean), ``'linear'``, a
+        callable, or False (pulses, model series). Default is ``'constant'``.
+    scaling : {'density', 'spectrum'}, optional
+        Pa²/Hz or Pa² per bin. Default is ``'density'``.
+    axis : int, optional
+        Time axis of a multichannel ``data``; a 2-D ``(n_samples, n_channels)``
+        array is refused without ``axis=0``. Default is None: the last axis.
+
+    Returns
+    -------
+    STFTResult
+        ``(frequencies, times, coefficients)``, complex coefficients in Pa/√Hz
+        (``'density'``) or Pa (``'spectrum'``), ``(..., frequency, time)``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``signal.not_an_array``, ``signal.empty``, ``signal.not_finite``,
+        ``axis.ambiguous``, ``array_axis.not_an_integer``,
+        ``array_axis.out_of_range``, ``value.not_positive``,
+        ``value.not_finite``, ``value.not_a_number``; without a code:
+        ``nperseg`` not a whole count or longer than the record, an array
+        window longer or of another length, ``noverlap`` out of range, an
+        unknown ``scaling``.
+
+    Warns
+    -----
+    ValidityWarning
+        Complex input: the spectrum is two-sided, on an unsorted axis
+        ``0 .. fs/2, -fs/2 .. 0``.
+
+    See Also
+    --------
+    inverse_stft : Back to the record.
+    spectrogram : The power panel.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> x = np.sin(2 * np.pi * 100.0 * np.arange(1000) / fs)
+    >>> Z = sig.stft(x, fs, nperseg=100, detrend=False)
+    >>> Z.coefficients.shape, Z.noverlap
+    ((51, 19), 50)
     """
     f, t, Z, segmentation = _short_time_panel(
         data, sample_rate, window=window, nperseg=nperseg, noverlap=noverlap,
@@ -1234,42 +1518,44 @@ def stft(data, sample_rate, *, window=_SHORT_TIME_WINDOW,
 
 
 def inverse_stft(S):
-    """The record an :class:`STFTResult` came from, over the span its
-    segments cover.
+    """Return the record an :class:`STFTResult` came from, over its segments' span.
 
-    Each segment's windowed record ``w[n]·x[m·H + n]`` is the inverse DFT of
-    its coefficients (undoing :func:`stft`'s scaling), and the segments are
-    overlap-added with the window and divided by the summed squared window,
-
-        ``x[j] = Σ_m w[j - m·H]·y_m[j - m·H] / Σ_m w[j - m·H]²``,
-
-    ``H = nperseg - noverlap`` the hop: the discrete reconstruction formula
-    of the windowed Fourier transform (Mallat, *A Wavelet Tour of Signal
-    Processing*, §4.2.3, Theorem 4.2, eq. 4.28, which discretises Theorem
-    4.1), whose divisor is 1 at a hop of one sample with a unit-norm window.
-    On unedited coefficients the record comes back to rounding; on edited
-    ones it is the least-squares record of the edited panel.
+    Overlap-add with the window divided by the summed squared window: exact
+    to rounding on unedited coefficients, least squares on edited ones.
 
     Parameters
     ----------
     S : STFTResult
-        What :func:`stft` returned, whole, from ``detrend=False``: its
-        ``coefficients`` (any leading channel axes, then ``(frequencies,
-        times)``) with the ``sample_rate``, ``window``, ``nperseg``,
-        ``noverlap``, ``nfft`` and ``scaling`` the forward call used. Edited
+        What :func:`stft` returned from ``detrend=False``, whole; edited
         coefficients go back as ``S._replace(coefficients=edited)``.
 
     Returns
     -------
     ndarray
-        The record, time on the last axis after the channel axes, from the
-        first sample of the record ``stft`` read (time 0) to the end of its
-        last whole segment, ``(n_segments - 1)·H + nperseg`` samples: the
-        samples after the last whole segment were never read. A sample no
-        segment's window weights (``Σ w² = 0``, the first sample under the
-        default periodic Hann window) is not observed and comes back NaN.
-        Real for a real record (one-sided coefficients), complex for a
-        complex one.
+        ``(n_segments - 1)*H + nperseg`` samples from time 0, ``H`` the hop,
+        channel axes first; NaN where no window weights a sample (the first,
+        under periodic Hann). Real for a real record.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not an :class:`STFTResult`, one without its
+        segmentation, a forward ``detrend`` other than False, coefficients not
+        matching ``frequencies``.
+
+    See Also
+    --------
+    stft : The forward transform.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> x = np.sin(2 * np.pi * 100.0 * np.arange(1000) / fs)
+    >>> back = sig.inverse_stft(sig.stft(x, fs, nperseg=100, detrend=False))
+    >>> back.shape, bool(np.allclose(back[1:], x[1:]))
+    ((1000,), True)
     """
     who = "inverse_stft"
     if not isinstance(S, STFTResult):

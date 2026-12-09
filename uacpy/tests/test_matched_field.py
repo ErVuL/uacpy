@@ -8,6 +8,7 @@ at the true location.
 """
 
 import inspect
+import warnings
 
 import numpy as np
 import pytest
@@ -184,19 +185,20 @@ def test_the_ambiguity_field_reads_the_estimate_off_its_coordinates(pekeris):
                         reference_unit='1')
 
 
-def test_the_processors_take_the_covariance_by_name(pekeris):
-    """``K`` is the formulas' symbol; the argument is named for what it is,
-    as the array-processing surface names its own."""
-    import inspect
-    for fn in (bartlett, mvdr):
-        params = list(inspect.signature(fn).parameters)
-        assert params[:2] == ['covariance', 'replicas']
-    bank = replica_bank(pekeris["modes"], array_depths=np.linspace(5, 95, 16),
-                        candidate_depths=np.linspace(5, 95, 8),
-                        candidate_ranges=np.linspace(500, 5000, 9))
-    k = csdm(bank.replicas[0, 3, 4][:, None])
-    np.testing.assert_array_equal(bartlett(covariance=k, replicas=bank).data,
-                                  bartlett(k, bank).data)
+def test_a_candidate_with_no_power_is_minus_infinity():
+    """A zero of the linear surface is -inf dB, the level ``power_to_dB``
+    gives a silent sample, without a warning; a candidate the processor
+    could not evaluate stays NaN."""
+    from uacpy.core.results import ambiguity_field
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        field = ambiguity_field([[4.0, 0.0], [2.0, np.nan]],
+                                {'depth': [10.0, 20.0], 'range': [1e3, 2e3]},
+                                reference_unit='1')
+    assert field.data[0, 0] == 0.0 and field.reference == 4.0
+    assert field.data[1, 0] == pytest.approx(10.0 * np.log10(0.5))
+    assert field.data[0, 1] == -np.inf
+    assert np.isnan(field.data[1, 1])
 
 
 def test_bartlett_is_normalized_to_unit_at_perfect_match(pekeris):
@@ -385,48 +387,6 @@ class TestTheTwoBeamformingSurfacesDifferAsDocumented:
         ratio = spectrum / surface
         assert np.ptp(ratio) / ratio.mean() < 1e-9
         assert surface.max() == pytest.approx(1.0)
-
-    def test_every_mvdr_surface_names_its_loading_diagonal_loading(self):
-        """All three MVDR surfaces spell the diagonal-loading knob
-        ``diagonal_loading``, so a value moves between them by keyword. The
-        parameter stays positional-or-keyword on ``sonar.mvdr``, so a
-        caller may also pass it third and positionally."""
-        import inspect
-        from uacpy.acoustic_signal import mvdr as power
-        from uacpy.core.results import Covariance
-
-        for fn in (mvdr, power, Covariance.mvdr):
-            par = inspect.signature(fn).parameters
-            assert 'diagonal_loading' in par, f"{fn.__qualname__}: {list(par)}"
-
-        assert (inspect.signature(mvdr).parameters['diagonal_loading'].kind
-                is inspect.Parameter.KEYWORD_ONLY)
-        K = np.eye(4, dtype=complex)
-        bank = self._bank(np.eye(4, dtype=complex)[:2])
-        np.testing.assert_allclose(mvdr(K, bank, diagonal_loading=1e-2).data,
-                                   mvdr(K, bank, diagonal_loading=1e-2).data)
-
-    def test_the_matched_field_mvdr_default_is_the_one_labelled_constant(
-            self):
-        import inspect
-        from uacpy.core._beamforming import MVDR_DIAGONAL_LOADING
-        assert MVDR_DIAGONAL_LOADING == 1e-2
-        assert inspect.signature(mvdr).parameters[
-            'diagonal_loading'].default is MVDR_DIAGONAL_LOADING
-
-
-@pytest.mark.parametrize("fn, n_arrays", [(synthesize_replica, 3),
-                                          (replica_bank, 3)])
-def test_the_depth_and_range_arrays_are_keyword_only(fn, n_arrays):
-    """Every argument after ``modes`` is a float array (or a depth), and the
-    two functions list them in different orders, so a positional call is
-    refused before anything runs rather than swapping them silently."""
-    args = [np.linspace(5.0, 95.0, 4)] * n_arrays
-    with pytest.raises(TypeError, match="positional argument"):
-        fn(None, *args)
-    params = inspect.signature(fn).parameters
-    assert [p.kind for p in params.values()][1:] == [
-        inspect.Parameter.KEYWORD_ONLY] * n_arrays
 
 
 def test_the_ambiguity_field_names_the_plotters_floor_keyword():

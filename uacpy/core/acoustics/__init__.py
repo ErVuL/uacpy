@@ -34,6 +34,8 @@ One module per subject, each answering a different question:
                    factor and a tabulated element's directivity
 * ``ray_geometry`` — *how close does a ray pass*: the miss distance of a ray
                    polyline to a receiver
+* ``ducts``      — *what does the profile trap*: the channel axis, the sonic layer and its duct
+                   cutoff, the critical depth, depth excess and convergence-zone range of a sound-speed profile
 * ``attenuation`` — *what does the water absorb*: Thorp, Francois–Garrison and
                    the biological resonance in dB/km, the pH scale they need,
                    and the conversion between attenuation units
@@ -102,6 +104,10 @@ from uacpy.core.acoustics.attenuation import (
     ph_to_nbs,
     convert_attenuation_units,
 )
+from uacpy.core.acoustics.ducts import (
+    SSPDiagnostics,
+    ssp_diagnostics,
+)
 from uacpy.core.acoustics.arrays import (
     array_factor,
     element_directivity,
@@ -136,7 +142,6 @@ from uacpy.core.acoustics.levels import (
     cumulative_sound_exposure_level,
     CumulativeExposure,
     track_exposure,
-    no_energy_mask,
     sum_levels_dB,
     integrate_psd,
     band_level,
@@ -166,7 +171,6 @@ __all__ = [
     'peak_level',
     'transmission_loss_dB',
     'received_level_dB',
-    'no_energy_mask',
     'sum_levels_dB',
     'integrate_psd',
     'band_level',
@@ -178,6 +182,8 @@ __all__ = [
     'wavenumbers_from_phase_speeds',
     'wavenumber_sampling',
     'WavenumberSampling',
+    'SSPDiagnostics',
+    'ssp_diagnostics',
     'polyline_miss_distance',
     'medium_density_at',
     'modal_attenuation',

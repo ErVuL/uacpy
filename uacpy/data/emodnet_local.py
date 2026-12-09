@@ -74,61 +74,50 @@ def _shapely():
 
 def download_emodnet_db(cache_dir=None, *, base_url: str = EMODNET_WFS_URL,
                         timeout=300.0, verbose=False):
-    """Download the EMODnet seabed-substrate polygons into a local WKB index.
+    """Download the EMODnet seabed-substrate polygons into the offline cache.
 
-    Pages through the public EMODnet Geology WFS (Folk 5-class, 1:1M, EPSG:4326),
-    keeps each polygon's geometry + ``folk_5cl`` code, and writes
-    ``<cache>/emodnet/seabed_substrate.npz`` — the file the offline backend
-    reads. Returns the written path.
-
-    The index is three plain arrays, so it loads with ``allow_pickle=False``:
-    ``codes`` (int32, one Folk class per polygon), ``wkb`` (uint8, every
-    polygon's WKB concatenated) and ``offsets`` (int64, ``n + 1`` cut points
-    into ``wkb``). WKB is the compact serialisation shapely reads, so the
-    polygons need no other encoding.
-
-    ``cache_dir`` defaults to the offline cache's ``emodnet`` directory.
-
-    Paging follows the server's own count: pages continue until the
-    ``numberMatched`` (or GeoServer ``totalFeatures``) the first page reports
-    is reached, so a server that caps a page below the requested size still
-    yields every polygon; without a reported count, pages continue until an
-    empty one. Paging that ends short of the reported count raises
-    ``DataFetchError`` and writes nothing, since a partial index would be read
-    as the whole of Europe from then on.
-
-    The download is resumable. Each completed page is kept in a staging
-    directory beside the index (``seabed_substrate.npz.pages``) until the
-    index is written, then removed with it. A page the server answers
-    "unavailable" to (HTTP 429 / 5xx) through every retry, or answers with
-    something other than a feature collection (an error object, markup,
-    JSON cut short), is asked for again after 15, 30 and 60 s; past that the
-    call raises ``DataFetchError``, the index is not written, and the next
-    call starts from the first page not yet staged. With no page staged, an
-    answer that does not begin as JSON raises at once: the address is taken
-    for a wrong endpoint. Pages staged for another endpoint, layer or page
-    size, or under another server count, are discarded rather than reused. One
-    download runs into a cache directory at a time: a second one started
-    while it runs raises ``DataFetchError`` (where the platform has
-    ``flock``).
-
-    ``base_url`` is the WFS endpoint every page is requested from (default
-    :data:`uacpy.data.seabed.EMODNET_WFS_URL`), the same keyword the live
-    fetchers in :mod:`uacpy.data.seabed` take, so a mirror of the service
-    builds the same index.
+    Pages through the EMODnet Geology WFS (Folk 5 classes, 1:1M) and writes
+    ``seabed_substrate.npz``: ``codes``, ``wkb`` and ``offsets``, readable with
+    ``allow_pickle=False``. Resumable: pages are staged beside it until done.
 
     Parameters
     ----------
-    cache_dir : str or Path, optional
-        Directory to write into; ``None`` is the dataset's own directory under
-        the cache root (:func:`dataset_root`).
+    cache_dir : str or path-like, optional
+        Directory to write into. Default is None: ``dataset_root('emodnet')``.
     base_url : str, optional
-        The WFS endpoint every page is requested from. Default the EMODnet
-        Geology server.
+        The WFS endpoint every page is requested from (a mirror builds the
+        same index). Default is
+        ``'https://drive.emodnet-geology.eu/geoserver/wfs'``.
     timeout : float, optional
-        Network timeout in seconds. Default 300.
+        Network timeout of each page request, s. Default is 300.0.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
+
+    Returns
+    -------
+    pathlib.Path
+        The index written.
+
+    Raises
+    ------
+    DataFetchError
+        Paging ends short of the server's own count (nothing is written); a
+        page still unavailable after retries 15, 30 and 60 s apart (the next
+        call resumes); a first answer that is not JSON (a wrong endpoint);
+        another download running into the same directory.
+
+    See Also
+    --------
+    fetch_emodnet_substrate : Reads the index.
+    dataset_root : Where it is written.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> path = uacpy.data.download_emodnet_db()  # doctest: +SKIP
+    >>> uacpy.data.dataset_root('emodnet').name
+    'emodnet'
     """
     shapely = _shapely()
     dest = _cache.prepare_download(

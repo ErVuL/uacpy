@@ -137,10 +137,23 @@ dev = [
     "mypy>=1.11",
 ]
 
+docs = [
+    # The Sphinx build of docs/ (docs/conf.py). Floors are the releases the
+    # configuration was built and validated with: numpydoc's validation and
+    # exclusion hooks, MyST's dollarmath and heading anchors, and the theme
+    # options conf.py sets. sphinx-mathjax-offline only ships MathJax, which
+    # docs/_ext/uacpy_docs.py serves from the site so pages render offline.
+    "sphinx>=9.2",
+    "pydata-sphinx-theme>=0.24",
+    "numpydoc>=1.11",
+    "myst-parser>=5.2",
+    "sphinx-mathjax-offline>=0.0.2",
+]
+
 [project.urls]
 Source = "https://github.com/ErVuL/uacpy"
 Issues = "https://github.com/ErVuL/uacpy/issues"
-Documentation = "https://github.com/ErVuL/uacpy/blob/main/DOCUMENTATION.md"
+Documentation = "https://github.com/ErVuL/uacpy/blob/main/docs/index.md"
 
 [tool.setuptools.dynamic]
 version = { attr = "uacpy._version.__version__" }
@@ -274,8 +287,7 @@ markers = [
     "requires_oases: requires the OASES binaries or sources (download separately, see ./install.sh --oases yes)",
     "requires_network: hits a live external service (uacpy.data fetchers); auto-skipped offline",
     "benchmark: validates model output against a closed-form analytic / canonical reference",
-    "convention: pins repo conventions rather than runtime behaviour (docstring prose, source-convention sweeps, repr snapshots); failure signals doc/convention drift",
-    "style: authoring-habit gates (naming, wording, punctuation, source shape); deselected unless --style-gates is given",
+    "convention: pins repo conventions rather than runtime behaviour (docstring prose, source-convention sweeps); failure signals doc/convention drift",
 ]
 
 

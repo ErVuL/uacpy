@@ -102,84 +102,93 @@ def write_ram_in(
     rams_rotation_angle_deg: float = 45.0,
     title: str = "uacpy ram.in",
 ) -> None:
-    """
-    Write a Collins-style ``ram.in``-format file.
+    """Write a Collins-style ``ram.in`` deck for rams0.5, ramsurf1.5 or ramgeo1.5.
 
     Parameters
     ----------
     filepath : str or Path
-        Destination file path. The filename is fixed per binary — each
-        hardcodes its own OPEN: ``ramsurf1.5`` reads ``ram.in``
-        (``ramsurf1.5.f:31``), ``ramgeo`` reads ``ramgeo.in``
-        (``ramgeo1.5.f:62``) and ``rams0.5`` reads ``rams.in`` — so the
-        caller must pass the name its target binary opens, in that
-        binary's working directory.
+        Output path: ``ram.in``, ``ramgeo.in`` or ``rams.in``, as the binary
+        opens it.
     kind : {'rams', 'ramsurf', 'ramgeo'}
-        Which binary the file is targeted at. ``'ramsurf'`` adds a
-        surface block right after row 5; ``'rams'`` swaps row-5 from
-        ``(ns, rs)`` to ``(irot, theta)`` and emits two extra profile
-        blocks per range (shear speed + shear attenuation). ``'ramgeo'``
-        is the fluid, flat-surface form — row-5 ``(ns, rs)``, no surface
-        block, no shear blocks (i.e. ``'ramsurf'`` without the surface).
-    frequency, zs, zr_line : float
-        Frequency (Hz) of the run (the one the deck marches), source depth
-        (m), receiver depth (m) at which ``tl.line`` is written.
-    rmax_march, dr, range_decimation : float, float, int
-        Domain range (m), range step (m), output stride (every
-        ``range_decimation`` steps; the deck's ``ndr``).
-    zmax, dz, depth_decimation, zmplt : float, float, int, float
-        Computational depth (m), depth step (m), output stride (the deck's
-        ``ndz``), plot depth (m).
-    c0, n_pade : float, int
-        Reference sound speed (m/s) and number of Padé coefficients.
-    bathymetry : list of (range, depth)
-        Seafloor profile vs range, in metres. Linearly interpolated by the
-        binary, which self-extends past the last point by repeating its
-        depth out to ``2*rmax`` (``ramsurf1.5.f:95-96``,
-        ``ramgeo1.5.f:115-116``) or ``rmax + 2*dr`` (``rams0.5.f:116-117``),
-        so the profile need not reach ``rmax_march``.
+        Target binary: ``'ramsurf'`` adds the surface block, ``'rams'`` the shear blocks.
+    frequency : float
+        The frequency the deck marches, Hz.
+    zs : float
+        Source depth, m.
+    zr_line : float
+        Depth of the ``tl.line`` output, m.
+    rmax_march : float
+        Range the march reaches, m.
+    dr : float
+        Range step, m.
+    range_decimation : int
+        Output range stride, the deck's ``ndr``.
+    zmax : float
+        Depth of the computational grid, m.
+    dz : float
+        Depth step, m.
+    depth_decimation : int
+        Output depth stride, the deck's ``ndz``.
+    zmplt : float
+        Maximum output depth, m.
+    c0 : float
+        Reference sound speed, m/s.
+    n_pade : int
+        Number of Padé coefficients.
+    bathymetry : list of (float, float)
+        Seafloor ``(range, depth)`` pairs, m; the binary holds the last depth beyond them.
     range_segments : list of dict
-        One entry per range section, in order. The first entry's
-        ``range`` is ignored (initial profile); subsequent entries write
-        their ``range`` on its own line before the profile blocks. Keys:
+        One profile set per range section: keys ``range`` (ignored on the
+        first), ``water_ssp``, ``bottom_c``, ``bottom_rho``, ``bottom_attn``,
+        ``bottom_cs`` and ``bottom_attns`` (rams), optional ``water_attn``
+        (dB/λ), each a list of ``(depth, value)``.
+    surface : list of (float, float), optional
+        Surface ``(range, depth)`` pairs, m, depth ≥ 0; for ``'ramsurf'``.
+        Default is None.
+    n_stability : int, optional
+        Row-5 ``ns`` of ramgeo and ramsurf. Default is 1.
+    stability_range : float, optional
+        Row-5 ``rs`` of ramgeo and ramsurf, m. Default is 0.0.
+    rams_rotation : int, optional
+        Row-5 ``irot`` of rams: 1 turns the Padé rotation on. Default is 1.
+    rams_rotation_angle_deg : float, optional
+        Row-5 ``theta`` of rams, degrees, in (0, 90). Default is 45.0.
+    title : str, optional
+        Row 1, free text. Default is ``'uacpy ram.in'``.
 
-        - ``range`` (float, ignored on the first entry)
-        - ``water_ssp`` : list of (depth, c)
-        - ``bottom_c``  : list of (depth, c) — compressional speed
-        - ``bottom_rho``: list of (depth, rho)
-        - ``bottom_attn``: list of (depth, attn) — compressional attenuation
-        - ``bottom_cs``  (RAMS only): list of (depth, shear speed)
-        - ``bottom_attns`` (RAMS only): list of (depth, shear attenuation)
-        - ``water_attn`` (optional): list of (depth, attn) — water-column
-          volume attenuation in dB/wavelength, absolute depth. Either
-          every segment carries it or none does. When present, row 5
-          gets a fifth number ``1`` and the block is written last in each
-          segment; the uacpy-patched binaries read both
-          (``third_party/MODIFICATIONS.md``, *water-column attenuation*).
-          A deck without it carries the stock four-number row 5 and no
-          block, so a stock binary reads it.
-    surface : list of (range, depth), optional
-        Surface profile (only used / required when ``kind='ramsurf'``;
-        given with another kind it is not written, and a ``FallbackWarning``
-        says so, as for ``bottom_cs``/``bottom_attns`` outside ``'rams'``).
-        ``depth`` ≥ 0 means how far below z=0 the pressure-release
-        surface sits at that range. Self-extends to ``2*rmax`` like the
-        bathymetry (``ramsurf1.5.f:87-88``).
-    n_stability, stability_range : int, float
-        Row-5 stability fields (``ramgeo`` and ``ramsurf``; ``rams`` takes
-        ``irot, theta`` in their place). Default ``ns = 1``, Collins' "ns =
-        1 or 2 is effective for most problems" (ram.pdf p.3), and ``rs =
-        0``, "for radius of stability constraint, leave at 0"
-        (``ramsurf/readme.orig:93``).
-    rams_rotation, rams_rotation_angle_deg : int, float
-        Row-5 elastic stability fields (``rams`` only). ``rams_rotation_angle_deg`` is the
-        Padé rotation angle in degrees (0 < theta < 90). Default rotation
-        on at 45°, uacpy guidance: the values :class:`~uacpy.models.RAM`
-        (``backend='rams'``) writes when they are unset (no source gives
-        an angle; ``ramsurf/readme.orig:168-176`` says to raise theta until
-        the output stops showing NaN).
-    title : str
-        Header line (row 1). Free text, ignored by the binary.
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown ``kind``, ``'ramsurf'`` without ``surface``,
+        ``'rams'`` without the shear blocks in every segment, ``water_attn`` in
+        some segments only, an empty profile block.
+
+    Warns
+    -----
+    FallbackWarning
+        A ``surface`` or shear block given to a ``kind`` that does not write it.
+
+    See Also
+    --------
+    uacpy.io.read_tl_grid : Reads the grid the run writes.
+    uacpy.RAM : The model that writes the deck.
+
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> from uacpy.io import write_ram_in
+    >>> segment = {'water_ssp': [(0.0, 1500.0), (100.0, 1500.0)],
+    ...            'bottom_c': [(100.0, 1700.0)], 'bottom_rho': [(100.0, 1.5)],
+    ...            'bottom_attn': [(100.0, 0.5), (300.0, 10.0)]}
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'ramgeo.in')
+    ...     write_ram_in(path, kind='ramgeo', frequency=100.0, zs=50.0,
+    ...                  zr_line=50.0, rmax_march=5000.0, dr=10.0,
+    ...                  range_decimation=1, zmax=300.0, dz=1.0,
+    ...                  depth_decimation=1, zmplt=150.0, c0=1500.0, n_pade=8,
+    ...                  bathymetry=[(0.0, 100.0)], range_segments=[segment])
+    ...     print(open(path).readline().strip())
+    uacpy ram.in
     """
     kind = kind.lower()
     if kind not in ('rams', 'ramsurf', 'ramgeo'):

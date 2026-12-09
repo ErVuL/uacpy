@@ -77,9 +77,10 @@ def test_parallelresult_stacks_sparse_results_into_a_result_stack():
 def test_a_worker_count_that_is_not_a_whole_number_is_refused(n_workers):
     # A count is used as given: 2.7 is refused, not truncated to 2 workers.
     from uacpy.parallel import _check_pool_args
-    with pytest.raises(uacpy.ConfigurationError,
-                       match='n_workers must be an integer'):
+    with pytest.raises(uacpy.ConfigurationError) as excinfo:
         _check_pool_args([object()], n_workers, 'fork')
+    assert excinfo.value.code == 'count.not_whole'
+    assert excinfo.value.parameter == 'n_workers'
     assert _check_pool_args([object()], 2.0, 'fork') == 2
 
 
@@ -299,8 +300,8 @@ def test_run_parallel_broken_pool_after_a_job_completes_says_mid_run(
     monkeypatch.setattr(P, '_main_cannot_be_reimported', lambda: main_blocks)
     jobs = [Job(model=object(), env='e', source='s', receiver='r'),
             Job(model=object(), env='e', source='s', receiver='r')]
-    # A solver that died is a ModelExecutionError, as DOCUMENTATION §4 types
-    # it, so ``except ModelExecutionError`` around a batch catches it.
+    # A solver that died is a ModelExecutionError, as the ``run_parallel``
+    # docstring types it, so ``except ModelExecutionError`` around a batch catches it.
     with pytest.raises(uacpy.ModelExecutionError, match="died mid-run") as ei:
         P.run_parallel(jobs, start_method='spawn')
     assert isinstance(ei.value.__cause__, BrokenProcessPool)

@@ -27,11 +27,38 @@ from uacpy.core.exceptions import ConfigurationError
 class LinkResult(ExportRecord):
     """Outcome of one :func:`simulate_link` run.
 
-    A computed record on the export protocol: ``to_dict`` / ``from_dict``
-    through the constructor, ``to_xarray`` / ``to_netcdf`` with the fields as
-    JSON. Like every record it is a frozen value: its fields cannot be
-    reassigned and its symbol arrays are read-only views of the ones it was
-    built from (copy one to edit it).
+    A frozen record: ``to_dict`` / ``from_dict``, ``to_xarray`` / ``to_netcdf``
+    with the fields as JSON; the arrays are read-only views.
+
+    Parameters
+    ----------
+    ber : float
+        Bit error rate, of the information bits when coded.
+    evm : float
+        Rms error-vector magnitude of the decided symbols, a fraction.
+    scheme : str
+        The scheme.
+    ebn0_dB : float
+        The Eb/N0, dB.
+    tx_symbols : ndarray
+        The symbols sent.
+    rx_symbols : ndarray
+        The symbols handed to the slicer.
+    mse : ndarray or None, optional
+        The equalizer's squared error per symbol. Default is None: no
+        equalizer.
+
+    See Also
+    --------
+    simulate_link : Builds it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> r = comms.simulate_link('bpsk', 10.0, 1000, rng=np.random.default_rng(0))
+    >>> r.scheme, r.mse is None
+    ('bpsk', True)
     """
 
     ber: float
@@ -82,75 +109,61 @@ def _require_link_scheme(scheme, who):
 
 def simulate_link(scheme, ebn0_dB, n_bits=20000, *, channel=None,
                   equalizer=None, code=None, n_train=400, rng=None):
-    """Simulate one link and return a :class:`LinkResult`.
+    """Simulate one single-carrier link at one Eb/N0, symbol-spaced.
 
-    Symbols are unit-average-energy, so the per-symbol SNR is ``k * Eb/N0``
-    (``k`` bits/symbol). With ``channel=None`` and ``equalizer=None`` the BER
-    matches the AWGN theory curve. ``channel`` is a static FIR ``h``
-    convolved with the SYMBOLS: no pulse shaping is applied on the way out
-    and no matched filter on the way in, so the taps must already be the
-    channel as seen at the decision instants — symbol-spaced, with the
-    raised cosine (transmit pulse times matched filter) folded in, which is
-    what :meth:`Arrivals.channel_taps
-    <uacpy.core.results.Arrivals.channel_taps>` returns at ``sps=1``
-    (``pulse='rc'``, its default there) or, at whole-symbol delays,
-    ``pulse='nearest'``. A root-raised-cosine half alone (``pulse='rrc'``)
-    is the wrong channel here;
-    ``equalizer`` a :class:`~uacpy.comms.equalize.DFE` (trained on the first
-    ``n_train`` symbols); ``code`` a
-    :class:`~uacpy.comms.coding.ConvCode` applied around the modem (BER then
-    measured on the information bits).
+    Random bits, optional code, unit-energy symbols, optional channel, AWGN at
+    ``k * code_rate * Eb/N0`` per symbol, optional equalizer, decisions, BER.
 
     Parameters
     ----------
     scheme : str
-        Modulation name accepted by
-        :class:`~uacpy.comms.constellations.Modulator` — ``'bpsk'``,
-        ``'qpsk'``, ``'16qam'`` and the rest of its table.
+        A single-carrier scheme of ``SCHEMES``: ``'bpsk'``, ``'qpsk'``,
+        ``'16qam'`` and the rest.
     ebn0_dB : float
-        Information-bit energy to noise density ratio in dB. A ``code``
-        lowers the channel Ec/N0 by its rate, so ``ebn0_dB`` stays the
-        information-bit figure that BER curves are plotted against.
+        Information-bit Eb/N0, dB.
     n_bits : int, optional
-        Number of information bits to transmit. Defaults to ``20000``.
+        Information bits to send. Default is 20000.
     channel : array_like or ChannelTaps, optional
-        Static FIR channel ``h`` convolved with the transmitted symbols.
-        ``None`` is the AWGN-only link. A
-        :class:`~uacpy.comms.channel.ChannelTaps` from
-        :meth:`~uacpy.core.results.Arrivals.channel_taps`
-        is accepted when it was built at ``sps=1``: this harness works on
-        the symbol grid, so a tap vector at several samples per symbol
-        names a different grid and is refused. Build it with the default
-        pulse (``'rc'`` at ``sps=1``) or ``'nearest'``; see above. Its
-        ``delays`` place tap 0 ``span/2`` symbols ahead of the arrival
-        (the pulse's leading skirt), so the received symbols are read from
-        the tap at zero delay on. A bare tap array carries no delay axis:
-        its tap 0 is taken as the zero-delay tap, so a caller passing
-        ``ChannelTaps.taps`` on its own receives the symbols ``span/2``
-        positions late.
-    equalizer : uacpy.comms.equalize.DFE, optional
-        Equaliser trained on the first ``n_train`` symbols. ``None`` divides
-        the received symbols by the channel's least-squares complex gain,
-        fitted on those same first ``n_train`` symbols, and slices them: a
-        QAM decision needs the constellation's own scale and phase, and a
-        channel moves both (16-QAM through a 0.5 tap decodes at BER 0.25
-        without it). On a multipath channel this restores the gain of the
-        main path only, which is the no-equaliser baseline.
-        With ``channel=None`` the symbols are sliced as received.
-    code : uacpy.comms.coding.ConvCode, optional
-        Code applied around the modem; BER is then measured on the
-        information bits rather than the coded ones.
+        Static symbol-spaced FIR channel convolved with the symbols; a
+        :class:`ChannelTaps` at ``sps=1``. Default is None: AWGN only.
+    equalizer : DFE, optional
+        Equalizer trained on the first ``n_train`` symbols. Default is None:
+        with a channel, divide by the gain fitted on them; else slice.
+    code : ConvCode, optional
+        Code around the modem; the BER is then of the information bits.
+        Default is None.
     n_train : int, optional
-        Training symbols given to ``equalizer``. Defaults to ``400``.
+        Training symbols, for the equalizer or the gain fit. Default is 400.
     rng : numpy.random.Generator, optional
-        Random generator for the information bits and the noise. Pass a
-        seeded generator for a reproducible result.
+        The bits and the noise; pass a seeded generator for a reproducible
+        result. Default is None: an unseeded generator.
 
     Returns
     -------
     LinkResult
-        BER, EVM, the transmitted and received symbols, and the equaliser's
-        learning curve when one was used.
+        BER, EVM, the symbols sent and decided, and the equalizer's learning
+        curve.
+
+    Raises
+    ------
+    ConfigurationError
+        ``rng.not_a_generator``; without a code: a scheme not of ``SCHEMES``,
+        a :class:`ChannelTaps` not at ``sps=1``, a tuple of arrays as
+        ``channel``, an empty ``channel``, the ``equalizer``'s and the
+        ``code``'s refusals.
+
+    See Also
+    --------
+    ber_sweep : Over several Eb/N0.
+    uacpy.Arrivals.channel_taps : A channel from Bellhop arrivals.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> r = comms.simulate_link('qpsk', 8.0, rng=np.random.default_rng(0))
+    >>> r.tx_symbols.size, r.ber < 1e-3
+    (10000, True)
     """
     _require_link_scheme(scheme, "simulate_link")
     rng = require_generator(rng, "simulate_link")
@@ -230,22 +243,42 @@ def simulate_link(scheme, ebn0_dB, n_bits=20000, *, channel=None,
 
 
 class BerCurve(PlottedResult, namedtuple("BerCurve", "ebn0_dB ber")):
-    """A measured bit-error-rate curve: ``ber`` at each ``ebn0_dB``
-    (information-bit Eb/N0, dB), what :func:`ber_sweep` returns.
+    """A measured bit error rate curve, as :func:`ber_sweep` returns it.
 
-    The tuple is the measurement, so ``ebn0_dB, ber = ber_sweep(...)``
-    unpacks it. What was measured rides on attributes, which survive
-    pickling and copying and take no part in equality: ``scheme``,
-    ``n_bits`` (information bits per point, so ``1/n_bits`` is the lowest
-    rate a point resolves), and the link's ``channel``, ``equalizer``,
-    ``code`` and ``n_train``, as :func:`simulate_link` took them.
+    Unpacks as ``ebn0_dB, ber``; the settings ride on attributes outside
+    equality. ``plot()`` draws it with :func:`~uacpy.plot.plot_ber_curve`.
 
-    :meth:`plot` draws it with
-    :func:`~uacpy.plot.plot_ber_curve`, which takes the curve whole and
-    marks zero-error points at ``1/n_bits``. The closed-form AWGN curve of
-    an uncoded link with no channel, the one link it describes, is
-    :func:`~uacpy.comms.ber_theory_curve`, overlaid with
-    ``.plot(ax=ax)``.
+    Parameters
+    ----------
+    ebn0_dB : ndarray
+        Information-bit Eb/N0, dB.
+    ber : ndarray
+        The bit error rate at each.
+    scheme : str
+        The scheme.
+    n_bits : int
+        Information bits per point; ``1/n_bits`` is the lowest rate resolved.
+    channel : array_like or ChannelTaps, optional
+        The link's channel. Default is None.
+    equalizer : DFE, optional
+        The link's equalizer. Default is None.
+    code : ConvCode, optional
+        The link's code. Default is None.
+    n_train : int, optional
+        The link's training symbols. Default is 400.
+
+    See Also
+    --------
+    ber_sweep : Builds it.
+    ber_theory_curve : The AWGN curve to overlay.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> c = comms.ber_sweep('qpsk', 6.0, n_bits=1000, rng=np.random.default_rng(0))
+    >>> c.scheme, c.ber.size
+    ('qpsk', 1)
     """
 
     _attrs = ("scheme", "n_bits", "channel", "equalizer", "code", "n_train")
@@ -268,46 +301,62 @@ class BerCurve(PlottedResult, namedtuple("BerCurve", "ebn0_dB ber")):
 
 def ber_sweep(scheme, ebn0_dB, n_bits=50000, *, channel=None,
               equalizer=None, code=None, n_train=400, rng=None):
-    """Measured BER over a list of Eb/N0 values, as a :class:`BerCurve`.
+    """Measured bit error rate over a list of Eb/N0, as a :class:`BerCurve`.
 
-    One :func:`simulate_link` per Eb/N0, all drawing from the same ``rng``,
-    so the points of a sweep are independent realisations rather than the
-    same bit stream re-noised.
+    One :func:`simulate_link` per value, all drawing from one ``rng``, so the
+    points are independent realisations.
 
     Parameters
     ----------
     scheme : str
-        Modulation name, as :func:`simulate_link` takes it.
+        A single-carrier scheme of ``SCHEMES``: ``'bpsk'``, ``'qpsk'``,
+        ``'16qam'`` and the rest.
     ebn0_dB : array_like
-        Information-bit Eb/N0 values in dB, one BER measured at each. A
-        scalar is accepted and measures one point.
+        Information-bit Eb/N0 values, dB; a scalar measures one point.
     n_bits : int, optional
-        Information bits per point. Defaults to ``50000``, more than
-        :func:`simulate_link`'s ``20000`` for one point, because a curve
-        reaches lower BERs and the floor a sweep can measure is roughly
-        ``1/n_bits``.
+        Information bits per point; the lowest BER resolved is about
+        ``1/n_bits``. Default is 50000.
     channel : array_like or ChannelTaps, optional
-        Static FIR channel ``h``, applied at every point, as
-        :func:`simulate_link` takes it.
-    equalizer : uacpy.comms.equalize.DFE, optional
-        Equaliser settings used at every point. ``DFE.equalize`` re-adapts
-        its taps from scratch on each call, so the points do not inherit
-        each other's convergence.
-    code : uacpy.comms.coding.ConvCode, optional
-        Code applied around the modem at every point.
+        Static symbol-spaced FIR channel convolved with the symbols; a
+        :class:`ChannelTaps` at ``sps=1``. Default is None: AWGN only.
+    equalizer : DFE, optional
+        Equalizer trained on the first ``n_train`` symbols. Default is None:
+        with a channel, divide by the gain fitted on them; else slice.
+    code : ConvCode, optional
+        Code around the modem; the BER is then of the information bits.
+        Default is None.
     n_train : int, optional
-        Training symbols given to ``equalizer`` at every point, as
-        :func:`simulate_link` takes it. Defaults to ``400``.
+        Training symbols, for the equalizer or the gain fit. Default is 400.
     rng : numpy.random.Generator, optional
-        Random generator shared by every point of the sweep. Pass a seeded
-        generator for a reproducible result.
+        Shared by every point; pass a seeded generator for a reproducible
+        result. Default is None: an unseeded generator.
 
     Returns
     -------
     BerCurve
-        ``(ebn0_dB, ber)``: the Eb/N0 axis as floats and the measured BER,
-        one per entry of ``ebn0_dB``, with the sweep's settings as
-        attributes.
+        ``(ebn0_dB, ber)``, one point per Eb/N0, the settings as attributes.
+
+    Raises
+    ------
+    ConfigurationError
+        ``rng.not_a_generator``; without a code: a scheme not of ``SCHEMES``,
+        a :class:`ChannelTaps` not at ``sps=1``, a tuple of arrays as
+        ``channel``, an empty ``channel``, the ``equalizer``'s and the
+        ``code``'s refusals.
+
+    See Also
+    --------
+    ber_theory_curve : The AWGN curve to compare.
+    ofdm_ber_sweep : The OFDM form.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> c = comms.ber_sweep('bpsk', [0.0, 4.0], n_bits=2000,
+    ...                     rng=np.random.default_rng(0))
+    >>> c.ebn0_dB.tolist(), c.n_bits
+    ([0.0, 4.0], 2000)
     """
     _require_link_scheme(scheme, "ber_sweep")
     rng = require_generator(rng, "ber_sweep")
@@ -366,50 +415,56 @@ def _ofdm_frame_errors(tx, rx, info, ebn0_dB, channel, rng):
 
 def ofdm_ber_sweep(tx, rx, ebn0_dB, n_bits=50000, *, channel=None,
                    frame_bits=_OFDM_FRAME_BITS, rng=None):
-    """Measured BER of an OFDM link over a list of Eb/N0 values, as a
-    :class:`BerCurve`: :func:`ber_sweep` for the multicarrier pair.
+    """Measured bit error rate of an OFDM link over a list of Eb/N0, as a :class:`BerCurve`.
 
-    At each Eb/N0, ``n_bits`` random information bits go in frames of
-    ``frame_bits`` through ``tx`` (:meth:`OFDMTransmitter.transmit`,
-    baseband), the static FIR ``channel``, AWGN, and ``rx``
-    (:meth:`OFDMReceiver.receive`: sync, CFO, pilot channel estimate,
-    per-subcarrier equalisation, decoding), and the decoded bits are
-    compared with the sent ones. Eb/N0 is per
-    information bit, with the cyclic prefix counted as energy spent and the
-    noise referred to the received payload power. All points draw from the
-    same ``rng``, so they are independent realisations.
+    Frames of ``frame_bits`` go through ``tx``, ``channel``, AWGN and ``rx``;
+    Eb/N0 counts the cyclic prefix as energy spent.
 
     Parameters
     ----------
     tx : OFDMTransmitter
-        The transmitter (constellation, subcarriers, cyclic prefix, code).
+        The transmitter.
     rx : OFDMReceiver
-        The matching receiver; its constellation, ``n_subcarriers``,
-        ``cp_len`` and code presence must be the transmitter's.
+        The receiver; its constellation, ``n_subcarriers``, ``cp_len`` and code
+        presence must be the transmitter's.
     ebn0_dB : array_like
-        Information-bit Eb/N0 values in dB, one BER measured at each.
+        Information-bit Eb/N0 values, dB.
     n_bits : int, optional
-        Information bits per point. Defaults to ``50000``, as
-        :func:`ber_sweep`.
+        Information bits per point. Default is 50000.
     channel : array_like or ChannelTaps, optional
-        Static FIR channel at the baseband sample rate, applied to the
-        whole frame (:func:`apply_channel`). ``None`` is AWGN alone.
+        Static FIR channel at the baseband rate. Default is None: AWGN only.
     frame_bits : int, optional
-        Information bits per frame. Default 2048 (uacpy guidance): the
-        receiver corrects each block's common phase on its own decisions,
-        so a residual CFO error loses the later blocks of a long frame
-        (measured on QPSK, 256 subcarriers, 8 dB: BER 0.006 at 2048 bits,
-        0.06 at 8192, 0.20 at 32768).
+        Information bits per frame; uacpy guidance. Default is 2048.
     rng : numpy.random.Generator, optional
-        Random generator shared by every point. Pass a seeded generator for
-        a reproducible result.
+        Shared by every point; pass a seeded generator for a reproducible
+        result. Default is None: an unseeded generator.
 
     Returns
     -------
     BerCurve
-        ``(ebn0_dB, ber)``, with ``scheme='OFDM <constellation>'``,
-        ``n_bits``, ``channel`` and ``code`` (the transmitter's) as
-        attributes; ``.plot()`` draws it.
+        ``(ebn0_dB, ber)`` with ``scheme='OFDM <modulation>'``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``rng.not_a_generator``; without a code: ``tx`` and ``rx`` that
+        differ, an ``n_bits`` or ``frame_bits`` below 1, a frame the receiver
+        cannot decode.
+
+    See Also
+    --------
+    ber_sweep : The single-carrier form.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> tx = comms.OFDMTransmitter('qpsk', 64, 16)
+    >>> rx = comms.OFDMReceiver('qpsk', 64, 16)
+    >>> c = comms.ofdm_ber_sweep(tx, rx, [20.0], n_bits=512,
+    ...                          rng=np.random.default_rng(0))
+    >>> c.scheme, c.ber.size
+    ('OFDM qpsk', 1)
     """
     who = "ofdm_ber_sweep"
     mismatch = [name for name, a, b in (

@@ -135,8 +135,10 @@ def test_transect_requires_two_points():
 
 
 def test_transect_coincident_endpoints_raise():
-    with pytest.raises(ConfigurationError, match='coincide'):
+    with pytest.raises(ConfigurationError, match='coincide') as excinfo:
         bathymetry.fetch_bathy_transect((1.0, 2.0), (1.0, 2.0), n_points=10)
+    assert excinfo.value.code == 'transect.coincident_endpoints'
+    assert excinfo.value.parameter == 'end'
 
 
 def test_transect_chunks_large_requests(monkeypatch):

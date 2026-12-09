@@ -171,49 +171,66 @@ def _wind_at(point, *, date, source='nbs', timeout=60.0, verbose=False,
 
 def fetch_wind(point, *, date, source='nbs', timeout=60.0, verbose=False,
                max_distance_km=None, base_url=None):
-    """10 m wind speed (knots) at a ``(lat, lon)`` point and date: the
-    source's m/s, converted here.
+    """Fetch the 10 m wind speed at one point and date, kn.
 
-    ``source='nbs'`` queries NBS live over ERDDAP at 00:00 UTC of ``date``
-    (a time of day in ``date`` is ignored; the record
-    :func:`uacpy.data.fetch_sea_surface` stamps names the step read in its
-    ``data_date``); ``source='local'``
-    reads the cached monthly climatology (``install.sh --data wind``), a
-    mean state for the month, not the day's; ``source='auto'`` reads NBS
-    live and, when it gives no wind, the cached climatology, with a
-    ``ProvenanceWarning`` stating the time offset (the month's mean over the
-    climatology's period instead of ``date``). The climatology is not the
-    cache-first twin the other fetchers try first: for a dated request the
-    live product is the better answer. ``base_url=`` reads NBS from a
-    mirror. Raises ``DataFetchError`` where no wind is available (land /
-    out of range).
-
-    The value is raw and carries no provenance. The cell and period it was
-    read from are recorded by :func:`fetch_wind_transect` (an
-    ``AlongTrack`` whose ``.provenance`` holds one record per waypoint) and
-    by :func:`uacpy.data.fetch_sea_surface` (``point``, ``date=``,
-    ``rmax=``), whose carrier holds it in ``.data_sources``.
+    The source's m/s converted to knots. The value is raw, with no provenance:
+    :func:`fetch_wind_transect` and :func:`fetch_sea_surface` record the cell
+    and period read.
 
     Parameters
     ----------
-    point : (lat, lon)
-        Site coordinates in decimal degrees.
+    point : (float, float)
+        ``(lat, lon)``, decimal degrees (WGS84).
     date : str or datetime.date
-        Calendar date, read at 00:00 UTC (the time of day is ignored).
+        Calendar date, read at 00:00 UTC (a time of day is ignored).
     source : {'nbs', 'local', 'auto'}, optional
-        NBS live (default), the cached monthly climatology, or live then the
-        climatology with a time-offset notice.
+        NBS live at 00:00 UTC of ``date``, the cached monthly climatology
+        (``./install.sh --data wind``), or live then the climatology with a
+        time-offset notice. Default is ``'nbs'``.
     timeout : float, optional
-        Per-request network timeout in seconds.
+        Network timeout of each request, s. Default is 60.0.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
     max_distance_km : float, optional
-        Refuse a cell standing farther than this (km) from ``point`` (the
-        offset rule); ``None`` (default) sets no limit beyond its warning.
+        Refuse a cell farther than this, km. Default is None: no limit
+        beyond its warning.
     base_url : str, optional
-        The NBS ERDDAP griddap root (a mirror); ``None`` (default) reads the
-        module constant :data:`ERDDAP_URL`. Refused with ``source='local'``,
-        which reads no host.
+        The NBS ERDDAP griddap root, for a mirror; refused with
+        ``source='local'``. Default is None: the module's ``ERDDAP_URL``.
+
+    Returns
+    -------
+    float
+        The wind speed, kn.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown source; ``base_url`` with ``'local'``;
+        a ``max_distance_km`` not None or positive.
+    DataFetchError
+        No wind at the point (land, out of range), or the cell farther than
+        ``max_distance_km``.
+
+    Warns
+    -----
+    ProvenanceWarning
+        The cell read is not the point's own; ``'auto'`` answered by the
+        climatology (the month's mean instead of ``date``).
+
+    See Also
+    --------
+    fetch_wind_transect : The wind along a great circle.
+    fetch_sea_surface : A sea surface from the wind or the waves.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> wind_kn = uacpy.data.fetch_wind(
+    ...     (45.6, -6.2), date='2024-07-15')  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['nbs'].name
+    'NOAA/NCEI Blended Seawinds (NBS)'
     """
     limit = checked_max_distance(max_distance_km, 'fetch_wind')
     source = lower_source_spec(source)
@@ -252,42 +269,79 @@ def _wind_live_then_cached(point, *, date, timeout, verbose,
 def fetch_wind_transect(start, end, *, date, n_points=None, max_points=None,
                         source='nbs', timeout=60.0, verbose=False,
                         max_distance_km=None, base_url=None):
-    """The 10 m wind speed (knots) sampled along ``start`` → ``end``, as an
-    :class:`~uacpy.data.AlongTrack` (``'wind_speed'``) with one ``'nbs'``
-    record per waypoint: the cell read, its offset, the requested date and
-    the date of the data read (the live step, or the cached climatology's
-    month and reference period).
+    """Fetch the 10 m wind speed along ``start`` to ``end``, kn.
+
+    One ``'nbs'`` record per waypoint: the cell read, its offset, the requested
+    date and the date of the data (the live step, or the climatology's month
+    and period).
 
     Parameters
     ----------
-    start, end : (lat, lon)
-        Transect endpoints in decimal degrees.
+    start, end : (float, float)
+        Transect endpoints ``(lat, lon)``, decimal degrees; ranges run from
+        ``start``.
     date : str or datetime.date
         Calendar date.
-    n_points : int or 'auto', optional
-        Waypoints along the great circle, used as given; ``None`` (default)
-        is 6 (uacpy guidance), within ``max_points`` when that is set.
-        ``'auto'`` (with ``source='local'``) probes ``max_points`` waypoints
-        and keeps one per 0.25° climatology cell crossed, endpoints
-        anchored; the live NBS service answers one request per waypoint, so
-        ``'auto'`` with ``source='nbs'`` is refused.
+    n_points : int or {'auto'}, optional
+        Waypoints, at least 2; ``'auto'`` probes ``max_points`` and keeps one
+        per 0.25 degree climatology cell crossed, with ``source='local'`` only,
+        ends anchored. Default is None: 6 (uacpy guidance), within
+        ``max_points``.
     max_points : int, optional
-        The waypoints ``'auto'`` probes; ``None`` (default) is 1000 (uacpy
-        guidance). An explicit ``n_points`` above an explicit
-        ``max_points`` is refused.
+        The waypoints ``'auto'`` probes; an explicit ``n_points`` above an
+        explicit ``max_points`` is refused. Default is None: 1000 for
+        ``'auto'`` (uacpy guidance).
     source : {'nbs', 'local', 'auto'}, optional
-        NBS live (default), the cached monthly climatology, or, at each
-        waypoint, live then the climatology with a time-offset notice, as in
-        :func:`fetch_wind`.
+        NBS live at 00:00 UTC of ``date``, the cached monthly climatology
+        (``./install.sh --data wind``), or live then the climatology with a
+        time-offset notice. Default is ``'nbs'``.
     timeout : float, optional
-        Per-request network timeout in seconds.
+        Network timeout of each request, s. Default is 60.0.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
     max_distance_km : float, optional
-        Refuse a waypoint whose cell stands farther than this (km) from it;
-        ``None`` (default) sets no limit beyond the per-waypoint warning.
+        Refuse a waypoint whose cell stands farther than this, km. Default is
+        None: no limit beyond the per-waypoint warning.
     base_url : str, optional
-        As in :func:`fetch_wind`.
+        The NBS ERDDAP griddap root, for a mirror; refused with
+        ``source='local'``. Default is None: the module's ``ERDDAP_URL``.
+
+    Returns
+    -------
+    AlongTrack
+        ``quantity='wind_speed'``, in kn, one record per waypoint.
+
+    Raises
+    ------
+    ConfigurationError
+        ``transect.coincident_endpoints``, ``transect.antipodal_endpoints``
+        (``end``); without a code: an ``n_points`` not a count of at least 2,
+        or above an explicit ``max_points``; ``'auto'`` with a live source; an
+        unknown source; ``base_url`` with ``'local'``; a ``max_distance_km``
+        not None or positive.
+    DataFetchError
+        No wind at a waypoint.
+
+    Warns
+    -----
+    ProvenanceWarning
+        One per call, listing the waypoints read from another cell or from
+        the climatology.
+
+    See Also
+    --------
+    fetch_wind : One point.
+    AlongTrack : The record returned.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> track = uacpy.data.fetch_wind_transect(
+    ...     (45.0, -6.0), (45.0, -5.0), date='2024-07-15',
+    ...     source='local')  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['nbs'].commercial_use
+    True
     """
     who = 'fetch_wind_transect'
     limit = checked_max_distance(max_distance_km, who)

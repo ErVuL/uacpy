@@ -21,14 +21,14 @@ from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core._grid import _RangeProfile
 from uacpy.core._validate import (
     real_array_or_none, refuse_two_columns, require_finite,
-    require_generator)
+    require_generator, require_whole_count)
 from uacpy.core.constants import STANDARD_GRAVITY
 from uacpy.core._provenance import coerce_data_sources
 
 __all__ = [
     'Altimetry', 'SEA_SURFACE_SAMPLES_PER_PEAK', 'SEA_SURFACE_MIN_POINTS',
     'SEA_SURFACE_MAX_POINTS', 'SEA_SURFACE_CALM_WIND',
-    'DEFAULT_SEA_SURFACE_WIND_KN',
+    'DEFAULT_SEA_SURFACE_WIND_KN', 'PM_WAVE_HEIGHT_COEFFICIENT',
     'sea_surface_n_points', 'generate_sea_surface',
 ]
 
@@ -36,23 +36,39 @@ __all__ = [
 # eq=False: a dataclass __eq__ over ndarray fields raises; compare by identity.
 @carrier(eq=False)
 class Altimetry(_RangeProfile):
-    """Sea-surface height (m, positive up) as a function of range (m).
+    """Sea-surface height, m, positive up, as a function of range, m.
 
-    A 1-D grid library carrier mirroring :class:`Bathymetry`: select a height
-    with :meth:`at` (nearest), :meth:`isel` (positional) or :meth:`eval`
-    (interpolated). The single range axis is collapsed, so those return the
-    **height value(s)** directly (a scalar for a scalar range, an array for an
-    array of ranges).
+    Its selectors ``at`` (nearest), ``isel`` (by position) and ``eval``
+    (interpolated) take ``range=`` and return heights: a float for one range,
+    an array for several.
 
-    Attributes
+    Parameters
     ----------
-    ranges : ndarray, shape (N,)
-        Range axis in metres, monotonically increasing.
-    heights : ndarray, shape (N,)
-        Surface height in metres at each range (positive up; any sign).
-    data_sources : tuple
-        Provenance of a fetched surface (tuple of ``DataProvenance``); empty
-        for a literal/hand-built one. Aggregated by ``env.data_sources``.
+    ranges : array_like, shape (N,)
+        Range axis, m, non-negative, increasing by more than 1 mm.
+    heights : array_like, shape (N,)
+        Surface height at each range, m, positive up (a crest), finite.
+    data_sources : tuple of DataProvenance, optional
+        Where the values came from. Default is ``()``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_a_number``, ``value.complex``, ``value.not_finite``,
+        ``value.negative``, ``axis.not_increasing``, ``axis.step_too_small``. Without a code: axes of different
+        lengths, or empty.
+
+    See Also
+    --------
+    generate_sea_surface : A random wind-driven surface.
+    Bathymetry : The seafloor counterpart.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> swell = uacpy.Altimetry(ranges=[0.0, 1000.0], heights=[0.5, -0.5])
+    >>> float(swell.eval(range=250.0))
+    0.25
     """
 
     ranges: np.ndarray
@@ -76,18 +92,24 @@ class Altimetry(_RangeProfile):
     # ── constructors ────────────────────────────────────────────────────────
     @classmethod
     def coerce(cls, value):
-        """Coerce ``None`` / ``Altimetry`` / ``(N, 2)`` ``(range, height)``
-        pairs into an :class:`Altimetry` (``None`` passes through — a flat
-        z = 0 surface). Two columns ``(ranges, heights)`` are refused with
-        the ``np.column_stack`` remedy: shape ``(2, N)`` with ``N != 2``, and
-        two 1-D arrays or a tuple of two lists at any length. A list of
-        tuples, a ``2 x 2`` nested list or a ``2 x 2`` array is read as two
-        ``(range, height)`` pairs.
+        """An :class:`Altimetry` from an ``Environment(altimetry=...)`` value.
 
         Parameters
         ----------
         value : None, Altimetry or array_like
-            The ``altimetry=`` value (see above).
+            None (a flat surface) or a carrier, returned as is; or ``(range,
+            height)`` pairs of shape (N, 2), a 2 x 2 input read as two pairs.
+
+        Returns
+        -------
+        Altimetry or None
+            The carrier, or None.
+
+        Raises
+        ------
+        ConfigurationError
+            ``table.two_columns``: ``(ranges, heights)`` columns; the
+            constructor's codes. Without a code: text, another shape.
         """
         if value is None or isinstance(value, Altimetry):
             return value
@@ -117,23 +139,38 @@ class Altimetry(_RangeProfile):
         *,
         rng: Optional[np.random.Generator] = None,
     ) -> 'Altimetry':
-        """A Pierson-Moskowitz sea-surface realization as an :class:`Altimetry`.
+        """A Pierson-Moskowitz sea surface as an :class:`Altimetry`.
 
-        The carrier form of :func:`generate_sea_surface`, which draws the
-        ``(range, height)`` samples; every argument is passed to it as given.
+        The carrier form of :func:`generate_sea_surface`, which takes every
+        argument as given.
 
         Parameters
         ----------
         rmax : float
-            Range extent (m).
+            Range extent, m.
         wind_speed_19_5m_kn : float, optional
-            Wind speed (knots) at 19.5 m. ``None`` (default) is
-            :data:`DEFAULT_SEA_SURFACE_WIND_KN` (10 m/s), as on
-            :func:`generate_sea_surface`.
+            Wind speed 19.5 m above the sea, knots. Default is None: 10 m/s.
         n_points : int, optional
-            Range samples; ``None`` sizes them from the sea state.
+            Range samples. Default is None: sized from the sea state.
         rng : numpy.random.Generator, optional
-            The generator the realization is drawn from.
+            The generator drawn from; a seeded one gives a reproducible sea.
+            Default is None: a fresh unseeded generator.
+
+        Returns
+        -------
+        Altimetry
+            The surface.
+
+        Raises
+        ------
+        ConfigurationError
+            The refusals of :func:`generate_sea_surface`: ``count.not_whole``,
+            ``rng.not_a_generator`` and the uncoded ones.
+
+        Warns
+        -----
+        NumericsWarning
+            As :func:`generate_sea_surface`: a grid too coarse for the sea.
         """
         return cls.coerce(generate_sea_surface(
             rmax, wind_speed_19_5m_kn, n_points, rng=rng))
@@ -145,12 +182,22 @@ _PM_ALPHA = 8.1e-3
 _PM_BETA = 0.74
 
 
+#: Fully developed significant wave height of the Pierson-Moskowitz sea per
+#: squared wind speed (s²/m): ``Hs = PM_WAVE_HEIGHT_COEFFICIENT · U²``, ``U``
+#: in m/s at 19.5 m. It is ``4 sqrt(alpha/beta) / (2g)``, four times the RMS
+#: height of the spectrum above, 0.0213. :func:`generate_sea_surface` draws
+#: at this height and :func:`uacpy.data.hs_to_pm_wind` inverts it. Etter,
+#: *Underwater Acoustic Modeling and Simulation*, gives the relation as
+#: H(1/3) = 0.566e-2·V² for V in knots, which is 0.0214 in m/s.
+PM_WAVE_HEIGHT_COEFFICIENT = (4.0 * np.sqrt(_PM_ALPHA / _PM_BETA)
+                              / (2.0 * STANDARD_GRAVITY))
+
+
 def _pm_significant_wave_height(wind_ms):
     """Fully developed significant wave height (m) of the Pierson-Moskowitz
-    sea at wind ``wind_ms`` (m/s, 19.5 m up): ``4 sqrt(alpha/beta) U^2/(2g)``,
-    four times the RMS height of the spectrum above (0.0213 U^2)."""
-    return (4.0 * np.sqrt(_PM_ALPHA / _PM_BETA) * wind_ms ** 2
-            / (2.0 * STANDARD_GRAVITY))
+    sea at wind ``wind_ms`` (m/s, 19.5 m up):
+    :data:`PM_WAVE_HEIGHT_COEFFICIENT` times its square."""
+    return PM_WAVE_HEIGHT_COEFFICIENT * wind_ms ** 2
 
 
 #: Range samples per Pierson-Moskowitz nominal peak wavelength
@@ -206,59 +253,55 @@ def generate_sea_surface(
     *,
     rng: Optional[np.random.Generator] = None,
 ) -> np.ndarray:
-    """
-    Generate a random sea surface realization from the Pierson-Moskowitz spectrum.
+    """A random sea surface drawn from the Pierson-Moskowitz spectrum.
+
+    One realization of a fully developed wind sea, as ``(range, height)``
+    rows that ``Environment(altimetry=...)`` takes.
 
     Parameters
     ----------
     rmax : float
-        Range extent of the surface in metres (the grid spans ``0..rmax``).
+        Range extent, m, positive; the samples span 0 to ``rmax``.
     wind_speed_19_5m_kn : float, optional
-        Wind speed at 19.5 m height in knots, converted at entry to the
-        m/s ``U`` of the Pierson-Moskowitz convention. The fully developed
-        significant wave height is Hs = 4*sqrt(alpha/beta)*U^2/(2g) =
-        0.0213*U^2, U in m/s:
-        - 10 kn (5.1 m/s): Hs ~ 0.6 m
-        - 20 kn (10.3 m/s): Hs ~ 2.3 m
-        - 30 kn (15.4 m/s): Hs ~ 5.1 m
-        - 40 kn (20.6 m/s): Hs ~ 9.0 m
-        ``None`` (default) is :data:`DEFAULT_SEA_SURFACE_WIND_KN` (10 m/s,
-        Hs ~ 2.1 m).
+        Wind speed 19.5 m above the sea, knots, positive. Default is None:
+        ``DEFAULT_SEA_SURFACE_WIND_KN``, 10 m/s (19.44 kn).
     n_points : int, optional
-        Number of range points in the output altimetry array. The surface is
-        resolved with ``SEA_SURFACE_SAMPLES_PER_PEAK`` (8) samples per
-        nominal peak wavelength ``lambda_p = 2*pi*U**2/g``, i.e.
-        ``n_points >= 8 * rmax / lambda_p + 1`` (1250 points for 10 km at
-        10 m/s, 19.44 kn). ``None`` (default) picks that count, at least 500 and at
-        most ``SEA_SURFACE_MAX_POINTS`` (200 000) — past the cap it warns
-        rather than allocating — and 500 for a calm sea (U <= 0.5 m/s, about
-        1 kn), whose
-        millimetre ripples stand in for a flat surface. An explicit coarser
-        grid warns and returns a surface whose Hs falls short of the fully
-        developed value.
+        Range samples, at least 2. Default is None: 8 per nominal peak
+        wavelength over ``rmax``, 500 to 200 000; 500 at 0.5 m/s or less.
     rng : numpy.random.Generator, optional
-        The generator the realization is drawn from; pass one (e.g.
-        ``np.random.default_rng(1)``) for a reproducible surface. ``None``
-        (default) draws from a fresh, unseeded generator, so every call
-        returns a different sea.
+        The generator drawn from; a seeded one gives a reproducible sea.
+        Default is None: a fresh unseeded generator, a new sea each call.
 
     Returns
     -------
-    altimetry : ndarray, shape (n_points, 2)
-        Column 0: range (m), Column 1: surface height (m, positive up).
-        Suitable for passing directly to ``Environment(altimetry=...)``. An
-        ``.ati`` file is positive down (Bellhop's z axis), so to write one
-        pass the carrier — :meth:`Altimetry.from_sea_state` or
-        ``env.altimetry`` — to :func:`~uacpy.io.write_ati_file`, which
-        negates it; this array handed to the writer as is would be written
-        mirrored, every crest a trough.
+    ndarray, shape (n_points, 2)
+        Range, m, and surface height, m, positive up.
 
-    References
-    ----------
-    Pierson, W. J. & Moskowitz, L. (1964). "A proposed spectral form for fully
-    developed wind seas based on the similarity theory of S. A. Kitaigorodskii."
-    JGR 69(24), 5181-5190. Spectrum and rms height as given by Medwin & Clay,
-    *Fundamentals of Acoustical Oceanography*, eqs. (13.1.11) and (13.1.12).
+    Raises
+    ------
+    ConfigurationError
+        ``count.not_whole`` (``n_points``), ``rng.not_a_generator``. Without a
+        code: ``rmax`` or the wind not positive and finite, ``n_points`` under
+        2.
+
+    Warns
+    -----
+    NumericsWarning
+        Fewer than 8 samples per peak wavelength (``n_points`` given, or the
+        200 000 cap): the surface falls short of the wind's wave height.
+
+    See Also
+    --------
+    Altimetry.from_sea_state : The same surface as an Altimetry.
+    uacpy.data.fetch_sea_surface : A surface for a fetched wind or wave height.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> sea = uacpy.generate_sea_surface(10000.0, rng=np.random.default_rng(1))
+    >>> sea.shape
+    (1250, 2)
     """
     if not np.isfinite(rmax) or rmax <= 0:
         raise ConfigurationError(
@@ -276,12 +319,8 @@ def generate_sea_surface(
     auto_n_points, needed = sea_surface_n_points(rmax, wind_speed_19_5m_kn)
     if n_points is not None:
         # A count is used as given: 600.9 is refused, not truncated to 600.
-        if (isinstance(n_points, bool) or np.ndim(n_points) != 0
-                or not float(n_points).is_integer()):
-            raise ConfigurationError(
-                f"generate_sea_surface: n_points must be a whole number of "
-                f"points; got {n_points!r}.")
-        n_points = int(n_points)
+        n_points = require_whole_count(n_points, "generate_sea_surface",
+                                       "n_points", "points")
     else:
         n_points = auto_n_points
     if n_points < 2:

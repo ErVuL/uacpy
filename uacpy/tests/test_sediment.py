@@ -150,15 +150,6 @@ def test_apl_uw_model():
     assert coarse['sound_speed'] > a['sound_speed']
 
 
-def test_the_seabed_wrappers_are_gone():
-    # One constructor per seabed: BoundaryProperties.from_grain_size and
-    # from_preset (fluid unless elastic=True); uacpy.data keeps no twin.
-    import uacpy.data
-    for name in ('bottom_from_grain_size', 'bottom_from_class'):
-        assert not hasattr(uacpy.data, name)
-        assert not hasattr(sediment, name)
-
-
 def test_grain_size_none_water_uses_the_package_water():
     """``water_sound_speed=None`` means "use the package's one water" (the
     nominal 1500 m/s and 1.027 g/cm³), so it must agree exactly with passing
@@ -1470,12 +1461,6 @@ class TestTheDocumentedNumbersAreTheComputedOnes:
         # past 9 ϕ, so the inverse holds there too: the floor is the end.
         with pytest.warns(UserWarning):
             assert grain_size_from_density(floor - 0.01) == pytest.approx(9.0)
-
-    @pytest.mark.style
-    def test_the_silty_sand_figure_carries_its_own_sample_count(self):
-        doc = grain_size_to_geoacoustics.__doc__
-        assert 'on 340 laboratory samples' not in doc
-        assert '4.24 ϕ, 40' in doc
 
 
 

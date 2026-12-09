@@ -227,12 +227,6 @@ def test_range_profile_plot_accepts_title_and_ax():
     assert out is ax and ax.get_title() == 'Seafloor'
 
 
-def test_flat_bathymetry_plots_as_a_single_level():
-    env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
-    fig, ax = env.bathymetry.plot()
-    assert ax.get_ylabel() == 'Depth (m)'
-
-
 # ── one spelling for "draw into this Axes" ───────────────────────────────────
 
 class TestEveryPlotMethodSpellsTheAxesArgumentAx:
@@ -253,34 +247,6 @@ class TestEveryPlotMethodSpellsTheAxesArgumentAx:
             model='Synthetic', source_depths=np.array([5.0]),
             frequencies=freqs,
             phase_reference=PhaseReference.TRAVELLING_WAVE)
-
-    @pytest.mark.parametrize('owner,method', [
-        ('Environment', 'plot'),
-        ('SoundSpeedProfile', 'plot'),
-        ('Bathymetry', 'plot'),
-        ('Altimetry', 'plot'),
-        ('AbsorptionCoefficient', 'plot'),
-        ('Field', 'plot_impulse_response'),
-        ('Field', 'plot_transfer_function'),
-    ])
-    def test_the_parameter_is_named_and_visible(self, owner, method):
-        import inspect
-
-        from uacpy.core.absorption import AbsorptionCoefficient
-        from uacpy.core.altimetry import Altimetry
-        from uacpy.core.bathymetry import Bathymetry
-        from uacpy.core.environment import Environment
-        from uacpy.core.results.field import Field
-        from uacpy.core.ssp import SoundSpeedProfile
-        owners = {'Environment': Environment, 'SoundSpeedProfile':
-                  SoundSpeedProfile, 'Bathymetry': Bathymetry,
-                  'Altimetry': Altimetry, 'Field': Field,
-                  'AbsorptionCoefficient': AbsorptionCoefficient}
-        parameters = inspect.signature(
-            getattr(owners[owner], method)).parameters
-        assert 'ax' in parameters, (
-            f"{owner}.{method} has no ax parameter; a caller reading the "
-            f"signature cannot tell whether it accepts one")
 
     def test_a_lent_axes_is_drawn_into_by_every_carrier(self):
         env = _env()
@@ -352,16 +318,6 @@ class TestEveryPlotMethodSpellsTheAxesArgumentAx:
         fig, pair = plt.subplots(2, 1, sharex=True)
         _, drawn = field.plot_transfer_function(ax=pair)
         assert tuple(drawn) == (pair[0], pair[1])
-        plt.close(fig)
-
-    def test_the_pair_has_one_keyword(self):
-        """``ax`` is the one keyword for the pair; ``axes=`` is not
-        another name for it, and falls through to matplotlib's own ``axes``
-        artist property, which refuses it."""
-        field = self._broadband()
-        fig, pair = plt.subplots(2, 1, sharex=True)
-        with pytest.raises(TypeError, match="argument 'axes'"):
-            field.plot_transfer_function(axes=tuple(pair))
         plt.close(fig)
 
 

@@ -30,25 +30,32 @@ __all__ = [
 
 def wavenumbers_from_phase_speeds(phase_speeds: np.ndarray,
                                   frequency: float) -> np.ndarray:
-    """The horizontal wavenumbers ``k = 2*pi*f / c`` (rad/m) of a phase-speed grid.
+    """Return the horizontal wavenumbers (rad/m) of a phase-speed grid at one frequency.
 
-    A spectral solver samples its kernel on a phase-speed grid and stores
-    that grid, not ``k``: SCOOTER recomputes ``k`` per frequency from the
-    same phase speeds (``scooter.f90:127``), so ``frequency`` selects the
-    axis.
+    A spectral solver stores its phase-speed grid, as SCOOTER does, so the
+    frequency selects the axis.
 
     Parameters
     ----------
-    phase_speeds : array_like, shape ``(nk,)``
-        Phase speeds (m/s).
+    phase_speeds : array_like
+        Phase speeds, m/s, shape ``(n_k,)``.
     frequency : float
-        Hz.
+        Frequency, Hz.
 
     Returns
     -------
-    ndarray, shape ``(nk,)``
-        Wavenumbers in rad/m, in the grid's order. A zero phase speed gives
-        an infinite wavenumber (numpy's divide-by-zero).
+    ndarray
+        Wavenumbers, rad/m, in the grid's order; ``inf`` for a zero speed.
+
+    See Also
+    --------
+    modal_phase_speeds : The inverse, for mode wavenumbers.
+
+    Examples
+    --------
+    >>> from uacpy.acoustics import wavenumbers_from_phase_speeds
+    >>> wavenumbers_from_phase_speeds([1500.0, 3000.0], 100.0).round(4).tolist()
+    [0.4189, 0.2094]
     """
     c = np.asarray(phase_speeds, dtype=float)
     return 2.0 * np.pi * float(frequency) / c
@@ -61,59 +68,48 @@ def snapshot_frequency_component(
     *,
     source_waveform: Optional[np.ndarray] = None,
 ) -> np.ndarray:
-    """The component at ``frequency`` of a field sampled at uniform ``times``.
+    """Return the component at ``frequency`` of a field sampled at uniform ``times``.
 
-    ``snapshots`` holds one wavenumber-domain slab per output time on its
-    first axis, as SPARC's snapshot mode writes ``Green(Itout, irz, ik)``
-    (``sparc.f90:283-289``). The transform along that axis is evaluated
-    **at** ``frequency`` (between DFT bins when it falls there, see
-    :func:`uacpy.core._fourier.dtft_at`), not at the nearest bin: taking the
-    same bin on both
-    sides of a deconvolution does not cancel the leakage on a multipath
-    channel (+0.06 dB / +6 deg measured at half a bin), and evaluating both
-    at the frequency does.
-
-    With ``source_waveform`` the result is the transfer function: the
-    snapshot is the source pulse convolved with the medium response, so
-    ``DFT(G) / DFT(s) = h(omega0)`` (Jensen, *Computational Ocean
-    Acoustics*, Eq. 8.1), the unit-source Green's function a frequency-domain
-    solver computes. Both transforms are the RECTANGULAR full DFT: a taper
-    would break the convolution theorem and null the transient pulse, which
-    lives in the first few samples, where a Hann window is ~0.
-
-    Without it the result is the steady-tone amplitude ``2*X_k / sum(win)``
-    under a Hann window: the source spectrum times the transfer function,
-    ``S(omega0)*g``, whose absolute level depends on the pulse. Its phase is
-    referenced to ``t = 0`` of ``times`` (``X_k = sum_n w_n G_n
-    exp(-2i pi f t_n)``), so a record starting at ``t_0 != 0`` reads the same
-    phase as one starting at 0. The factor 2 is the real-signal convention —
-    a real tone ``A cos(2 pi f t + phi)`` returns ``A exp(i phi)`` — and is
-    applied whatever the dtype: SPARC's ``Green`` is complex-typed
-    (``sparc.f90:42``) but is the response to a real source pulse, and no
-    source states another factor for it.
+    Evaluated at the frequency itself, not the nearest DFT bin. With
+    ``source_waveform``, the transfer function; without it, the steady-tone
+    amplitude under a Hann window, phase referenced to ``t = 0``.
 
     Parameters
     ----------
-    snapshots : ndarray, shape ``(nt, ...)``
-        The time-sampled field, time on axis 0.
-    times : array_like, shape ``(nt,)``
-        Uniform output times (s); their step sets the Nyquist frequency and,
-        without ``source_waveform``, their origin is the phase reference.
+    snapshots : array_like
+        The time-sampled field, time on axis 0, shape ``(n_t, ...)``.
+    times : array_like
+        Uniform output times, s, at least two, shape ``(n_t,)``.
     frequency : float
-        Hz.
-    source_waveform : array_like, shape ``(nt,)``, optional
-        The source pulse sampled at ``times``.
+        Frequency, Hz, at most the Nyquist frequency of ``times``.
+    source_waveform : array_like, optional
+        The source pulse sampled at ``times``, shape ``(n_t,)``. Default is
+        None: the steady-tone amplitude.
 
     Returns
     -------
-    ndarray, shape ``snapshots.shape[1:]``
+    ndarray
+        The complex component, shape ``snapshots.shape[1:]``.
 
     Raises
     ------
     ConfigurationError
-        Fewer than two output times, ``frequency`` above the Nyquist
-        frequency, a ``source_waveform`` of another length, or one whose
-        spectrum is zero at ``frequency``.
+        Without a code: fewer than two times, a frequency past Nyquist, a
+        ``source_waveform`` of another length or with no energy at
+        ``frequency``.
+
+    See Also
+    --------
+    uacpy.SPARC : Writes the snapshots this reads.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.acoustics import snapshot_frequency_component
+    >>> t = np.arange(200) / 100.0
+    >>> tone = np.cos(2 * np.pi * 10.0 * t)[:, None] * np.ones(3)
+    >>> np.round(np.abs(snapshot_frequency_component(tone, t, 10.0)), 3).tolist()
+    [1.0, 1.0, 1.0]
     """
     who = "snapshot_frequency_component"
     times = np.asarray(times)
@@ -170,23 +166,44 @@ def _require_ascending_k(k, who: str) -> None:
 
 def wavenumber_taper(k: np.ndarray, frequency: float,
                      c_low: Optional[float], c_high: Optional[float]) -> np.ndarray:
-    """Build a window that tapers ``G(k)`` outside ``[ω/c_high, ω/c_low]``.
+    """Return a window that tapers a spectrum outside a phase-speed band.
 
-    Mirrors ``fieldsco.m:taper`` — symmetric Hanning roll-offs at the
-    spectrum edges, ones in the middle. Returns ``ones`` when both bounds
-    are inactive. Raises :class:`ConfigurationError` when the requested
-    phase-speed band has no overlap with the file's wavenumber grid —
-    the taper would zero the entire spectrum.
+    Hanning roll-offs at the band's edges and ones inside; all ones when both
+    edges are None.
 
     Parameters
     ----------
-    k : ndarray
-        Wavenumber grid (rad/m), strictly increasing.
+    k : array_like
+        Wavenumber grid, rad/m, strictly increasing.
     frequency : float
-        Frequency (Hz).
-    c_low, c_high : float or None
-        Phase-speed band (m/s), ``fieldsco.m``'s ``cmin`` / ``cmax``;
-        ``None`` leaves that edge untapered.
+        Frequency, Hz.
+    c_low : float or None
+        Lowest phase speed kept, m/s; None leaves that edge untapered.
+    c_high : float or None
+        Highest phase speed kept, m/s; None leaves that edge untapered.
+
+    Returns
+    -------
+    ndarray
+        The window, the shape of ``k``.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a grid not strictly increasing, ``c_low`` above
+        ``c_high``, a band that misses the grid.
+
+    See Also
+    --------
+    hankel_transform : The transform the window precedes.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.acoustics import wavenumber_taper
+    >>> k = np.linspace(0.3, 0.5, 101)
+    >>> wavenumber_taper(k, 100.0, 1300.0, 2000.0).shape
+    (101,)
     """
     Nk = len(k)
     win = np.ones(Nk, dtype=float)
@@ -291,51 +308,64 @@ def hankel_transform(
     source_type: str = 'point',
     spectrum: str = 'positive',
 ) -> np.ndarray:
-    """Wavenumber → range transform of ``G(k)`` at one frequency.
+    """Return the complex pressure at ``ranges`` of a wavenumber spectrum at one frequency.
 
-    Takes the depth-dependent spectrum ``G_src`` (one row per receiver depth)
-    on a uniform wavenumber grid and returns the complex pressure at
-    ``ranges``. The range answer is periodic with the alias period
-    ``2*pi/dk`` (:func:`alias_period`): a range at or beyond it warns, since
-    folded energy cannot be told from real energy afterwards (see
-    :func:`ranges_fit_alias_period`), and a range beyond ``10/dk`` is
-    refused, as ``fieldsco.m:109-111`` refuses it. For
-    ``source_type='point'`` the ``1/√(2πr)`` factor is singular at r = 0: a
-    range there returns NaN (no data), and a ``ValidityWarning`` says so.
-
-    A direct (trapezoidal-rule) DFT over the uniform ``k`` grid — the matrix
-    product ``-G_scaled @ X`` below — not an FFT, matching ``fieldsco.m:5``
-    ("This version uses the trapezoidal rule directly to do a DFT, rather
-    than an FFT").
-
-    Implements three of ``fieldsco.m``'s four source branches (its ``'H'``
-    exact-Bessel branch, ``fieldsco.m:139-144``, is not exposed):
-
-    ============  ==================================================
-    source_type   Geometry
-    ------------  --------------------------------------------------
-    ``'point'``   cylindrical / point source (3-D), ``√(2πr)`` denom
-    ``'line'``    Cartesian / line source (2-D), ``√(2π)`` denom
-    ``'scaled'``  point source, cylindrical spreading removed, ``√(2π)`` denom
-    ============  ==================================================
-
-    ==============  ================================================
-    spectrum        Half / full integration
-    --------------  ------------------------------------------------
-    ``'positive'``  positive branch only (default; recommended)
-    ``'negative'``  negative branch only
-    ``'both'``      both branches summed (full real-axis integral)
-    ==============  ================================================
+    A direct trapezoidal DFT over the uniform grid, not an FFT, for three
+    source geometries.
 
     Parameters
     ----------
-    G_src : (nrd, nk) complex
-    k     : (nk,) wavenumber grid (rad/m), strictly increasing
-    ranges : (nr,) output ranges (m)
-    contour_attenuation : the contour offset (1/m) the kernel was evaluated
-        on, the imaginary part added to ``k`` (``k + 1j*contour_attenuation``);
-        for a ``.grn`` file it is ``gf.contour_attenuation(f)``
-    source_type, spectrum : see table above
+    G_src : array_like
+        The spectrum, one row per receiver depth, shape ``(n_depths, n_k)``,
+        complex.
+    k : array_like
+        Wavenumber grid, rad/m, uniform and strictly increasing, shape
+        ``(n_k,)``.
+    ranges : array_like
+        Output ranges, m, shape ``(n_ranges,)``, at most ``10/dk``.
+    contour_attenuation : float
+        Imaginary offset of the contour the spectrum was evaluated on, 1/m;
+        ``gf.contour_attenuation(f)`` for a ``.grn`` file.
+    source_type : {'point', 'line', 'scaled'}, optional
+        Cylindrical point source, Cartesian line source, or point source with
+        the cylindrical spreading removed. Default is ``'point'``.
+    spectrum : {'positive', 'negative', 'both'}, optional
+        The branch of the spectrum integrated, or both summed. Default is
+        ``'positive'``.
+
+    Returns
+    -------
+    ndarray
+        Complex pressure, shape ``(n_depths, n_ranges)``; NaN at ``r = 0`` for
+        a point source.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown ``source_type`` or ``spectrum``, a grid not
+        strictly increasing or not uniform, a range past ``10/dk``.
+
+    Warns
+    -----
+    NumericsWarning
+        A range at or past the alias period: folded energy is in the field.
+    ValidityWarning
+        A range at 0 m for a point source, returned as NaN.
+
+    See Also
+    --------
+    alias_period : The period the answer wraps at.
+    wavenumber_taper : A window for the spectrum's edges.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.acoustics import hankel_transform
+    >>> k = np.linspace(0.1, 1.0, 64)
+    >>> p = hankel_transform(np.ones((2, 64)), k, np.array([10.0, 20.0]),
+    ...                      contour_attenuation=0.0)
+    >>> p.shape
+    (2, 2)
     """
     out = _hankel_sum(G_src, k, ranges,
                       contour_attenuation=contour_attenuation,
@@ -474,21 +504,35 @@ def _hankel_sum(G_src, k, ranges, *, contour_attenuation, source_type,
 
 
 def alias_period(delta_k: float) -> float:
-    """Range at which a wavenumber-integration result wraps, ``2*pi/dk``.
+    """Return the range (m) at which a wavenumber-integration result wraps.
 
-    The transform is a sum over a uniform ``k`` grid, so its range answer is
-    **periodic** with this period. Energy from beyond it does not vanish; it
-    lands back inside, added to whatever is already there.
+    The transform is a sum over a uniform wavenumber grid, so its range answer
+    is periodic: energy from beyond the period lands back inside it.
 
     Parameters
     ----------
     delta_k : float
-        Wavenumber step of the stored spectrum (rad/m).
+        Wavenumber step of the spectrum, rad/m, finite and non-negative.
 
     Returns
     -------
     float
-        Metres. ``inf`` for ``dk = 0`` (a single wavenumber does not wrap).
+        The alias period, m; ``inf`` for a step of 0.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a step not finite or negative.
+
+    See Also
+    --------
+    ranges_fit_alias_period : Whether the ranges wanted fit inside it.
+
+    Examples
+    --------
+    >>> from uacpy.acoustics import alias_period
+    >>> round(alias_period(0.01), 2)
+    628.32
     """
     dk = float(delta_k)
     if not np.isfinite(dk):
@@ -503,30 +547,38 @@ def alias_period(delta_k: float) -> float:
 
 
 def ranges_fit_alias_period(delta_k: float, rmax: float) -> bool:
-    """Whether the farthest range wanted sits inside ``2*pi/dk``.
+    """Return whether the farthest range wanted lies inside the alias period.
 
-    **Necessary, not sufficient.** A grid that passes this can still be too
-    coarse — refine ``dk`` until the field stops moving. A grid that fails
-    it is definitely wrong, and wrong in the direction that is hardest to
-    notice: folded energy is indistinguishable from real energy once it has
-    landed, and it makes the field too **loud**, which reads as a physical
-    result rather than an error.
-
-    This is the question a spectral run cannot answer for you afterwards,
-    which is why it is worth asking before: nothing downstream of ``G(k)``
-    can separate a folded arrival from a real one.
+    Necessary, not sufficient: a grid that passes can still be too coarse.
 
     Parameters
     ----------
     delta_k : float
-        Wavenumber step of the stored spectrum (rad/m).
+        Wavenumber step of the spectrum, rad/m.
     rmax : float
-        Farthest receiver range wanted (m).
+        Farthest receiver range, m, finite and non-negative.
 
     Returns
     -------
     bool
-        ``True`` when ``rmax < 2*pi/dk``.
+        True when ``rmax`` is below the alias period.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``rmax`` negative or not finite, the refusals of
+        :func:`alias_period`.
+
+    See Also
+    --------
+    alias_period : The period.
+    wavenumber_sampling : The window and the verdict together.
+
+    Examples
+    --------
+    >>> from uacpy.acoustics import ranges_fit_alias_period
+    >>> ranges_fit_alias_period(0.001, 5000.0)
+    True
     """
     r = float(rmax)
     if not np.isfinite(r) or r < 0.0:
@@ -538,32 +590,49 @@ def ranges_fit_alias_period(delta_k: float, rmax: float) -> bool:
 
 @dataclass(frozen=True, eq=False)
 class WavenumberSampling(ExportRecord):
-    """The wavenumber axis a Hankel transform samples, what
-    :func:`wavenumber_sampling` returns; ``.plot()`` draws it with
-    :func:`uacpy.plot.plot_wavenumber_sampling`.
+    """The wavenumber axis a Hankel transform samples, what :func:`wavenumber_sampling` returns.
 
-    Attributes
+    Parameters
     ----------
     frequency : float
-        Hz.
-    c_low, c_high : float
-        The phase-speed window (m/s).
+        Frequency, Hz.
+    c_low : float
+        Lowest phase speed of the window, m/s.
+    c_high : float
+        Highest phase speed of the window, m/s.
     delta_k : float
-        The wavenumber step (rad/m).
-    k_min, k_max : float
-        The sampled window ``omega/c_high`` … ``omega/c_low`` (rad/m).
+        Wavenumber step, rad/m.
+    k_min : float
+        Smallest wavenumber sampled, ``omega/c_high``, rad/m.
+    k_max : float
+        Largest wavenumber sampled, ``omega/c_low``, rad/m.
     alias_period : float
-        ``2*pi/delta_k`` (m), :func:`alias_period`.
-    rmax : float or None
-        The farthest receiver range tested (m).
-    fits : bool or None
-        Whether ``rmax`` lies inside the alias period
-        (:func:`ranges_fit_alias_period`); ``None`` without ``rmax``.
-    water_sound_speed, seabed_sound_speed : float or None
-        The water and seabed sound speeds (m/s) marked on the axis.
-    water_wavenumber, seabed_wavenumber : float or None
-        ``omega/c`` of each (rad/m); their interval is the trapped band when
-        the seabed is the faster medium.
+        The alias period, m.
+    rmax : float, optional
+        Farthest receiver range tested, m. Default is None.
+    fits : bool, optional
+        Whether ``rmax`` lies inside the alias period. Default is None: no
+        ``rmax``.
+    water_sound_speed : float, optional
+        Water sound speed marked on the axis, m/s. Default is None.
+    seabed_sound_speed : float, optional
+        Seabed sound speed marked on the axis, m/s. Default is None.
+    water_wavenumber : float, optional
+        ``omega`` over the water speed, rad/m. Default is None.
+    seabed_wavenumber : float, optional
+        ``omega`` over the seabed speed, rad/m; with the water's, the trapped
+        band when the seabed is faster. Default is None.
+
+    See Also
+    --------
+    wavenumber_sampling : Builds it.
+
+    Examples
+    --------
+    >>> from uacpy.acoustics import wavenumber_sampling
+    >>> s = wavenumber_sampling(100.0, c_low=1400.0, c_high=1e4, delta_k=0.001)
+    >>> round(s.k_max, 4), s.fits
+    (0.4488, None)
     """
 
     frequency: float
@@ -590,9 +659,20 @@ class WavenumberSampling(ExportRecord):
     _plotter = 'plot_wavenumber_sampling'
 
     def plot(self, **kwargs):
-        """Draw the sampled axis with
-        :func:`uacpy.plot.plot_wavenumber_sampling`; ``kwargs`` reach it.
-        Returns ``(fig, ax)``."""
+        """Draw the sampled wavenumber axis.
+
+        Parameters
+        ----------
+        **kwargs
+            Passed to :func:`uacpy.plot.plot_wavenumber_sampling`.
+
+        Returns
+        -------
+        fig : matplotlib.figure.Figure
+            The figure.
+        ax : matplotlib.axes.Axes
+            Its axes.
+        """
         return plotter('plot_wavenumber_sampling')(self, **kwargs)
 
 
@@ -601,53 +681,51 @@ def wavenumber_sampling(frequency: float, *, c_low: float, c_high: float,
                         water_sound_speed: Optional[float] = None,
                         seabed_sound_speed: Optional[float] = None
                         ) -> WavenumberSampling:
-    """The wavenumber window and step a Hankel transform samples, and whether
-    the requested ranges fit its alias period.
+    """Return the wavenumber window and step a Hankel transform samples, and whether the ranges fit.
 
-    The inverse transform of a depth-separated Green's function ``G(k_r, z)``
-    back to range is a discrete sum, and both of its sampling choices can
-    ruin the answer silently:
-
-    * the **window** ``[omega/c_high, omega/c_low]`` decides which physics is
-      carried. Its low end holds the steep propagation angles, the
-      continuous spectrum at small ``k_r`` (JKPS §9.2.6.2: "the continuous
-      portion of the spectrum that corresponds to steep propagation
-      angles"), which matters at ranges shorter than typically 5-10 water
-      depths (JKPS §4.9.1). Lowering ``c_high`` raises that end and discards
-      it, and below the seabed speed also the trapped modes nearest cutoff.
-      Its high end holds the evanescent components, significant when source
-      and receiver are at about the same depth, the highest significant
-      ``k_r`` being omega over the lowest wave speed in the problem (JKPS
-      ch. 4, Appendix 1, "Wavenumber Integration", step 1; §4.5.2). Raising
-      ``c_low`` lowers that end and discards them, and past the slowest
-      water speed also the near-horizontal propagating components.
-    * the **step** ``Delta k`` sets the alias period ``r_wrap = 2*pi/Delta k``.
-      The discrete sum is the superposition of the true field and its images
-      repeated every ``r_wrap`` (JKPS §4.5.3), so a field that has not died
-      out within the window is wrapped into it and adds to the field there,
-      where nothing tells it apart from the field itself — an error that
-      reads as a physical result. ``fits`` is :func:`ranges_fit_alias_period`
-      for ``rmax``: necessary, not sufficient.
+    The window decides which physics is carried, the step the alias period.
 
     Parameters
     ----------
     frequency : float
-        Hz.
-    c_low, c_high : float
-        Phase-speed window (m/s). ``k`` runs from ``omega/c_high`` to
-        ``omega/c_low``, so ``c_low`` sets the LARGEST wavenumber.
+        Frequency, Hz, positive and finite.
+    c_low : float
+        Lowest phase speed, m/s, which sets the largest wavenumber.
+    c_high : float
+        Highest phase speed, m/s, above ``c_low``, which sets the smallest.
     delta_k : float
-        Wavenumber step (rad/m) of the sampled transform.
+        Wavenumber step of the transform, rad/m.
     rmax : float, optional
-        Farthest receiver range (m), to test against the alias period.
-    water_sound_speed, seabed_sound_speed : float, optional
-        Water and seabed sound speeds (m/s), carried as ``omega/c`` so a
-        plot marks them; their interval is the trapped band.
+        Farthest receiver range, m, tested against the alias period. Default
+        is None: no verdict.
+    water_sound_speed : float, optional
+        Water sound speed, m/s, marked on the axis. Default is None.
+    seabed_sound_speed : float, optional
+        Seabed sound speed, m/s, marked on the axis. Default is None.
 
     Returns
     -------
     WavenumberSampling
-        The window, the alias period and the verdict; ``.plot()`` draws them.
+        The window, the alias period and the verdict.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a value not positive and finite, ``c_high`` not above
+        ``c_low``.
+
+    See Also
+    --------
+    ranges_fit_alias_period : The verdict alone.
+    uacpy.plot.plot_wavenumber_sampling : Draws the result.
+
+    Examples
+    --------
+    >>> from uacpy.acoustics import wavenumber_sampling
+    >>> s = wavenumber_sampling(100.0, c_low=1400.0, c_high=1e4, delta_k=0.001,
+    ...                         rmax=5000.0)
+    >>> s.fits, round(s.alias_period, 1)
+    (True, 6283.2)
     """
     who = 'wavenumber_sampling'
     optional = (('rmax', rmax), ('water_sound_speed', water_sound_speed),

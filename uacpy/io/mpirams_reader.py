@@ -35,34 +35,39 @@ from uacpy.io._fortran_records import _bound_counts, require_model_output
 
 @dataclass(frozen=True, eq=False)
 class PsifFile(ExportRecord):
-    """An mpiramS ``psif.dat`` as :func:`read_psif` reads it.
+    """An mpiramS ``psif.dat`` as :func:`~uacpy.io.read_psif` reads it.
 
-    Attributes
+    Parameters
     ----------
     n_samples : float
-        The header's ``Nsam = fs·T`` (``peramx.f90:356``, with
-        ``fs = 4·fc`` at ``:354``), the driver's time-sample count, as the
-        real the file holds; :class:`~uacpy.Field`'s ``synthesis_floor``
-        applies the least-whole-count rule to it.
+        The header's ``Nsam = fs·T``, the time-sample count, as the real the file holds.
     c0 : float
-        The reference sound speed (m/s), the RAM settings' ``c0``.
+        The reference sound speed, m/s.
     water_min : float
-        The header's ``cmin``: the water's minimum sound speed (m/s,
-        ``peramx.f90:295``), :class:`~uacpy.core.results.SoundSpeeds`'
-        ``water_min``.
+        The header's ``cmin``, the water's minimum sound speed, m/s.
     sample_rate : float
-        The header's ``fs`` (Hz).
+        The header's ``fs``, Hz.
     q_factor : float
-        The band's quality factor (the deck's ``Q``).
+        The band's quality factor, the deck's ``Q``.
     frequencies : ndarray
-        The marched frequencies (Hz), shape ``(nf,)``.
+        The marched frequencies, Hz, shape ``(n_frequencies,)``.
     depths : ndarray
-        The output depth grid (m), shape ``(nzo,)``.
+        The output depths, m, shape ``(n_depths,)``.
     ranges : ndarray
-        The output ranges (m), shape ``(nr,)``.
+        The output ranges, m, shape ``(n_ranges,)``.
     pe_field : ndarray
-        The PE field ``ψ`` as peramx writes it, complex, shape
-        ``(nzo, nf, nr)``; the RAM wrapper turns it into pressure.
+        The complex PE field ``ψ`` as written, ``(n_depths, n_frequencies, n_ranges)``; not a pressure.
+
+    See Also
+    --------
+    uacpy.io.read_psif : Reads the file into this record.
+
+    Examples
+    --------
+    >>> import dataclasses
+    >>> from uacpy.io import PsifFile
+    >>> [f.name for f in dataclasses.fields(PsifFile)][:3]
+    ['n_samples', 'c0', 'water_min']
     """
 
     n_samples: float
@@ -95,32 +100,49 @@ class PsifFile(ExportRecord):
 
 
 def read_psif(filepath: Union[str, Path]) -> PsifFile:
-    """
-    Read mpiramS output file (``psif.dat``).
+    """Read an mpiramS ``psif.dat``, the complex PE field of a broadband run.
 
     Parameters
     ----------
     filepath : str or Path
-        The ``psif.dat`` file itself, or the directory containing it.
+        The ``psif.dat`` file, or the directory holding it.
 
     Returns
     -------
-    psif : PsifFile
-        The header scalars (``n_samples`` ← Fortran ``Nsam``,
-        ``water_min`` ← ``cmin``, ``sample_rate`` ← ``fs``, ``c0``,
-        ``q_factor`` ← ``Q``), the
-        ``frequencies`` (Hz), ``depths`` and ``ranges`` (m), and the
-        complex ``pe_field``, shape ``(nzo, nf, nr)``.
+    PsifFile
+        The header scalars, the frequencies (Hz), depths and ranges (m), and the
+        complex ``pe_field`` ``(n_depths, n_frequencies, n_ranges)``.
 
     Raises
     ------
     MissingFileError
-        No ``psif.dat`` at the path (the run may have failed before writing
-        it).
+        No ``psif.dat`` at the path (the run may have failed before writing it).
     FileFormatError
-        A malformed or truncated file, or a stock mpiramS direct-access file
-        (a ``recl.dat`` beside it), which is a different layout from the
-        sequential one uacpy's patched build writes.
+        A malformed or truncated file, or a stock mpiramS direct-access file (a
+        ``recl.dat`` beside it), not the sequential layout uacpy's build writes.
+
+    See Also
+    --------
+    uacpy.RAM : The model that writes and reads the file.
+
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> import numpy as np
+    >>> from scipy.io import FortranFile
+    >>> from uacpy.io import read_psif
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'psif.dat')
+    ...     with FortranFile(path, 'w') as f:
+    ...         f.write_record(np.array([64.0, 1, 2, 1, 1500.0, 1480.0, 400.0,
+    ...                                  2.0]))
+    ...         f.write_record(np.array([100.0]))      # frequencies, Hz
+    ...         f.write_record(np.array([1000.0]))     # ranges, m
+    ...         for z in (10.0, 20.0):                 # depth, then (re, im)
+    ...             f.write_record(np.array([z, 1.0, 0.0]))
+    ...     psif = read_psif(path)
+    >>> psif.pe_field.shape, psif.depths.tolist(), psif.q_factor
+    ((2, 1, 1), [10.0, 20.0], 2.0)
     """
     filepath = Path(filepath)
     psif_file = filepath / 'psif.dat' if filepath.is_dir() else filepath

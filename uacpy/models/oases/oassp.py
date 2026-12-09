@@ -11,9 +11,9 @@ import numpy as np
 
 from uacpy.models._band import (
     ARRIVALS_RECORD_FACTOR, ESTIMATED_RECORD_ORIGIN, BandResolution,
-    refuse_a_record_stated_twice,
 )
-from uacpy.models._knobs import boolean_knob, whole_count
+from uacpy.core._validate import whole_count
+from uacpy.models._knobs import boolean_knob
 from uacpy.models._spec import ModelSpec
 from uacpy.models._window import c_low_floor_notice, check_pinned_window
 from uacpy.core.run_settings import (
@@ -29,13 +29,13 @@ from uacpy.io.oases_writer import (
     write_oassp_input, oases_wavenumber_bounds, bottom_interface_roughness,
     oassp_bottom_interfaces, refuse_unintegrable_spectral_exponent,
     refuse_unusable_correlation_length, refuse_unusable_integration_window,
-    oases_option_letters,
+    oases_option_letters, check_n_wavenumbers,
 )
 from uacpy.io.oases_reader import OasesRhsHeader
 from uacpy.models.base import DEFAULT_RUN_TIMEOUT, _host_options
 from uacpy.models.oases._programs import (
     C_LOW_MATCH_RTOL, DERIVED_C_HIGH_ORIGIN,
-    _check_n_wavenumbers_knob, _OASES_TRAITS, _OASS_MIN_MEAN_FIELD_ROUGHNESS, _OASS_SPECTRA,
+    _OASES_TRAITS, _OASS_MIN_MEAN_FIELD_ROUGHNESS, _OASS_SPECTRA,
     _pinned_count_note,
     _geometry_options, _oases_binary,
     _reject_plane_geometry_letter_on_a_point_source,
@@ -47,7 +47,7 @@ from uacpy.models.oases._programs import (
 from uacpy.models.oases._sampling import (
     _OASSP_MAX_WAVENUMBERS, _oasp_fft_grid, _oassp_fitting_c_low,
     _autsam_option_flags, _autsam_taper_start, _oassp_wavenumber_count,
-    _oassp_wavenumber_sampling, check_power_of_two_time_samples,
+    _oassp_wavenumber_sampling,
 )
 from uacpy.io._parsers import oasp_trf_pressure
 from uacpy.models.oases.oasp import (
@@ -191,8 +191,8 @@ def _check_oassp_knobs(*, correlation_length,
     zero or non-finite correlation length, an unintegrable spectral exponent, an unknown
     roughness spectrum, a supplied ``mean_field`` whose option line has no
     ``'s'`` (:func:`~uacpy.models.oases._programs._require_mean_field_rhs`),
-    FFT knobs beside the ``mean_field`` that owns
-    them (``mean_field_knobs``, name to value), and a raw ``options``
+    a mean-field knob beside the ``mean_field`` that owns
+    it (``mean_field_knobs``, name to value), and a raw ``options``
     string beside the typed flags it would discard."""
     if correlation_length is None:
         raise ConfigurationError(
@@ -227,11 +227,9 @@ def _check_oassp_knobs(*, correlation_length,
                   if value is not None]
         if pinned:
             raise ConfigurationError(
-                f"OASSP: mean_field= owns the FFT grid, so "
-                f"{', '.join(pinned)} would be discarded silently — "
-                f"OASSP reads NT/FR1/FR2/DT back out of the .rhs the "
-                f"mean field wrote (unoassp30.f:181-188). Set them on "
-                f"the mean-field model instead.",
+                f"OASSP: {', '.join(pinned)} sets the mean field OASSP "
+                f"builds, so beside mean_field= it would be discarded "
+                f"silently. Set it on the mean-field model instead.",
                 remediation=(f"OASSP(mean_field=OASP("
                              f"{'=…, '.join(pinned)}=…))."),
             )
@@ -322,14 +320,16 @@ def _deck_sampling(deck_text: str, receiver) -> dict:
         dt=float(dt), options=options, n_wavenumbers=nw)
 
 
-def _shorter_record(pinned: bool, settings) -> str:
-    """The knob that shortens the mean field's time window NX·DT, for
-    :func:`_reject_roughness_wavenumber_overflow`'s remedy: ``n_time_samples``
-    when it fixes the record (``pinned``, or a run that is not TIME_SERIES),
-    else ``output_duration=``, with the record's rule when it was unset."""
+def _shorter_record(settings) -> str:
+    """What shortens the mean field's time window NX·DT, for
+    :func:`_reject_roughness_wavenumber_overflow`'s remedy: on a
+    TIME_SERIES run ``output_duration=``, with the record's rule when it was
+    unset; else a coarser step of the Source's frequencies, whose spacing
+    sets NX (:func:`~uacpy.models.oases.oasp._oasp_sweep`)."""
     time = settings.time
-    if pinned or settings.run_mode != RunMode.TIME_SERIES or time is None:
-        return "fewer n_time_samples"
+    if settings.run_mode != RunMode.TIME_SERIES or time is None:
+        return ("a Source listing the band with a coarser frequency step "
+                "(the window is 1/Δf)")
     if time.output_duration_origin == ESTIMATED_RECORD_ORIGIN:
         return (f"a shorter output_duration= (unset, the record is "
                 f"{ARRIVALS_RECORD_FACTOR:g} times the arrival estimate)")
@@ -815,174 +815,136 @@ def _oassp_floor_notice(name, env, source, receiver, run_mode, deck_text, *,
 
 
 class OASSP(_ScatteringPostProcessor):
-    """
-    OASSP — OASES Scattered-Field Realization Model
+    """One realization of the field a rough seabed scatters: the OASES program OASSP.
 
-    Generates one **realization** of the broadband field scattered from a
-    rough interface, from the mean-field boundary operators an OASP run writes
-    with option ``'s'``. OASSP is a post-processor, so ``run()`` drives the
-    mean-field binary first and then ``oassp2``; the mean-field
-    :class:`~uacpy.core.results.Field` is kept as
-    ``components['mean_field']`` so the coherent field is not thrown away.
-
-    Where :class:`OASP` returns the coherent field, OASSP returns the
-    scattered one — same ``.trf`` format, same reader, same grid.
+    ``run`` drives an OASP mean field under option ``'s'``, then ``oassp2``, and
+    returns the scattered :class:`~uacpy.Field`, ``H(f)`` (``BROADBAND``) or a
+    trace (``TIME_SERIES``), the mean field as ``components['mean_field']``.
 
     Parameters
     ----------
-    executable : Path, optional
-        Path to the ``oassp2`` binary. Auto-detected if ``None``.
+    executable : str or Path, optional
+        The ``oassp2`` binary, made absolute at construction. Default is None:
+        the installed one.
     correlation_length : float
-        ``CL`` (m) of the interface roughness power spectrum. Required:
-        ``oass.tex:182-183`` — the roughness statistics "must be specified.
-        These are not adopted from OASR or OAST". A positive finite length,
-        as on :class:`OASS`: zero, NaN and infinity are refused before the
-        mean field runs, a negative one is volume scattering.
+        Roughness correlation length ``CL``, m, positive and finite; required.
+        A negative one is volume scattering, refused.
     spectral_exponent : float, optional
-        ``M`` of the same spectrum. Must exceed 1.5. ``None`` (default) is
-        2.5, OASES' own Goff-Jordan exponent, as on :class:`OASS`; the
-        default Gaussian spectrum does not read it, and set there the run
-        says so.
+        Goff-Jordan exponent ``M``, above 1.5; the Gaussian spectrum does not
+        read it. Default is None: 2.5.
     roughness_spectrum : {'gaussian', 'goff-jordan'}, optional
-        The roughness power spectrum the scattering integral runs over.
-        ``'goff-jordan'`` adds option ``'g'``. Default ``'gaussian'``,
-        OASES' own (oass.tex:136-137).
+        Roughness power spectrum; ``'goff-jordan'`` adds option ``'g'``.
+        Default is ``'gaussian'``.
     rms_roughness : float, optional
-        ``|RG|`` (m) at the scattering interface. ``None`` takes the
-        environment's own value for that interface.
+        RMS roughness at the scattering interface, m. Default is None: the
+        environment's.
     interface : int, optional
-        Cross-check on the OASES layer index that scatters. OASSP reads it
-        from the ``.rhs`` (``unoassp30.f:548-549``); a value that disagrees
-        with the file raises rather than attaching the roughness spectrum to
-        a layer the binary will not look at.
+        Deck layer index that scatters, checked against the one the mean
+        field's ``.rhs`` names. Default is None: that one.
     realization : int, optional
-        Realization index ``k``. The OASES seed is ``-123 - k``
-        (``unoassp30.f:170``, ``:535``), so a given ``k`` is reproducible and
-        different ``k`` are different draws. A whole number >= 0. Default 0,
-        the value of both worked OASSP decks (oassp.tex:604, :664). In
-        cylindrical geometry (a point Source) the same token also sets the
-        azimuthal Fourier order the binary computes, ``mbf_0 = k/2``
-        (``unoassp30.f:171``; its log prints ">>> Fourier order"), whose
-        Bessel functions ``J_{m+k/2}`` it tabulates (``oascun31.f:550-552``):
-        ``k`` = 0 and 1 are two draws of order 0, ``k >= 2`` a higher order.
-        Measured on a 100 m Pekeris guide (rough seabed, 80-120 Hz, 200 m to
-        1.8 km): ``k`` = 0 and 1 lie within 1 dB of their mean at every
-        range, ``k`` = 2-7 sit 2-8 dB below it. A plane-geometry run (a line
-        Source, option ``'P'``) has no Fourier order.
+        Realization ``k``, at least 0, seeded ``-123 - k``; for a point Source
+        it also sets the Fourier order ``k/2``. Default is 0.
     scattered_only : bool, optional
-        Option ``'s'`` — zero the source arrays so the ``.trf`` holds the
-        scattered field alone (``unoassp30.f:628-635``). Default True, as
-        both of the manual's worked OASSP decks (oassp.tex:592, :653); the
-        program's own default is the total field ("By default the total
-        field will be calculated", oassp.tex:231-233).
+        Option ``'s'``: the scattered field alone rather than the total field.
+        Default is True.
     mean_field : OASP, optional
-        The producer run. ``None`` builds one from ``n_time_samples`` /
-        ``freq_min`` / ``freq_max`` / ``fc`` and from
-        ``c_low`` / ``c_high`` / ``n_wavenumbers`` / ``integration_offset``;
-        passing one makes the first four exclusive with it, since the mean
-        field owns the FFT grid. A supplied producer's option line must
-        carry ``'s'`` (e.g. ``OASP(options='K J s')``), or it writes no
-        ``.rhs`` and is refused. The mean field runs on the call's Source,
-        so it has the scatterer's geometry (a raw ``'P'`` on a point Source
-        is refused, as on :class:`OASP`); a pinned ``n_wavenumbers`` above 8192
-        (oassp2's ``nnkr``) is refused, and a ``CMIN`` that differs from
-        OASSP's is warned about. A supplied model keeps its own ``verbose``
-        and ``timeout``; its ``cleanup`` is OASSP's, whose directory holds
-        the ``.rhs`` oassp2 reads.
-    n_time_samples, freq_min, freq_max, fc : optional
-        Passed to the mean-field :class:`OASP`. OASSP's own Block VIII is then
-        read back out of the ``.rhs``, never guessed — see Notes. A pinned
-        ``freq_min`` / ``freq_max`` beside a multi-frequency Source is
-        refused, naming both; beside the band a TIME_SERIES waveform derives, the run
-        says it is not used. A pinned ``n_time_samples``, here or on the
-        ``mean_field``, fixes the TIME_SERIES record, so the run does not
-        size it to the arrivals, and a TIME_SERIES call that also passes
-        ``output_duration=`` is refused naming both (:meth:`_record_knob`).
+        The producer, its options carrying ``'s'``, at most 8192 wavenumbers;
+        exclusive with ``fc``. Default is None: built from OASSP's knobs.
+    fc : float, optional
+        Carrier frequency of the mean field, Hz, as on OASP. Default is None:
+        as on OASP.
     options : str, optional
-        Raw OASSP option string, exclusive with the typed flags above.
-        ``None`` derives the letters.
+        Raw OASSP option line, exclusive with the typed flags. Default is None:
+        the letters derived from them.
+    integration_offset : float, optional
+        Contour offset, as on :class:`OASP`, on both decks. Default is 0.0.
+    n_wavenumbers : int, optional
+        Wavenumber samples on both decks, at most 4096 in ``oassp2``. Default
+        is None: automatic sampling.
     integration_window : (int, int), optional
-        As for :class:`OASP`, on the OASSP deck alone ("insignificant for
-        automatic sampling", oassp.tex:494-500); a mean field takes its own
-        through ``mean_field=OASP(integration_window=…)``.
-    integration_offset, n_wavenumbers, c_low, c_high : optional
-        As for :class:`OASP`, on both decks of the chain: oassp2 takes its
-        incident spectrum from the mean field's ``.rhs`` alone
-        (``oasvun31.f:313-332``, ``:55-74``), so a ``c_low`` that admits
-        slow seabed branches must reach the mean field too. ``c_high`` is
-        inert in cylindrical geometry (a point Source). The receiver ranges
-        are ``receiver.ranges``. An unpinned ``c_low`` whose derived value
-        makes oassp2 integrate on more than its 4096 wavenumbers (a shear
-        seabed's, set by its shear speed or its Scholte wave) is the
-        lowest whole m/s whose count fits, at most 0.90 × the slowest
-        compressional speed, on both decks,
-        with a ``NumericsWarning`` (:func:`_fitted_c_low`); a pinned
-        ``c_low`` or ``n_wavenumbers`` is written as given, and refused past
-        the bound. A pinned ``n_wavenumbers`` gets an info-level note
-        (``verbose='info'``) that the manual leaves it to the convergence
-        test (oassp.tex:479-488, :511-515).
-        The window is held to c_ref, the larger of the slowest sound speed at
-        the source depths and the slowest at the receivers (each the
-        compressional speed of the medium holding the depth): a field run that
-        cuts or weakens a wavenumber propagating at a source and a receiver
-        gives a ``ValidityWarning`` naming the pair that sets it
-        (:func:`~uacpy.models._window.c_low_floor_notice`, which states the
-        rule and its physics). oassp2's window, ``WKMAX = 2π·FREQM/CMIN`` at
-        the band top (``unoassp30.f:351-352``), stops at ``c_low`` under a
-        pinned count, which warns when ``c_low`` is above c_ref; under
-        automatic sampling it runs on under a Hann taper to zero at AUTSAM's
-        ``CMIN`` (``unoassp30.f:1120``; ``oasvun31.f:832-833``), held to the
-        taper's weight at c_ref, which warns under 0.9, about 1 dB
-        (:func:`~uacpy.models._window.taper_weight`). The window is fixed for
-        the band, so the warning holds above a frequency, which it states.
-        OASSP states it for both decks; the mean field it builds says nothing
-        of it. At or below c_ref the run is silent, the window approximately
-        safe, with a margin kept under it for a source and a receiver at nearly
-        the same depth (Jensen et al., *Computational Ocean Acoustics*,
-        §4.5.2).
-    use_tmpfs, verbose, work_dir, cleanup, timeout, collapse : optional
-        Standard plumbing (see :class:`PropagationModel`).
+        ``(IC1, IC2)``, as on OASP, on the OASSP deck alone. Default is None:
+        the whole window.
+    c_low : float, optional
+        ``CMIN``, m/s, on both decks. Default is None: as on OASP, raised to the
+        lowest whole m/s that fits ``oassp2``'s 4096 wavenumbers if needed.
+    c_high : float, optional
+        ``CMAX``, m/s, on both decks; inert for a point Source. Default is
+        None: 1e8.
+    use_tmpfs : bool, optional
+        Work in a RAM-backed directory; refused beside ``work_dir``. Default is
+        False.
+    verbose : bool or str, optional
+        Log level: ``True`` or ``'info'``, or ``'debug'``. Default is False:
+        warnings and errors only.
+    work_dir : str or Path, optional
+        Directory for the run's files. Default is None: a temporary one per
+        run.
+    cleanup : bool, optional
+        Delete the run's files when it returns. Default is None: only a
+        directory uacpy created.
+    timeout : float or None, optional
+        Wall-clock limit per launch, s; None for none. Default is 600.0.
+    collapse : dict, optional
+        Collapse method per feature the program does not read (range
+        dependence, altimetry), over the package defaults. Default is None.
 
-    Notes
+    Raises
+    ------
+    ConfigurationError
+        A knob out of range: ``value.not_a_number``, ``knob.not_finite``,
+        ``knob.not_positive``, ``knob.negative``, ``knob.not_a_whole_count``,
+        ``knob.not_boolean``, ``c_low.not_below_c_high``,
+        ``correlation_length.not_positive``,
+        ``spectral_exponent.not_integrable``, ``choice.unknown``
+        (``roughness_spectrum``),
+        ``integration_window.out_of_bounds``; at run, ``interface.smooth``,
+        ``wavenumbers.above_bound`` (past 4096),
+        and the refusals of the OASP mean field. Without a code: no
+        ``correlation_length``; a ``mean_field`` without ``'s'``, beside
+        ``fc``, or past 8192 wavenumbers; an ``interface`` other than the
+        ``.rhs``'s.
+    UnsupportedFeatureError
+        ``correlation_length.volume_scattering``; ``feature.unsupported``, at
+        run: a rough sea surface or more than one rough bottom interface.
+    ExecutableNotFoundError
+        ``executable.not_found``: the binary missing or not executable.
+    ModelExecutionError
+        A binary fails or exceeds ``timeout``; a ``.rhs`` that disagrees with
+        the deck.
+
+    Warns
     -----
-    Supports ``RunMode.BROADBAND`` (complex ``H(f)``, the default) and
-    ``RunMode.TIME_SERIES``.
+    FallbackWarning
+        A feature collapsed; ``spectral_exponent`` under the Gaussian spectrum;
+        option ``'p'``, not used.
+    ValidityWarning
+        A ``c_low`` other than the mean field's; ``c_low`` above the slowest
+        speed at a source and at a receiver; a roughness past the
+        perturbation theory's validity.
+    NumericsWarning
+        A derived ``c_low`` raised to fit 4096 wavenumbers; a window edge above
+        a Scholte wave near the geometry.
 
-    **The Source decides the geometry.** ``Source(source_type='line')`` runs
-    both decks of the chain in plane geometry (option ``'P'``, a line
-    source, ``oassp.tex:166-168``), as the manual's example does
-    (``:559-600``); a point Source runs both cylindrical, where OASSP forces
-    ``CMAX = 1e12`` and a full Hankel transform (``unoassp30.f:205-217``).
-
-    **Exactly one interface may be rough, and it must be a bottom one.**
-    ``oassp2`` reads the mean field's ``.rhs`` back one record per
-    wavenumber with no interface filter and takes its scattering interface
-    from the first record (``oasvun31.f:66-70``, ``unoassp30.f:549``), so a
-    rough sea surface — whose records SCTRHS writes first — or a second
-    rough bottom interface hands it interleaved records it cannot use.
-    ``run()`` raises up front for either; :class:`OASS`, whose binary
-    filters records by the deck interface, handles the multi-interface
-    cases.
-
-    **Block VIII is not the user's to set.** OASSP replaces its deck's
-    ``NT``/``FR1``/``FR2``/``DT`` with the ``.rhs``'s own values and warns on
-    only two of the four (``unoassp30.f:181-188``), so a band that differs
-    from the mean field's is substituted with no message at all. This wrapper
-    reads the four straight out of the ``.rhs``
-    (:func:`~uacpy.io.oases_reader.read_oases_rhs_header`) and writes those,
-    which makes the substitution a no-op. Ask for a different band by
-    configuring the *mean field*, or by passing a Source listing the band,
-    which is forwarded to it.
-
-    **Collapse defaults.** The package's (:data:`DEFAULT_COLLAPSE`: the
-    SSP by its track mean).
+    See Also
+    --------
+    OASP : The coherent field, and the mean field.
+    OASS : Reverberation statistics of a rough interface.
+    OASES : The knobs and refusals every program shares.
 
     Examples
     --------
-    >>> from uacpy.models import OASSP
-    >>> oassp = OASSP(correlation_length=5.0, n_time_samples=512,
-    ...               freq_min=400, freq_max=600)
-    >>> h_scattered = oassp.run(env, source, receiver)
+    >>> import numpy as np
+    >>> import uacpy
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1600.0, density=1.5,
+    ...                                     attenuation=0.5, roughness=0.5))
+    >>> receiver = uacpy.Receiver(depths=np.linspace(5, 95, 10),
+    ...                           ranges=np.linspace(1000, 5000, 5))
+    >>> band = uacpy.Source(depths=50.0, frequencies=np.linspace(80, 120, 9))
+    >>> oassp = uacpy.OASSP(correlation_length=5.0)
+    >>> oassp.run_settings(env, band, receiver).engine.options
+    'K J s'
     """
 
     # Declarative metadata (see PropagationModel / ModelSpec). OASSP:
@@ -1020,9 +982,9 @@ class OASSP(_ScatteringPostProcessor):
             phase_reference=PhaseReference.TIME_DOMAIN_NATIVE.value),
     })
 
-    #: The mean field's FFT-grid knobs, exclusive with ``mean_field=``.
+    #: The mean field's knobs, exclusive with ``mean_field=``.
     #: Named so the mutual-exclusion message can list them.
-    _MEAN_FIELD_KNOBS = ('n_time_samples', 'freq_min', 'freq_max', 'fc')
+    _MEAN_FIELD_KNOBS = ('fc',)
 
     _UNPINNED_FIELDS = SCATTERING_UNPINNED_FIELDS
 
@@ -1038,9 +1000,6 @@ class OASSP(_ScatteringPostProcessor):
         realization: int = OASSP_REALIZATION,
         scattered_only: bool = True,
         mean_field: Optional['OASP'] = None,
-        n_time_samples: Optional[int] = None,
-        freq_min: Optional[float] = None,
-        freq_max: Optional[float] = None,
         fc: Optional[float] = None,
         options: Optional[str] = None,
         integration_offset: float = OASSP_INTEGRATION_OFFSET,
@@ -1073,16 +1032,12 @@ class OASSP(_ScatteringPostProcessor):
         )
         # The interface is a layer index and the realization the INTEGER
         # fourth token of Block VII (unoassp30.f:169, ISEED = -123 - k at
-        # :535); n_time_samples is the mean field's NX (unoasp22.f:176),
-        # a power of two (oasp.tex:129).
+        # :535).
         if interface is not None:
             whole_count('OASSP: interface', interface, 1)
         whole_count('OASSP: realization', realization, 0)
-        if n_time_samples is not None:
-            check_power_of_two_time_samples('OASSP: n_time_samples',
-                                            n_time_samples)
-        self.interface = int(interface) if interface is not None else None
-        self.realization = int(realization)
+        self.interface = interface
+        self.realization = realization
         self.scattered_only = boolean_knob('OASSP: scattered_only',
                                            scattered_only)
         # OASSP takes no multiple_scattering (OASS does): the vendor disabled
@@ -1094,11 +1049,6 @@ class OASSP(_ScatteringPostProcessor):
         # options= line carrying 'p' is written as given, with the notice
         # that it is not used (_oassp_settings).
         self.mean_field = mean_field
-        self.n_time_samples = (
-            int(n_time_samples) if n_time_samples is not None else None
-        )
-        self.freq_min = float(freq_min) if freq_min is not None else None
-        self.freq_max = float(freq_max) if freq_max is not None else None
         self.fc = float(fc) if fc is not None else None
         self.options = options
         self.integration_offset = float(integration_offset)
@@ -1120,8 +1070,7 @@ class OASSP(_ScatteringPostProcessor):
             executable, lambda: self._find_binary('oassp'),
         )
 
-    def _build_mean_field(self, band_from_call: bool = False,
-                          c_low: Optional[float] = None) -> 'OASP':
+    def _build_mean_field(self, c_low: Optional[float] = None) -> 'OASP':
         """The OASP producer: the supplied one (whose ``'s'`` the
         constructor checks, :func:`_check_oassp_knobs`), or one built with
         :data:`_OASSP_MEAN_FIELD_OPTIONS` — without ``'s'`` OASP never calls
@@ -1131,7 +1080,7 @@ class OASSP(_ScatteringPostProcessor):
         the manual requires ("The input files for OASSP are virtually
         identical to the ones used for computing the mean field using OASP",
         ``oassp.tex:36-37``; its worked example ``:559-600`` carries ``'P'``
-        and the same ``CMIN``/``CMAX`` on both decks): the FFT grid knobs,
+        and the same ``CMIN``/``CMAX`` on both decks): ``fc``,
         ``c_low``/``c_high``/``n_wavenumbers``/``integration_offset``, and the
         geometry — the producer runs on the call's Source, so a line Source
         puts ``'P'`` on both decks (:func:`_mean_field_source`). oassp2
@@ -1147,12 +1096,8 @@ class OASSP(_ScatteringPostProcessor):
         """
         mean = self.mean_field
         if mean is None:
-            # A band the call carries (``band_from_call``: the Source's
-            # or the source waveform's) sets the sweep, so the pinned edges
-            # do not reach the producer (stage 3 says so).
-            skipped = {'freq_min', 'freq_max'} if band_from_call else set()
             kwargs = {k: getattr(self, k) for k in self._MEAN_FIELD_KNOBS
-                      if getattr(self, k) is not None and k not in skipped}
+                      if getattr(self, k) is not None}
             mean = OASP(options=_OASSP_MEAN_FIELD_OPTIONS,
                         n_wavenumbers=self.n_wavenumbers,
                         c_low=self.c_low if c_low is None else c_low,
@@ -1170,14 +1115,15 @@ class OASSP(_ScatteringPostProcessor):
 
     def _check_knobs(self) -> None:
         """Refuse a constructor knob no run could use
-        (:func:`_check_oassp_knobs`, and a pinned phase-speed window that is not
-        positive or not ordered,
+        (:func:`_check_oassp_knobs`, and a pinned phase-speed window that is
+        not positive or not ordered,
         :func:`~uacpy.models._window.check_pinned_window`). Run at
         construction and again by every
         run (:meth:`_validate_engine`), since the attributes can be
         reassigned in between."""
         boolean_knob('OASSP: scattered_only', self.scattered_only)
-        _check_n_wavenumbers_knob(self.n_wavenumbers)
+        check_n_wavenumbers('OASSP', self.n_wavenumbers,
+                            power_of_two=False)
         check_pinned_window('OASSP', c_low=self.c_low, c_high=self.c_high)
         refuse_unusable_integration_window('OASSP', self.integration_window,
                                            self.n_wavenumbers)
@@ -1214,46 +1160,12 @@ class OASSP(_ScatteringPostProcessor):
             'unoassp30.f:959-961')
         _require_single_rough_interface(env)
 
-    def _check_time_series_request(self, call) -> None:
-        """Stage 2 of a TIME_SERIES call: the base's pulse checks, and
-        ``output_duration=`` refused beside a pinned ``n_time_samples``,
-        this model's or the supplied mean field's, which fixes the record
-        (:meth:`_record_knob`): the two would state one record
-        (:func:`~uacpy.models._band.refuse_a_record_stated_twice`)."""
-        super()._check_time_series_request(call)
-        output_duration = call.kwargs['output_duration']
-        if output_duration is None:
-            return
-        if self.n_time_samples is not None:
-            setting = f"OASSP(n_time_samples={self.n_time_samples})"
-        elif (self.mean_field is not None
-                and self.mean_field._record_knob() is not None):
-            setting = (f"the mean field's "
-                       f"OASP(n_time_samples={self.mean_field.n_time_samples})")
-        else:
-            return
-        refuse_a_record_stated_twice(self.model_name, output_duration,
-                                     setting)
-
-    def _record_knob(self) -> Optional[str]:
-        """The knob that fixes the TIME_SERIES record, as the notices name
-        it: the mean field owns the FFT grid, so its pinned NX fixes the
-        record (:meth:`OASP._record_knob`) — this model's
-        ``n_time_samples``, else the supplied mean field's; ``None`` when
-        neither pins it."""
-        if self.n_time_samples is not None:
-            return 'n_time_samples'
-        if (self.mean_field is not None
-                and self.mean_field._record_knob() is not None):
-            return "the mean field's n_time_samples"
-        return None
-
     def _requested_frequencies(self, mode, source, time):
         """The frequencies (Hz) the call asks the mean field for — which
-        owns the FFT grid — or ``None`` for its default sweep: a
-        multi-element ``source.frequencies``, which names the band (as for
-        OASP, :meth:`OASP._requested_frequencies`); else, for TIME_SERIES,
-        the grid the pulse implies. :meth:`_marched_frequencies`
+        owns the FFT grid — or ``None`` for its default sweep: on
+        BROADBAND, a multi-element ``source.frequencies``, which names the
+        band (as for OASP, :meth:`OASP._requested_frequencies`); on
+        TIME_SERIES, the grid the pulse implies. :meth:`_marched_frequencies`
         then records the bins the mean field's sweep gives, which are the
         scattered field's."""
         if mode == RunMode.TIME_SERIES:
@@ -1277,43 +1189,21 @@ class OASSP(_ScatteringPostProcessor):
         ``c_low`` fitted to oassp2's wavenumber bound (:func:`_fitted_c_low`)
         is handed to the producer OASSP builds, whose settings are resolved
         again on it, its origin stating the fit."""
-        band_from_call = settings.frequencies is not None
-        own_notices = []
-        pinned = [f"{name}={getattr(self, name):g}"
-                  for name in ('freq_min', 'freq_max')
-                  if getattr(self, name) is not None]
-        if band_from_call and pinned:
-            if np.atleast_1d(source.frequencies).size > 1:
-                raise ConfigurationError(
-                    f"OASSP({', '.join(pinned)}) pins the mean field's "
-                    f"sweep and the call names the band too "
-                    f"(the Source's frequencies); the "
-                    f"mean field runs one sweep (FR1 FR2, unoasp22.f:176), "
-                    f"so the two contradict each other.",
-                    remediation=(
-                        "Leave OASSP(freq_min=, freq_max=) unset to sweep "
-                        "the call's band, or drop the band from the call (a "
-                        "one-frequency Source) to sweep the "
-                        "pinned edges."))
-            own_notices.append(message_notice(
-                f"OASSP({', '.join(pinned)}) is not used: the mean field "
-                f"sweeps the band this {settings.run_mode.name} run derives "
-                f"from its source waveform.", FallbackWarning))
         # The mean field runs this call's band as its Source's frequencies
         # (the default sweep of a one-carrier BROADBAND run when None).
         mean_source = _mean_field_source(source)
-        if band_from_call:
+        if settings.frequencies is not None:
             mean_source = dataclasses.replace(
                 mean_source, frequencies=np.asarray(settings.frequencies))
 
         def resolve(c_low=None):
             mean_settings, projection_notices = (
-                self._build_mean_field(band_from_call, c_low)
+                self._build_mean_field(c_low)
                 ._producer_settings(
                     env, mean_source, receiver, RunMode.BROADBAND))
             return mean_settings, _oassp_settings(
                 type(self).__name__, mean_settings,
-                list(projection_notices) + own_notices,
+                list(projection_notices),
                 options=_oassp_options(self.options, self.scattered_only,
                                        self.roughness_spectrum),
                 correlation_length=self.correlation_length,
@@ -1325,8 +1215,7 @@ class OASSP(_ScatteringPostProcessor):
                 integration_window=self.integration_window,
                 integration_offset=self.integration_offset,
                 env=env, source=source, receiver=receiver,
-                shorter_record=_shorter_record(
-                    self._record_knob() is not None, settings),
+                shorter_record=_shorter_record(settings),
                 run_mode=settings.run_mode)
 
         mean_settings, engine = resolve()
@@ -1349,14 +1238,13 @@ class OASSP(_ScatteringPostProcessor):
                  "producer wrote no scattering right-hand sides.")
 
     def _producer_for(self, settings) -> 'OASP':
-        """The mean-field producer for a call with ``settings``: its band
-        set by the call when the call carries one
+        """The mean-field producer for a call with ``settings``
         (:meth:`_build_mean_field`). It runs BROADBAND whatever this run's
         mode; on a TIME_SERIES run it is told that this run's trace is
         synthesised from its ladder, so its band notice speaks of the trace
         (``OASP._trace_synthesised_by_owner``) — on a supplied producer's
         copy too."""
-        producer = self._build_mean_field(settings.frequencies is not None)
+        producer = self._build_mean_field()
         producer._trace_synthesised_by_owner = (
             settings.run_mode == RunMode.TIME_SERIES)
         return producer
@@ -1475,8 +1363,7 @@ class OASSP(_ScatteringPostProcessor):
         result = mask_source_axis(self.model_name, result, source)
         if settings.time is not None:
             result = finish_broadband(
-                self.model_name, result, settings,
-                record_knob=self._record_knob(), own_ladder=True)
+                self.model_name, result, settings, own_ladder=True)
         attach_output_paths(
             result, inputs.work_dir, deck[1].stem,
             primary_files=(('trf_file', '.trf'),),

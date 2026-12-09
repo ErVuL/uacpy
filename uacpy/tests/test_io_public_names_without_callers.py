@@ -123,20 +123,6 @@ class TestEveryRestoredNameIsPublic:
         assert doc and len(doc.splitlines()) > 3, (
             f"uacpy.io.{name} lost its docstring.")
 
-    @pytest.mark.style
-    @pytest.mark.parametrize('name', THREE_D_NAMES)
-    def test_the_three_d_docstring_says_it_is_retained_on_purpose(self, name):
-        """The reason lives beside the code, not only in this test.
-
-        A reader meets the function before the test suite, so the
-        "retained for planned 3-D support" statement is in the docstring.
-        """
-        doc = inspect.getdoc(getattr(io_package, name))
-        assert 'not dead code' in doc, (
-            f"uacpy.io.{name}'s docstring no longer states that it is "
-            f"retained for planned 3-D support; that sentence is what stops "
-            f"the next dead-code sweep from proposing its removal.")
-
 
 class TestThreeDBoundaryFilesRoundTrip:
     """``write_bty_3d`` and ``read_boundary_3d`` against each other."""

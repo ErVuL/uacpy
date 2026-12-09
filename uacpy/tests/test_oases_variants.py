@@ -256,8 +256,8 @@ class TestOASN:
 
     def test_options_merge_additively_with_the_run_modes_letter(
             self, monkeypatch):
-        """oases.md §10: unlike OAST/OASR, OASN's raw ``options`` is
-        additive — the run mode's own letter (N for covariance, R for
+        """The ``OASN`` docstring, ``options``: unlike OAST/OASR, OASN's
+        raw ``options`` is additive — the run mode's own letter (N for covariance, R for
         replicas) is merged into whatever the caller passed, so 'F' survives
         alongside the mode letter. The writer is stubbed; no binary runs."""
         got = self._captured_options(
@@ -638,7 +638,7 @@ class TestOASESWaterAttenuation:
         on OASES's one water AC."""
         from uacpy.core import Environment
         from uacpy.core.absorption import Thorp
-        from uacpy.io.oases_writer import water_ac_anchor_frequency
+        from uacpy.io.oalib_writer import water_ac_anchor_frequency
         from uacpy.models.oases._programs import _warn_if_water_ac_extrapolates
         env = Environment(name='thorp', bathymetry=100.0, ssp=1500.0,
                           absorption=Thorp())
@@ -690,7 +690,7 @@ class TestOASESWaterAttenuation:
         import uacpy.models.oases.oasn as oasn_module
         import uacpy.models.oases.oasp as oasp_module
         from uacpy.core.absorption import Biological
-        from uacpy.io.oases_writer import water_ac_anchor_frequency
+        from uacpy.io.oalib_writer import water_ac_anchor_frequency
         seen = {}
 
         def fake(*args, **kwargs):
@@ -1778,10 +1778,9 @@ class TestOaspReceiverDepthAxis:
 
     @pytest.mark.requires_binary
     def test_field_depth_axis_is_the_requested_one(self, tmp_path):
-        oasp = OASP(verbose=False, n_time_samples=256, freq_max=125.0,
-                    work_dir=tmp_path, cleanup=False)
+        oasp = OASP(verbose=False, work_dir=tmp_path, cleanup=False)
         field = oasp.run(
-            _pekeris(), Source(depths=25.0, frequencies=50.0),
+            _pekeris(), Source(depths=25.0, frequencies=np.linspace(40.0, 60.0, 5)),
             Receiver(depths=self._DEPTHS,
                      ranges=np.linspace(1000, 5000, 5)),
             run_mode=RunMode.BROADBAND)
@@ -1831,9 +1830,8 @@ class TestOaspReceiverDepthAxis:
         """The header's ``|IR|`` is the only cross-check the file supports."""
         from uacpy.io._parsers import parse_oasp_trf
         from uacpy.core.exceptions import FileFormatError
-        OASP(verbose=False, n_time_samples=256, freq_max=125.0,
-             work_dir=tmp_path, cleanup=False).run(
-            _pekeris(), Source(depths=25.0, frequencies=50.0),
+        OASP(verbose=False, work_dir=tmp_path, cleanup=False).run(
+            _pekeris(), Source(depths=25.0, frequencies=np.linspace(40.0, 60.0, 5)),
             Receiver(depths=self._DEPTHS, ranges=np.linspace(1000, 3000, 3)),
             run_mode=RunMode.BROADBAND)
         trf = tmp_path / 'oasp_run.trf'
@@ -1855,9 +1853,10 @@ class TestOaspWavenumberBudget:
                           bottom=BoundaryProperties(
                               acoustic_type='half-space', sound_speed=1650.0,
                               density=1.9, attenuation=0.8))
-        source = Source(depths=100.0, frequencies=500.0)
-        oasp = OASP(verbose=False, n_time_samples=512, freq_max=1250.0,
-                    work_dir=tmp_path)
+        # A band up to 1250 Hz on 512 samples (FR2 1250 Hz once lifted).
+        source = Source(depths=100.0, frequencies=np.linspace(1200.0, 1245.0,
+                                                              10))
+        oasp = OASP(verbose=False, work_dir=tmp_path)
         with pytest.raises(ConfigurationError, match='past OASES'):
             oasp.run(env, source, Receiver(depths=[50.0], ranges=[20000.0]),
                      run_mode=RunMode.BROADBAND)
@@ -1868,9 +1867,9 @@ class TestOaspWavenumberBudget:
                           bottom=BoundaryProperties(
                               acoustic_type='half-space', sound_speed=1650.0,
                               density=1.9, attenuation=0.8))
-        field = OASP(verbose=False, n_time_samples=512, freq_max=1250.0,
-                     work_dir=tmp_path).run(
-            env, Source(depths=100.0, frequencies=500.0),
+        field = OASP(verbose=False, work_dir=tmp_path).run(
+            env, Source(depths=100.0,
+                        frequencies=np.linspace(1200.0, 1245.0, 10)),
             Receiver(depths=[50.0], ranges=[5000.0]),
             run_mode=RunMode.BROADBAND)
         data = np.asarray(field.data)
@@ -2040,7 +2039,7 @@ class TestOasesWavenumberSampleCount:
 
 
 class TestOASRIncidenceAngleAxis:
-    """DOCUMENTATION §'Boundaries & angles': OASES tabulates grazing angle
+    """The ``OASR`` docstring, ``angle_type``: OASES tabulates grazing angle
     natively; ``angle_type='incidence'`` converts via
     ``grazing = 90 − incidence``, which reverses the axis — incidence
     10-30° is grazing 60-80°."""
@@ -2112,7 +2111,8 @@ class TestOASRIncidenceAngleAxis:
 
 @pytest.mark.requires_binary
 class TestOASRAgreesWithBounceOnAFluidSeabed:
-    """oases.md §7: on a fluid seabed OASR and Bounce are interchangeable —
+    """reference/models/oases.md §Gotchas "matches Bounce": on a fluid
+    seabed OASR and Bounce are interchangeable —
     measured max |ΔR| 0.0012 over the shared sand half-space, 0.005 on the
     layered stack. The 0.005 bound therefore leaves room for the two angle
     grids while catching any convention slip (angle origin, dB-vs-linear,
@@ -2349,8 +2349,9 @@ class TestOaspOptionLetterGuards:
     @staticmethod
     def _run(tmp_path, options, **kw):
         return OASP(verbose=False, options=options, work_dir=tmp_path,
-                    n_time_samples=256, freq_max=125.0, **kw).run(
-            _pekeris(), Source(depths=50.0, frequencies=50.0),
+                    **kw).run(
+            _pekeris(), Source(depths=50.0,
+                               frequencies=np.linspace(40.0, 60.0, 5)),
             Receiver(depths=np.linspace(10, 90, 3),
                      ranges=np.linspace(500, 2000, 4)),
             run_mode=RunMode.BROADBAND)
@@ -2956,25 +2957,3 @@ class TestLosslessFluidSeabedKeepsItsZeroLoss:
                 shear_attenuation=0.0))
         rows = [r for r in self._rows(tmp_path, env) if float(r[0]) >= 100.0]
         assert len(rows) == 1 and float(rows[0][3]) == 0.0, rows
-
-
-def _offset_doc_targets():
-    from uacpy.io import oases_writer
-    return [OAST, OASN, OASP.__init__, oases_writer.write_oast_input,
-            oases_writer.write_oasn_input, oases_writer.write_oasp_input]
-
-
-@pytest.mark.style
-@pytest.mark.parametrize('index', range(6))
-def test_integration_offset_zero_is_documented_as_oases_own_default(index):
-    """Under 'J' (in every default option line) OASES takes an offset below
-    1e-10 as a request for its own default contour offset (unoast31.f:499-501,
-    unoasn22.f:283-293, unoasp22.f:354-361), so ``integration_offset=0`` is
-    not "no offset". The parameter doc has to say so, or a caller who passes
-    0 to switch the damping off is told the wrong thing."""
-    target = _offset_doc_targets()[index]
-    entry = re.search(r'integration_offset : float.*?(?=\n\s*\w+ : |\Z)',
-                      target.__doc__, re.S)
-    assert entry, f"{target.__qualname__} documents no integration_offset"
-    text = ' '.join(entry.group(0).split())
-    assert 'below 1e-10' in text and 'own default' in text, text

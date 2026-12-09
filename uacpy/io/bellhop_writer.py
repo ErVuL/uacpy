@@ -22,6 +22,7 @@ from uacpy.io.at_codes import (
 from uacpy.core.exceptions import (
     ConfigurationError, FallbackWarning, UnsupportedFeatureError,
 )
+from uacpy.core._validate import require_source_frequencies
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.environment import Environment
 from uacpy.core.source import Source
@@ -828,160 +829,103 @@ def write_bellhop_env_file(
     backend: Optional[str] = None,
     **kwargs
 ):
-    """
-    Write Bellhop environment file (.env)
-
-    This method generates a properly formatted Acoustics Toolbox environment file
-    for the Bellhop ray tracing model (any backend).
+    """Write a 2-D Bellhop environment deck (``.env``) and the files it names, for any backend.
 
     Parameters
     ----------
-    filepath : Path
-        Output file path for .env file
+    filepath : str or Path
+        Output path.
     env : Environment
-        Environment definition (SSP, bathymetry, boundaries)
+        The environment the deck states.
     source : Source
-        Source definition (depths, frequencies, source geometry)
+        Source depths and one frequency.
     receiver : Receiver
-        Receiver definition (depths, ranges)
+        Receiver depths and ranges.
     run_type : str, optional
-        Run type (position 1): 'C'/'I'/'S'/'A'/'a'/'E'/'R'. ``None`` is
-        'C', coherent TL
-        (:data:`~uacpy.core.engine_defaults.BELLHOP_RUN_TYPE`, uacpy
-        guidance).
-        Case is *significant*: 'A' is ASCII arrivals, 'a' is binary
-        arrivals (ReadEnvironmentBell.f90:372-375).
-        - C: Coherent TL
-        - I: Incoherent TL
-        - S: Semi-coherent TL
-        - A: ASCII Arrivals
-        - a: Binary Arrivals
-        - E: Eigenrays
-        - R: Ray trace
+        RunType(1), case-significant: ``C``/``I``/``S`` TL, ``A``/``a`` ASCII/binary arrivals, ``E`` eigenrays, ``R`` rays. Default is None: ``'C'``.
     beam_type : str, optional
-        Beam type (position 2): 'B'/'R'/'C'/'g'/'G'/'S'. Default is 'G',
-        the geometric hat beam that is also Bellhop's own default
-        (:data:`~uacpy.core.engine_defaults.BELLHOP_BEAM_TYPE`;
-        ReadEnvironmentBell.f90:394-396). Case is significant: lowercase
-        'g' is the ray-centered variant (ReadEnvironmentBell.f90:387-395),
-        uppercase are Cartesian.
-        - B: Geometric Gaussian, Cartesian
-        - R: Cerveny Gaussian, ray-centered
-        - C: Cerveny Gaussian, Cartesian
-        - g: Geometric hat, ray-centered
-        - G: Geometric hat, Cartesian
-        - S: Simple Gaussian
+        RunType(2), case-significant: ``B``, ``R``, ``C``, ``g``, ``G``, ``S``. Default is None: ``'G'``.
     source_type : str, optional
-        Source type (position 4): 'R' (point), 'X' (line). ``None`` takes
-        the letter of ``source.source_type`` (``'point'`` → 'R', ``'line'``
-        → 'X'); a letter that contradicts the Source is refused naming
-        both.
+        RunType(4), ``'R'`` point or ``'X'`` line. Default is None: the Source's.
     grid_type : str, optional
-        Grid type (position 5): 'R' (rectilinear), 'I' (irregular). Default is 'R'.
+        RunType(5), ``'R'`` rectilinear or ``'I'`` irregular. Default is None: ``'R'``.
     interp_ssp : str, optional
-        SSP connection scheme (drives ``TopOpt(1)``): ``'linear'``,
-        ``'pchip'``, ``'spline'``, ``'quad'``, ``'n2linear'``. Default
-        ``None`` is automatic: ``'quad'`` (a ``.ssp`` file is written) for a
-        range-dependent ``env.ssp``, ``'linear'`` otherwise. A pinned
-        scheme is written as given, on an isovelocity ``env.ssp`` too.
+        ``'linear'``, ``'pchip'``, ``'spline'``, ``'quad'`` or ``'n2linear'``. Default is
+        None: ``'quad'`` for a range-dependent SSP, else ``'linear'``.
     interp_bathymetry : str, optional
-        ``.bty`` interpolation: ``'linear'`` (default) or ``'curvilinear'``.
+        ``.bty`` interpolation, ``'linear'`` or ``'curvilinear'``. Default is None: ``'linear'``.
     interp_altimetry : str, optional
-        ``.ati`` interpolation: ``'linear'`` (default) or ``'curvilinear'``.
+        ``.ati`` interpolation, ``'linear'`` or ``'curvilinear'``. Default is None: ``'linear'``.
     source_beam_pattern : bool, optional
-        '*' in RunType position 3, so Bellhop reads ``<base>.sbp`` (the
-        source beam pattern). ``None`` follows the Source: a
-        ``source.beam_pattern`` sets it and is staged as ``<base>.sbp``
-        beside the deck (:func:`~uacpy.io.refl_io.stage_source_beam_pattern`);
-        none leaves position 3 blank. A value that contradicts the Source is
-        refused naming both.
+        RunType(3) ``'*'``, read a ``.sbp``. Default is None: the Source's.
     beam_shift : bool, optional
-        When True, sets RunType position 7 to 'S' enabling beam-shift
-        on boundary reflections per Beam%Type(4:4)
-        (ReadEnvironmentBell.f90:159-166). Default: False (no shift).
+        RunType(7) ``'S'``, beam shift on boundary reflection. Default is None: False.
     n_beams : int, optional
-        Number of beams. ``0`` defers to Bellhop's own estimate
-        (``angleMod.f90:38`` tests ``Nalpha == 0`` exactly), which is
-        ``MAX(INT(0.3 * Rmax * f / c0), 300)`` raised further by a
-        beam-width-versus-depth rule (``angleMod.f90:44-50``); a ray-trace
-        run gets 50. Negative values are rejected.
+        Number of beams; 0 lets Bellhop choose. Default is None: 0.
     single_beam : int, optional
-        Index (1-based, lowest launch angle first) of the one beam of the
-        fan to trace and sum: ``TopOpt(6:6) = 'I'`` and the index after
-        ``NBeams`` (``angleMod.f90:32-33``; Bellhop User Guide §6.2,
-        "Plotting a single beam"). ``None`` (default) sums every beam. An
-        index below 1 or past a positive ``n_beams`` is refused
-        (``angleMod.f90:80-83`` stops on it).
-    launch_angles_deg : tuple, optional
-        Launch angle limits (min, max) in degrees; a sequence of another
-        length is refused (the deck line holds two values,
-        ``angleMod.f90:58``). Default is (-80, 80).
+        1-based index of the one beam traced (``TopOpt(6)='I'``). Default is None: every beam.
+    launch_angles_deg : tuple of float, optional
+        The two launch-angle limits, degrees. Default is None: ``(-80, 80)``.
     ray_step : float, optional
-        Step size in meters. If 0, uses automatic. Default is 0.
+        Ray step, m; 0 lets Bellhop choose. Default is None: 0.0.
     z_box : float, optional
-        Maximum depth for ray box. If None, uses 1.2 * env.depth
-        (:data:`BELLHOP_RAY_BOX_FACTOR`).
+        Depth of the ray box, m. Default is None: 1.2 × the water depth.
     r_box : float, optional
-        Maximum range for ray box. If None, uses 1.2 * receiver.range_max.
+        Range of the ray box, m. Default is None: 1.2 × the farthest receiver range.
     verbose : bool or str, optional
-        Print verbose output. Default is False.
+        Print progress. Default is False.
     backend : {'fortran', 'cxx', 'cuda'}, optional
-        The Bellhop binary the deck is for, as ``Bellhop(backend=)`` names
-        it. For ``'cxx'`` / ``'cuda'`` a copied ``reflection_file=`` table
-        keeps the first row of each repeated angle, which bellhopcxx and
-        bellhopcuda refuse (``src/module/reflcoef.hpp:135-141``), with an
-        ``IOWarning`` naming the rows dropped
-        (:func:`~uacpy.io.refl_io.stage_reflection_file`). ``None`` or
-        ``'fortran'`` stages every row, which the Fortran binary reads with
-        no monotonicity test (``misc/RefCoef.f90:45-55``).
+        The binary the deck is for. Default is None: ``'fortran'``.
     **kwargs
-        Advanced Cerveny beam parameters (for beam_type 'C' or 'R'); one
-        absent or ``None`` takes :data:`CERVENY_DEFAULTS`. Given for another
-        beam type they are not written (Bellhop reads them only for those
-        two, ``ReadEnvironmentBell.f90:195-216``), with a
-        ``FallbackWarning`` naming them:
-        - beam_width_type (str): 'F'/'M'/'W' (default 'F')
-        - beam_curvature (str): 'D'/'S'/'Z' (default 'S')
-        - eps_multiplier (float): Epsilon multiplier (default 1)
-        - r_loop (float): Range (m) for choosing beam width (default 1000)
-        - n_image (int): Number of images (default 1)
-        - ib_win (int): Beam windowing (default 5)
-        - component (str): 'P' pressure (default), 'V' vertical,
-          'H' horizontal
+        Cerveny beam knobs, read for beam types ``C`` and ``R``:
+        ``beam_width_type`` ``'F'``, ``beam_curvature`` ``'S'``,
+        ``eps_multiplier`` 1, ``r_loop`` 1000 m, ``n_image`` 1, ``ib_win`` 5,
+        ``component`` ``'P'``.
 
-    Notes
+    Raises
+    ------
+    ConfigurationError
+        ``source.no_frequencies``,
+        ``attenuation.above_ceiling`` (an attenuation over the AT solvers'
+        54.6 dB/λ); without a code: an unknown or ``'b'`` beam type, Cerveny letters or
+        option letters outside their sets, an unknown keyword, a multi-frequency
+        Source, ``source_type`` or ``source_beam_pattern`` contradicting the
+        Source, a negative ``n_beams``, one beam on an influence run,
+        ``single_beam`` outside ``1..n_beams``, launch angles not two, an
+        irregular grid with unpaired receivers, bathymetry below the SSP mesh,
+        an environment the deck cannot state.
+    UnsupportedFeatureError
+        A ``'precalc'`` (``.irc``) bottom.
+
+    Warns
     -----
-    Shared by every Bellhop backend. The ``.env`` is positional; blocks are
-    emitted in the order below, each against the Fortran READ that consumes
-    it (``Bellhop/ReadEnvironmentBell.f90`` unless another file is named)
-    and, for the optional ones, the option letter that gates it:
+    FallbackWarning
+        Cerveny knobs on another beam type; an SSP ending short of the
+        receivers; depth-varying absorption over a range-dependent SSP.
+    IOWarning
+        Reflection-table rows dropped for ``'cxx'``/``'cuda'``.
 
-    1.  title (:46), frequency (:51), NMedia — must be 1 (:54, ERROUT :56)
-    2.  ``TopOpt``, 6 chars (ReadTopOpt :243): (1:1) SSP interpolation,
-        (2:2) top BC, (3:4) attenuation units, (5:5) altimetry flag,
-        (6:6) development options
-    3.  bio-layer block (:313-317) — gated by ``TopOpt(4:4)`` 'B' (uacpy
-        writes no 'F', whose Francois-Garrison record :308 reads)
-    4.  top half-space row (TopBot :474) — gated by ``TopOpt(2:2)``
-    5.  ``NPts, Sigma, Depth`` (:73), then the SSP rows
-        (``Bellhop/sspMod.f90:903``)
-    6.  ``BotOpt, Sigma`` (:93)
-    7.  bottom half-space row (TopBot :474) — gated by ``BotOpt(1:1) == 'A'``
-    8.  source depths and receiver depths (ReadSzRz), receiver ranges
-        (ReadRcvrRanges)
-    9.  ``RunType``, 7 chars (ReadRunType :358)
-    10. beam count (``Bellhop/angleMod.f90:35``), then the launch-angle
-        line (:58)
-    11. ``deltas, Box%z, Box%r`` (:146) — ``Box%r`` in km (:154)
-    12. two Cerveny beam lines (:197, :217) — gated by ``RunType(2:2)``
-        in 'C' / 'R'
+    See Also
+    --------
+    uacpy.io.read_env : Reads the deck back.
+    uacpy.Bellhop : The model that writes the deck.
 
-    Auxiliary files are written beside the ``.env`` and opened by Bellhop
-    under its base name, never by a path in the deck: ``.ati``
-    (``TopOpt(5:5) == '~'``), ``.bty`` (``BotOpt(2:2) == '~'``), ``.ssp``
-    (``TopOpt(1:1) == 'Q'``), ``.trc`` / ``.brc`` (the BC letter 'F'),
-    ``.sbp`` (``RunType(3:3) == '*'``).
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> import uacpy
+    >>> from uacpy.io import write_bellhop_env_file
+    >>> env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> receiver = uacpy.Receiver(depths=[10.0, 50.0], ranges=[1000.0, 2000.0])
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'tl.env')
+    ...     write_bellhop_env_file(path, env, source, receiver, n_beams=200)
+    ...     lines = open(path).read().splitlines()
+    >>> lines[lines.index('200') - 1]           # RunType, then the beam count
+    "'CG RR  '"
     """
+    require_source_frequencies(source, 'write_bellhop_env_file')
     run_type = BELLHOP_RUN_TYPE if run_type is None else run_type
     beam_type = BELLHOP_BEAM_TYPE if beam_type is None else beam_type
     n_beams = BELLHOP_N_BEAMS if n_beams is None else n_beams

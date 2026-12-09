@@ -81,7 +81,8 @@ def _sign_hint(hint: str, sign_hint: str) -> str:
     return _hint('; '.join(h for h in (hint, sign_hint) if h))
 
 
-def reject_complex(values, label: str) -> None:
+def reject_complex(values, label: str, *,
+                   parameter: Optional[str] = None) -> None:
     """Raise ``ConfigurationError`` if any element is complex.
 
     Every core carrier calls this immediately **before** its
@@ -117,15 +118,17 @@ def reject_complex(values, label: str) -> None:
         f"{label} must be real numbers; got complex value(s): {detail}.",
         remediation=f"Pass real {label}, taking .real explicitly if the "
                     f"imaginary part is a known computation artefact.",
-        code='value.complex')
+        code='value.complex', parameter=parameter)
 
 
-def require_finite(values, label: str, *, hint: str = "") -> None:
+def require_finite(values, label: str, *, hint: str = "",
+                   parameter: Optional[str] = None) -> None:
     """Raise ``ConfigurationError`` if any element is NaN or inf.
 
     Accepts a scalar or any array-like. Shared by the carriers so the
     "must be finite" guard reads identically everywhere instead of being
-    re-inlined per attribute.
+    re-inlined per attribute. ``parameter`` is the argument the refusal
+    carries as its ``parameter``.
     """
     arr = np.asarray(values, dtype=float)
     if not np.all(np.isfinite(arr)):
@@ -134,7 +137,7 @@ def require_finite(values, label: str, *, hint: str = "") -> None:
         raise ConfigurationError(
             f"{label} must be finite (no NaN/inf){_hint(hint)}; "
             f"got {flat[bad]} at flat index {bad} of {flat.size} value(s)",
-            code='value.not_finite')
+            code='value.not_finite', parameter=parameter)
 
 
 def real_scalar_or_none(value) -> Optional[float]:
@@ -170,12 +173,23 @@ def real_scalar_or_none(value) -> Optional[float]:
 
 
 def whole_number_or_none(value) -> Optional[int]:
-    """``value`` as an ``int`` when it is one finite whole real number (an
-    integer, or a float with no fraction), ``None`` otherwise — a bool, a
-    string, a sequence, NaN, 2.5 (:func:`real_scalar_or_none`); ``int()``
-    would truncate 2.5 to 2 in silence."""
+    """``value`` as an ``int`` when it is one finite whole real number of
+    any numeric type (a Python or NumPy integer, a float with no fraction
+    such as ``4.0``), ``None`` otherwise — a bool, a string, a sequence,
+    NaN, ``inf``, 2.5 (:func:`real_scalar_or_none`); ``int()`` would
+    truncate 2.5 to 2 in silence. The package's one test of a count, an
+    index or an axis: :func:`require_whole_count`, :func:`whole_count`,
+    :func:`require_whole_index` and :func:`normalize_axis` read it.
+
+    An integer is returned as it is, not through a float, which would round
+    one above ``2**53``."""
     number = real_scalar_or_none(value)
-    if number is None or not np.isfinite(number) or number != int(number):
+    if number is None or not np.isfinite(number):
+        return None
+    if (isinstance(value, numbers.Integral)
+            or np.asarray(value).dtype.kind in 'iu'):
+        return int(value)
+    if number != int(number):
         return None
     return int(number)
 
@@ -203,15 +217,43 @@ def require_whole_index(value, who: str, name: str):
 
 
 def require_whole_count(value, who: str, name: str, unit: str) -> int:
-    """``value`` as an ``int`` when it is a whole number >= 1 (an integer,
-    or a float with no fraction), else a ``ConfigurationError`` naming
-    ``who`` and ``name`` — ``int()`` would truncate 2.5 to 2 in silence."""
+    """``value`` as an ``int`` when it is a whole number >= 1
+    (:func:`whole_number_or_none`: ``4.0`` is 4), else a
+    ``ConfigurationError`` naming ``who`` and ``name`` (``count.not_whole``):
+    the count argument of a function. A count knob of an engine is
+    :func:`whole_count`, by the same test."""
     number = whole_number_or_none(value)
     if number is None or number < 1:
         raise ConfigurationError(
             f"{who}: {name} must be a whole number of {unit}, at least 1; "
             f"got {value!r}.",
             code='count.not_whole', parameter=_parameter(name))
+    return number
+
+
+def knob_in_label(label: str) -> Optional[str]:
+    """The knob a label such as ``'SPARC: rmax_factor'``,
+    ``'OASP: c_low (m/s)'`` or ``'Kraken: n_mesh (each count)'`` names —
+    what stands between the ``'<engine>: '`` prefix and a ``' (…)'`` suffix
+    (a unit, or a qualifier such as one entry of a per-medium sequence) when
+    that is one identifier — else ``None``: the ``parameter`` of a knob
+    refusal."""
+    knob = label.rsplit(': ', 1)[-1].split(' (', 1)[0]
+    return knob if knob.isidentifier() else None
+
+
+def whole_count(name: str, value, minimum: int) -> int:
+    """``value`` as an ``int`` when it is a whole number
+    (:func:`whole_number_or_none`: ``4.0`` is 4) of at least ``minimum``,
+    else a ``ConfigurationError`` naming the knob labelled ``name``
+    (``knob.not_a_whole_count``): the rule of an engine's count knob and of
+    the deck writer that carries it. A deck is written from the returned
+    ``int``: a ``4.0`` printed as given is no integer to a Fortran read."""
+    number = whole_number_or_none(value)
+    if number is None or number < minimum:
+        raise ConfigurationError(
+            f"{name} must be an integer >= {minimum}; got {value!r}.",
+            code='knob.not_a_whole_count', parameter=knob_in_label(name))
     return number
 
 
@@ -301,7 +343,8 @@ def require_real_scalar(value, label: str, *, why: str = "",
     return number
 
 
-def require_real_array(values, label: str, *, hint: str = "") -> np.ndarray:
+def require_real_array(values, label: str, *, hint: str = "",
+                       parameter: Optional[str] = None) -> np.ndarray:
     """``values`` as a float64 array (0-d for one number) when every element
     is one real number by the package's one rule (:func:`real_array_or_none`);
     the guard each carrier reads its numbers through, so the cast is this
@@ -310,21 +353,23 @@ def require_real_array(values, label: str, *, hint: str = "") -> np.ndarray:
     element with an imaginary part; an array holding a bool (anywhere: NumPy
     reads ``[True, 2.0]`` as numbers), text or anything that is not a number
     as "``label`` must be real numbers…". NaN passes: finiteness is the
-    caller's to judge."""
+    caller's to judge. ``parameter`` is the argument the refusals carry as
+    their ``parameter``."""
     try:
         ndim = np.ndim(values)
     except (TypeError, ValueError):
         ndim = None
     if ndim == 0:
-        return np.asarray(require_real_scalar(values, label, hint=hint))
+        return np.asarray(require_real_scalar(values, label, hint=hint,
+                                              parameter=parameter))
     if ndim is not None:
-        reject_complex(values, label)
+        reject_complex(values, label, parameter=parameter)
     array = None if ndim is None else real_array_or_none(values)
     if array is None:
         raise ConfigurationError(
             f"{label} must be real numbers{_hint(hint)}; got "
             f"{_not_real_numbers(values)} in {values!r}.",
-            code='value.not_a_number')
+            code='value.not_a_number', parameter=parameter)
     return array
 
 
@@ -347,7 +392,8 @@ def scalar_or_none(value, describe_bool) -> Optional[float]:
 
 
 def require_positive(values, label: str, *, hint: str = "",
-                     sign_hint: str = "") -> None:
+                     sign_hint: str = "",
+                     parameter: Optional[str] = None) -> None:
     """Raise ``ConfigurationError`` unless every element is finite and ``> 0``.
 
     Finiteness is checked first (NaN/inf pass every plain ``<= 0`` test) and
@@ -367,10 +413,11 @@ def require_positive(values, label: str, *, hint: str = "",
     (test_sonar.py) pins that they agree on every scalar. The values are
     read by the package's one rule (:func:`require_real_array`): a bool, a
     complex value, text, ``None`` or any other object that is not one real
-    number is refused, alone or anywhere in an array.
+    number is refused, alone or anywhere in an array. ``parameter`` is the
+    argument every refusal here carries as its ``parameter``.
     """
-    arr = require_real_array(values, label, hint=hint)
-    require_finite(arr, label, hint=hint)
+    arr = require_real_array(values, label, hint=hint, parameter=parameter)
+    require_finite(arr, label, hint=hint, parameter=parameter)
     if np.any(arr <= 0):
         flat = arr.ravel()
         bad = int(np.flatnonzero(flat <= 0)[0])
@@ -378,7 +425,7 @@ def require_positive(values, label: str, *, hint: str = "",
             f"{label} must be positive, > 0"
             f"{_sign_hint(hint, sign_hint if flat[bad] < 0 else '')}; "
             f"got {flat[bad]} at flat index {bad} of {flat.size} value(s)",
-            code='value.not_positive')
+            code='value.not_positive', parameter=parameter)
 
 
 def require_frequency_bins(values, label: str, *, who: str) -> None:
@@ -386,8 +433,9 @@ def require_frequency_bins(values, label: str, *, who: str) -> None:
     positive (:func:`require_positive`, in Hz, named ``label``) or one
     frequency listed twice (named ``who``) — a duplicated bin is two
     identical slices under one label, and every consumer that looks a
-    frequency up by value gets the first. Any order is accepted: the axis
-    indexes a result in the order given. The rule of a
+    frequency up by value gets the first. Any order is accepted and kept:
+    a run reads the list as a set and marches it ascending, so a result's
+    frequency axis ascends. The rule of a
     :class:`~uacpy.core.source.Source`'s frequencies."""
     require_positive(values, label, hint="Hz")
     unique, counts = np.unique(np.asarray(values, dtype=float),
@@ -399,6 +447,22 @@ def require_frequency_bins(values, label: str, *, who: str) -> None:
             remediation="Pass each frequency once "
                         "(np.unique(frequencies) keeps them sorted).",
             code='frequencies.duplicated')
+
+
+def require_source_frequencies(source, who: str) -> np.ndarray:
+    """The frequencies (Hz) of ``source``, a
+    :class:`~uacpy.core.source.Source`, as a float64 1-D array, for a
+    reader outside a run that needs them (``who``): a Source without
+    frequencies is refused. Only a TIME_SERIES run takes one, whose band
+    the source waveform states."""
+    if source.frequencies is None:
+        raise ConfigurationError(
+            f"{who} needs the Source's frequencies, and this Source lists "
+            f"none: a Source without frequencies is the one a TIME_SERIES "
+            f"run takes beside a source waveform, which states the band.",
+            remediation="Pass Source(depths=..., frequencies=...).",
+            code='source.no_frequencies', parameter='frequencies')
+    return np.atleast_1d(np.asarray(source.frequencies, dtype=float))
 
 
 #: m/s below which a sound speed reads as km/s: the slowest medium a model
@@ -423,16 +487,18 @@ def warn_speed_typed_in_km_per_s(values, label: str) -> None:
 
 
 def require_non_negative(values, label: str, *, hint: str = "",
-                         sign_hint: str = "") -> None:
+                         sign_hint: str = "",
+                         parameter: Optional[str] = None) -> None:
     """Raise ``ConfigurationError`` unless every element is finite and ``>= 0``.
 
     Finiteness is reported separately so the sign message stays the contiguous
     phrase ``"<label> must be non-negative"``. Values that are not real
     numbers are refused first, as by :func:`require_positive`. ``sign_hint``
-    joins ``hint`` on the sign refusal only (:func:`_sign_hint`).
+    joins ``hint`` on the sign refusal only (:func:`_sign_hint`). ``parameter``
+    is the argument every refusal here carries as its ``parameter``.
     """
-    arr = require_real_array(values, label, hint=hint)
-    require_finite(arr, label, hint=hint)
+    arr = require_real_array(values, label, hint=hint, parameter=parameter)
+    require_finite(arr, label, hint=hint, parameter=parameter)
     if np.any(arr < 0):
         flat = arr.ravel()
         bad = int(np.flatnonzero(flat < 0)[0])
@@ -440,7 +506,7 @@ def require_non_negative(values, label: str, *, hint: str = "",
             f"{label} must be non-negative, >= 0"
             f"{_sign_hint(hint, sign_hint)}; "
             f"got {flat[bad]} at flat index {bad} of {flat.size} value(s)",
-            code='value.negative')
+            code='value.negative', parameter=parameter)
 
 
 def refuse_depth_above_the_surface(depth, label: str) -> None:
@@ -583,7 +649,8 @@ def require_attenuation_in_range(value, label: str) -> None:
 
 def require_strictly_increasing(values: np.ndarray, label: str, *,
                                 min_step: float = 0.0,
-                                unit: str = 'm') -> None:
+                                unit: str = 'm',
+                                parameter: Optional[str] = None) -> None:
     """Raise ``ConfigurationError`` if ``values`` is not strictly
     monotonically increasing. Used to guard every range / depth axis that
     feeds into ``np.interp``, which silently produces garbage on unsorted
@@ -608,6 +675,8 @@ def require_strictly_increasing(values: np.ndarray, label: str, *,
     this one question the same way. Call it *after* a local monotonicity
     check that carries a domain-specific remediation hint: the local raise
     then answers the case it knows about and this backstops the empty axis.
+    ``parameter`` is the argument every refusal here carries as its
+    ``parameter``.
     """
     arr = np.asarray(values, dtype=float).ravel()
     if arr.size == 0:
@@ -621,7 +690,7 @@ def require_strictly_increasing(values: np.ndarray, label: str, *,
                 f"carrier makes the axis optional (a range axis of None is "
                 f"the range-independent form)."
             ),
-            code='axis.empty')
+            code='axis.empty', parameter=parameter)
     if arr.size == 1:
         return
     diffs = np.diff(arr)
@@ -631,7 +700,7 @@ def require_strictly_increasing(values: np.ndarray, label: str, *,
             f"{label} must be strictly increasing; "
             f"got {arr[bad]} >= {arr[bad + 1]} at index {bad + 1} "
             f"(axis length {arr.size})",
-            code='axis.not_increasing')
+            code='axis.not_increasing', parameter=parameter)
     if min_step > 0.0 and not np.all(diffs > min_step):
         bad = int(np.argmin(diffs))
         raise ConfigurationError(
@@ -640,7 +709,7 @@ def require_strictly_increasing(values: np.ndarray, label: str, *,
             f"({float(diffs[bad]):g} {unit} apart). "
             "The solver decks print this axis at that resolution, so the "
             "two samples collapse to one value in the file.",
-            code='axis.step_too_small')
+            code='axis.step_too_small', parameter=parameter)
 
 
 def require_positive_finite_scalar(value, who: str, name: str,
@@ -676,6 +745,55 @@ def require_positive_finite_scalar(value, who: str, name: str,
         raise ConfigurationError(refusal, code='value.not_positive',
                                  parameter=_parameter(name))
     return v
+
+
+def require_probability(values, who: str, parameter: str) -> np.ndarray:
+    """``values`` as a float64 array (0-d for one number) of probabilities,
+    each in the open interval (0, 1).
+
+    Read through :func:`require_real_array`, so a bool, text or a complex
+    value is refused as it refuses them; then any value at or outside 0 or
+    1, NaN included (the test is the admissible interval, negated), is
+    refused with ``code='probability.out_of_range'``. ``who`` names the
+    call and ``parameter`` its argument, in the message and as the
+    refusal's ``parameter``."""
+    arr = require_real_array(values, f"{who}: {parameter}",
+                             parameter=parameter)
+    inside = (arr > 0.0) & (arr < 1.0)
+    if not np.all(inside):
+        bad = (float(arr) if arr.ndim == 0
+               else np.unique(arr[~inside]).tolist())
+        raise ConfigurationError(
+            f"{who}: {parameter} must be in (0, 1); got {bad}.",
+            code='probability.out_of_range', parameter=parameter)
+    return arr
+
+
+def require_probability_scalar(value, who: str, parameter: str) -> float:
+    """``value``, argument ``parameter`` of call ``who``, as a float: one
+    real number (:func:`require_real_scalar`) in (0, 1)
+    (:func:`require_probability`)."""
+    return float(require_probability(
+        require_real_scalar(value, f"{who}: {parameter}",
+                            parameter=parameter), who, parameter))
+
+
+def require_operating_point(pd, pf, who: str) -> tuple:
+    """``(pd, pf)`` as floats, each a probability
+    (:func:`require_probability_scalar`), refusing ``P_D <= P_F``
+    (``operating_point.below_chance``): a detector at or below chance
+    carries no information, and a function that squares the deflection
+    would return for a swapped ``(pf, pd)`` exactly the answer of the
+    intended ``(pd, pf)``."""
+    pd = require_probability_scalar(pd, who, 'pd')
+    pf = require_probability_scalar(pf, who, 'pf')
+    if not pd > pf:
+        raise ConfigurationError(
+            f"{who}: pd must exceed pf (a detector at P_D <= P_F does no "
+            f"better than chance); got pd={pd:g}, pf={pf:g}. Check the "
+            f"argument order: pd comes first.",
+            code='operating_point.below_chance', parameter='pd')
+    return pd, pf
 
 
 def require_generator(rng, who: str):
@@ -737,15 +855,24 @@ def require_finite_signal(data, who: str, name: str = "data"):
         # np.isfinite as an object array and raises
         # "ufunc 'isfinite' not supported for the input types", which names
         # nothing the caller passed. The estimators here are array-in /
-        # array-out by design (DOCUMENTATION.md calls acoustic_signal and
-        # comms "pure computation"); `.data` is the documented bridge.
+        # array-out by design (acoustic_signal and comms are pure
+        # computation); `.data` is the documented bridge.
         what = type(data).__name__
-        bridge = (f"Pass {what}.data (and its .sample_rate); the times the "
-                  f"result gives then count from that array's first sample, "
-                  f"so add {what}.times[0] to read them on the record's own "
-                  f"time axis."
-                  if hasattr(data, "data") and hasattr(data, "coords")
-                  else "Pass a numeric array.")
+        coords = getattr(data, "coords", None)
+        if hasattr(data, "data") and coords is not None and "time" in coords:
+            bridge = (f"Pass {what}.data (and its .sample_rate); the times "
+                      f"the result gives then count from that array's first "
+                      f"sample, so add {what}.times[0] to read them on the "
+                      f"record's own time axis.")
+        elif hasattr(data, "data") and coords is not None:
+            # A spectrum or a field over space has a .data too, but no
+            # samples of a signal: a received spectrum's .sample_rate is
+            # the rate of the record it was transformed from.
+            bridge = (f"This {what} has no time axis, so its .data are not "
+                      f"the samples of a signal: pass those of a time "
+                      f"trace, its .data with its .sample_rate.")
+        else:
+            bridge = "Pass a numeric array."
         raise ConfigurationError(
             f"{who}: {name} must be a numeric array; got {what}, which numpy "
             f"holds as dtype=object. {bridge}",
@@ -803,22 +930,43 @@ def require_real_signal(data, who: str, *, ndim: int = 1,
 _MAX_CHANNELS_GUESSED = 64
 
 
-def normalize_axis(data, axis, who: str) -> int:
+def normalize_axis(data, axis, who: str, name: str = 'axis') -> int:
     """``axis`` as a non-negative index into the dimensions of ``data`` (an
-    array). Refuses an axis that is not an integer and one the array does
-    not have; a negative axis counts from the end."""
-    try:
-        requested = int(axis)
-    except (TypeError, ValueError) as exc:
+    array). Refuses an axis that is not a whole number
+    (:func:`whole_number_or_none`: ``0.5``, a bool, a string) and one the
+    array does not have; a negative axis counts from the end. ``name`` is
+    the caller's argument (``measurements_axis``)."""
+    requested = whole_number_or_none(axis)
+    if requested is None:
         raise ConfigurationError(
-            f"{who}: axis must be an integer; got {axis!r}.",
-            code='array_axis.not_an_integer', parameter='axis') from exc
+            f"{who}: {name} must be an integer; got {axis!r}.",
+            code='array_axis.not_an_integer', parameter=name)
     if not -data.ndim <= requested < data.ndim:
         raise ConfigurationError(
-            f"{who}: axis={requested} is not an axis of an array with "
+            f"{who}: {name}={requested} is not an axis of an array with "
             f"shape {data.shape}.",
-            code='array_axis.out_of_range', parameter='axis')
+            code='array_axis.out_of_range', parameter=name)
     return requested % data.ndim
+
+
+def normalize_axes(data, axis, who: str):
+    """``axis`` of a reduction that takes one axis or several, as
+    non-negative indices into the dimensions of ``data`` (an array):
+    ``None`` (every axis) stays ``None``, a tuple is each of its entries
+    through :func:`normalize_axis`, anything else one axis through it. A
+    tuple naming one axis twice is refused: it has no reduction to stand
+    for, and numpy's own refusal of it is untyped."""
+    if axis is None:
+        return None
+    if not isinstance(axis, tuple):
+        return normalize_axis(data, axis, who)
+    axes = tuple(normalize_axis(data, entry, who) for entry in axis)
+    if len(set(axes)) != len(axes):
+        raise ConfigurationError(
+            f"{who}: axis={axis!r} names the same axis twice (as indices "
+            f"{axes} of an array with shape {data.shape}).",
+            code='array_axis.repeated', parameter='axis')
+    return axes
 
 
 def _nyquist_check(frequency, sample_rate, who, what, consequence,
@@ -1012,6 +1160,18 @@ def steps_are_uniform(steps, step: float) -> bool:
     decider of whether an axis is uniform enough to transform as one."""
     return bool(np.allclose(np.asarray(steps, dtype=float), float(step),
                             rtol=UNIFORM_STEP_RTOL, atol=0.0))
+
+
+def is_uniform_ascending(values) -> bool:
+    """True when ``values`` is one axis of at least two values that ascends
+    in equal steps: a positive first step, which every other step equals
+    (:func:`steps_are_uniform`). The one test of an axis a transform or a
+    sweep indexes as ``first + k·step``."""
+    axis = np.asarray(values, dtype=float)
+    if axis.ndim != 1 or axis.size < 2:
+        return False
+    step = float(axis[1] - axis[0])
+    return step > 0 and steps_are_uniform(np.diff(axis), step)
 
 
 def rounded_down(value: float, digits: int) -> float:

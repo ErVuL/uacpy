@@ -518,7 +518,7 @@ def kraken_exe_above_seabed_notice(env, run_mode, *, backend, c_highs,
     seabed's speed (:func:`fluid_seabed_below_window`); else ``None``. A run
     whose binary and window were both derived says nothing: kraken.exe is the
     automatic backend for a fluid environment, and the ``backend`` docstring
-    and ``docs/models/kraken.md`` §3 state what it does there."""
+    and ``docs/reference/models/kraken.md`` §Gotchas state what it does there."""
     if backend != 'kraken' or not chosen:
         return None
     top = max(float(c) for c in c_highs)

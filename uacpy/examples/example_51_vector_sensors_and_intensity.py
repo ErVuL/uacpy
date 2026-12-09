@@ -12,7 +12,9 @@ the source and v_z positive down, like depth.
    the three velocity channels along the sensors' own axes (the sound
    travels along 30° from each sensor's x axis, so the source lies at
    210°), the direction of propagation read back from the mean intensity,
-   and one sensor's particle motion in the three planes.
+   and one sensor's particle motion in the three planes. The
+   same traces in north, east and down along the environment's transect, and
+   the 40 m sensor pitched 10° nose up, whose flow reads 10° more downward.
 2. The band-averaged active intensity on a display grid: the mean flow of
    power, away from the source and along the guide.
 3. One tone on a plain fine grid, derived without a stencil: the pressure
@@ -26,15 +28,19 @@ the source and v_z positive down, like depth.
 5. The impedance check: summed over depth, band and range, |p|/(ρc|v_r|) is
    1/sqrt of the energy-weighted mean of cos²θ_n over the modes' grazing
    angles θ_n, so between 1 and c_b/c_w; the bottom loss brings it toward 1
-   with range.
+   with range. The velocity records the medium of its cells, so the ρc·v of
+   every sensor and the ratio p/v_r need no impedance of their own.
 
 Uses: Receiver.with_gradient_stencil · Kraken(n_mesh=) · RunMode.BROADBAND ·
 Field.particle_velocity · PropagationModel.projected_environment ·
 VectorField.synthesize_time_series · VectorField.to_sensor_axes ·
+VectorField.to_north_east_down · Environment(transect=) ·
 VectorField.intensity(average='band' / 'time') ·
-VectorField.reactive_intensity · VectorField.window ·
+VectorField.reactive_intensity · VectorField.azimuth · VectorField.window ·
 VectorField.at ·
-plot_vector_traces(show_hodograph=, impedance=) ·
+VectorField.in_pressure_units · VectorField.specific_impedance ·
+VectorField.characteristic_impedance ·
+plot_vector_traces(show_hodograph=) ·
 plot_intensity(background='tl') · plot_vector_field(style='levels') ·
 Scooter · acoustics.critical_angle_deg ·
 acoustic_signal.lfm_chirp
@@ -59,20 +65,21 @@ SOURCE_DEPTH = 25.0                                   # m
 env = uacpy.Environment(
     name='Pekeris waveguide', bathymetry=DEPTH, ssp=C_WATER,
     bottom=uacpy.BoundaryProperties(sound_speed=C_SEABED, density=1.5,
-                                    attenuation=0.5))
-RHO_C = 1000.0 * env.water_density * C_WATER          # Pa·s/m, ρ in kg/m³
+                                    attenuation=0.5),
+    transect=((45.0, -5.0), (45.0, -3.73)))           # 99.9 km due east
 band = np.arange(100.0, 301.0, 1.0)                   # Hz: a 1 s record
 h = C_WATER / band.max() / 50                         # λ/50 at 300 Hz: 0.1 m
 
 # ── 1. Four vector sensors at 3 km, a shaded LFM pulse ──────────────────────
-source = uacpy.Source(depths=SOURCE_DEPTH, frequencies=band)  # the BROADBAND band
+source = uacpy.Source(depths=SOURCE_DEPTH,
+                      frequencies=band)               # the BROADBAND band
 SENSOR_RANGE = 3000.0                                 # m
 sensors = uacpy.Receiver(depths=[20.0, 40.0, 60.0, 80.0],
                          ranges=[SENSOR_RANGE])
 stencil = sensors.with_gradient_stencil(depth_spacing=h, range_spacing=h)
 # Kraken interpolates its modes between mesh points: 57 points per wavelength
 # keep the depth gradient within the derivation's 0.5 dB in every bin. n_mesh
-# is the count at the deck's frequency, the Source's first; Kraken scales it
+# is the count at the deck's frequency, the band's lowest; Kraken scales it
 # with f across the band.
 kraken = uacpy.Kraken(n_mesh=int(np.ceil(57 * DEPTH * band[0] / C_WATER)))
 H = kraken.run(env, source, stencil, uacpy.RunMode.BROADBAND)
@@ -92,22 +99,39 @@ chirp = chirp * np.hanning(chirp.size)
 traces = vs.synthesize_time_series(source_waveform=chirp, sample_rate=RATE)
 # bearing_deg: the direction the sound travels, from the sensors' x axis
 xyz = traces.to_sensor_axes(bearing_deg=30.0)
+# The velocity recorded ρ and c at each sensor: ρc·v is in Pa, like p
+pa = xyz.in_pressure_units()
 for depth in sensors.depths:
     peak = {name: np.max(np.abs(part.data))
-            for name, part in xyz.at(depth=depth).parts.items()}
+            for name, part in pa.at(depth=depth).parts.items()}
     print(f"  sensor at {depth:2.0f} m: peak p {peak['pressure'] * 1e3:.3f} "
-          f"mPa, ρc·v x/y/z {RHO_C * peak['x'] * 1e3:.3f} / "
-          f"{RHO_C * peak['y'] * 1e3:.3f} / {RHO_C * peak['z'] * 1e3:.3f} mPa")
+          f"mPa, ρc·v x/y/z {peak['x'] * 1e3:.3f} / "
+          f"{peak['y'] * 1e3:.3f} / {peak['z'] * 1e3:.3f} mPa")
 # The time-averaged intensity points the way the energy goes
 flow = xyz.intensity(average='time')
-heading = np.degrees(np.arctan2(np.sum(flow.y.data), np.sum(flow.x.data)))
+heading = flow.azimuth().at(depth=40.0).data.item()   # degrees, x toward y
 print(f"  energy propagates along {heading:.2f}° from the sensors' x axis; "
       f"the source lies at {(heading + 180.0) % 360.0:.2f}°")
 
+# The 30° traces turned to north, east and down: the run recorded the
+# transect, whose compass bearing at 3 km is 89.58°
+ned = xyz.to_north_east_down()
+compass = ned.intensity(average='time').azimuth().at(depth=40.0).data.item()
+print(f"  along the transect the energy goes toward {compass:.2f}° from "
+      f"north (orientation {ned.orientation!r})")
+# The 40 m sensor heading along the flow, pitched 10° nose up: the flow
+# reads 10° more downward than for the level sensor
+level = ned.at(depth=40.0)
+tilted = level.rotate_axes(yaw_deg=compass, pitch_deg=10.0)
+level_flow = level.intensity(average='time').declination().data.item()
+tilted_flow = tilted.intensity(average='time').declination().data.item()
+print(f"  flow declination: level {level_flow:.2f}°, "
+      f"pitched 10° nose up {tilted_flow:.2f}°")
+
 t_direct = SENSOR_RANGE / C_WATER                     # 2 s: the first arrival
+# ρc·v in Pa: the channels on the pressure's scale
 fig, axes = plot_vector_traces(
-    xyz.window(time=(t_direct - 0.05, t_direct + 0.35)), impedance=RHO_C,
-    figsize=(12, 8),
+    pa.window(time=(t_direct - 0.05, t_direct + 0.35)), figsize=(12, 8),
     title='Four vector sensors at 3 km: a shaded LFM 150-250 Hz travelling '
           'along 30°')
 fig.savefig(OUT / 'example_51a_vector_sensor_traces.png', dpi=150,
@@ -123,12 +147,23 @@ first = one.pressure.window(time=(t_direct, t_direct + 0.1))
 t_peak = first.coords['time'][np.argmax(np.abs(first.data))]
 fig, axes = plot_vector_traces(
     one.window(time=(t_peak - 0.01, t_peak + 0.01)), show_hodograph=True,
-    impedance=RHO_C, figsize=(13, 7),
+    figsize=(13, 7),
     title='The sensor at 40 m, 20 ms of the first arrival')
 fig.savefig(OUT / 'example_51b_particle_motion.png', dpi=150,
             bbox_inches='tight')
 plt.close(fig)
 print(f"wrote {OUT / 'example_51b_particle_motion.png'}")
+
+# The same motion in north, east and down: the top view is north across and
+# east down, so the motion lies along east
+fig, axes = plot_vector_traces(
+    ned.at(depth=40.0).window(time=(t_peak - 0.01, t_peak + 0.01)),
+    show_hodograph=True, figsize=(13, 7),
+    title='The sensor at 40 m in north, east and down')
+fig.savefig(OUT / 'example_51h_north_east_down_motion.png', dpi=150,
+            bbox_inches='tight')
+plt.close(fig)
+print(f"wrote {OUT / 'example_51h_north_east_down_motion.png'}")
 
 # ── 2. Band-averaged active intensity on a display grid ─────────────────────
 # Every 1 Hz bin weighs the same (a flat source spectrum); for the mean to
@@ -237,8 +272,10 @@ print(f"  1 <= sqrt(Σ|p|² / Σ(ρc|v_r|)²) <= c_b/c_w = "
       f"{critical_angle_deg(C_SEABED, C_WATER):.1f}°")
 for near, far in ((500.0, 2000.0), (2500.0, 5000.0), (5500.0, 10000.0)):
     cut = vs_map.window(range=(near, far))
-    p, rho_c_v = cut.pressure.p, RHO_C * cut.radial.data
+    p, rho_c_v = cut.pressure.p, cut.in_pressure_units().radial.data
     ratio = np.sqrt(np.sum(np.abs(p) ** 2) / np.sum(np.abs(rho_c_v) ** 2))
-    cells = np.abs(p) / np.abs(rho_c_v)
+    # p/v_r of every cell over ρc of its medium (depth, range, frequency)
+    cells = (np.abs(cut.specific_impedance()['radial'].data)
+             / cut.characteristic_impedance().data[..., None])
     print(f"  {near / 1e3:4.1f}-{far / 1e3:4.1f} km: {ratio:.4f} (cell by "
           f"cell {cells.min():.2f} to {cells.max():.2f})")

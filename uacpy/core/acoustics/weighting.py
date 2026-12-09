@@ -58,7 +58,7 @@ import numpy as np
 
 from uacpy.core.exceptions import ConfigurationError
 from uacpy.core._validate import (
-    refuse_non_finite_samples, require_positive_finite_scalar)
+    normalize_axis, refuse_non_finite_samples, require_positive_finite_scalar)
 from uacpy.core._weighting_inputs import warn_table_leaves_energy_out
 
 __all__ = ['EXPOSURE_THRESHOLDS', 'HEARING_GROUPS', 'WEIGHTING_PARAMS',
@@ -101,6 +101,10 @@ def _nmfs_group_note(group):
 # Tw = C + K (the discussion of their Eqs. 2-3); C + K rounds to Table 6's
 # TTS column in all eight groups (HF: 1.20 + 177 = 178.2, Table 6: 178).
 # The thresholds themselves are :data:`EXPOSURE_THRESHOLDS`.
+#: Southall et al. (2019) Table 5 parameters per hearing group
+#: (:data:`HEARING_GROUPS`): ``a``, ``b``, ``f1`` and ``f2`` (kHz), ``C``
+#: and ``K`` (dB); :func:`~uacpy.acoustics.auditory_weighting` reads all
+#: but ``K``.
 WEIGHTING_PARAMS = _SouthallGroups({
     "LF":  {"a": 1.0, "b": 2, "f1": 0.20, "f2": 19.0,  "C": 0.13, "K": 179},
     "HF":  {"a": 1.6, "b": 2, "f1": 8.8,  "f2": 110.0, "C": 1.20, "K": 177},
@@ -194,21 +198,40 @@ def _hearing_group(group, who):
 
 
 def auditory_weighting(frequency, group):
-    """Auditory weighting ``W(f)`` [dB] at ``frequency`` [Hz] for a hearing group.
+    """Return the Southall et al. (2019) auditory weighting (dB) of a hearing group.
 
-    ``group`` is one of :data:`HEARING_GROUPS` (e.g. ``"LF"``, ``"VHF"``,
-    ``"PCW"``), in Southall et al. (2019)'s naming: a harbour porpoise, NMFS
-    (2018) "HF", is ``"VHF"`` here. The peak of the function is 0 dB to
-    within 0.006 dB, and the rest of the curve is below it: Table 5 rounds
-    ``C`` to two decimals, which leaves the peaks between -0.003 dB (PCW)
-    and +0.006 dB (OCA).
+    Peaks at 0 dB to within 0.006 dB. Names are Southall's: NMFS (2018) "HF",
+    the harbour porpoise, is ``'VHF'`` here.
 
     Parameters
     ----------
     frequency : float or array_like
-        Frequency (Hz).
+        Frequency, Hz, above 0.
     group : str
-        A hearing group of :data:`HEARING_GROUPS`.
+        A hearing group of :data:`~uacpy.noise.HEARING_GROUPS`, in any case.
+
+    Returns
+    -------
+    ndarray
+        The weighting, dB, the shape of ``frequency``.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown group, an NMFS-only group name (the
+        message names its Southall group), a frequency not above 0 or not
+        finite, no frequency.
+
+    See Also
+    --------
+    frequency_weighting : Any weighting form the package accepts.
+    weighted_pressure : A record filtered by a weighting.
+
+    Examples
+    --------
+    >>> from uacpy.acoustics import auditory_weighting
+    >>> round(float(auditory_weighting(2000.0, 'VHF')), 1)
+    -26.9
     """
     p = WEIGHTING_PARAMS[_hearing_group(group, "auditory_weighting")]
     f = np.asarray(frequency, dtype=float) / 1000.0        # Hz -> kHz
@@ -230,32 +253,42 @@ def auditory_weighting(frequency, group):
 
 
 def frequency_weighting(frequency, weighting):
-    """``W(f)`` in dB of any weighting uacpy accepts, at ``frequency`` (Hz).
+    """Return the weighting (dB) at ``frequency`` of any weighting form the package accepts.
 
-    One door for the three forms ``weighting=`` takes everywhere: a hearing
-    group of :data:`HEARING_GROUPS` (:func:`auditory_weighting`), a function
-    ``W(frequency) -> dB``, or a ``(frequencies, W_dB)`` table,
-    interpolated linearly in log-frequency. The result is ``-inf`` wherever
-    the weighting carries no weight: at DC and below, and outside a table.
+    A hearing group, a function or a table interpolated linearly in
+    log-frequency; ``-inf`` where it carries no weight (at and below 0 Hz,
+    outside a table).
 
     Parameters
     ----------
     frequency : float or array_like
-        Frequency (Hz).
+        Frequency, Hz.
     weighting : str, callable or (array_like, array_like)
-        The weighting.
+        A hearing group of :data:`~uacpy.noise.HEARING_GROUPS`, a function
+        ``W(frequency) -> dB`` or a ``(frequencies, W_dB)`` table.
 
     Returns
     -------
     ndarray
-        ``W(f)`` in dB, shaped like ``frequency``.
+        The weighting, dB, shaped like ``frequency``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``weighting.not_a_gain`` (NaN or ``+inf`` dB). Without a code: an
+        unknown group, a function that fails on an array, a table that is not
+        two 1-D arrays of positive increasing frequencies, any other type.
+
+    See Also
+    --------
+    auditory_weighting : The hearing-group curves.
 
     Examples
     --------
-    >>> import numpy as np
+    >>> from uacpy.acoustics import frequency_weighting
     >>> table = ([100.0, 1000.0], [-20.0, 0.0])
-    >>> frequency_weighting([50.0, 100.0, 316.2, 1000.0, 2000.0], table)
-    array([-inf, -20., -10.,   0., -inf])
+    >>> frequency_weighting([50.0, 316.2, 1000.0], table).round(1).tolist()
+    [-inf, -10.0, 0.0]
     """
     f = np.asarray(frequency, dtype=float)
     w = np.full(f.shape, -np.inf)
@@ -268,7 +301,24 @@ def frequency_weighting(frequency, weighting):
 
 def _weighting_dB(weighting, frequency, who):
     """``W(f)`` in dB of any accepted ``weighting`` at positive
-    ``frequency`` (Hz); ``-inf`` where it carries no weight."""
+    ``frequency`` (Hz); ``-inf`` where it carries no weight. NaN and
+    ``+inf`` are no weighting and are refused here, the one place a
+    weighting is evaluated, so no caller meets them."""
+    w = _evaluate_weighting(weighting, frequency, who)
+    not_a_gain = np.isnan(w) | (w == np.inf)
+    if np.any(not_a_gain):
+        raise ConfigurationError(
+            f"{who}: the weighting returned NaN or +inf dB at "
+            f"{int(np.count_nonzero(not_a_gain))} frequencies; a weighting "
+            f"is a finite gain in dB, or -inf where a frequency does not "
+            f"count.", code='weighting.not_a_gain', parameter='weighting')
+    return w
+
+
+def _evaluate_weighting(weighting, frequency, who):
+    """The values of ``weighting`` at positive ``frequency`` (Hz), as
+    given: a hearing group's curve, a function's output or a table
+    interpolated in log-frequency (``-inf`` outside it)."""
     if isinstance(weighting, str):
         _hearing_group(weighting, who)
         return auditory_weighting(frequency, weighting)
@@ -315,15 +365,8 @@ def _weighting_gain(weighting, frequency, who):
     positive = f > 0.0
     if not np.any(positive):
         return gain
-    w = _weighting_dB(weighting, f[positive], who)
-    # -inf is "no weight"; NaN and +inf are not a weighting at all.
-    if np.any(np.isnan(w) | (w == np.inf)):
-        raise ConfigurationError(
-            f"{who}: the weighting returned NaN or +inf dB at "
-            f"{int(np.count_nonzero(np.isnan(w) | (w == np.inf)))} "
-            f"frequencies; a weighting is a finite gain in dB, or -inf "
-            f"where a frequency does not count.")
-    gain[positive] = 10.0 ** (w / 10.0)
+    gain[positive] = 10.0 ** (_weighting_dB(weighting, f[positive], who)
+                              / 10.0)
     return gain
 
 
@@ -431,54 +474,55 @@ def _real_pressure(x, complex_record, who):
 
 def weighted_pressure(pressure, sample_rate, weighting, *, axis=-1,
                       complex_record=None):
-    """The frequency-weighted pressure ``p_w(t)`` of a record.
+    """Return the frequency-weighted pressure of a record.
 
-    The record's spectrum is multiplied by ``10**(W/20)``, a zero-phase
-    filter, so ``p_w`` stays time-aligned with ``pressure``. Its level is
-    the weighted level: ``sound_exposure_level(weighted_pressure(p, fs,
-    'LF'), fs)`` is the LF-weighted sound exposure level of Southall et al.
-    (2019), which ``sound_exposure_level(p, fs, weighting='LF')`` computes
-    without holding ``p_w``. Any weighting of your own, A-weighting
-    included, works the same way.
-
-    A record whose FFT fits in about 128 MB is filtered in one piece,
-    exactly, on an FFT grid of 1 Hz or finer whatever the record's length.
-    A longer one is filtered in blocks that read 1 s past each edge, so the
-    joins are exact above a few hertz. A ``np.memmap`` is read one block at
-    a time; the output is a full array. The weighting spreads a little past
-    the first and last samples. That spread is not returned, but the
-    weighted SEL counts its energy.
+    A zero-phase filter, time-aligned with ``pressure``; its exposure is the
+    weighted exposure. A long record or a ``np.memmap`` is filtered in blocks.
 
     Parameters
     ----------
     pressure : array_like
-        Pressure record (Pa), time along ``axis``. Real, or analytic with
-        ``complex_record='analytic'`` (the pressure is the real part).
+        Pressure record, Pa, time along ``axis``: real, or analytic with
+        ``complex_record='analytic'``.
     sample_rate : float
-        Sample rate (Hz).
+        Sample rate, Hz.
     weighting : str, callable or (array_like, array_like)
-        A hearing group of :data:`HEARING_GROUPS`; a function
-        ``W(frequency) -> dB``; or a ``(frequencies, W_dB)`` table,
-        interpolated linearly in log-frequency, outside which a frequency
-        carries no weight. DC carries no weight in any form.
-    axis : int, default -1
-        The time axis; every other axis is filtered alongside.
+        A hearing group of :data:`~uacpy.noise.HEARING_GROUPS`, a function
+        ``W(frequency) -> dB`` or a ``(frequencies, W_dB)`` table; 0 Hz
+        carries no weight.
+    axis : int, optional
+        The time axis. Default is -1.
     complex_record : {'analytic'}, optional
-        Required for a complex record; see
-        :func:`~uacpy.core.acoustics.sound_exposure_level`. A baseband
-        record is refused: the weighting needs the true frequency.
+        Required for a complex record; a baseband one is refused. Default is
+        None.
 
     Returns
     -------
     ndarray
-        ``p_w``, real, shaped like ``pressure``.
+        The weighted pressure, Pa, real, shaped like ``pressure``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite`` (``sample_rate``);
+        ``array_axis.not_an_integer``, ``array_axis.out_of_range``;
+        ``weighting.not_a_gain``. Without a code: an empty record, a complex
+        record that is not analytic, an unknown group or malformed weighting.
+
+    Warns
+    -----
+    ValidityWarning
+        A weighting table that leaves more than half of the energy outside
+        its span.
+
+    See Also
+    --------
+    sound_exposure_level : The weighted exposure without holding the result.
 
     Examples
     --------
-    A 2 kHz tone loses ``W(2 kHz)`` = 26.9 dB of level under the
-    very-high-frequency-cetacean weighting:
-
     >>> import numpy as np
+    >>> from uacpy.acoustics import weighted_pressure
     >>> fs = 48000.0
     >>> t = np.arange(int(fs)) / fs
     >>> p = np.sin(2 * np.pi * 2000.0 * t) * np.hanning(t.size)
@@ -489,8 +533,9 @@ def weighted_pressure(pressure, sample_rate, weighting, *, axis=-1,
     who = "weighted_pressure"
     fs = require_positive_finite_scalar(sample_rate, who, "sample_rate",
                                         " Hz")
-    x = np.moveaxis(_real_pressure(np.asarray(pressure), complex_record, who),
-                    axis, -1)
+    x = np.asarray(pressure)
+    axis = normalize_axis(x, axis, who)
+    x = np.moveaxis(_real_pressure(x, complex_record, who), axis, -1)
     if x.size == 0:
         raise ConfigurationError(f"{who}: the record is empty.")
     rows = x.reshape(-1, x.shape[-1])

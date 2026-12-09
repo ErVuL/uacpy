@@ -582,8 +582,8 @@ class TestTextReaderTotality:
 
 
 class TestTypedFormatErrorWrapsParseErrorsOnly:
-    """The ``typed_format_error`` conversion set is deliberately narrow
-    (docs/guide/io.md §8): ``AttributeError`` / ``TypeError`` / ``NameError``
+    """The ``typed_format_error`` conversion set is deliberately narrow:
+    ``AttributeError`` / ``TypeError`` / ``NameError``
     raised inside a reader signal a uacpy defect, not a bad file, so they
     surface with their original type — never dressed as ``FileFormatError``.
     Pinned on synthetic decorated readers, the same registration every real

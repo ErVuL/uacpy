@@ -18,7 +18,6 @@ from uacpy.core.environment import (
 from uacpy.core.source import Source
 from uacpy.core.receiver import Receiver
 from uacpy.core.results import Field, PhaseReference
-from uacpy.core.constants import NO_ENERGY_DB
 from uacpy.core.run_settings import _ON_SAMPLE
 from uacpy.core.exceptions import (
     ConfigurationError, FallbackWarning, FileFormatError, ModelExecutionError,
@@ -55,9 +54,7 @@ from uacpy.models.ram._domain import (
     water_attenuation_block,
 )
 from uacpy.models.ram._band import (
-    broadband_frequencies,
     report_band_grid_cost,
-    requested_broadband_bins,
     resolve_broadband_grid,
 )
 from uacpy.models.ram._stability import (
@@ -186,35 +183,28 @@ def resolve_collins_tl(env, source, receiver, kind: str, *,
 
 
 def resolve_collins_band(env, source, receiver, kind: str, *,
-                          require_uniform: bool = True,
                           notices=None, knobs, log) -> dict:
     """Stage 3 of a Collins BROADBAND / TIME_SERIES run: one launch per
     frequency, every one on the band's grid.
 
-    A caller-supplied frequency array is marched bin for bin, in the order
-    given (the band's edges are its smallest and largest bins); otherwise
-    the vector matches mpiramS's convention: ``fc`` from
-    :func:`_band.resolve_broadband_grid`, half-bandwidth ``fc/Q`` (the band
-    spans ``2·fc/Q``) and frequency resolution ``df = 1/T``.
-    ``require_uniform=False`` (BROADBAND) accepts a non-uniform array,
-    which only the TIME_SERIES synthesis cannot use.
+    The band (``source.frequencies``) is marched bin for bin, ascending
+    as a run lists it (the band's edges are its first and last bins); the
+    ``(fc, Q, T)`` sweep :func:`_band.resolve_broadband_grid` derives from
+    it is recorded, half-bandwidth ``fc/Q`` and frequency resolution
+    ``df = 1/T``, as mpiramS would march it. A non-uniform band, which
+    only a BROADBAND Source can list, is marched as it is; a TIME_SERIES
+    band is the uniform grid the source waveform implies
+    (:func:`~uacpy.models._band.time_series_band`).
 
     ``rams_rotation_angle_deg`` may be a callable; when it is, ``theta`` is
     resolved per frequency by ``_stability.theta_for_freq`` — useful when the
     elastic stability angle has to vary across the band.
     """
-    fc, Q_used, T_used = resolve_broadband_grid(
-        source, require_uniform=require_uniform, notices=notices, knobs=knobs,
-        log=log)
+    fc, Q_used, T_used = resolve_broadband_grid(source, log=log)
     # The Python-side loop has no uniform-count constraint (unlike the
-    # Fortran sweep), so when the caller supplied an explicit frequency
-    # array march exactly the requested bins and no others. A
-    # non-uniform array has no (fc, Q, T) description (Q_used is None).
-    target = requested_broadband_bins(source, knobs=knobs)
-    if target is not None:
-        frequencies = np.asarray(target, dtype=float)
-    else:
-        frequencies = broadband_frequencies(fc, Q_used, T_used)
+    # Fortran sweep), so it marches exactly the band's bins and no others.
+    # A non-uniform band has no (fc, Q, T) description (Q_used is None).
+    frequencies = np.atleast_1d(np.asarray(source.frequencies, dtype=float))
     if Q_used is not None:
         bw = fc / Q_used
         df = 1.0 / T_used
@@ -956,7 +946,9 @@ def mark_non_finite_collins_samples(raw: dict, env: Environment,
     as NaN or inf — in ``tl.grid`` or ``pcomplex.bin`` — marked no-data,
     warning on what was marked — or, given a ``reports`` list, appending
     what was marked to it for one warning over a whole band
-    (:func:`warn_on_non_finite_collins_samples`).
+    (:func:`warn_on_non_finite_collins_samples`). An infinite TL beside an
+    exact zero pressure is that zero's loss, a cell with no energy, and is
+    kept.
 
     Every finite sample is the engine's own value, bit for bit, however
     far below 0 dB its TL lies. No level separates a diverged march from a
@@ -969,11 +961,14 @@ def mark_non_finite_collins_samples(raw: dict, env: Environment,
     twice the 1 m level, out to ``r = theta_c / (2*z_b)`` (metres), 1.7 m
     in a 0.3 m guide with ``theta_c = 60 deg``. The exact zero at the
     z = 0 pressure-release node is a boundary value too (the shared
-    ``transmission_loss_dB`` floor reports it as the one no-energy level).
+    ``transmission_loss_dB`` reports it as the one no-energy loss, +inf).
     """
     tl_raw = np.asarray(raw['tl'], dtype=float)
     psi_raw = np.asarray(raw['pcomplex'], dtype=np.complex128)
-    invalid = ~np.isfinite(tl_raw) | ~np.isfinite(psi_raw)
+    # An infinite TL is the loss of an exact zero pressure and nothing
+    # else: beside a non-zero one it is a sample the march lost.
+    invalid = (~np.isfinite(psi_raw) | np.isnan(tl_raw)
+               | (np.isinf(tl_raw) & (psi_raw != 0)))
     n_invalid = int(np.count_nonzero(invalid))
     if n_invalid:
         note = ""
@@ -1288,19 +1283,18 @@ def prepend_surface_node(depths, tl, pcomplex):
     the sea surface falls outside the interpolator's grid. The surface is
     pressure-release in every Collins backend, so the node carries no
     energy — an exact boundary value, not an extrapolation. The pressure
-    is written as a literal zero and the TL as what the shared
-    ``transmission_loss_dB`` floor turns that zero into, so this row reports
-    the same no-energy level as every other model's, and no wrapper
-    invents one of its own.
+    is written as a literal zero and the TL as the ``+inf`` the shared
+    ``transmission_loss_dB`` gives that zero, so this row reports the same
+    no-energy loss as every other model's, and no wrapper invents one of
+    its own.
     """
     depths = np.asarray(depths, dtype=float)
     if depths.size == 0 or depths[0] <= 0.0:
         return depths, tl, pcomplex
     n_r = np.asarray(tl).shape[1]
-    no_energy_dB = NO_ENERGY_DB
     return (
         np.concatenate([[0.0], depths]),
-        np.vstack([np.full((1, n_r), no_energy_dB), np.asarray(tl)]),
+        np.vstack([np.full((1, n_r), np.inf), np.asarray(tl)]),
         np.vstack([np.zeros((1, n_r), dtype=np.complex128),
                    np.asarray(pcomplex)]),
     )

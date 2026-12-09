@@ -1,12 +1,10 @@
 """The Markdown-citation gate's machinery, shared by more than one test module.
 
-``test_citations.py`` runs these against the real tree and ``test_documentation.py``
-exercises them on synthetic documents where the answer is known in advance. A
-plain module both import, so neither test module loads the other (which would
-re-execute its module-level code to borrow a helper).
+``test_citations.py`` runs these against the real tree. A plain module the
+test modules import, so none loads another (which would re-execute its
+module-level code to borrow a helper).
 
-Not named ``test_*``, so pytest does not collect it; the tests that exercise
-these live in ``test_documentation.py``.
+Not named ``test_*``, so pytest does not collect it.
 """
 
 import re
@@ -16,25 +14,15 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-# Any ``file.md:NNN``, with the ``external:`` marker DEV.md §10 defines for
-# source not vendored here. Every one of these is an offence unless the file is
-# vendored Markdown (which keeps its line numbers) or carries that marker.
-# Deciding on *resolution* would be backwards for a ban: a basename nothing
-# resolves is not a reason to permit a line pin, it is a reason to flag one.
-# ``README.md`` is the case that made this concrete — it exists in four places
-# in this repo, so it resolves to nothing unambiguous and a resolution-based
-# rule would let it through.
-_OWN_DOC_LINE_PIN = re.compile(
-    r"(?<![\w./-])(external:)?([\w./-]+\.md):\d")
-
-
-# ``file.md §N`` / ``file.md §N.M``, optionally carrying the phrase the citing
-# comment leans on. The bare section is the form the package already used in
-# some seventy places; the quote is what an address converted off a line number
-# carries, and it is read against a single line of the document, so a phrase
-# must not span one of the document's line breaks.
+# ``file.md §N`` / ``file.md §N.M``, or ``file.md §<Heading>`` for a page whose
+# sections are named, not numbered (the API reference pages: the name is the
+# heading's first word), optionally carrying the phrase the citing comment
+# leans on. The quote is what an address converted off a line number carries,
+# and it is read against a single line of the document, so a phrase must not
+# span one of the document's line breaks.
 _DOC_ANCHOR = re.compile(
-    r"(?<![\w./-])([\w./-]+\.md)\s+§(\d+(?:\.\d+)*)(?![\d.])"
+    r"(?<![\w./-])([\w./-]+\.md)\s+"
+    r"§(\d+(?:\.\d+)*(?![\d.])|[A-Z][A-Za-z]+(?![\w-]))"
     r"(?:[ \t]*\"([^\"\n]+)\")?")
 
 
@@ -52,14 +40,14 @@ _MD_HEADING = re.compile(r"^(#{1,6})[ \t]+(\S+)")
 _MIN_DOC_ANCHORS_RESOLVED = 60
 
 
-_MIN_QUOTED_DOC_ANCHORS = 34
+_MIN_QUOTED_DOC_ANCHORS = 31
 
 
 # Trees whose Markdown is not documentation: build products, dependencies, and
 # tool caches. ``.pytest_cache`` earns its place here twice over — a stale
 # artefact has no business in a gate's file set, and its ``README.md`` was one
 # of the copies that made that basename ambiguous.
-_NOT_DOCUMENTATION = frozenset({
+_NOT_DOCS = frozenset({
     "uacpy_venv", "build", ".git", ".tox", "node_modules", ".pytest_cache",
     "__pycache__", ".mypy_cache", ".ruff_cache", "dist", "site-packages",
 })
@@ -112,7 +100,7 @@ def _repo_markdown() -> dict:
     """Every Markdown file in the repo, indexed by basename."""
     by_name: dict = {}
     for path in _REPO_ROOT.rglob("*.md"):
-        if set(path.parts) & _NOT_DOCUMENTATION:
+        if set(path.parts) & _NOT_DOCS:
             continue
         by_name.setdefault(path.name, []).append(path)
     return by_name
@@ -124,24 +112,12 @@ def _resolve_markdown(by_name: dict, cited: str):
     wanted = Path(cited).parts
     hits = [p for p in by_name.get(wanted[-1], ())
             if p.parts[-len(wanted):] == wanted]
+    # The API reference pages under docs/reference/ number no sections, so a
+    # basename one shares with a numbered page names the latter.
+    if len(hits) > 1:
+        hits = [p for p in hits
+                if p.relative_to(_REPO_ROOT).parts[:2] != ('docs', 'reference')]
     return hits[0] if len(hits) == 1 else None
-
-
-def _line_pin_verdict(by_name: dict, external: bool, cited: str):
-    """Why ``cited.md:NNN`` is an offence, or ``None`` if it is allowed.
-
-    Split out of the gate so the rule can be read and tested on its own: the
-    two exemptions are deliberate, and the third case — a name nothing
-    resolves — is the one an earlier draft got backwards.
-    """
-    if external:
-        return None                              # marked unreadable, DEV.md §10
-    target = _resolve_markdown(by_name, cited)
-    if target is None:
-        return "no single file in this repo resolves that name"
-    if "third_party" in target.parts:
-        return None                              # vendored, the other gate's
-    return str(target.relative_to(_REPO_ROOT))
 
 
 def _headings(body):

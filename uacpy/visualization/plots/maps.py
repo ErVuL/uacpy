@@ -179,85 +179,97 @@ def plot_bathymetry_map(
     show_colorbar: bool = True,
     **mpl_kw,
 ):
-    """Plot a fetched bathymetry grid as a geographic map.
+    """Plot a bathymetry grid as a geographic map, shaded relief under a lat/lon graticule.
 
-    Takes the :class:`~uacpy.data.BathyGrid` :func:`uacpy.data.fetch_bathy_grid`
-    returns, or its arrays: ``lats`` / ``lons`` the 1-D axes and ``depth`` the
-    ``(n_lat, n_lon)`` array (``NaN`` = land). The map has a labelled
-    lat/lon graticule (``graticule`` labelled spacing, ``graticule_minor`` fine
-    unlabelled spacing — ``None`` on either disables that layer, and ``None`` on
-    ``graticule`` leaves the map with no tick labels) and an optional A→B
-    ``transect``.
-
-    With ``basemap=True`` (default) the coastline is drawn from **Natural Earth**
-    land polygons — *public domain*: no licence, no attribution, no usage limits.
-    ``coastline_resolution`` is ``'110m'`` / ``'50m'`` (default) / ``'10m'``.
-    ``basemap=False`` draws a plain lon/lat grid.
-
-    ``relief=True`` (default) renders **shaded relief** (hillshade, exaggeration
-    ``relief_exag``) so real seafloor texture shows instead of a smooth dome;
-    ``relief=False`` is a flat colormap. ``contours`` overlays labelled depth
-    contour lines: ``True`` for the default set (30 isobaths, 0–5800 m every
-    200 m), or the depths (m) to draw — a number is one isobath, a sequence
-    several, as on every map plotter; ``None`` (default) draws none.
-    Explicit depths follow the rule of every map plotter: one outside the
-    map's depth range is reported in one warning and the others are drawn.
-
-    ``aspect`` overrides the axes aspect ratio: ``None`` (default) uses the
-    equirectangular correction (``1/cos(lat)``); pass a number (e.g. ``1`` for
-    equal degree-per-unit scaling) or any Matplotlib aspect value.
-
-    ``show_data_credit`` adds a licence-required data-source credit to the
-    footnote of the figure the map is drawn in (its own, or the one ``ax``
-    belongs to). ``True`` (the default) credits a ``BathyGrid``'s own
-    ``provenance``; bare arrays carry none, so with them pass an
-    ``Environment`` / ``Result`` / list of ``DataSource`` / strings.
-
-    Returns ``(fig, ax)``.
+    The BathyGrid of :func:`uacpy.data.fetch_bathy_grid`, or its three arrays.
 
     Parameters
     ----------
     lats : BathyGrid or array_like
-        The grid itself, or its 1-D latitude axis (deg).
+        The grid, or its 1-D latitude axis (deg).
     lons : array_like, optional
-        The 1-D longitude axis (deg), with array input.
+        The 1-D longitude axis (deg), with array input. Default is None.
     depth : ndarray, optional
-        ``(n_lat, n_lon)`` depths (m, positive down; ``NaN`` is land), with
-        array input.
+        ``(n_lat, n_lon)`` depths (m, positive down, NaN land), with array
+        input. Default is None.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
-    transect : ((lat, lon), (lat, lon)), optional
-        An A→B line to draw.
+        Target axes. Default is None: a new figure.
+    transect : ((float, float), (float, float)), optional
+        An A→B line, ``((lat, lon), (lat, lon))``. Default is None.
     basemap : bool, optional
-        Draw the Natural Earth coastline. Default True.
+        Draw the Natural Earth coastline. Default is True.
     coastline_resolution : {'110m', '50m', '10m'}, optional
-        Coastline scale. Default ``'50m'``.
-    graticule, graticule_minor : float, optional
-        Labelled and fine graticule spacing (deg); ``None`` drops that layer.
-        Default 1 and 0.5.
-    cmap : Colormap or str, optional
-        Depth colormap; ``None`` (default) is the package bathymetry map,
-        :data:`BATHYMETRY_CMAP`.
+        Coastline scale. Default is ``'50m'``.
+    graticule : float, optional
+        Labelled graticule spacing (deg); None for none. Default is 1.0.
+    graticule_minor : float, optional
+        Unlabelled graticule spacing (deg); None for none. Default is 0.5.
+    cmap : str or Colormap, optional
+        Depth colormap. Default is None: the package's ``BATHYMETRY_CMAP``.
     relief : bool, optional
-        Shade the relief. Default True.
+        Shade the relief (hillshade). Default is True.
     relief_exag : float, optional
-        Vertical exaggeration of the shading. Default 15.
+        Vertical exaggeration of the shading. Default is 15.0.
     contours : bool, float or sequence of float, optional
-        Isobaths to draw (see above).
-    figsize : tuple, optional
-        Size (inches) of the new figure. Default ``(9, 7.5)``.
+        Isobaths (m); True for every 200 m to 5800 m. Default is None.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (9, 7.5).
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
+        Axes title, ``''`` for none. Default is None: automatic.
     aspect : float or str, optional
-        Axes aspect (see above); ``None`` is the equirectangular correction.
-    source_point : (lat, lon), optional
-        Mark the source.
+        Axes aspect. Default is None: ``1/cos(lat)``, equirectangular.
+    source_point : (float, float), optional
+        ``(lat, lon)`` of the source, marked. Default is None.
     show_data_credit : bool, Environment, Result or sequence, optional
-        The data-source credit of the figure's footnote (see above).
+        Footnote credit: True: the grid's ``provenance``; None or False: none;
+        or an Environment, Result, or list of DataSource or str. Default is True.
     show_colorbar : bool, optional
-        Draw the water-depth colorbar. Default True.
+        Draw the colorbar. Default is True.
     **mpl_kw
-        Matplotlib keywords for the depth image (the shaded-relief imshow, or the flat pcolormesh).
+        Matplotlib keywords for the depth image.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: neither a BathyGrid nor the three arrays, and input
+        or a keyword matplotlib cannot take, leaving no figure.
+
+    Warns
+    -----
+    FallbackWarning
+        With ``basemap``, no coastline source answers: drawn without land.
+    IOWarning
+        With ``basemap``, a cached coastline unreadable: the live one is read.
+    NumericsWarning
+        A contour level outside the map's range: not drawn.
+
+    See Also
+    --------
+    uacpy.plot.plot_overview : The map beside the TL and the environment.
+    uacpy.visualization.land_polygons : The coastline rings.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> lats, lons = np.array([43.0, 43.5, 44.0]), np.array([7.0, 7.5, 8.0, 8.5])
+    >>> depth = np.array([[2500.0, 2400.0, 2000.0, 1500.0],
+    ...                   [2000.0, 1800.0, 1000.0, 500.0],
+    ...                   [800.0, 400.0, 100.0, np.nan]])
+    >>> fig, ax = uacpy.plot.plot_bathymetry_map(lats, lons, depth, basemap=False)
+    >>> ax.get_xlabel(), ax.get_ylabel()
+    ('Longitude (°E)', 'Latitude (°N)')
+    >>> plt.close(fig)
     """
     from uacpy.visualization.basemap import land_polygons
 
@@ -416,77 +428,104 @@ def plot_overview(
     tl_kwargs: Optional[dict] = None,
     fig=None,
 ):
-    """One-call composite for a fetched real-world environment.
-
-    Three panels: a regional **map** (left), a **transmission-loss** field (top
-    right) and the **range-dependent environment** (bottom right) — each drawn by
-    the corresponding uacpy plotter via its ``ax=`` argument.
-
-    The left map is **pluggable** via ``map_fn`` — any plotter with a
-    ``(data, ax=, transect=, source_point=, title=, **map_kwargs)`` interface, such
-    as :func:`plot_sea_ice_map`; the default draws a
-    :class:`~uacpy.data.BathyGrid` with :func:`plot_bathymetry_map`.
+    """Draw a fetched environment in one figure: a map, the transmission loss and the environment.
 
     Parameters
     ----------
     env : Environment
-        The (typically range-dependent) environment for the env panel.
+        The environment of the bottom-right panel.
     map_data : BathyGrid or SeaIceGrid
-        The map's data, handed to ``map_fn``. The default bathymetry map takes
-        the :class:`~uacpy.data.BathyGrid` :func:`uacpy.data.fetch_bathy_grid`
-        returns; for arrays of your own, build ``BathyGrid(lats=..., lons=...,
-        depths=...)`` first. ``map_fn=plot_sea_ice_map`` takes the
-        :class:`~uacpy.data.SeaIceGrid` :func:`uacpy.data.fetch_sea_ice_grid`
-        returns. A tuple or list is refused.
+        The map's data, handed to ``map_fn``.
     map_fn : callable, optional
-        Left-panel plotter; defaults to :func:`plot_bathymetry_map`. Map-specific
-        options (``contours``, ``aspect``, ``zoom``, …) go in ``map_kwargs``.
-    transect : ((latA, lonA), (latB, lonB)), optional
-        Drawn on the map (the env/TL transect).
+        The map plotter, a ``(data, ax=, transect=, source_point=, title=,
+        **map_kwargs)`` call. Default is None:
+        :func:`~uacpy.plot.plot_bathymetry_map`.
+    transect : ((float, float), (float, float)), optional
+        The A→B line ``((lat, lon), (lat, lon))`` drawn on the map. Default is
+        None.
     tl : Field, optional
-        A transmission-loss result; if ``None`` the TL panel is left blank.
-    source, receiver : Source, Receiver, optional
-        The run's carriers, marked on the environment panel (and the source
-        on the TL panel). The map marks the transect start, not ``source``;
-        the map plotters' own ``source_point=`` is a ``(lat, lon)`` pair.
-    receiver_depth_decimation, receiver_range_decimation : int, optional
-        On the environment panel, a marker on every n-th receiver depth / range from the first
-        (``1``: every one), the rule the vector plotters'
-        ``arrow_depth_decimation`` / ``arrow_range_decimation`` take.
-        ``None`` (default) thins that axis to what the panel holds, first
-        and last receiver included. Refused without ``receiver``.
-    map_title, tl_title, env_title : str, optional
-        Per-panel titles.
+        The transmission loss; None leaves its panel blank. Default is None.
+    source : Source, optional
+        Marked on the environment and TL panels. Default is None.
+    receiver : Receiver, optional
+        Marked on the environment panel. Default is None.
+    receiver_depth_decimation : int, optional
+        Mark every n-th receiver depth. Default is None: thinned to fit.
+    receiver_range_decimation : int, optional
+        Mark every n-th receiver range. Default is None: thinned to fit.
+    figsize : (float, float), optional
+        Size (inches) of a new figure. Default is None: (15.5, 5.2).
+    map_title : str, optional
+        Title of the map panel. Default is ``'Map'``.
+    tl_title : str, optional
+        Title of the TL panel. Default is ``'Transmission loss'``.
+    env_title : str, optional
+        Title of the environment panel. Default is ``'Environment'``.
     title : str, optional
-        Figure-level title over all three panels.
-    show_data_credit : default ``True``
-        Data-source credit shown as a footnote under the map. ``True`` uses
-        ``env.data_sources`` and the provenance of the ``BathyGrid`` or
-        ``SeaIceGrid`` ``map_data``; ``None`` / ``False`` hides it; or pass an explicit
-        ``Environment`` / ``Result`` / list of ``DataSource`` / strings. See
-        :func:`plot_environment` for the same argument on a single panel.
-    sea_ice : optional
-        Sea-ice cover for the environment and TL panels — a uniform
-        concentration 0–1, or the :class:`~uacpy.data.AlongTrack`
-        :func:`uacpy.data.fetch_sea_ice_concentration_transect` returns.
+        Figure title. Default is None: none.
+    show_data_credit : bool, Environment, Result or sequence, optional
+        Footnote credit: True: ``env.data_sources`` and the map's provenance;
+        None or False: none. Default is True.
+    sea_ice : float or AlongTrack, optional
+        Ice on the environment and TL panels, a concentration 0 to 1 or a
+        fetched transect. Default is None.
     map_kwargs : dict, optional
-        Extra keyword arguments forwarded to :func:`plot_bathymetry_map`
-        (e.g. ``coastline_resolution``, ``graticule``).
+        Keywords of the map plotter. Default is None.
     tl_kwargs : dict, optional
-        Extra keyword arguments forwarded to :func:`plot_field` for the TL
-        panel — e.g. ``dict(vmin=40, vmax=110, cmap='turbo')`` to override
-        the TL colour scale fitted to the map. ``show_colorbar=False``
-        drops the TL panel's inset colour bar.
-    figsize : tuple, optional
-        Size of the new figure, ``(15.5, 5.2)`` by default.
-    fig : Figure or SubFigure, optional
-        Draw the three panels into this (a panel of a larger figure) instead
-        of a new figure. Its size and layout are then the caller's, so
-        ``figsize=`` alongside it is refused, and the credit joins that
-        figure's footnote.
+        Keywords of :func:`~uacpy.plot.plot_field` for the TL panel. Default
+        is None.
+    fig : matplotlib.figure.Figure or SubFigure, optional
+        Figure the panels are drawn into. Default is None: a new figure.
 
-    Returns ``fig`` and the ``(ax_map, ax_tl, ax_env)`` panels as a numpy
-    array of Axes (``fig, (ax_map, ax_tl, ax_env) = ...`` unpacks it).
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure drawn in.
+    axes : numpy.ndarray of matplotlib.axes.Axes
+        The ``(ax_map, ax_tl, ax_env)`` panels.
+
+    Raises
+    ------
+    ConfigurationError
+        ``plot.keyword_unused`` (a decimation without ``receiver``),
+        ``count.not_whole`` (a decimation below 1 or not whole); without a
+        code: ``map_data`` a tuple, list or array, a map plotter handed the
+        wrong record, ``figsize`` beside ``fig``, and the refusals of the
+        panels' plotters, and input or a keyword matplotlib cannot take,
+        leaving no figure.
+
+    Warns
+    -----
+    FallbackWarning
+        With ``basemap``, no coastline source answers: drawn without land.
+    IOWarning
+        With ``basemap``, a cached coastline unreadable: the live one is read.
+
+    See Also
+    --------
+    uacpy.plot.plot_bathymetry_map : The default map.
+    uacpy.plot.plot_sea_ice_map : A sea-ice map, as ``map_fn``.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> lats, lons = np.array([43.0, 43.5, 44.0]), np.array([7.0, 7.5, 8.0, 8.5])
+    >>> depth = np.array([[2500.0, 2400.0, 2000.0, 1500.0],
+    ...                   [2000.0, 1800.0, 1000.0, 500.0],
+    ...                   [800.0, 400.0, 100.0, np.nan]])
+    >>> from uacpy.data import BathyGrid
+    >>> env = uacpy.Environment(bathymetry=[(0.0, 100.0), (10000.0, 200.0)],
+    ...                         ssp=[(0.0, 1520.0), (200.0, 1495.0)], bottom='sand')
+    >>> fig, axes = uacpy.plot.plot_overview(
+    ...     env, BathyGrid(lats=lats, lons=lons, depths=depth),
+    ...     map_kwargs={'basemap': False})
+    >>> axes.shape, axes[0].get_title()
+    ((3,), 'Map')
+    >>> plt.close(fig)
     """
     depth_every = _checked_decimation('plot_overview',
                                       'receiver_depth_decimation',
@@ -634,65 +673,80 @@ def plot_sea_ice_map(grid, ax=None, *, transect=None,
                      figsize: Tuple[float, float] = (6.5, 6.5),
                      show_data_credit=True, show_colorbar: bool = True,
                      **mpl_kw):
-    """Plot a sea-ice concentration grid (0–1, ``NaN`` = land) as a polar map.
+    """Plot a sea-ice concentration grid (0 to 1, NaN land) as a polar map.
 
-    The sibling of :func:`plot_bathymetry_map` for sea ice: ``grid`` is the
-    :class:`~uacpy.data.SeaIceGrid` ``uacpy.data.fetch_sea_ice_grid(month, hemi=...)``
-    returns, whose hemisphere places the graticule, the overlays and the zoom
-    on its NSIDC polar-stereographic cells; ice maps to white, open water
-    to blue, land (``NaN``) to a neutral fill. ``transect`` (``((latA, lonA),
-    (latB, lonB))``) and ``source_point`` (``(lat, lon)``) are given in **lon/lat** and
-    drawn with the *same* crimson A→B line and source-star notation as the depth
-    map (reprojected onto the grid's cells). With ``zoom`` (default) the view
-    is framed to a **regional window** around the transect/source — filling the
-    panel like the depth map — instead of the whole hemisphere. Pass ``ax=`` to
-    compose.
-
-    ``show_data_credit`` adds the licence-required data-source credit to the
-    footnote of the figure the map is drawn in, as :func:`plot_bathymetry_map`
-    does:
-    ``True`` (default) credits the grid's ``provenance`` (the NSIDC sea-ice
-    climatology for :func:`~uacpy.data.fetch_sea_ice_grid`; a grid built with
-    ``provenance=None`` carries none), ``None`` / ``False`` hides it, or pass
-    an ``Environment`` / list of ``DataSource`` / strings. Returns
-    ``(fig, ax)``.
+    The SeaIceGrid of :func:`uacpy.data.fetch_sea_ice_grid`.
 
     Parameters
     ----------
     grid : SeaIceGrid
-        The concentration grid with its hemisphere; for an array of your
-        own on an NSIDC grid, build ``SeaIceGrid(concentration=..., hemi=...,
-        month=...)`` first.
-    transect : ((lat, lon), (lat, lon)), optional
-        An A→B line to draw.
-    source_point : (lat, lon), optional
-        Mark the source.
-    cmap : str, optional
-        Colormap; ``None`` (default) is the house style's sea-ice map,
-        ``'Blues_r'``.
-    graticule : float, optional
-        Graticule spacing (deg). Default 5.
-    zoom : bool, optional
-        Frame a regional window around the transect or source. Default
-        True.
-    concentration_label : str, optional
-        Colorbar label.
-    contours : sequence or array of float, optional
-        Concentrations (0-1) drawn as labelled contour lines, by the rule of
-        every map plotter: a level outside the grid's range is reported and
-        not drawn. ``None`` (default) draws none.
-    title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
+        The concentration grid; an array on an NSIDC grid goes into
+        ``SeaIceGrid(concentration=..., hemi=..., month=...)`` first.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
-    figsize : tuple, optional
-        Size (inches) of the new figure. Default ``(6.5, 6.5)``.
+        Target axes. Default is None: a new figure.
+    transect : ((float, float), (float, float)), optional
+        An A→B line, ``((lat, lon), (lat, lon))``. Default is None.
+    source_point : (float, float), optional
+        ``(lat, lon)`` of the source, marked. Default is None.
+    cmap : str, optional
+        Colormap. Default is None: ``'Blues_r'``.
+    graticule : float, optional
+        Graticule spacing (deg). Default is 5.0.
+    zoom : bool, optional
+        Frame a regional window around the transect or source, not the
+        hemisphere. Default is True.
+    concentration_label : str, optional
+        Colorbar label. Default is ``'Sea-ice concentration (fraction)'``.
+    contours : sequence of float, optional
+        Concentrations (0 to 1) drawn labelled. Default is None.
+    title : str, optional
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (6.5, 6.5).
     show_data_credit : bool, Environment, Result or sequence, optional
-        The data-source credit of the figure's footnote (see above).
+        Footnote credit: True: the grid's ``provenance``; None or False: none;
+        or an Environment, Result, or list of DataSource or str. Default is True.
     show_colorbar : bool, optional
-        Draw the concentration colorbar. Default True.
+        Draw the concentration colorbar. Default is True.
     **mpl_kw
         Matplotlib keywords for the concentration image.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not a SeaIceGrid, the NSIDC grid coordinates missing
+        from the offline cache, and input or a keyword matplotlib cannot
+        take, leaving no figure.
+
+    Warns
+    -----
+    NumericsWarning
+        A contour level outside the map's range: not drawn.
+
+    See Also
+    --------
+    uacpy.plot.plot_bathymetry_map : The depth map.
+    uacpy.data.fetch_sea_ice_grid : The grid drawn.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> try:
+    ...     uacpy.plot.plot_sea_ice_map(np.zeros((2, 2)))
+    ... except uacpy.ConfigurationError as exc:
+    ...     print(type(exc).__name__)
+    ConfigurationError
     """
     from uacpy.data.seaice_local import SeaIceGrid, sea_ice_pixel
     if not isinstance(grid, SeaIceGrid):

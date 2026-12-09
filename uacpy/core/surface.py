@@ -48,36 +48,46 @@ __all__ = [
 # eq=False: a dataclass __eq__ over ndarray fields raises; compare by identity.
 @carrier(eq=False)
 class Surface(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
-    """Surface acoustic properties, optionally range-dependent.
+    """Sea-surface boundary: one BoundaryProperties per range node.
 
-    Attributes
+    A read of a boundary field (``surface.acoustic_type``) comes from the first
+    node; a write sets every node, with a warning past one.
+
+    Parameters
     ----------
     nodes : list of BoundaryProperties
-        One surface boundary per range node (length ``N >= 1``).
-    ranges : ndarray, shape (N,), optional
-        Range axis in metres for a range-dependent surface; ``None`` for a
-        single uniform surface.
+        One boundary per range node, copied; at least one.
+    ranges : array_like, shape (N,), optional
+        Node ranges, m, non-negative, increasing by more than 1 mm. Default is
+        None: one uniform node.
 
-    Notes
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_a_number``, ``value.complex``, ``value.not_finite``,
+        ``value.negative``, ``axis.not_increasing``, ``axis.step_too_small`` (``ranges``). Without a code: no node, a
+        node that is no BoundaryProperties, nodes and ranges that disagree, a
+        written value a node refuses.
+
+    Warns
     -----
-    `Surface` and :class:`~uacpy.core.bottom.Bottom` expose their nodes
-    through different mechanisms, by design. A surface node *is* a
-    :class:`BoundaryProperties`, so `Surface` delegates attribute access
-    (``surface.roughness`` and the other ``BoundaryProperties`` fields)
-    through ``__getattr__`` / ``__setattr__`` — a uniform `Surface` is a
-    drop-in for a single ``BoundaryProperties``. A `Bottom`
-    node is a whole :class:`SeabedColumn` (layers over a half-space), for
-    which single-attribute delegation is ill-defined, so `Bottom` instead
-    exposes explicit aggregate views (``halfspace_sound_speed``,
-    ``acoustic_type``, …).
+    FallbackWarning
+        A field written on a surface of several nodes, which sets them all.
 
-    :meth:`at` and :meth:`isel` return a **copy**, matching `Bottom`: a
-    result is always safe to mutate and never writes back through to the
-    carrier. Delegation is asymmetric: a delegated read comes from the
-    r = 0 node, while a delegated write propagates to **every** node — a
-    uniform broadcast that flattens any range dependence, and warns when
-    the surface carries more than one node. ``.nodes[i]`` addresses
-    a single node in place.
+    See Also
+    --------
+    Altimetry : The sea surface's shape.
+    uacpy.Bottom : The seabed counterpart.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> water = uacpy.BoundaryProperties(acoustic_type='vacuum')
+    >>> ice = uacpy.BoundaryProperties(sound_speed=3500.0, density=0.9,
+    ...                                attenuation=0.2, shear_speed=1800.0)
+    >>> edge = uacpy.Surface(nodes=[water, ice], ranges=[0.0, 5000.0])
+    >>> print(edge.is_range_dependent, edge.at(range=4000.0).acoustic_type)
+    True half-space
     """
 
     nodes: List[BoundaryProperties]
@@ -137,25 +147,33 @@ class Surface(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 
     @property
     def data_sources(self) -> tuple:
-        """Every node's provenance, exact repeats removed (harmonised with the
-        leaf carriers and ``env.data_sources``). On a range-dependent surface
-        each record carries its node's range as ``range``."""
+        """Every node's provenance, exact repeats removed.
+
+        On a range-dependent surface each record carries its node's ``range``.
+        """
         return dedupe_provenance(
             self.nodes, ranges=self.ranges if len(self.nodes) > 1 else None)
 
     # ── constructors ────────────────────────────────────────────────────────
     @classmethod
     def coerce(cls, value) -> 'Surface':
-        """Coerce ``None`` (→ vacuum) / ``BoundaryProperties`` / ``Surface`` /
-        ``[(range, BoundaryProperties), ...]`` into a :class:`Surface`.
-
-        ``None`` policy: a uniform pressure-release (vacuum) surface — the
-        physical default for open water.
+        """A :class:`Surface` from an ``Environment(surface=...)`` value.
 
         Parameters
         ----------
         value : None, BoundaryProperties, Surface or sequence
-            The ``surface=`` value (see above).
+            None (vacuum, pressure release), one boundary, a carrier returned as
+            is, or ``[(range, BoundaryProperties), ...]`` nodes.
+
+        Returns
+        -------
+        Surface
+            The carrier.
+
+        Raises
+        ------
+        ConfigurationError
+            The constructor's codes. Without a code: any other value.
         """
         if isinstance(value, Surface):
             return value
@@ -188,19 +206,14 @@ class Surface(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 
     @property
     def is_range_dependent(self) -> bool:
-        """True when the surface carries more than one range node.
-
-        A structural test (node count on the ranged axis), like
-        ``SoundSpeedProfile`` / ``Bottom``: nodes with identical properties
-        still count as range-dependent. Contrast
-        ``Bathymetry.varies_with_range`` / ``Altimetry.varies_with_range``,
-        which test whether the *values* actually vary with range."""
+        """Whether the surface holds more than one range node, equal or not.
+        """
         return self.ranges is not None and len(self.nodes) > 1
 
     @property
     def is_elastic(self) -> bool:
-        """True if *any* node carries non-zero shear (mirrors
-        :attr:`Bottom.is_elastic`)."""
+        """Whether any node has a shear speed above 0.
+        """
         return any((getattr(p, 'shear_speed', 0.0) or 0.0) > 0
                    for p in self.nodes)
 
@@ -211,32 +224,45 @@ class Surface(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
                                              "isel()")
 
     def at(self, *, range: float) -> BoundaryProperties:
-        """Copy of the nearest surface :class:`BoundaryProperties` to ``range``
-        (m).
-
-        Always nearest — boundary types cannot be blended, so a `Surface` has
-        no ``eval`` (the surface *shape* interpolates via ``Altimetry``).
-        Positional counterpart: :meth:`isel`.
-
-        ``range`` must be a finite scalar — a NaN/inf or array-valued label
-        raises ``ConfigurationError``, the same contract ``Field.at`` applies.
+        """A copy of the node nearest ``range``; boundaries are never blended.
 
         Parameters
         ----------
         range : float
-            Range (m), a finite scalar.
+            Range, m, one finite number.
+
+        Returns
+        -------
+        BoundaryProperties
+            The node, a copy.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: a range that is not one finite number.
         """
         return _copy.deepcopy(self.nodes[self._nearest_index(range,
                                                               "Surface.at")])
 
     def isel(self, *, range: int) -> BoundaryProperties:
-        """Copy of the surface :class:`BoundaryProperties` at integer index
-        ``range`` — the positional counterpart of :meth:`at`.
+        """A copy of the node at index ``range``.
 
         Parameters
         ----------
         range : int
             Node index.
+
+        Returns
+        -------
+        BoundaryProperties
+            The node, a copy.
+
+        Raises
+        ------
+        ConfigurationError
+            ``index.not_whole``: an index that is not a whole number.
+        IndexError
+            An index out of range.
         """
         i = require_whole_index(range, 'Surface.isel', 'range')
         n = len(self.nodes)
@@ -246,28 +272,26 @@ class Surface(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         return _copy.deepcopy(self.nodes[i])
 
     def collapse_range(self, method: str = 'r0') -> 'Surface':
-        """Collapse a range-dependent surface to a single uniform boundary.
-
-        Returns a copy, also when the surface is already uniform (as
-        :meth:`Bottom.collapse_range` does), so editing the result never
-        edits this surface.
-
-        ``'r0'`` / ``'rmax'`` keep the first / last node. ``'mean'`` /
-        ``'median'`` numerically average the boundary properties across nodes,
-        each node weighing the same whatever its range spacing; they need the
-        nodes to share one ``acoustic_type`` and refuse mixed types (a
-        marginal ice zone, open water beside ice, takes ``'r0'``/``'rmax'``),
-        mirroring :meth:`Bottom.collapse_range`.
-        Uniform ``'file'``/``'precalc'`` nodes collapse to their shared
-        reflection file with only the roughness reduced, and raise when the
-        files differ (tables cannot be blended), again mirroring
-        :meth:`Bottom.collapse_range`. An averaged node keeps a ``name`` or
-        ``grain_size_phi`` only when every node carries the same one.
+        """The surface reduced to one uniform node, as a copy.
 
         Parameters
         ----------
         method : {'r0', 'rmax', 'mean', 'median'}, optional
-            The reduction (see above). Default ``'r0'``.
+            The first or last node, or the node-wise mean or median of the
+            properties, each node weighing the same. Default is ``'r0'``.
+
+        Returns
+        -------
+        Surface
+            One node; ``'mean'`` and ``'median'`` keep a ``name`` or
+            ``grain_size_phi`` only when every node has the same one.
+
+        Raises
+        ------
+        ConfigurationError
+            An unknown ``method``; ``'mean'`` or ``'median'`` over nodes of
+            different ``acoustic_type``, or over reflection tables from different
+            files.
         """
         # Validated before the early return: a range-independent
         # carrier has nothing to reduce, and returning before the check

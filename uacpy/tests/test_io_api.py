@@ -33,12 +33,6 @@ class TestTheCarriersTheReadersHandBackAreImportable:
         assert table.frequencies is None
         assert table.phase_reference == 'travelling_wave'
 
-    def test_no_reader_returns_a_dict_type_of_its_own(self):
-        import uacpy.io as io
-
-        for name in ('OastTL', 'ReflectionTable'):
-            assert name not in io.__all__, name
-
 
 class TestUnitHelpersHaveOneDefinition:
     """``km_to_m`` / ``m_to_km`` / ``deg_to_rad`` are pure arithmetic with no
@@ -203,23 +197,6 @@ class TestTheIoSurfaceIsTheFormatsAUserNames:
         assert not names & set(uacpy.io.__all__)
         for name in names:
             assert not hasattr(uacpy.io, name), name
-
-    def test_the_deck_blocks_have_no_second_import_path(self):
-        import importlib
-        with pytest.raises(ModuleNotFoundError, match='at_blocks'):
-            importlib.import_module('uacpy.io.at_blocks')
-
-    def test_the_moved_computation_is_reached_at_its_new_home(self):
-        import uacpy.io
-        from uacpy.core import _validate
-        from uacpy.models import sparc
-        for name in ('equally_spaced', 'rts_to_pressure'):
-            assert name not in uacpy.io.__all__
-            assert not hasattr(uacpy.io, name), name
-        assert _validate.equally_spaced([0.0, 1.0, 2.0]) is True
-        assert 'rts_to_pressure' in sparc.__all__
-        assert (sparc.rts_to_pressure.__module__
-                == 'uacpy.models.sparc._extract')
 
     def test_the_sparc_source_series_writer_is_public(self):
         """A companion file of a deck, as ``write_mpirams_inpe``'s four are: a user

@@ -63,7 +63,7 @@ from uacpy.visualization.plots.vector_traces import (  # noqa: F401
     _plot_vector_traces,
 )
 from uacpy.visualization.plots.environment import (
-    plot_environment, plot_ssp, plot_range_profile,
+    plot_environment, plot_ssp, plot_ssp_diagnostics, plot_range_profile,
     plot_bottom_properties, plot_absorption,
 )
 from uacpy.visualization.plots.maps import (
@@ -96,24 +96,51 @@ from uacpy.visualization.plots.sonar import (
 
 
 def plot_result(result, env: Optional[Environment] = None, **kwargs):
-    """Type-dispatch to the right plotter. Used by :meth:`Result.plot`.
+    """Draw a result with the plotter its type selects; what ``Result.plot`` calls.
 
-    A result carries no carriers, so ``env`` is only ever what the caller
-    passes: supply it to draw the seabed, the depth axis extended down to
-    it. A carrier is drawn by :func:`plot_carrier`.
+    A Field with a ``source_depth`` axis and a ``depth`` axis, or more than two
+    axes of several values, is drawn as one panel per source depth.
 
     Parameters
     ----------
     result : Result
-        The result to draw. A Field with a ``source_depth`` axis (a
-        multi-depth run) is drawn as one panel per source depth when it also
-        has a ``depth`` axis (a ``depth``-by-``range`` panel each) or more
-        than two axes of several values (a ``range``-by-``frequency`` panel
-        each for one receiver depth).
+        The result to draw.
     env : Environment, optional
-        Draws the seabed, extending the depth axis down to it.
+        Draws the seabed, the depth axis extended down to it; refused by a
+        view that draws no environment. Default is None.
     **kwargs
         Keywords of the plotter the result's type selects.
+
+    Returns
+    -------
+    tuple
+        What that plotter returns, ``(fig, ax)`` or ``(fig, axes)``.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an object that is not a Result (a carrier), a
+        ``ResultStack`` (pick a slab first), a type with no plotter, ``env``
+        on a view that draws none; and the refusals of the plotter called.
+
+    See Also
+    --------
+    uacpy.plot.plot_carrier : The same dispatch for a carrier.
+    uacpy.plot.plot_field : The plotter of a Field.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> tl = uacpy.Field(data=np.array([[60.0, 70.0, 80.0]]),
+    ...                  coords={'depth': [10.0], 'range': [100.0, 200.0, 300.0]})
+    >>> fig, ax = uacpy.plot.plot_result(tl)
+    >>> type(ax).__name__, len(ax.lines), ax.get_ylabel()
+    ('Axes', 1, 'TL (dB)')
+    >>> plt.close(fig)
     """
     return _draw_result('plot_result', result, env, **kwargs)
 
@@ -157,22 +184,46 @@ def _draw_result(who: str, result, /, env: Optional[Environment] = None,
 
 
 def plot_carrier(carrier, **kwargs):
-    """Draw a carrier with the plotter its type is registered with: an
-    :class:`~uacpy.core.environment.Environment` with
-    :func:`plot_environment`, a
-    :class:`~uacpy.core.ssp.SoundSpeedProfile` with :func:`plot_ssp`, a
-    :class:`~uacpy.core.bathymetry.Bathymetry` or
-    :class:`~uacpy.core.altimetry.Altimetry` with :func:`plot_range_profile`,
-    an :class:`~uacpy.core.absorption.AbsorptionCoefficient` with
-    :func:`plot_absorption`. Used by each carrier's ``.plot()``; ``kwargs``
-    reach the plotter. A result is drawn by :func:`plot_result`.
+    """Draw a carrier with the plotter its type selects; what a carrier's ``.plot`` calls.
+
+    An Environment goes to :func:`~uacpy.plot.plot_environment`, a
+    SoundSpeedProfile to :func:`~uacpy.plot.plot_ssp`, a Bathymetry or
+    Altimetry to :func:`~uacpy.plot.plot_range_profile`, an
+    AbsorptionCoefficient to :func:`~uacpy.plot.plot_absorption`.
 
     Parameters
     ----------
     carrier : Environment, SoundSpeedProfile, Bathymetry, Altimetry or AbsorptionCoefficient
         The carrier to draw.
     **kwargs
-        Keywords of the plotter its type is registered with.
+        Keywords of the plotter its type selects.
+
+    Returns
+    -------
+    tuple
+        What that plotter returns, ``(fig, ax)``.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a Result (use :func:`~uacpy.plot.plot_result`), a type
+        with no plotter; and the refusals of the plotter called.
+
+    See Also
+    --------
+    uacpy.plot.plot_result : The same dispatch for a result.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import uacpy
+    >>> ssp = uacpy.SoundSpeedProfile.from_pairs([(0.0, 1500.0), (100.0, 1490.0)])
+    >>> fig, ax = uacpy.plot.plot_carrier(ssp)
+    >>> type(ax).__name__, len(ax.lines)
+    ('Axes', 1)
+    >>> plt.close(fig)
     """
     if isinstance(carrier, Result):
         raise ConfigurationError(
@@ -196,6 +247,7 @@ __all__ = [
     'plot_carrier',
     'plot_environment',
     'plot_ssp',
+    'plot_ssp_diagnostics',
     'plot_range_profile',
     'plot_transfer_function',
     'plot_impulse_response',

@@ -42,7 +42,7 @@ OASP needs OASES (./install.sh --oases yes); without it the example runs
 the other models and says so.
 
 Uses: RunMode.BROADBAND across six models · RunMode.TIME_SERIES (SPARC native,
-Bellhop delay-and-sum with source_waveform=) · RAM(q_factor=, record_duration=, backend=) ·
+Bellhop delay-and-sum with source_waveform=) · RAM(backend=) ·
 Field.to_time_trace · Field.at(frequency=) · Field.remove_delay(sound_speed=) ·
 plot.compare(value='magnitude'/'phase')
 """
@@ -87,19 +87,16 @@ fields = {
         ('Kraken', uacpy.Kraken()),
     )
 }
-# OASP (needs the OASES binaries) builds its own FFT ladder from the
-# constructor's sweep bounds and says so in a notice
+# OASP (needs the OASES binaries) builds its own FFT ladder over the
+# Source's band and says so in a notice
 try:
-    fields['OASP'] = uacpy.OASP(
-        n_time_samples=512, freq_max=float(frequencies[-1]),
-        freq_min=float(frequencies[0])).run(
+    fields['OASP'] = uacpy.OASP().run(
         env, band_source, receiver, run_mode=uacpy.RunMode.BROADBAND)
 except uacpy.ExecutableNotFoundError:
     print("  OASP skipped: OASES executable not found (./install.sh --oases yes)")
 
-# Three RAM backends: the flat surface routes to mpiramS, a flat altimetry line
-# to ramsurf1.5, backend='ramgeo' forces the third; (Q, T) = (2, 1 s) gives
-# fc ± 50 Hz at df = 1 Hz, the grid above
+# Three RAM backends on the same band: the flat surface routes to mpiramS, a
+# flat altimetry line to ramsurf1.5, backend='ramgeo' forces the third
 flat_env = env
 altimetry_env = uacpy.Environment(name='Pekeris-fluid-altimetry',
                                   bathymetry=env.depth, ssp=1500.0,
@@ -109,34 +106,35 @@ for label, ram_env, kwargs in (
         ('RAM (mpiramS)', flat_env, {}),
         ('RAM (ramgeo)', flat_env, {'backend': 'ramgeo'}),
         ('RAM (ramsurf1.5)', altimetry_env, {})):
-    model = uacpy.RAM(q_factor=2.0, record_duration=1.0, **kwargs)
+    model = uacpy.RAM(**kwargs)
     print(f"  {label:18s} → backend {model.select_backend(ram_env)}")
-    fields[label] = model.run(ram_env, source, receiver,
+    fields[label] = model.run(ram_env, band_source, receiver,
                               run_mode=uacpy.RunMode.BROADBAND)
 
 for name, field in fields.items():
     print(f"  {name:18s} H{field.data.shape} over "
           f"{field.frequencies[0]:.0f}-{field.frequencies[-1]:.0f} Hz")
 
-# SPARC marches time directly: 4800 samples over 4 s is 1200 Hz, above twice
-# the 200 Hz top of the source band
+# SPARC marches time directly: its own pulse at 100 Hz over the 50-200 Hz band
+# its Source lists
 sparc_receiver = uacpy.Receiver(depths=np.array([50.0]),
                                 ranges=np.linspace(500, 5000, 5))
 rigid_floor_env = uacpy.Environment(
     name='Pekeris water, rigid floor (SPARC)', bathymetry=100, ssp=1500,
     bottom=uacpy.BoundaryProperties(acoustic_type='rigid'))
-sparc = uacpy.SPARC(n_time_samples=4800, freq_min=50.0, freq_max=200.0).run(
-    rigid_floor_env, source, sparc_receiver,
-    run_mode=uacpy.RunMode.TIME_SERIES, output_duration=4.0)
+sparc = uacpy.SPARC(carrier_frequency=100.0).run(
+    rigid_floor_env, uacpy.Source(depths=36, frequencies=[50.0, 200.0]),
+    sparc_receiver, run_mode=uacpy.RunMode.TIME_SERIES, output_duration=4.0)
 print(f"  SPARC              p{sparc.data.shape}, dt={sparc.dt * 1e3:.3f} ms "
       f"(rigid bottom — see the module docstring)")
 
 # Bellhop's other time-domain route: delay-and-sum of its arrivals against a
-# real source waveform.
+# real source waveform, which states the band (the Source lists none); the rays
+# are traced at the chirp's 100 Hz centre.
 fs, chirp_duration = 2000.0, 0.1
 _, chirp = lfm_chirp(50.0, 150.0, chirp_duration, sample_rate=fs)
-chirp_response = uacpy.Bellhop(backend='fortran').run(
-    env, source,
+chirp_response = uacpy.Bellhop(backend='fortran', carrier_frequency=100.0).run(
+    env, uacpy.Source(depths=36),
     uacpy.Receiver(depths=np.array([TARGET_DEPTH]),
                    ranges=np.array([TARGET_RANGE])),
     run_mode=uacpy.RunMode.TIME_SERIES, source_waveform=chirp, sample_rate=fs)
@@ -151,7 +149,7 @@ fig, (ax_mag, ax_phase) = plt.subplots(2, 1, figsize=(11, 8), sharex=True,
 uacpy.plot.compare(spectra, labels=list(fields), value='magnitude', ax=ax_mag,
                    title='Magnitude |H(f)|')
 # The raw phase of the 3.3 s bulk delay is aliased on a 1 Hz grid; remove_delay
-# takes r/c out first (docs/guide/results.md, remove_delay)
+# takes r/c out first (the Field.remove_delay docstring)
 compensated = [spectrum.remove_delay(sound_speed=1500.0)
                for spectrum in spectra]
 uacpy.plot.compare(compensated, labels=list(fields), value='phase',

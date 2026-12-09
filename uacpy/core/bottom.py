@@ -51,23 +51,39 @@ __all__ = [
 
 @carrier
 class SeabedColumn(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
-    """A seabed column at one range: sediment layers over a half-space.
+    """The seabed at one range: sediment layers over a half-space.
 
-    ``layers`` may be **empty** — that is a pure half-space. A non-empty
-    stack is a layered seabed.
+    It holds copies of its inputs, and its accessors return copies. A
+    half-space field written on it, ``column.sound_speed = 1700.0``, writes the
+    half-space.
 
     Parameters
     ----------
     layers : list of SedimentLayer
-        Sediment layers, shallow → deep. May be empty (pure half-space).
+        Layers, shallowest first; empty for a bare half-space.
     halfspace : BoundaryProperties
-        The deep half-space below all layers.
+        The half-space below the layers.
 
-    Notes
-    -----
-    The accessors (:meth:`at`, :meth:`isel`) hand back a **copy**, so what a
-    caller does to a result never reaches the column. Reach through
-    ``.layers`` / ``.halfspace`` to edit in place.
+    Raises
+    ------
+    ConfigurationError
+        A layer that is no SedimentLayer, a half-space that is no
+        BoundaryProperties; a half-space field written on a layered column.
+
+    See Also
+    --------
+    Bottom : The columns along range, as an environment holds them.
+    SedimentLayer : One layer.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> sand = uacpy.BoundaryProperties(sound_speed=1650.0, density=1.9,
+    ...                                 attenuation=0.8)
+    >>> silt = uacpy.SedimentLayer(5.0, sound_speed=1575.0, density=1.7)
+    >>> column = uacpy.SeabedColumn(layers=[silt], halfspace=sand)
+    >>> print(column.total_thickness(), column.at(depth=8.0).sound_speed)
+    5.0 1650.0
     """
     layers: List[SedimentLayer]
     halfspace: BoundaryProperties
@@ -109,9 +125,8 @@ class SeabedColumn(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 
     @property
     def data_sources(self) -> tuple:
-        """Provenance of this column — its half-space's ``data_sources``
-        (harmonised with the leaf carriers; a fetched seabed stamps the
-        half-space)."""
+        """Provenance of the column: its half-space's ``data_sources``.
+        """
         return tuple(getattr(self.halfspace, 'data_sources', ()) or ())
 
     def _rows(self) -> list:
@@ -168,7 +183,13 @@ class SeabedColumn(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         return build('SeabedColumn', self._repr_bits())
 
     def total_thickness(self) -> float:
-        """Total thickness of all sediment layers (m); 0 for a half-space."""
+        """Total thickness of the layers, m.
+
+        Returns
+        -------
+        float
+            The thickness, m; 0 for a bare half-space.
+        """
         return sum(layer.thickness for layer in self.layers)
 
     def __setattr__(self, name, value):
@@ -183,19 +204,24 @@ class SeabedColumn(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         super().__setattr__(name, value)
 
     def layer_at(self, depth: float) -> Optional[SedimentLayer]:
-        """The :class:`SedimentLayer` containing sub-bottom ``depth`` (m,
-        ``0`` = top of the column), or ``None`` below the stack, in the deep
-        half-space.
+        """The layer holding a sub-bottom depth, or None in the half-space below.
 
-        A depth exactly on an internal boundary maps to the **upper** layer,
-        and the bottom of the stack to the deepest layer. :meth:`at` builds
-        on it (depth → material); :meth:`isel` is the positional
-        counterpart (index → layer).
+        A depth on an interface belongs to the layer above it.
 
         Parameters
         ----------
         depth : float
-            Sub-bottom depth (m).
+            Depth below the top of the column, m, a finite scalar.
+
+        Returns
+        -------
+        SedimentLayer or None
+            The column's own layer, not a copy; None below the stack.
+
+        Raises
+        ------
+        ConfigurationError
+            A non-finite or non-scalar ``depth``.
         """
         z = finite_scalar_label(depth, 'depth', who="SeabedColumn.layer_at")
         cumulative = 0.0
@@ -206,26 +232,26 @@ class SeabedColumn(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         return None
 
     def at(self, *, depth: float) -> BoundaryProperties:
-        """Material :class:`BoundaryProperties` at sub-bottom ``depth`` (m,
-        ``0`` = top of the column).
+        """The material at a sub-bottom depth, as a boundary.
 
-        A step lookup — returns the containing layer's properties, or the deep
-        half-space below the last layer. Distinct materials are never blended,
-        so a `SeabedColumn` has no ``eval`` (same as `Bottom`). Positional
-        counterpart: :meth:`isel`.
-
-        The layer's ``roughness`` travels with it: both fields describe the
-        interface at the top of their material, so the returned boundary
-        carries the same number the layer does (and :meth:`collapse_layers`
-        reports the seafloor's, the first layer's).
-
-        ``depth`` must be a finite scalar — a NaN/inf or array-valued label
-        raises ``ConfigurationError``.
+        A step lookup, never a blend; :meth:`isel` selects by position.
 
         Parameters
         ----------
         depth : float
-            Sub-bottom depth (m), a finite scalar.
+            Depth below the top of the column, m, a finite scalar.
+
+        Returns
+        -------
+        BoundaryProperties
+            A half-space with the containing layer's properties, roughness and
+            name (a depth on an interface reads the layer above), or a copy of the
+            half-space below the stack.
+
+        Raises
+        ------
+        ConfigurationError
+            A non-finite or non-scalar ``depth``.
         """
         layer = self.layer_at(depth)
         if layer is None:
@@ -240,14 +266,25 @@ class SeabedColumn(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
             name=layer.name)
 
     def isel(self, *, layer: int) -> SedimentLayer:
-        """A copy of the :class:`SedimentLayer` at integer index ``layer`` —
-        the positional counterpart of :meth:`at`. (The deep half-space is
-        ``self.halfspace``.)
+        """A copy of the layer at position ``layer``.
 
         Parameters
         ----------
         layer : int
-            Layer index.
+            Layer index, negative from the deepest; the half-space is
+            ``halfspace``.
+
+        Returns
+        -------
+        SedimentLayer
+            A copy of the layer.
+
+        Raises
+        ------
+        ConfigurationError
+            ``index.not_whole``: a ``layer`` that is no whole number.
+        IndexError
+            An index past the stack.
         """
         i = require_whole_index(layer, 'SeabedColumn.isel', 'layer')
         n = len(self.layers)
@@ -258,13 +295,18 @@ class SeabedColumn(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         return _copy.deepcopy(self.layers[i])
 
     def layer_depths(self, seafloor_depth: float) -> List[Tuple[float, float]]:
-        """``(top, bottom)`` depth pairs for each layer (empty for a
-        half-space). ``seafloor_depth`` is the top of the first layer (m).
+        """The top and bottom depths of each layer below a seafloor depth, m.
 
         Parameters
         ----------
         seafloor_depth : float
-            Depth (m) of the top of the first layer.
+            Depth of the top of the first layer, m.
+
+        Returns
+        -------
+        list of tuple of float
+            One ``(top, bottom)`` pair per layer, shallowest first; empty for a
+            bare half-space.
         """
         depths = []
         current = seafloor_depth
@@ -276,37 +318,33 @@ class SeabedColumn(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         return depths
 
     def collapse_layers(self, method: str = 'halfspace') -> BoundaryProperties:
-        """Collapse the column to a single ``BoundaryProperties``.
-
-        ``'halfspace'`` → the deep half-space; ``'top_layer'`` → topmost
-        layer's properties (half-space when there are no layers);
-        ``'volume_average'`` → the thickness-weighted **arithmetic** mean of
-        ``sound_speed``, ``density``, ``attenuation``, ``shear_speed`` and
-        ``shear_attenuation`` (m/s, g/cm³, dB/λ, averaged as plain numbers)
-        over the finite layers **and the half-space**, the half-space carrying
-        the deepest layer's thickness as its weight (it has none of its own).
-        1 m of 1500 m/s, 1.4 g/cm³ mud over a 5250 m/s, 2.7 g/cm³ basalt
-        half-space gives 3375 m/s and 2.05 g/cm³. A model that keeps the stack
-        is listed by ``supports_feature('layered_bottom')``. Half-space alone
-        when there are no layers.
-
-        The result names only the material its numbers come from:
-        ``'top_layer'`` carries the top layer's ``name`` and no
-        ``grain_size_phi`` (as :meth:`at` at ``depth=0`` does), and
-        ``'volume_average'`` — a blend of every medium — carries neither. The
-        half-space gives the ``acoustic_type``, ``reflection_file`` and
-        provenance, so a ``'vacuum'`` / ``'rigid'`` column collapses back to
-        that parameter-free type carrying only the seafloor ``roughness`` (and
-        its own name), and a ``'file'`` / ``'precalc'`` one keeps its own name
-        and grain size, since the solver reads its table. ``'top_layer'`` and
-        ``'volume_average'`` carry the seafloor's ``roughness``, the first
-        layer's (each material's roughness is the interface at its top);
-        ``'halfspace'`` returns the half-space as given.
+        """The column reduced to one boundary.
 
         Parameters
         ----------
         method : {'halfspace', 'top_layer', 'volume_average'}, optional
-            The reduction (see above). Default ``'halfspace'``.
+            The half-space as given; the top layer's properties; or each
+            property's thickness-weighted mean over the layers and the half-space,
+            which weighs as the deepest layer. Default is ``'halfspace'``.
+
+        Returns
+        -------
+        BoundaryProperties
+            A copy of the half-space for ``'halfspace'`` or a bare half-space.
+            Otherwise a boundary of the half-space's type with the seafloor's
+            (first layer's) roughness, named after the top layer (``'top_layer'``)
+            or nothing (``'volume_average'``); over ``'vacuum'`` or ``'rigid'``
+            only that roughness, over a table the half-space's name and ϕ.
+
+        Raises
+        ------
+        ConfigurationError
+            An unknown ``method``.
+
+        Warns
+        -----
+        FallbackWarning
+            Layers reduced over a half-space the solver reads no numbers from.
         """
         if method not in COLUMN_COLLAPSE_METHODS:
             raise ConfigurationError(
@@ -374,13 +412,17 @@ class SeabedColumn(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 
     @classmethod
     def from_halfspace(cls, halfspace: BoundaryProperties) -> 'SeabedColumn':
-        """A pure half-space column (no sediment layers) over a copy of
-        ``halfspace``.
+        """A column with no layers over a copy of ``halfspace``.
 
         Parameters
         ----------
         halfspace : BoundaryProperties
-            The column's deep half-space (copied).
+            The half-space.
+
+        Returns
+        -------
+        SeabedColumn
+            A bare half-space column.
         """
         return cls(layers=[], halfspace=_copy.deepcopy(halfspace))
 
@@ -393,26 +435,32 @@ class SeabedColumn(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         halfspace_overrides: Optional[Dict] = None,
         elastic: bool = True,
     ) -> 'SeabedColumn':
-        """Build a column from :mod:`uacpy.core.materials` presets. Each
-        ``layers`` entry is ``(name, thickness)`` or
-        ``(name, thickness, overrides)``; ``halfspace`` is a preset name.
-        Every layer and the half-space keep their preset's shear properties
-        unless ``elastic=False`` (see
-        :meth:`~uacpy.core.boundary.BoundaryProperties.from_preset` for
-        why).
+        """A column from presets of :data:`uacpy.MATERIALS`, elastic by default.
 
         Parameters
         ----------
         layers : sequence of tuple
             ``(name, thickness)`` or ``(name, thickness, overrides)`` per layer,
-            shallowest first.
+            shallowest first, ``thickness`` in m.
         halfspace : str
-            The half-space preset.
+            The half-space's preset name.
         halfspace_overrides : dict, optional
-            Properties replacing the half-space preset's.
+            Constructor arguments replacing the half-space preset's values.
+            Default is None.
         elastic : bool, optional
-            Keep the presets' shear properties. Default True; ``False`` gives
-            a fluid column.
+            Keep the presets' shear speed and attenuation; False gives a fluid
+            seabed. Default is True.
+
+        Returns
+        -------
+        SeabedColumn
+            The column, each layer and the half-space named after its preset.
+
+        Raises
+        ------
+        ConfigurationError
+            A layer entry of another length, an unknown preset; a value the
+            constructors refuse.
         """
         sediment_layers = []
         for entry in layers:
@@ -439,26 +487,47 @@ class SeabedColumn(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 # eq=False: a dataclass __eq__ over ndarray fields raises; compare by identity.
 @carrier(eq=False)
 class Bottom(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
-    """Unified seabed carrier — one or more :class:`SeabedColumn` columns with
-    an optional ``ranges`` axis (metres). ``ranges=None`` ⇒ range-independent
-    (exactly one column), mirroring ``SoundSpeedProfile(ranges=None)``.
+    """The seabed along range: one SeabedColumn per range, or one for all.
 
-    Construct via the ``from_*`` factories or let ``Environment(bottom=...)``
-    coerce a scalar cp, preset name, ``BoundaryProperties``, ``SeabedColumn``
-    or ``Bottom``.
+    What ``Environment(bottom=...)`` holds; accessors and reductions return
+    copies. A half-space field written on it sets every column's half-space.
 
-    `Bottom` and :class:`~uacpy.core.surface.Surface` are the two carriers
-    without a ``.plot()``: placing the sub-bottom depth axis needs a seafloor
-    depth, which lives on ``env.bathymetry``. Plot one with
-    ``uacpy.plot.plot_bottom_properties(env)``.
+    Parameters
+    ----------
+    columns : list of SeabedColumn
+        One column per range, at least one; copied.
+    ranges : array_like, optional
+        Range of each column, m, non-negative, increasing by more than 1 mm.
+        Default is None: range-independent, one column.
 
-    Every accessor — :meth:`at`, :meth:`isel`, :meth:`halfspace_at` — and
-    every reduction — :meth:`collapse_range`, :meth:`collapse`,
-    :meth:`to_halfspace` — returns a **copy**, so a result is always safe to
-    mutate and never writes back through to the carrier. Reach through
-    ``.columns`` to edit in place, or through
-    ``.columns[bottom.column_index_at(range=r)]`` to *read* the nearest
-    column without paying for a copy.
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_a_number``, ``value.not_finite``, ``value.negative``,
+        ``axis.empty``, ``axis.not_increasing``, ``axis.step_too_small``
+        (``ranges``). Without a code: no column, a column that is no
+        SeabedColumn, ``ranges`` and ``columns`` of different lengths, several
+        columns without ``ranges``; a half-space field written on a layered
+        seabed.
+
+    Warns
+    -----
+    FallbackWarning
+        A half-space field written over several columns: it sets them all.
+
+    See Also
+    --------
+    SeabedColumn : One column of layers over a half-space.
+    uacpy.Environment : The environment that holds the bottom.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> bottom = uacpy.Bottom.from_halfspaces(
+    ...     [0.0, 5000.0], sound_speed=[1650.0, 1800.0], density=1.9,
+    ...     attenuation=0.8)
+    >>> print(bottom.is_range_dependent, bottom.halfspace_sound_speed.tolist())
+    True [1650.0, 1800.0]
     """
     columns: List[SeabedColumn]
     ranges: Optional[np.ndarray] = None
@@ -505,22 +574,21 @@ class Bottom(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     # ── queries (replace isinstance dispatch) ──────────────────────────────
     @property
     def data_sources(self) -> tuple:
-        """Every column's provenance, exact repeats removed (harmonised with
-        the leaf carriers and ``env.data_sources``). On a range-dependent
-        bottom each record carries its column's range as ``range``."""
+        """Every column's provenance, exact repeats removed.
+
+        On a range-dependent bottom each record carries its column's ``range``.
+        """
         return dedupe_provenance(
             self.columns,
             ranges=self.ranges if len(self.columns) > 1 else None)
 
     @property
     def is_range_dependent(self) -> bool:
-        """True when the bottom carries more than one range column.
+        """Whether the bottom holds more than one column.
 
-        A structural test (node count on the ranged axis), like
-        ``SoundSpeedProfile`` / ``Surface``: columns with identical
-        properties still count as range-dependent. Contrast
-        ``Bathymetry.varies_with_range`` / ``Altimetry.varies_with_range``,
-        which test whether the *values* actually vary with range."""
+        A node count: identical columns still count, where
+        ``Bathymetry.varies_with_range`` tests the values.
+        """
         return self.ranges is not None and len(self.columns) > 1
 
     @property
@@ -577,59 +645,72 @@ class Bottom(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
                                              "isel()")
 
     def at(self, *, range: float) -> SeabedColumn:
-        """Copy of the nearest :class:`SeabedColumn` to ``range`` (m).
+        """A copy of the column nearest ``range``.
 
-        Always nearest — layer stacks cannot be linearly blended, so a `Bottom`
-        has no general ``eval`` (unlike ``SoundSpeedProfile``/``Field``). For
-        the one blendable quantity, the half-space of a pure half-space
-        bottom, :meth:`halfspace_at` offers an opt-in ``method='linear'``.
-        Positional counterpart: :meth:`isel`.
-
-        ``range`` must be a finite scalar — a NaN/inf or array-valued label
-        raises ``ConfigurationError``, the same contract ``Field.at`` applies.
+        Columns are never blended; :meth:`halfspace_at` can blend half-spaces.
 
         Parameters
         ----------
         range : float
-            Range (m), a finite scalar.
+            Range, m, a finite scalar.
+
+        Returns
+        -------
+        SeabedColumn
+            A copy of the nearest column.
+
+        Raises
+        ------
+        ConfigurationError
+            A non-finite or non-scalar ``range``, or one so far off the axis that
+            no column is nearer than another.
         """
         return _copy.deepcopy(
             self.columns[self._nearest_index(range, "Bottom.at")])
 
     def column_index_at(self, *, range: float) -> int:
-        """Index into :attr:`columns` of the column nearest ``range`` (m) — the
-        read-only counterpart of :meth:`at`.
+        """The index into ``columns`` of the column nearest ``range``.
 
-        :meth:`at` deep-copies the column it answers with, so a caller that
-        reads one or two fields per query pays for a whole layer stack it then
-        drops. This hands back the index instead, and the caller reads the
-        carrier's own column::
-
-            column = bottom.columns[bottom.column_index_at(range=r)]
-
-        That column is **live** — mutating it edits the carrier, exactly as
-        ``.columns`` already documents. Use :meth:`at` for anything that will
-        be modified or handed on; this is for reading only.
-
-        Same nearest rule and same finite-scalar ``range`` contract as
-        :meth:`at`, so which column a query resolves to stays this class's to
-        decide rather than the caller's to re-derive.
+        The read-only counterpart of :meth:`at`: ``bottom.columns[i]`` is the live
+        column, with no copy made; edit it only to edit the bottom.
 
         Parameters
         ----------
         range : float
-            Range (m), a finite scalar.
+            Range, m, a finite scalar.
+
+        Returns
+        -------
+        int
+            The index, by the nearest rule of :meth:`at`.
+
+        Raises
+        ------
+        ConfigurationError
+            A non-finite or non-scalar ``range``, or one so far off the axis that
+            no column is nearer than another.
         """
         return self._nearest_index(range, "Bottom.column_index_at")
 
     def isel(self, *, range: int) -> SeabedColumn:
-        """Copy of the :class:`SeabedColumn` at integer position ``range`` —
-        the positional counterpart of :meth:`at`.
+        """A copy of the column at position ``range``.
 
         Parameters
         ----------
         range : int
-            Column index.
+            Column index, negative from the last.
+
+        Returns
+        -------
+        SeabedColumn
+            A copy of the column.
+
+        Raises
+        ------
+        ConfigurationError
+            ``index.not_whole``: a ``range`` that is no whole number.
+        IndexError
+            An index past the columns.
         """
         i = require_whole_index(range, 'Bottom.isel', 'range')
         n = len(self.columns)
@@ -641,27 +722,31 @@ class Bottom(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 
     def halfspace_at(self, *, range: float,
                      method: Optional[str] = None) -> BoundaryProperties:
-        """Half-space ``BoundaryProperties`` at ``range`` (m).
+        """The half-space at ``range``: the nearest column's, or a blend.
 
-        The default (``method=None`` or ``'nearest'``) reads the NEAREST
-        column's half-space intact — the same step rule as :meth:`at` and
-        :meth:`column_index_at`, switching midway between consecutive
-        ``ranges`` nodes, which is where every engine deck (Bellhop long
-        ``.bty``, Kraken segments, RAM profiles) places the switch.
-        ``method='linear'`` blends the properties between the two bracketing
-        columns; it is only defined when every column is a pure
-        ``'half-space'``, and it takes ``acoustic_type`` and
-        ``reflection_file`` from the r = 0 column, and ``name`` and
-        ``grain_size_phi`` only when every column carries the same one (a
-        blend of different materials is none of them). ``range`` must be a
-        finite scalar on both paths.
+        The nearest column switches midway between ``ranges``, where every engine
+        deck switches.
 
         Parameters
         ----------
         range : float
-            Range (m), a finite scalar.
+            Range, m, a finite scalar.
         method : {None, 'nearest', 'linear'}, optional
-            Nearest column (default) or a blend of the two bracketing ones.
+            The nearest column's half-space, or a linear blend of the two
+            bracketing ones, on bare ``'half-space'`` columns only. Default is
+            None: ``'nearest'``.
+
+        Returns
+        -------
+        BoundaryProperties
+            A copy; a blend takes the r = 0 column's type and table, and a name
+            or ϕ only when every column has the same.
+
+        Raises
+        ------
+        ConfigurationError
+            An unknown ``method``; a non-finite or non-scalar ``range``;
+            ``'linear'`` over layers or another boundary type.
         """
         if method not in (None, 'linear', 'nearest'):
             raise ConfigurationError(
@@ -697,17 +782,26 @@ class Bottom(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
             lambda values: np.interp(label, self.ranges, values))
 
     def total_thickness_max(self) -> float:
-        """Maximum sediment thickness across all columns (0 if all half-space)."""
+        """The largest sediment thickness of any column, m.
+
+        Returns
+        -------
+        float
+            The thickness, m; 0 when no column has layers.
+        """
         return max(c.total_thickness() for c in self.columns)
 
     def all_sound_speeds(self) -> List[float]:
-        """Every *real* compressional speed in the seabed (all layers, plus the
-        half-spaces that carry geoacoustics), for c₀ / grid sizing.
+        """Every compressional speed in the seabed, m/s, for sizing a grid.
 
-        ``'vacuum'`` / ``'rigid'`` / ``'file'`` / ``'precalc'`` half-spaces are
-        skipped: their ``sound_speed`` is the placeholder ``__post_init__``
-        resolved, not a seabed speed, and feeding it to a c₀ or dz estimate is
-        meaningless."""
+        A ``'vacuum'``, ``'rigid'``, ``'file'`` or ``'precalc'`` half-space holds a
+        placeholder speed and is left out.
+
+        Returns
+        -------
+        list of float
+            The speeds, column by column, layers first.
+        """
         speeds: List[float] = []
         for c in self.columns:
             speeds.extend(float(la.sound_speed) for la in c.layers)
@@ -719,64 +813,69 @@ class Bottom(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     # ── SoA half-space views (one value per column) ─────────────────────────
     @property
     def halfspace_sound_speed(self) -> np.ndarray:
-        """Each column's half-space compressional speed (m/s), one per column."""
+        """Each column's half-space compressional speed, m/s.
+        """
         return np.array([c.halfspace.sound_speed for c in self.columns])
 
     @property
     def halfspace_density(self) -> np.ndarray:
-        """Each column's half-space density (g/cm³), one per column."""
+        """Each column's half-space density, g/cm³.
+        """
         return np.array([c.halfspace.density for c in self.columns])
 
     @property
     def halfspace_attenuation(self) -> np.ndarray:
-        """Each column's half-space compressional attenuation (dB/λ), one per
-        column."""
+        """Each column's half-space compressional attenuation, dB/λ.
+        """
         return np.array([c.halfspace.attenuation for c in self.columns])
 
     @property
     def halfspace_shear_speed(self) -> np.ndarray:
-        """Each column's half-space shear speed (m/s; 0 for a fluid), one per
-        column."""
+        """Each column's half-space shear speed, m/s; 0 for a fluid.
+        """
         return np.array([c.halfspace.shear_speed for c in self.columns])
 
     @property
     def halfspace_shear_attenuation(self) -> np.ndarray:
-        """Each column's half-space shear attenuation (dB/λ), one per column."""
+        """Each column's half-space shear attenuation, dB/λ.
+        """
         return np.array([c.halfspace.shear_attenuation for c in self.columns])
 
     @property
     def halfspace_roughness(self) -> np.ndarray:
-        """Each column's half-space RMS interface roughness (m), one per column."""
+        """Each column's half-space RMS interface roughness, m.
+        """
         return np.array([c.halfspace.roughness for c in self.columns])
 
     # ── reductions ──────────────────────────────────────────────────────────
     def collapse_range(self, method: str = 'median') -> 'Bottom':
-        """Reduce the range axis to a single column (range-independent result).
-
-        ``'r0'`` / ``'rmax'`` pick the first / last column (layers kept).
-        ``'mean'`` / ``'median'`` numerically average the half-spaces over
-        the columns, each column weighing the same whatever its range
-        spacing — only meaningful when no column is layered. For a layered bottom ``'median'``
-        falls back to picking the middle column (layers can't be averaged;
-        the upper-middle one for an even count) and says so with a
-        :class:`~uacpy.core.exceptions.FallbackWarning` naming it, and
-        ``'mean'`` is rejected. Uniform ``'file'`` / ``'precalc'`` columns
-        carry no real numbers to average: they collapse to their shared
-        reflection file (reducing only the roughness), and differing files
-        are rejected. An averaged half-space keeps a ``name`` or
-        ``grain_size_phi`` only when every column carries the same one.
-
-        The picking methods return a **copy** of the chosen column, matching
-        :meth:`at` / :meth:`isel` / :meth:`halfspace_at`; the averaging ones
-        build a new half-space and never held the parent's to begin with.
+        """The bottom reduced to one column, range-independent.
 
         Parameters
         ----------
         method : {'r0', 'rmax', 'mean', 'median'}, optional
-            The reduction (see above). Default ``'median'``, the reduction
-            every engine applies to a range-dependent seabed by default
-            (``collapse={'bottom_range': 'median'}``), so the method and a
-            run answer the same call the same way.
+            The first or last column, or the mean or median half-space over the
+            columns, each weighing the same; ``'median'`` of layered columns takes
+            the middle one. Default is ``'median'``, as an engine collapses.
+
+        Returns
+        -------
+        Bottom
+            A new bottom: a copy of the column taken, or one bare half-space,
+            named only when every column has the same name; columns of one table
+            keep it. A range-independent bottom comes back with its ``ranges``.
+
+        Raises
+        ------
+        ConfigurationError
+            An unknown ``method``; ``'mean'`` over layered columns; an average over
+            several boundary types or different reflection tables.
+
+        Warns
+        -----
+        FallbackWarning
+            ``'median'`` over layered columns, naming the middle column taken (the
+            upper one of an even count).
         """
         # Validated before the early return: a range-independent bottom has
         # nothing to reduce, and returning first would leave a typo silent
@@ -825,19 +924,30 @@ class Bottom(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 
     def collapse(self, *, range: Optional[str] = None,
                  layers: Optional[str] = None) -> 'Bottom':
-        """Reduce along one or both axes, returning a new ``Bottom``.
-
-        ``range=`` collapses the range axis (see :meth:`collapse_range`).
-        ``layers=`` flattens each column's layers to a half-space (per-column,
-        keeping the range axis), via :meth:`SeabedColumn.collapse_layers`.
+        """The bottom reduced along range, layers, or both.
 
         Parameters
         ----------
         range : str, optional
-            Method collapsing the range axis (:meth:`collapse_range`).
+            A :meth:`collapse_range` method. Default is None: the range axis kept.
         layers : str, optional
-            Method flattening each column's layers
-            (:meth:`SeabedColumn.collapse_layers`).
+            A :meth:`~uacpy.SeabedColumn.collapse_layers` method, applied to each
+            column. Default is None: the layers kept.
+
+        Returns
+        -------
+        Bottom
+            A new bottom; this one when both are None.
+
+        Raises
+        ------
+        ConfigurationError
+            A refusal of :meth:`collapse_range` or of the layer reduction.
+
+        Warns
+        -----
+        FallbackWarning
+            As :meth:`collapse_range` and the layer reduction warn.
         """
         b = self
         if range is not None:
@@ -852,13 +962,22 @@ class Bottom(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         return b
 
     def to_halfspace(self, range_method: str = 'median') -> BoundaryProperties:
-        """Collapse fully to a single ``BoundaryProperties``.
+        """The bottom reduced to one half-space, its layers dropped.
 
         Parameters
         ----------
         range_method : str, optional
-            The range reduction (:meth:`collapse_range`). Default
-            ``'median'``, as :meth:`collapse_range`.
+            A :meth:`collapse_range` method. Default is ``'median'``.
+
+        Returns
+        -------
+        BoundaryProperties
+            The half-space of the collapsed column.
+
+        Raises
+        ------
+        ConfigurationError
+            A refusal of :meth:`collapse_range`.
         """
         return self.collapse_range(range_method).columns[0].collapse_layers('halfspace')
 
@@ -876,16 +995,25 @@ class Bottom(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 
     @classmethod
     def coerce(cls, bottom) -> 'Bottom':
-        """Coerce ``bottom=`` into a :class:`Bottom`, mirroring ``ssp=``:
-        scalar cp, preset name (its half-space with the preset's shear, as
-        :meth:`BoundaryProperties.from_preset` builds it),
-        ``BoundaryProperties``, ``SeabedColumn`` or ``Bottom`` (``None`` →
-        the default half-space).
+        """An environment's ``bottom=`` argument as a Bottom.
 
         Parameters
         ----------
         bottom : float, str, BoundaryProperties, SeabedColumn, Bottom or None
-            The value to coerce (see above).
+            A half-space's sound speed in m/s, a preset name (with its shear), a
+            boundary, a column, a bottom (returned as it is), or None for the
+            default half-space.
+
+        Returns
+        -------
+        Bottom
+            The bottom.
+
+        Raises
+        ------
+        ConfigurationError
+            ``value.not_a_number``: a bool. Without a code: an unknown preset, any
+            other type.
         """
         if bottom is None:
             return cls.from_halfspace(
@@ -916,12 +1044,17 @@ class Bottom(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     # ── factories (mirror SoundSpeedProfile.from_*) ─────────────────────────
     @classmethod
     def from_halfspace(cls, halfspace: BoundaryProperties) -> 'Bottom':
-        """Range-independent pure half-space bottom.
+        """A range-independent bottom of one bare half-space.
 
         Parameters
         ----------
         halfspace : BoundaryProperties
             The half-space, at every range.
+
+        Returns
+        -------
+        Bottom
+            The bottom.
         """
         return cls(columns=[SeabedColumn(layers=[], halfspace=halfspace)],
                    ranges=None)
@@ -932,25 +1065,45 @@ class Bottom(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
                         roughness: float = 0.0,
                         water_sound_speed: Optional[float] = None,
                         water_density: Optional[float] = None) -> 'Bottom':
-        """Range-independent half-space bottom from a mean grain size (ϕ).
+        """A range-independent half-space bottom from a mean grain size, ϕ.
 
-        Convenience wrapper over
-        :meth:`BoundaryProperties.from_grain_size`; every argument, including
-        ``hamilton_fit=`` (Hamilton's continental-terrace / abyssal-hill /
-        abyssal-plain fits), is forwarded unchanged.
+        Every argument goes to :meth:`BoundaryProperties.from_grain_size`.
 
         Parameters
         ----------
         grain_size_phi : float
-            Mean grain size on the Wentworth ϕ scale.
+            Mean grain size, Wentworth ϕ, finite.
         model : {'hamilton', 'apl-uw'}, optional
-            Conversion model. Default ``'hamilton'``.
-        hamilton_fit : str, optional
-            Hamilton & Bachman's fit for ``'hamilton'``.
+            Conversion model. Default is ``'hamilton'``.
+        hamilton_fit : {'continental-terrace', 'abyssal-hill', 'abyssal-plain'}, optional
+            Hamilton & Bachman's fit that ``'hamilton'`` evaluates; nothing infers
+            it from the site. Default is None: ``'continental-terrace'``.
         roughness : float, optional
-            RMS interface roughness (m). Default 0.
-        water_sound_speed, water_density : float, optional
-            In-situ seawater properties the ratios scale by.
+            RMS interface roughness, m. Default is 0.0.
+        water_sound_speed : float, optional
+            In-situ water sound speed the speed ratio scales by, m/s. Default is
+            None: 1500 m/s.
+        water_density : float, optional
+            In-situ water density the density ratio scales by, g/cm³. Default is
+            None: 1.027 g/cm³.
+
+        Returns
+        -------
+        Bottom
+            The bottom.
+
+        Raises
+        ------
+        ConfigurationError
+            ``choice.unknown`` (``model``, ``hamilton_fit``), ``value.not_finite``
+            (``grain_size_phi``), ``value.negative`` (``roughness``, a negative
+            water speed); without a code, an abyssal fit with ``'apl-uw'``, a
+            water density that gives a seabed above 20 g/cm³.
+
+        Warns
+        -----
+        FallbackWarning
+            A ϕ outside a source's range: the quantity is held at its edge.
         """
         from uacpy.core.sediment import _canonical_grain_size_selection
         model, hamilton_fit = _canonical_grain_size_selection(
@@ -962,26 +1115,41 @@ class Bottom(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 
     @classmethod
     def from_column(cls, column: SeabedColumn) -> 'Bottom':
-        """Range-independent bottom from a single column.
+        """A range-independent bottom of one column.
 
         Parameters
         ----------
         column : SeabedColumn
             The column, at every range.
+
+        Returns
+        -------
+        Bottom
+            The bottom.
         """
         return cls(columns=[column], ranges=None)
 
     @classmethod
     def from_columns(cls, columns: List[SeabedColumn],
                      ranges) -> 'Bottom':
-        """Range-dependent bottom from one column per range break.
+        """A range-dependent bottom of one column per range.
 
         Parameters
         ----------
         columns : list of SeabedColumn
-            One column per range break.
+            One column per range.
         ranges : array_like
-            The range (m) of each column.
+            The range of each column, m.
+
+        Returns
+        -------
+        Bottom
+            The bottom.
+
+        Raises
+        ------
+        ConfigurationError
+            As the constructor refuses its ``columns`` and ``ranges``.
         """
         return cls(columns=list(columns), ranges=ranges)
 
@@ -998,28 +1166,41 @@ class Bottom(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         roughness=None,
         acoustic_type: Optional[str] = None,
     ) -> 'Bottom':
-        """Range-dependent half-space bottom from parallel property arrays.
+        """A half-space bottom from per-range property values.
 
-        Every property is either a scalar applied to every range break or a
-        per-range array of the same length as ``ranges``. ``shear_speed`` /
-        ``shear_attenuation`` / ``roughness`` default to 0. ``sound_speed``,
-        ``density`` and ``attenuation`` have no default, unlike a single
-        ``BoundaryProperties`` (whose defaults are uacpy guidance): this
-        factory carries the user's own per-range data, so the three numbers
-        that define each half-space are the user's.
+        Each property is one value for every range or one per range. The
+        compressional three have no default: they are the caller's data.
 
         Parameters
         ----------
         ranges : array_like
-            Range breaks (m).
-        sound_speed, density, attenuation : float or array_like
-            Compressional speed (m/s), density (g/cm³) and attenuation
-            (dB/wavelength), scalar or one per range.
-        shear_speed, shear_attenuation, roughness : float or array_like, optional
-            Shear speed (m/s), shear attenuation (dB/wavelength) and RMS
-            roughness (m); ``None`` is 0.
+            Range of each half-space, m.
+        sound_speed : float or array_like
+            Compressional speed, m/s.
+        density : float or array_like
+            Density, g/cm³.
+        attenuation : float or array_like
+            Compressional attenuation, dB/λ.
+        shear_speed : float or array_like, optional
+            Shear speed, m/s. Default is None: 0 m/s.
+        shear_attenuation : float or array_like, optional
+            Shear attenuation, dB/λ. Default is None: 0.
+        roughness : float or array_like, optional
+            RMS interface roughness, m. Default is None: 0 m.
         acoustic_type : str, optional
-            The half-spaces' acoustic type.
+            The half-spaces' type. Default is None: ``'half-space'``.
+
+        Returns
+        -------
+        Bottom
+            One bare column per range; ``ranges`` is kept even for one range.
+
+        Raises
+        ------
+        ConfigurationError
+            ``value.not_a_number``; without a code, a ``sound_speed``, ``density``
+            or ``attenuation`` of None, a property whose length is not
+            ``ranges``'; a refusal of the constructors.
         """
         # RD bottoms always carry user cp/ρ/α, so 'half-space' is the coherent
         # default — never infer vacuum just because a sample happens to equal
@@ -1068,22 +1249,33 @@ class Bottom(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     @classmethod
     def from_presets(cls, layers, *, halfspace, halfspace_overrides=None,
                      elastic: bool = True) -> 'Bottom':
-        """Range-independent layered bottom from material presets
-        (:meth:`SeabedColumn.from_presets`: elastic unless
-        ``elastic=False``).
+        """A range-independent layered bottom from presets of :data:`uacpy.MATERIALS`.
 
         Parameters
         ----------
         layers : sequence of tuple
             ``(name, thickness)`` or ``(name, thickness, overrides)`` per layer,
-            shallowest first.
+            shallowest first, ``thickness`` in m.
         halfspace : str
-            The half-space preset.
+            The half-space's preset name.
         halfspace_overrides : dict, optional
-            Properties replacing the half-space preset's.
+            Constructor arguments replacing the half-space preset's values.
+            Default is None.
         elastic : bool, optional
-            Keep the presets' shear properties. Default True; ``False`` gives
-            a fluid bottom.
+            Keep the presets' shear speed and attenuation; False gives a fluid
+            seabed. Default is True.
+
+        Returns
+        -------
+        Bottom
+            The bottom of one column, each layer and the half-space named after
+            its preset.
+
+        Raises
+        ------
+        ConfigurationError
+            A layer entry of another length, an unknown preset; a value the
+            constructors refuse.
         """
         return cls.from_column(SeabedColumn.from_presets(
             layers, halfspace=halfspace,

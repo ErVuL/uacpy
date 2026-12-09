@@ -1,19 +1,27 @@
 """Tests for ``uacpy.acoustic_signal.detect`` — matched filtering, pulse
-compression, and the ambiguity function.
+compression, the ambiguity function, and the CFAR threshold, loss and
+normaliser (Abraham, *Underwater Acoustic Signal Processing*, §8.6).
 """
+
+import warnings
 
 import numpy as np
 import pytest
+from scipy.optimize import brentq
+from scipy.special import gammaln
 
 from uacpy.acoustic_signal import (
     ambiguity_function,
     analytic_signal,
+    cfar_loss_dB,
+    cfar_normalize,
+    cfar_threshold,
     lfm_chirp,
     matched_filter,
     processing_gain_dB,
     pulse_compression,
 )
-from uacpy.core.exceptions import ConfigurationError
+from uacpy.core.exceptions import ConfigurationError, FallbackWarning
 
 
 FS = 20000.0
@@ -76,10 +84,10 @@ class TestMatchedFilter:
         assert lags.size == comp.shape[-1]
         assert lags[np.argmax(np.abs(comp[1]))] == pytest.approx(300 / FS,
                                                                  abs=1 / FS)
-        with pytest.raises(ConfigurationError,
-                           match=r"^matched_filter: data is shaped "
-                                 r"\(1500, 3\)"):
+        with pytest.raises(ConfigurationError) as excinfo:
             matched_filter(rec, s)
+        assert excinfo.value.code == 'axis.ambiguous'
+        assert excinfo.value.parameter == 'axis'
 
 
 class TestProcessingGain:
@@ -240,3 +248,293 @@ class TestAmbiguityFunctionCapsItsAllocation:
         result = ambiguity_function(x, 96000.0)
         assert result.amplitude.shape == (101, 2 * x.size - 1)
         assert result.amplitude.max() == pytest.approx(1.0)
+
+
+class TestCfarThreshold:
+    @pytest.mark.parametrize('pf, length', [
+        (1e-6, 32), (1e-2, 11), (0.5, 1), (1e-12, 2.5)])
+    def test_ca_threshold_is_abraham_8_336_and_barkat_11_18(self, pf, length):
+        h = cfar_threshold(pf, n_independent=length)
+        assert h == pytest.approx(length * (pf ** (-1 / length) - 1), rel=1e-12)
+        assert (1 + h / length) ** (-length) == pytest.approx(pf, rel=1e-10)
+
+    def test_ca_threshold_pin(self):
+        assert cfar_threshold(1e-6, n_independent=32) == pytest.approx(
+            17.277648833903744, rel=1e-12)
+
+    def test_ca_threshold_tends_to_minus_log_pf(self):
+        assert cfar_threshold(1e-6, n_independent=1e6) == pytest.approx(
+            -np.log(1e-6), rel=1e-5)
+        pf = 1 - 1e-12
+        assert cfar_threshold(pf, n_independent=32) == pytest.approx(
+            -np.log(pf), rel=1e-9)
+
+    @pytest.mark.parametrize('pf, length, k', [
+        (1e-6, 32, 24), (1e-3, 40, 30), (1e-8, 100, 75), (0.1, 5, 5),
+        (1e-300, 32, 2)])
+    def test_os_product_and_gamma_forms_agree(self, pf, length, k):
+        h = cfar_threshold(pf, n_independent=length,
+                           method='order_statistic', rank=k)
+        ls = np.arange(1, k + 1)
+        assert np.prod(1 / (1 + h / (length - ls + 1))) == pytest.approx(
+            pf, rel=1e-10)
+        if pf > 1e-100:
+            # At 1e-300 h is ~3e151 and the gammaln differences cancel.
+            gamma_form = np.exp(
+                gammaln(h + length + 1 - k) + gammaln(length + 1)
+                - gammaln(h + length + 1) - gammaln(length - k + 1))
+            assert gamma_form == pytest.approx(pf, rel=1e-10)
+
+    def test_os_threshold_pin(self):
+        assert cfar_threshold(1e-6, n_independent=32,
+                              method='order_statistic',
+                              rank=24) == pytest.approx(
+            14.398524731261793, rel=1e-10)
+
+    @pytest.mark.parametrize('pf', [1e-6, 0.1, 1e-300])
+    def test_os_one_cell_equals_ca_one_cell(self, pf):
+        for method in ('cell_averaging', 'order_statistic'):
+            assert cfar_threshold(pf, n_independent=1,
+                                  method=method) == pytest.approx(
+                1 / pf - 1, rel=1e-12)
+
+    @pytest.mark.parametrize('length, k', [(32, 24), (5, 4), (1, 1)])
+    def test_the_default_rank_is_three_quarters_of_the_window(self, length, k):
+        assert cfar_threshold(
+            1e-4, n_independent=length, method='order_statistic') == (
+            cfar_threshold(1e-4, n_independent=length,
+                           method='order_statistic', rank=k))
+
+    def test_a_rank_under_cell_averaging_warns(self):
+        with pytest.warns(FallbackWarning, match='rank'):
+            cfar_threshold(1e-6, n_independent=32, rank=5)
+
+    @pytest.mark.parametrize('args, kwargs, code, parameter', [
+        ((0.0,), dict(n_independent=32), 'probability.out_of_range', 'pf'),
+        ((1e-6,), dict(n_independent=0.0),
+         'value.not_positive', 'n_independent'),
+        ((1e-6,), dict(n_independent=2.5, method='order_statistic'),
+         'count.not_whole', 'n_independent'),
+        ((1e-6,), dict(n_independent=32, method='order_statistic', rank=33),
+         'rank.out_of_range', 'rank'),
+        ((1e-6,), dict(n_independent=32, method='order_statistic', rank=2.5),
+         'count.not_whole', 'rank'),
+        ((1e-6,), dict(n_independent=32, method='greatest_of'),
+         'choice.unknown', 'method'),
+        (([1e-6, 1e-3],), dict(n_independent=32), 'value.not_a_number', 'pf'),
+        ((np.full((2, 2), 1e-6),), dict(n_independent=32),
+         'value.not_a_number', 'pf'),
+        (([],), dict(n_independent=32), 'value.not_a_number', 'pf'),
+    ])
+    def test_malformed_threshold_arguments_are_refused(
+            self, args, kwargs, code, parameter):
+        with pytest.raises(ConfigurationError) as excinfo:
+            cfar_threshold(*args, **kwargs)
+        assert excinfo.value.code == code
+        assert excinfo.value.parameter == parameter
+
+
+_CFAR_GRID = [(pd, pf, length)
+              for pd in (0.1, 0.5, 0.9, 0.99)
+              for pf in (1e-2, 1e-6, 1e-10)
+              for length in (1, 2.5, 10, 32, 1000)]
+
+
+class TestCfarLoss:
+    @pytest.mark.parametrize('pd, pf, length', _CFAR_GRID)
+    def test_ca_loss_is_abraham_8_356(self, pd, pf, length):
+        ref = 10 * np.log10(
+            np.log(pd) * np.expm1(np.log(pd / pf) / length)
+            / (np.log(pd / pf) * np.expm1(np.log(pd) / length)))
+        assert cfar_loss_dB(pd, pf, n_independent=length) == pytest.approx(
+            ref, rel=1e-9)
+
+    def test_ca_loss_pin(self):
+        assert cfar_loss_dB(0.9, 1e-6, n_independent=32) == pytest.approx(
+            0.9706641543706728, rel=1e-10)
+
+    @pytest.mark.parametrize('pd, pf, length', _CFAR_GRID)
+    def test_ca_loss_under_bound(self, pd, pf, length):
+        bound = 10 * np.log10(
+            length * (pf ** (-1 / length) - 1) / (-np.log(pf)))
+        assert cfar_loss_dB(pd, pf, n_independent=length) <= bound + 1e-12
+
+    def test_ca_loss_bound_pin(self):
+        bound = 10 * np.log10(32 * (1e-6 ** (-1 / 32) - 1) / (-np.log(1e-6)))
+        assert bound == pytest.approx(0.9711770369317456, rel=1e-12)
+
+    def test_ca_loss_reaches_one_db_at_abrahams_sample_counts(self):
+        for pf, below, above in ((1e-6, 31, 32), (1e-2, 10, 11)):
+            assert (cfar_loss_dB(0.9, pf, n_independent=below) > 1.0
+                    > cfar_loss_dB(0.9, pf, n_independent=above))
+
+    def test_ca_loss_vanishes_with_a_long_window(self):
+        assert cfar_loss_dB(0.9, 1e-6, n_independent=1e6) < 1e-4
+
+    def test_os_loss_is_the_snr_of_abraham_8_376(self):
+        length, k, pf, pd = 32, 24, 1e-6, 0.9
+        h = cfar_threshold(pf, n_independent=length, method='order_statistic')
+        cells = length - np.arange(k)
+
+        def excess(s):
+            return np.prod(1 / (1 + h / (cells * (1 + s)))) - pd
+
+        s = brentq(excess, 1e-6, 1e6, xtol=1e-14, rtol=1e-14)
+        ref = 10 * np.log10(s / (np.log(pf) / np.log(pd) - 1))
+        loss = cfar_loss_dB(pd, pf, n_independent=length,
+                            method='order_statistic')
+        assert loss == pytest.approx(ref, rel=1e-9)
+        assert loss == pytest.approx(1.451001649256753, abs=1e-9)
+
+    def test_os_loss_approaches_ca_loss_at_its_equivalent_count(self):
+        def gap(length, k, pd):
+            a = 1.0 / (length - np.arange(1, k + 1) + 1)
+            l_eq = a.sum() ** 2 / (a ** 2).sum()
+            os_loss = cfar_loss_dB(pd, 1e-6, n_independent=length,
+                                method='order_statistic', rank=k)
+            return abs(os_loss - cfar_loss_dB(pd, 1e-6, n_independent=l_eq))
+        for pd in (0.5, 0.9):
+            assert gap(100, 81, pd) <= 0.02
+            assert gap(200, 161, pd) < gap(100, 81, pd)
+
+    def test_os_loss_exceeds_ca_loss(self):
+        assert (cfar_loss_dB(0.9, 1e-6, n_independent=32,
+                             method='order_statistic')
+                > cfar_loss_dB(0.9, 1e-6, n_independent=32))
+
+    @pytest.mark.parametrize('args, kwargs, code, parameter', [
+        ((1e-6, 1e-3), dict(n_independent=32),
+         'operating_point.below_chance', 'pd'),
+        ((0.9, 1.0), dict(n_independent=32),
+         'probability.out_of_range', 'pf'),
+        ((0.9, 1e-6),
+         dict(n_independent=32, method='order_statistic', rank=40),
+         'rank.out_of_range', 'rank'),
+    ])
+    def test_malformed_loss_arguments_are_refused(
+            self, args, kwargs, code, parameter):
+        with pytest.raises(ConfigurationError) as excinfo:
+            cfar_loss_dB(*args, **kwargs)
+        assert excinfo.value.code == code
+        assert excinfo.value.parameter == parameter
+        assert str(excinfo.value).startswith('cfar_loss_dB')
+
+
+def _cfar_direct(y, length, guard, method, rank=None):
+    """Reference normaliser: one loop over the cells."""
+    half = length // 2
+    c = half + guard
+    k = rank if rank is not None else int(np.ceil(0.75 * length))
+    out = np.full(y.shape, np.nan)
+    for i in range(c, y.size - c):
+        train = np.r_[y[i - c:i - guard], y[i + guard + 1:i + c + 1]]
+        lam = train.mean() if method == 'cell_averaging' else np.sort(train)[k - 1]
+        out[i] = y[i] / lam
+    return out
+
+
+class TestCfarNormalize:
+    def test_normalize_4_3_4_window(self):
+        y = [1, 2, 3, 4, 100, 50, 100, 5, 6, 7, 8]
+        out = cfar_normalize(y, n_training=8, n_guard=1)
+        assert out.shape == (11,)
+        assert out[5] == pytest.approx(50 / 4.5, rel=1e-15)
+        assert np.all(np.isnan(np.delete(out, 5)))
+        out = cfar_normalize(y, n_training=8, n_guard=1,
+                             method='order_statistic', rank=8)
+        assert out[5] == pytest.approx(50 / 8, rel=1e-15)
+        out = cfar_normalize(y, n_training=8, n_guard=1,
+                             method='order_statistic', rank=1)
+        assert out[5] == pytest.approx(50 / 1, rel=1e-15)
+
+    @pytest.mark.parametrize('length, guard', [(2, 0), (8, 1), (32, 2)])
+    @pytest.mark.parametrize('method', ['cell_averaging', 'order_statistic'])
+    def test_normalize_matches_a_direct_loop(self, length, guard, method):
+        y = np.random.default_rng(7).exponential(size=300)
+        out = cfar_normalize(y, n_training=length, n_guard=guard,
+                             method=method)
+        ref = _cfar_direct(y, length, guard, method)
+        np.testing.assert_array_equal(np.isnan(out), np.isnan(ref))
+        np.testing.assert_allclose(out, ref, rtol=1e-12, equal_nan=True)
+
+    def test_the_mean_after_a_strong_echo_is_exact(self):
+        y = np.random.default_rng(8).exponential(size=400)
+        y[50] = 1e12
+        out = cfar_normalize(y, n_training=32, n_guard=2)
+        ref = _cfar_direct(y, 32, 2, 'cell_averaging')
+        np.testing.assert_allclose(out[69:382], ref[69:382], rtol=1e-12)
+
+    def test_normalize_edges_are_nan(self):
+        out = cfar_normalize(np.ones(40), n_training=8, n_guard=2)
+        expected = np.zeros(40, dtype=bool)
+        expected[:6] = expected[34:] = True
+        np.testing.assert_array_equal(np.isnan(out), expected)
+
+    @pytest.mark.parametrize('method', ['cell_averaging', 'order_statistic'])
+    def test_normalize_is_scale_invariant(self, method):
+        y = np.random.default_rng(3).exponential(size=200)
+        a = cfar_normalize(y, n_training=16, n_guard=1, method=method)
+        b = cfar_normalize(37 * y, n_training=16, n_guard=1, method=method)
+        np.testing.assert_allclose(b, a, rtol=1e-12, equal_nan=True)
+
+    def test_normalize_holds_pf_on_scaled_exponential_noise(self):
+        y = 37.0 * np.random.default_rng(20261205).exponential(size=1_000_000)
+        pf = 1e-3
+        for method in ('cell_averaging', 'order_statistic'):
+            t = cfar_normalize(y, n_training=32, n_guard=2, method=method)
+            h = cfar_threshold(pf, n_independent=32, method=method)
+            finite = np.isfinite(t)
+            n = int(finite.sum())
+            assert n == 999_964
+            assert abs(np.count_nonzero(t[finite] > h) - pf * n) <= (
+                5 * np.sqrt(n * pf))
+
+    def test_normalize_works_along_an_axis(self):
+        y = np.random.default_rng(5).exponential(size=(3, 200))
+        out = cfar_normalize(y, n_training=8, n_guard=1)
+        for i in range(3):
+            np.testing.assert_array_equal(
+                out[i], cfar_normalize(y[i], n_training=8, n_guard=1))
+        yc = y.T.copy()
+        outc = cfar_normalize(yc, n_training=8, n_guard=1, axis=0)
+        assert outc.shape == (200, 3)
+        for j in range(3):
+            np.testing.assert_array_equal(
+                outc[:, j], cfar_normalize(yc[:, j], n_training=8, n_guard=1))
+        with pytest.raises(ConfigurationError) as excinfo:
+            cfar_normalize(yc, n_training=8, n_guard=1)
+        assert excinfo.value.code == 'axis.ambiguous'
+        assert excinfo.value.parameter == 'axis'
+
+    def test_a_window_of_zero_power_gives_nan_or_inf_silently(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            out = cfar_normalize(np.zeros(20), n_training=4)
+            assert np.all(np.isnan(out))
+            y = np.zeros(20)
+            y[10] = 1.0
+            out = cfar_normalize(y, n_training=4)
+            assert np.isinf(out[10])
+
+    @pytest.mark.parametrize('intensity, kwargs, code, parameter', [
+        (np.ones(40), dict(n_training=31), 'count.not_even', 'n_training'),
+        (np.ones(40), dict(n_training=2.5), 'count.not_whole', 'n_training'),
+        (np.ones(40), dict(n_training=8, n_guard=-1),
+         'value.negative', 'n_guard'),
+        (np.ones(10), dict(n_training=8, n_guard=1),
+         'signal.too_short', 'intensity'),
+        (np.ones(40) + 1j, dict(n_training=8), 'signal.complex', 'intensity'),
+        (np.r_[np.ones(39), np.nan], dict(n_training=8),
+         'signal.not_finite', 'intensity'),
+        (np.ones(0), dict(n_training=8), 'signal.empty', 'intensity'),
+        (np.r_[np.ones(39), -1.0], dict(n_training=8),
+         'value.negative', 'intensity'),
+        (np.ones(40), dict(n_training=8, method='order_statistic', rank=9),
+         'rank.out_of_range', 'rank'),
+    ])
+    def test_malformed_normalizer_input_is_refused(
+            self, intensity, kwargs, code, parameter):
+        with pytest.raises(ConfigurationError) as excinfo:
+            cfar_normalize(intensity, **kwargs)
+        assert excinfo.value.code == code
+        assert excinfo.value.parameter == parameter

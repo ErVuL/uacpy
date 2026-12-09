@@ -19,15 +19,36 @@ def _q(x):
 
 
 def bit_error_rate(*, reference, received):
-    """Fraction of ``received`` bits differing from the ``reference`` bits,
-    over the overlap of the two streams.
+    """Fraction of ``received`` bits differing from ``reference``, over their overlap.
 
     Parameters
     ----------
     reference : array_like
-        The transmitted bits.
+        The transmitted sequence.
     received : array_like
-        The received bits; compared over the overlap of the two.
+        The received sequence, compared over the overlap of the two.
+
+    Returns
+    -------
+    float
+        The bit error rate.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an empty input.
+
+    See Also
+    --------
+    symbol_error_rate : Of symbols.
+    simulate_link : Measures it over a link.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> comms.bit_error_rate(reference=[0, 1, 1, 0], received=[0, 1, 0, 0])
+    0.25
     """
     a = np.asarray(reference, dtype=int).ravel()
     b = np.asarray(received, dtype=int).ravel()
@@ -41,15 +62,38 @@ def bit_error_rate(*, reference, received):
 
 
 def symbol_error_rate(*, reference, received):
-    """SER of ``received`` against ``reference`` over the overlap; accepts
-    integer labels or complex symbols (compared exactly).
+    """Fraction of ``received`` symbols differing from ``reference``, over their overlap.
+
+    Integer labels or complex symbols, compared exactly.
 
     Parameters
     ----------
     reference : array_like
-        The transmitted symbols or integer labels.
+        The transmitted sequence.
     received : array_like
-        The received sequence; compared over the overlap of the two.
+        The received sequence, compared over the overlap of the two.
+
+    Returns
+    -------
+    float
+        The symbol error rate.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an empty input.
+
+    See Also
+    --------
+    bit_error_rate : Of bits.
+    slicer : Decides symbols before the comparison.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> round(comms.symbol_error_rate(reference=[1, 2, 3], received=[1, 2, 0, 9]), 3)
+    0.333
     """
     a = np.asarray(reference).ravel()
     b = np.asarray(received).ravel()
@@ -63,18 +107,37 @@ def symbol_error_rate(*, reference, received):
 
 
 def evm(*, reference, received):
-    """RMS error-vector magnitude of ``received`` against ``reference``
-    (fraction; multiply by 100 for percent).
+    """Root-mean-square error-vector magnitude of ``received`` against ``reference``.
 
-    ``sqrt(mean|received-reference|^2 / mean|reference|^2)`` over the
-    overlap.
+    ``sqrt(mean|received - reference|**2 / mean|reference|**2)`` over the overlap.
 
     Parameters
     ----------
     reference : array_like
-        The transmitted symbols.
+        The transmitted sequence.
     received : array_like
-        The received sequence; compared over the overlap of the two.
+        The received sequence, compared over the overlap of the two.
+
+    Returns
+    -------
+    float
+        The EVM; times 100 for percent.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an empty input, a reference of no energy.
+
+    See Also
+    --------
+    symbol_error_rate : The decisions' error rate.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> round(comms.evm(reference=[1, -1], received=[1.1, -0.9]), 6)
+    0.1
     """
     r = np.asarray(received, dtype=complex).ravel()
     s = np.asarray(reference, dtype=complex).ravel()
@@ -98,41 +161,40 @@ def evm(*, reference, received):
 
 
 def ber_theory(scheme, ebn0_dB):
-    """Theoretical AWGN BER vs Eb/N0 (dB) for a Gray-mapped scheme.
+    """Theoretical AWGN bit error rate against Eb/N0 for a Gray-mapped scheme.
 
-    Exact for BPSK/QPSK; standard nearest-neighbour approximations for higher
-    M-PSK and square M-QAM (Proakis & Salehi, *Digital
-    Communications*, 5th ed.):
-
-    * M-PSK symbol error ``P_M = 2 Q(sqrt(2 k Eb/N0) sin(pi/M))``, eq. (4.3-17).
-    * square M-QAM ``P_M ~= 4 (1 - 1/sqrt(M)) Q(sqrt(3 k Eb/N0 / (M-1)))``,
-      eqs. (4.3-29) into (4.3-27), dropping the second-order term.
-
-    Both are **symbol** error rates; the ``1/k`` factor that converts them to a
-    bit error rate is only valid under Gray mapping (eq. 4.3-20): adjacent
-    constellation points then differ in a single bit, so the dominant
-    nearest-neighbour symbol error costs exactly one of the ``k`` bits.
-    :func:`uacpy.comms.constellation` is Gray-mapped throughout.
-
-    The two non-coherent binary modems the package ships have exact closed
-    forms (same text; they match this package's own demodulators in
-    simulation, pinned in the tests):
-
-    * ``'dpsk2'`` — binary DPSK with differential detection
-      (:func:`dpsk_modulate` / :func:`dpsk_demodulate` with ``'dpsk2'``):
-      ``P_b = exp(-Eb/N0) / 2`` (sect. 4.5-5, Differential PSK).
-    * ``'bfsk'`` — orthogonal binary FSK with non-coherent (tone-energy)
-      detection (:func:`fsk_modulate` / :func:`fsk_demodulate` with two
-      tones spaced by a multiple of ``1/symbol_duration``):
-      ``P_b = exp(-Eb/(2 N0)) / 2`` (sect. 4.5-3, orthogonal signaling
-      with noncoherent detection, at ``M = 2``).
+    Exact for BPSK, QPSK, ``'dpsk2'`` and ``'bfsk'``; the nearest-neighbour
+    approximation for higher M-PSK and square M-QAM.
 
     Parameters
     ----------
     scheme : str
-        A scheme of :data:`SCHEMES`, or ``'dpsk2'`` / ``'bfsk'``.
+        A scheme of ``SCHEMES``; ``'dpsk2'``, binary DPSK; or ``'bfsk'``,
+        orthogonal binary FSK detected non-coherently.
     ebn0_dB : float or array_like
-        Energy per bit over the noise density, in dB.
+        Energy per bit over the noise density, dB.
+
+    Returns
+    -------
+    float or ndarray
+        The bit error rate.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown scheme, a scheme not a string.
+
+    See Also
+    --------
+    ber_theory_curve : The same on a grid, drawable.
+    ber_sweep : The measured curve.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> round(float(comms.ber_theory('dpsk2', 0.0)), 4)
+    0.1839
     """
     valid = (*SCHEMES, "dpsk2", "bfsk")
     if not isinstance(scheme, str):
@@ -159,14 +221,31 @@ def ber_theory(scheme, ebn0_dB):
 
 
 class BerTheory(PlottedResult, namedtuple("BerTheory", "ebn0_dB ber")):
-    """The theoretical AWGN bit-error rate ``ber`` of ``scheme`` at each
-    ``ebn0_dB``, what :func:`ber_theory_curve` returns: :func:`ber_theory`
-    on a grid of the caller's.
+    """A theoretical AWGN bit error rate on a grid, as :func:`ber_theory_curve` returns it.
 
-    The tuple is the curve, so ``ebn0_dB, ber = ber_theory_curve(...)``
-    unpacks it; ``scheme`` rides on an attribute. :meth:`plot` draws it with
-    :func:`~uacpy.plot.plot_ber_curve` as a dashed theory line, over a
-    measured :class:`BerCurve` through ``ax=``.
+    Unpacks as ``ebn0_dB, ber``; ``plot()`` draws a dashed line with
+    :func:`~uacpy.plot.plot_ber_curve`, over a :class:`BerCurve` through ``ax=``.
+
+    Parameters
+    ----------
+    ebn0_dB : ndarray
+        The Eb/N0 grid, dB.
+    ber : ndarray
+        The bit error rate at each.
+    scheme : str
+        The scheme.
+
+    See Also
+    --------
+    ber_theory_curve : Builds it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> ebn0, ber = comms.ber_theory_curve('qpsk', [0.0, 4.0])
+    >>> ebn0.tolist()
+    [0.0, 4.0]
     """
 
     _attrs = ("scheme",)
@@ -183,21 +262,37 @@ class BerTheory(PlottedResult, namedtuple("BerTheory", "ebn0_dB ber")):
 
 
 def ber_theory_curve(scheme, ebn0_dB) -> BerTheory:
-    """The theoretical AWGN BER of ``scheme`` over ``ebn0_dB``, as a curve
-    that draws itself: :func:`ber_theory` evaluated on that grid.
+    """The theoretical AWGN bit error rate of ``scheme`` on an Eb/N0 grid, as a drawable curve.
 
     Parameters
     ----------
     scheme : str
         As :func:`ber_theory` takes it.
     ebn0_dB : array_like
-        Energy per bit over the noise density (dB), the curve's grid.
+        Eb/N0 grid, dB.
 
     Returns
     -------
     BerTheory
-        ``(ebn0_dB, ber)`` with ``.scheme``; ``.plot(ax=ax)`` overlays it on
-        a measured curve.
+        ``(ebn0_dB, ber)`` with ``.scheme``.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown scheme, a scheme not a string.
+
+    See Also
+    --------
+    ber_theory : The values.
+    BerCurve : A measured curve to overlay.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> c = comms.ber_theory_curve('bpsk', [0.0, 5.0, 10.0])
+    >>> c.scheme, c.ber.size
+    ('bpsk', 3)
     """
     ebn0_dB = np.atleast_1d(np.asarray(ebn0_dB, dtype=float))
     return BerTheory(ebn0_dB, ber_theory(scheme, ebn0_dB), scheme=scheme)

@@ -13,10 +13,10 @@ from uacpy.core.acoustics.wavenumber import (
 )
 from uacpy.core.exceptions import (ConfigurationError, FallbackWarning,
                                    ProvenanceWarning)
+from uacpy.core._grid import axis_match_tolerance, edge_sample_past_axis
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 
-from uacpy.core.results._base import (Result, axis_match_tolerance,
-                                      coordinate_axis)
+from uacpy.core.results._base import Result, coordinate_axis
 from uacpy.core.results.quantities import coordinate_unit
 from uacpy.core.results.field import Field
 from uacpy.core.results._superposition import _stack_fields
@@ -25,45 +25,52 @@ from uacpy.core.results._superposition import _stack_fields
 class GreensFunction(Result):
     """Depth-separated Green's function ``G(k, z)`` of a wavenumber-integration run.
 
-    What SCOOTER, and SPARC in snapshot mode, write to a ``.grn`` before the
-    transform to range: the response of the stratified column to a source
-    driven at horizontal wavenumber ``k`` (JKPS Sect. 4).
-    :func:`uacpy.io.read_grn_file` returns one. The methods transform it to
-    a range-domain :class:`Field` through the functions of
-    :mod:`uacpy.core.acoustics.wavenumber`, which take plain arrays.
+    What SCOOTER, and SPARC in snapshot mode, write to a ``.grn``
+    (:func:`uacpy.io.read_grn_file`), on a phase-speed grid; the methods
+    transform it to a range-domain Field.
 
-    The grid is stored as phase speeds, not wavenumbers; :meth:`wavenumbers`
-    gives ``k = 2*pi*f / c`` at a frequency.
-
-    Attributes
+    Parameters
     ----------
-    data : ndarray, shape ``(n_slots, n_source_depths, n_receiver_depths, n_k)``
-        The complex Green's function. ``n_slots`` is the frequency axis of a
-        SCOOTER file and the output-time axis of a SPARC snapshot.
-    phase_speeds : ndarray, shape ``(n_k,)``
-        The phase-speed grid (m/s) the kernel was sampled on.
-    receiver_depths : ndarray, shape ``(n_receiver_depths,)``
-        Metres.
-    frequencies : ndarray
-        Hz. A SCOOTER file's frequency axis; a SPARC snapshot's one source
-        frequency, at which its wavenumber grid is fixed.
-    times : ndarray or None
-        Seconds. A SPARC snapshot's output times (``sparc.f90:320`` stores
-        them in the file's frequency slot); ``None`` for a SCOOTER file.
-    stabilizing_attenuation : float
-        The contour offset ``Atten`` the file's header records (1/m). The
-        solver evaluates the kernel on ``k + i*Atten`` (``scooter.f90:581``);
-        the transforms undo it. The header is written at the first frequency
-        only (``scooter.f90:133-137``) while ``Atten = Deltak`` is set anew
-        at every frequency (``scooter.f90:123-130``), so on a broadband file
-        this is the first frequency's value: at frequency ``f_i`` the solver
-        used ``Δk_i = k[1] - k[0]`` of ``wavenumbers(f_i)`` (0 when the
-        header is 0, ``TopOpt(7:7) = '0'``). A hand transform at another
-        frequency (:func:`~uacpy.core.acoustics.hankel_transform`) takes
-        that ``Δk_i``, :meth:`contour_attenuation` ``(f_i)``, not this
-        value; the transforms here do.
-    title : str
-        The file's title line.
+    data : array_like
+        Complex ``G``, shape ``(n_slots, n_source_depths, n_receiver_depths,
+        n_k)``, the slots frequencies or a snapshot's output times.
+    phase_speeds : array_like
+        The phase-speed grid (m/s) the kernel was sampled on, shape ``(n_k,)``.
+    receiver_depths : array_like
+        Receiver depths (m).
+    times : array_like, optional
+        A SPARC snapshot's output times (s), held in the file's frequency slot.
+        Default is None: a frequency-domain file.
+    stabilizing_attenuation : float, optional
+        The contour offset ``Atten`` (1/m) the file's header records, the first
+        frequency's. Default is 0.0.
+    title : str, optional
+        The file's title line. Default is ``''``.
+    **kwargs
+        The identity keywords of :class:`~uacpy.Result`: ``frequencies`` (Hz)
+        is a SCOOTER file's axis, a snapshot's one source frequency.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``data`` not 4-D or not of the axes' shape, a snapshot
+        with more than one frequency; and the refusals of :class:`~uacpy.Result`.
+
+    See Also
+    --------
+    uacpy.Scooter : The engine that writes it.
+    uacpy.acoustics.hankel_transform : The transform on plain arrays.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> gf = uacpy.GreensFunction(data=np.ones((1, 1, 2, 3), complex),
+    ...                           phase_speeds=[3000.0, 2000.0, 1500.0],
+    ...                           receiver_depths=[10.0, 20.0],
+    ...                           source_depths=[50.0], frequencies=100.0)
+    >>> gf.is_snapshot, gf.wavenumbers().shape
+    (False, (3,))
     """
 
     #: The plotter that draws this result (``.plot()``).
@@ -112,8 +119,10 @@ class GreensFunction(Result):
 
     @property
     def is_snapshot(self) -> bool:
-        """Whether this is a SPARC snapshot: its first axis holds output
-        times, and its wavenumber grid is fixed at the source frequency."""
+        """Whether this is a SPARC snapshot: its first axis holds output times.
+
+        A snapshot's wavenumber grid is fixed at its source frequency.
+        """
         return self.times is not None
 
     def _repr_bits(self) -> list:
@@ -126,24 +135,27 @@ class GreensFunction(Result):
     # ── axes ───────────────────────────────────────────────────────────
 
     def wavenumbers(self, frequency: Optional[float] = None) -> np.ndarray:
-        """The horizontal-wavenumber axis (rad/m) at ``frequency``.
+        """Return the horizontal-wavenumber axis (rad/m) at ``frequency``.
 
-        :func:`~uacpy.core.acoustics.wavenumbers_from_phase_speeds` on the
-        stored grid. SCOOTER recomputes ``k`` per frequency from one
-        phase-speed grid (``scooter.f90:127``), so ``frequency`` selects the
-        axis; it may be omitted for a single-frequency file. A snapshot's
-        grid is fixed at its source frequency and takes no ``frequency``.
+        :func:`uacpy.acoustics.wavenumbers_from_phase_speeds` of the stored grid:
+        SCOOTER recomputes ``k`` per frequency from one phase-speed grid.
 
         Parameters
         ----------
         frequency : float, optional
-            Frequency (Hz) of the axis; may be omitted for a single-frequency
-            file.
+            Frequency (Hz) of the axis; refused on a snapshot. Default is None: the
+            one frequency of a single-frequency file.
 
         Returns
         -------
-        ndarray, shape ``(n_k,)``
-            In the order of :attr:`phase_speeds`.
+        ndarray
+            ``k``, shape ``(n_k,)``, in the order of ``phase_speeds``.
+
+        Raises
+        ------
+        ConfigurationError
+            ``frequency`` given on a snapshot, or omitted on a multi-frequency
+            file.
         """
         if self.is_snapshot:
             if frequency is not None:
@@ -161,30 +173,28 @@ class GreensFunction(Result):
         return wavenumbers_from_phase_speeds(self.phase_speeds, frequency)
 
     def contour_attenuation(self, frequency: Optional[float] = None) -> float:
-        """The stabilising attenuation (1/m) the transforms undo at
-        ``frequency``: the contour offset ``Atten`` the solver evaluated the
-        kernel on there (``k + i*Atten``, ``scooter.f90:581``), the
-        ``contour_attenuation=`` a hand :func:`~uacpy.core.acoustics.hankel_transform`
-        of that frequency's slab takes.
+        """Return the stabilising attenuation (1/m) the transforms undo at ``frequency``.
 
-        On a SCOOTER file it is that frequency's ``Δk = k[1] - k[0]`` of
-        :meth:`wavenumbers` (``scooter.f90:122-125`` recomputes it in the
-        frequency loop; the header, :attr:`stabilizing_attenuation`, holds
-        the first frequency's only, ``scooter.f90:133``), and 0 when the
-        header is 0 (``TopOpt(7:7) = '0'`` zeroes it at every frequency,
-        ``scooter.f90:130``). A SPARC snapshot gives 0 (``sparc.f90:313``);
-        another title's header is taken as given.
+        The ``contour_attenuation=`` a hand :func:`uacpy.acoustics.hankel_transform`
+        of that slab takes: SCOOTER's ``Δk = k[1] - k[0]`` there, 0 when the
+        header is 0; 0 for a snapshot; another title's header as given.
 
         Parameters
         ----------
         frequency : float, optional
-            Frequency (Hz), as for :meth:`wavenumbers`: may be omitted for a
-            single-frequency file, and is not taken by a snapshot.
+            Frequency (Hz), as :meth:`wavenumbers` takes it. Default is None: the
+            file's one frequency.
 
         Returns
         -------
         float
             The offset (1/m).
+
+        Raises
+        ------
+        ConfigurationError
+            ``frequency`` given on a snapshot, or omitted on a multi-frequency
+            file.
         """
         return self._contour_attenuation(self.wavenumbers(frequency))
 
@@ -267,13 +277,10 @@ class GreensFunction(Result):
                     FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
             return 0
         ifreq = int(np.argmin(np.abs(freqs - asked)))
-        ordered = np.sort(freqs)
-        low = ordered[0] - 0.5 * (ordered[1] - ordered[0])
-        high = ordered[-1] + 0.5 * (ordered[-1] - ordered[-2])
-        if not low <= asked <= high:
+        if edge_sample_past_axis(freqs, asked) is not None:
             warnings.warn(
                 f"GreensFunction.to_field: frequency={asked:g} Hz lies "
-                f"outside the stored band [{ordered[0]:g}, {ordered[-1]:g}] "
+                f"outside the stored band [{freqs.min():g}, {freqs.max():g}] "
                 f"Hz by more than half a frequency step; the edge slice at "
                 f"{freqs[ifreq]:g} Hz is transformed instead.",
                 FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
@@ -328,47 +335,56 @@ class GreensFunction(Result):
         c_low: Optional[float] = None,
         c_high: Optional[float] = None,
     ) -> Field:
-        """Transform one frequency to a complex narrowband :class:`Field`.
+        """Transform one frequency to a complex narrowband Field.
 
-        :func:`~uacpy.core.acoustics.hankel_transform` of one slab, after the
-        optional :func:`~uacpy.core.acoustics.wavenumber_taper`. A
-        single-frequency file is transformed at its one slice. A
-        multi-frequency file needs ``frequency=``, which selects the nearest
-        stored frequency; without it the call raises rather than pick one
-        (:meth:`to_transfer_function` transforms every frequency at once).
-
-        The level is the Hankel transform's own: a point source (``'point'``) is
-        at the package's unit-source-at-1 m level, while a line source
-        (``'line'``) returns ``1/√(k0·r)`` in free space — the ``Scooter`` model
-        multiplies it by ``√k0`` after this call to reach unit amplitude at
-        1 m.
+        :func:`uacpy.acoustics.hankel_transform` of one slab, after the optional
+        :func:`uacpy.acoustics.wavenumber_taper`, at its level: a point source re
+        1 m, a line source ``1/√(k0 r)`` (``Scooter`` multiplies by ``√k0``).
 
         Parameters
         ----------
         ranges : array_like
             Receiver ranges (m).
         frequency : float, optional
-            Hz. Selects the nearest frequency slice of a multi-frequency
-            file; required there. A request more than half a frequency step
-            outside the stored band takes the edge slice with a
-            ``FallbackWarning``, as :meth:`Field.at` does. On a
-            single-frequency file, whose one slice is transformed whatever
-            is asked, a request off that frequency warns the same way. The
-            returned field is labelled with the slice's own frequency.
-        source_type, spectrum : see :func:`~uacpy.core.acoustics.hankel_transform`.
+            Frequency (Hz); the nearest stored slice is transformed and labels the
+            field. Default is None: the one slice of a single-frequency file.
+        source_type : str, optional
+            ``'point'`` or ``'line'``, as :func:`uacpy.acoustics.hankel_transform`
+            takes it. Default is ``'point'``.
+        spectrum : str, optional
+            The part of the wavenumber spectrum summed, as
+            :func:`uacpy.acoustics.hankel_transform` takes it. Default is
+            ``'positive'``.
         source_depth_idx : int, optional
-            Index into the source-depth axis: that source alone. ``None``
-            (default) transforms every source of the file into one Field
-            with a leading ``source_depth`` axis (:meth:`_every_source`); a
-            one-source file gives its one field.
-        c_low, c_high : float, optional
-            Phase-speed taper bounds (m/s).
+            Index of the one source to transform. Default is None: every source,
+            on a leading ``source_depth`` axis.
+        c_low : float, optional
+            Lower phase-speed bound (m/s) of the taper. Default is None.
+        c_high : float, optional
+            Upper phase-speed bound (m/s) of the taper. Default is None.
+
+        Returns
+        -------
+        Field
+            Complex pressure on ``(depth, range)``, a leading ``source_depth`` axis
+            for several sources.
 
         Raises
         ------
         ConfigurationError
-            A snapshot, a multi-frequency file without ``frequency=``, or
-            ``source_depth_idx`` out of range.
+            A snapshot, a multi-frequency file without ``frequency``, a non-finite
+            ``frequency``, ``source_depth_idx`` out of range, and the refusals of
+            :func:`uacpy.acoustics.hankel_transform`.
+
+        Warns
+        -----
+        FallbackWarning
+            A ``frequency`` over half a step outside the stored band, or off a
+            single-frequency file's one: the edge or only slice is used.
+        ValidityWarning
+            A receiver at range 0 for a point source: NaN there.
+        NumericsWarning
+            Ranges at or past the alias period ``2*pi/dk``.
         """
         self._refuse_snapshot('to_field')
         if self.n_frequencies > 1 and frequency is None:
@@ -416,31 +432,48 @@ class GreensFunction(Result):
         c_low: Optional[float] = None,
         c_high: Optional[float] = None,
     ) -> Field:
-        """Transform every frequency to a broadband :class:`Field`.
+        """Transform every frequency to a complex broadband Field.
 
-        Output: complex ``Field`` with ``coords={'depth', 'range',
-        'frequency'}``, shape ``(n_d, n_r, n_f)``. The level is the Hankel
-        transform's own, as for :meth:`to_field`: a line source (``'line'``)
-        still needs the ``√k0`` per frequency the ``Scooter`` model applies.
+        The level is the transform's own, as :meth:`to_field` gives it: a line
+        source still needs the ``√k0`` per frequency ``Scooter`` applies.
 
         Parameters
         ----------
-        ranges : ndarray
+        ranges : array_like
             Receiver ranges (m).
-        source_type, spectrum : str, optional
-            See :func:`~uacpy.core.acoustics.hankel_transform`. Default
-            ``'point'`` and ``'positive'``.
+        source_type : str, optional
+            ``'point'`` or ``'line'``, as :func:`uacpy.acoustics.hankel_transform`
+            takes it. Default is ``'point'``.
+        spectrum : str, optional
+            The part of the wavenumber spectrum summed, as
+            :func:`uacpy.acoustics.hankel_transform` takes it. Default is
+            ``'positive'``.
         source_depth_idx : int, optional
-            Index into the source-depth axis: that source alone. ``None``
-            (default) transforms every source, as :meth:`to_field` does.
-        c_low, c_high : float, optional
-            Phase-speed taper bounds (m/s).
+            Index of the one source to transform. Default is None: every source,
+            on a leading ``source_depth`` axis.
+        c_low : float, optional
+            Lower phase-speed bound (m/s) of the taper. Default is None.
+        c_high : float, optional
+            Upper phase-speed bound (m/s) of the taper. Default is None.
+
+        Returns
+        -------
+        Field
+            Complex ``H(f)`` on ``(depth, range, frequency)``, a leading
+            ``source_depth`` axis for several sources.
 
         Raises
         ------
         ConfigurationError
-            A snapshot, whose first axis holds output times, or
-            ``source_depth_idx`` out of range.
+            A snapshot, ``source_depth_idx`` out of range, and the refusals of
+            :func:`uacpy.acoustics.hankel_transform`.
+
+        Warns
+        -----
+        ValidityWarning
+            A receiver at range 0 for a point source: NaN there.
+        NumericsWarning
+            Ranges at or past the alias period ``2*pi/dk``.
         """
         self._refuse_snapshot('to_transfer_function')
         if source_depth_idx is not None:
@@ -491,66 +524,61 @@ class GreensFunction(Result):
         source_waveform: Optional[np.ndarray] = None,
         normalize: str = 'source',
     ) -> Field:
-        """Steady-state complex pressure at ``frequency`` from a SPARC snapshot.
+        """Return the steady-state complex pressure of a SPARC snapshot at ``frequency``.
 
-        SPARC propagates the *actual* pulse, so the snapshot is ``S(omega)*g``
-        — the source spectrum times the transfer function — not the bare
-        ``g`` that Kraken/Scooter report (Jensen, *Computational Ocean
-        Acoustics*, Eq. 8.1). Two steps:
-
-        1. :func:`~uacpy.core.acoustics.snapshot_frequency_component` along
-           the output-time axis, evaluated **at** ``frequency``;
-        2. :func:`~uacpy.core.acoustics.hankel_transform` to range.
-
-        ``normalize='source'`` (default) deconvolves ``source_waveform``, the
-        pulse SPARC marched sampled at :attr:`times`, recovering ``g`` —
-        **absolute TL re 1 m**, directly comparable to Kraken/Scooter. For a
-        canned SPARC pulse that is::
-
-            from uacpy.acoustic_signal.generate import sparc_pulse
-            waveform, _ = sparc_pulse(gf.times, f, 'P')
-            gf.snapshot_to_field(ranges, frequency=f, source_waveform=waveform)
-
-        with the pulse letter of the run (``SPARC(pulse_type=...)[0]``). A
-        residual remains only from the source high cut ``fHiCut``
-        (``sparc.f90:397-401``), which ``sparc_pulse`` does not replicate —
-        ``rkT·cHigh/2π`` for ``Pulse(4:4)`` in ``'HB'`` and ``10·fMax``
-        otherwise. ``fMin``/``fMax`` themselves are **not** a band-pass on
-        the output: they set the wavenumber integration limits
-        ``kMin = 2π·fMin/cHigh`` and ``kMax = 2π·fMax/cLow``
-        (``sparc.f90:111-112``). ``normalize=None`` returns the raw
-        (uncalibrated) field and warns.
-
-        Returns a complex narrowband :class:`Field` (``coords={'depth',
-        'range'}``); use ``.dB`` or ``.to_dB()`` for transmission loss in dB.
+        The snapshot's component at ``frequency`` along time, then the transform
+        to range; ``normalize='source'`` deconvolves the pulse SPARC marched, for
+        absolute TL re 1 m comparable with Kraken and Scooter.
 
         Parameters
         ----------
-        ranges : ndarray
+        ranges : array_like
             Receiver ranges (m).
-        frequency : float, keyword-only
+        frequency : float
             Frequency (Hz) to evaluate at, as :meth:`to_field` takes it.
-        source_type, spectrum : str, optional
-            See :func:`~uacpy.core.acoustics.hankel_transform`. Default
-            ``'point'`` and ``'positive'``.
+        source_type : str, optional
+            ``'point'`` or ``'line'``, as :func:`uacpy.acoustics.hankel_transform`
+            takes it. Default is ``'point'``.
+        spectrum : str, optional
+            The part of the wavenumber spectrum summed, as
+            :func:`uacpy.acoustics.hankel_transform` takes it. Default is
+            ``'positive'``.
         source_depth_idx : int, optional
-            Index into the source-depth axis; ``None`` (default) is every
-            source on a leading ``source_depth`` axis, as :meth:`to_field`
-            gives it (a one-source file its one field).
-        c_low, c_high : float, optional
-            Phase-speed taper bounds (m/s).
+            Index of the one source to transform. Default is None: every source,
+            on a leading ``source_depth`` axis.
+        c_low : float, optional
+            Lower phase-speed bound (m/s) of the taper. Default is None.
+        c_high : float, optional
+            Upper phase-speed bound (m/s) of the taper. Default is None.
         source_waveform : ndarray, optional
-            The pulse SPARC marched, sampled at :attr:`times` (see above).
+            The pulse SPARC marched, sampled at ``times``; required by
+            ``normalize='source'``. Default is None.
         normalize : {'source', None}, optional
-            Deconvolve ``source_waveform`` (default), or return the raw field.
+            Deconvolve ``source_waveform``, or None for the raw field
+            ``S(ω)·g``. Default is ``'source'``.
+
+        Returns
+        -------
+        Field
+            Complex pressure on ``(depth, range)``, a leading ``source_depth`` axis
+            for several sources.
 
         Raises
         ------
         ConfigurationError
             A frequency-domain Green's function, an unknown ``normalize``,
-            ``normalize='source'`` without ``source_waveform``,
-            ``source_depth_idx`` out of range, or a failure of
-            :func:`~uacpy.core.acoustics.snapshot_frequency_component`.
+            ``'source'`` without ``source_waveform``, ``source_depth_idx`` out of
+            range, the refusals of :func:`uacpy.acoustics.snapshot_frequency_component`
+            and :func:`uacpy.acoustics.hankel_transform`.
+
+        Warns
+        -----
+        ProvenanceWarning
+            ``normalize=None``: the raw field's level is uncalibrated.
+        ValidityWarning
+            A receiver at range 0 for a point source: NaN there.
+        NumericsWarning
+            Ranges at or past the alias period ``2*pi/dk``.
         """
         self._refuse_frequency_domain('snapshot_to_field')
         if normalize not in ('source', None):
@@ -645,38 +673,44 @@ class GreensFunction(Result):
         spectrum: str = 'positive',
         source_depth_idx: Optional[int] = None,
     ) -> Field:
-        """Range-domain time evolution ``p(z, r, t)`` of a SPARC snapshot.
+        """Return the range-domain time evolution ``p(z, r, t)`` of a SPARC snapshot.
 
-        ``sparc.f90:580-591`` writes ``Green(Itout, irz, ik)`` — the
-        *wavenumber-domain* field at each output time — and
-        ``WriteHeaderSparc`` (``:317-327``) stores the time vector in the
-        ``.grn``'s frequency slot and the phase-speed vector
-        ``sqrt(omega2)/k`` in its range slot. ``doc/sparc.htm`` prescribes
-        running FIELDS afterwards "to convert the '.GRN' file to a '.SHD'
-        file containing the pressure field"; this is that step done in-tree.
-
-        Simpler than :meth:`snapshot_to_field`, which recovers a *CW*
-        component: the snapshot already is the propagated pulse, so one
-        :func:`~uacpy.core.acoustics.hankel_transform` per output time gives
-        ``p(z, r, t)`` directly — no time-FFT, no frequency selection, and no
-        source deconvolution (exactly as the ``'R'``/``'D'`` modes return
-        their raw received time series). The wavenumber grid is the one at
-        the source frequency, constant across the time axis.
-
-        Returns a real :class:`Field` with ``coords={'depth', 'range',
-        'time'}``.
+        One :func:`uacpy.acoustics.hankel_transform` per output time on the
+        source frequency's grid: no time FFT, no frequency selection, no source
+        deconvolution.
 
         Parameters
         ----------
-        ranges : ndarray
+        ranges : array_like
             Receiver ranges (m).
-        source_type, spectrum : str, optional
-            See :func:`~uacpy.core.acoustics.hankel_transform`. Default
-            ``'point'`` and ``'positive'``.
+        source_type : str, optional
+            ``'point'`` or ``'line'``, as :func:`uacpy.acoustics.hankel_transform`
+            takes it. Default is ``'point'``.
+        spectrum : str, optional
+            The part of the wavenumber spectrum summed, as
+            :func:`uacpy.acoustics.hankel_transform` takes it. Default is
+            ``'positive'``.
         source_depth_idx : int, optional
-            Index into the source-depth axis; ``None`` (default) is every
-            source on a leading ``source_depth`` axis, as :meth:`to_field`
-            gives it (a one-source file its one field).
+            Index of the one source to transform. Default is None: every source,
+            on a leading ``source_depth`` axis.
+
+        Returns
+        -------
+        Field
+            Real, on ``(depth, range, time)``, a leading ``source_depth`` axis for
+            several sources.
+
+        Raises
+        ------
+        ConfigurationError
+            A frequency-domain Green's function, ``source_depth_idx`` out of range.
+
+        Warns
+        -----
+        ValidityWarning
+            A receiver at range 0 for a point source: NaN there.
+        NumericsWarning
+            Ranges at or past the alias period ``2*pi/dk``.
         """
         self._refuse_frequency_domain('snapshot_to_time_field')
         if source_depth_idx is not None:
@@ -790,13 +824,17 @@ class GreensFunction(Result):
                    title=str(attrs.get('title', '')), **identity)
 
     def to_dict(self) -> dict:
-        """Serialise to plain arrays: ``data``, ``phase_speeds``,
-        ``receiver_depths``, ``times``, ``stabilizing_attenuation``,
-        ``title`` and the identity, as :meth:`Field.to_dict` writes it.
-        ``np.savez(f, **d)`` stores it; read it back with
-        ``np.load(f, allow_pickle=True)`` into :meth:`from_dict`. That load
-        unpickles, so use it only on files you wrote; :meth:`to_netcdf` /
-        :meth:`from_netcdf` is the route for a file from elsewhere."""
+        """Return this Green's function as plain arrays and the identity, as ``Field.to_dict`` writes it.
+
+        ``data``, ``phase_speeds``, ``receiver_depths``, ``times``,
+        ``stabilizing_attenuation`` and ``title``. ``np.savez(f, **d)`` stores it; ``np.load(f, allow_pickle=True)``
+        unpickles, so load only files you wrote, and use ``to_netcdf`` for others.
+
+        Returns
+        -------
+        dict
+            Rebuilt by :meth:`from_dict`.
+        """
         return {
             'data': self.data.copy(),
             'phase_speeds': self.phase_speeds.copy(),
@@ -809,15 +847,18 @@ class GreensFunction(Result):
 
     @classmethod
     def from_dict(cls, d: dict) -> "GreensFunction":
-        """Reconstruct a :class:`GreensFunction` from :meth:`to_dict` output,
-        or from the mapping ``np.load(f, allow_pickle=True)`` returns for a
-        file written with ``np.savez(f, **gf.to_dict())`` (load such a file
-        only if you wrote it: ``allow_pickle=True`` unpickles).
+        """Rebuild a GreensFunction from :meth:`to_dict` output.
 
         Parameters
         ----------
         d : mapping
-            :meth:`to_dict` output, or the mapping ``np.load`` returns for it.
+            :meth:`to_dict` output, or ``np.load(f, allow_pickle=True)`` of its
+            ``np.savez`` file, which unpickles: load only files you wrote.
+
+        Returns
+        -------
+        GreensFunction
+            As it was written.
         """
         d = cls._unwrap_saved(
             d, payload=('data', 'phase_speeds', 'receiver_depths'),

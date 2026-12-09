@@ -70,37 +70,54 @@ def synthesize_replica(
     ranges: _ArrayLike,
     array_depths: _ArrayLike,
 ) -> np.ndarray:
-    """Complex pressure at ``array_depths`` for a source at ``(source_depth, ranges)``.
+    """Return the complex pressure at an array for a source at the given ranges.
 
-    Evaluates the KRAKEN far-field modal sum through
-    :func:`uacpy.core.acoustics.modal_field` with unit source density, on
-    shapes read by :func:`uacpy.core.acoustics.mode_shapes_at`. The result is
-    proportional to the physical replica vector; the omitted global scalar
-    (source level and the source-depth density ``rho(z_s)``) is common to
-    every sensor and divides out of the Bartlett/MVDR processors. Uses the asymptotic (far-field) Hankel form, valid for
-    ``k_m r >> 1`` — the same approximation ``field.exe`` makes; it is not a
-    near-source field.
-
-    Everything after ``modes`` is keyword-only: the depths and ranges are
-    all float arrays, so a positional call in another order would swap them
-    silently rather than fail.
+    The far-field modal sum of ``modes`` at unit source density: the replica up
+    to a scalar common to every sensor, which the processors divide out.
 
     Parameters
     ----------
     modes : Modes
-        KRAKEN eigenpairs (``k``, ``phi``, ``depths``).
+        Horizontal wavenumbers and mode shapes (``k``, ``phi``, ``depths``).
     source_depth : float
-        Hypothesized source depth (m).
-    ranges : float or ndarray, shape (R,)
-        Source-receiver range(s) (m). Must be > 0.
-    array_depths : float or ndarray, shape (N,)
-        Sensor depths (m).
+        Hypothesised source depth, m, inside the depths the modes are tabulated at.
+    ranges : float or array_like
+        Source-array ranges, m, each above 0; shape ``(R,)``.
+    array_depths : float or array_like
+        Sensor depths, m, inside the tabulated depths; shape ``(N,)``.
 
     Returns
     -------
     ndarray
-        Complex pressure. Shape ``(N, R)``; a scalar ``ranges`` drops the range
-        axis, a scalar ``array_depths`` drops the sensor axis.
+        Complex pressure, shape ``(N, R)``; a scalar ``ranges`` drops the range
+        axis, a scalar ``array_depths`` the sensor axis.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a range not above 0, a depth outside the tabulated
+        mode depths.
+
+    See Also
+    --------
+    replica_bank : The replicas over a grid of candidate positions.
+    uacpy.acoustics.modal_field : The modal sum evaluated.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> from uacpy.analytic import pekeris_modes
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
+    ...                                     attenuation=0.0))
+    >>> modes = pekeris_modes(env, 100.0)
+    >>> from uacpy.sonar import synthesize_replica
+    >>> p = synthesize_replica(modes, source_depth=30.0, ranges=[1000.0, 2000.0],
+    ...                        array_depths=[20.0, 40.0, 60.0])
+    >>> p.shape, p.dtype
+    ((3, 2), dtype('complex128'))
     """
     r = np.atleast_1d(np.asarray(ranges, dtype=float))
     if np.any(r <= 0):
@@ -144,38 +161,58 @@ def replica_bank(
     candidate_depths: np.ndarray,
     candidate_ranges: np.ndarray,
 ):
-    """Replica vectors over a candidate ``(depth, range)`` grid.
+    """Return the replica vectors of a vertical array over candidate depths and ranges.
 
-    Everything after ``modes`` is keyword-only, as on
-    :func:`synthesize_replica`: three float arrays in a positional call
-    would swap silently.
-
-    Models a **vertical line array**: every sensor in ``array_depths`` shares
-    the candidate range, so each replica applies one range to all elements.
-    A horizontal/tilted array (elements at differing ranges) would need
-    per-element ranges and is out of scope here.
+    Every sensor shares the candidate range: a vertical line array, not a
+    horizontal or tilted one.
 
     Parameters
     ----------
     modes : Modes
-        The modes the replicas are synthesised from.
-    array_depths : ndarray
-        Depths (m) of the vertical array's sensors.
-    candidate_depths, candidate_ranges : ndarray
-        The candidate source grid (m).
+        The modes the replicas are synthesised from, as on
+        :func:`synthesize_replica`.
+    array_depths : array_like
+        Sensor depths of the vertical array, m.
+    candidate_depths : array_like
+        Candidate source depths, m.
+    candidate_ranges : array_like
+        Candidate source ranges, m, each above 0.
 
     Returns
     -------
     Replicas
-        One frequency (``modes.frequencies``), ``candidates``
-        ``{'depth': candidate_depths, 'range': candidate_ranges}``, and
-        ``replicas[0, i, j]`` the replica vector over ``array_depths`` for a
-        source at ``(candidate_depths[i], candidate_ranges[j])``;
-        ``receiver_positions`` is the vertical array at the origin. The
-        bank carries the modes' ``model``, ``backend``, engine
-        (``model_source``) and environment identity (``location``,
-        ``transect``, ``date``, ``data_sources``), which :func:`bartlett`
-        and :func:`mvdr` hand on to their surface.
+        One frequency, ``modes.frequencies``; candidates ``{'depth', 'range'}``;
+        ``replicas[0, i, j]`` the vector over ``array_depths`` for a source at
+        ``(candidate_depths[i], candidate_ranges[j])``; ``receiver_positions``
+        the array at the origin. It carries the modes' ``model``, ``backend``, ``model_source`` and environment identity
+        (``location``, ``transect``, ``date``, ``data_sources``).
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: as :func:`synthesize_replica`.
+
+    See Also
+    --------
+    replica_bank_from_field : A bank from any model's coherent field.
+    uacpy.sonar.bartlett : Matches a CSDM against the bank.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> from uacpy.analytic import pekeris_modes
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
+    ...                                     attenuation=0.0))
+    >>> modes = pekeris_modes(env, 100.0)
+    >>> from uacpy.sonar import replica_bank
+    >>> bank = replica_bank(modes, array_depths=np.linspace(10.0, 90.0, 9),
+    ...                     candidate_depths=[20.0, 40.0, 60.0],
+    ...                     candidate_ranges=[1000.0, 2000.0])
+    >>> bank.replicas.shape, list(bank.candidates)
+    ((1, 3, 2, 9), ['depth', 'range'])
     """
     from uacpy.core.results import Replicas
     z_arr = np.atleast_1d(np.asarray(array_depths, dtype=float))
@@ -195,64 +232,53 @@ def replica_bank(
 
 
 def replica_bank_from_field(field, *, array_depths=None):
-    """MFP replica bank from a coherent ``Field`` produced by *any* model.
+    """Return the replica bank a coherent pressure Field from any model holds.
 
-    Model-agnostic counterpart of :func:`replica_bank` (which is KRAKEN-mode
-    only). A replica is the ocean Green's function — the point-source pressure
-    response — sampled at the array for a hypothesized source position (Baggeroer
-    et al. 1993; Etter §11.5.7.1). Normal modes, a parabolic-equation march and a
-    ray sum are just different numerical evaluations of that same Green's
-    function, so any coherent forward run can supply replicas: run the model with
-    the **receivers at the array element depths** and the **source swept over the
-    candidate grid**, then feed the result here.
-
-    Accepts a coherent pressure :class:`~uacpy.core.results.Field` whose axes
-    are a subset of ``{source_depth, depth, range}`` (``depth`` = array). A
-    ``{depth, range}`` field gives a range-only bank at one source depth; a
-    ``{source_depth, depth, range}`` field — what a run over a multi-depth
-    ``Source`` returns — gives the full depth-range grid, its source-depth
-    axis the candidate-depth axis. The bank is built from each source's
-    unit-amplitude field, whatever weights the ``Source`` carried.
-
-    The ``depth`` (receiver) axis becomes the element axis, last; every
-    remaining axis is a candidate-grid axis kept in canonical order, named
-    as the ambiguity surface names it (the field's ``source_depth`` is the
-    candidate ``'depth'``), so the result drops straight into
-    :func:`bartlett` / :func:`mvdr`. Those unit-normalise each replica, so
-    the per-position amplitude and the global source scalar divide out — no
-    normalisation is needed here, exactly as for the modal sum.
-
-    Reciprocity (Pierce §4.9.3, *interchange of source and listener*:
-    ``p(z_a; z_s, r) = p(z_s; z_a, r)``) gives a cheaper construction when the
-    array has fewer elements than the candidate-depth grid: place the source at
-    each element depth and the receivers over the whole candidate grid (one run
-    per element instead of per candidate depth), then assemble the same bank.
-
-    Caveat: opening MFP to range-dependent (PE/ray) replicas invites exactly the
-    regime where Capon/MVDR mismatch sensitivity is worst — small environmental
-    or model error collapses the MVDR peak (COA §10.6). Raise
-    ``mvdr(diagonal_loading=…)``
-    toward Bartlett for robustness; Bartlett is comparatively forgiving.
+    Run the model with the receivers at the array's element depths and the
+    source over the candidate grid; the ``depth`` axis becomes the elements.
 
     Parameters
     ----------
     field : Field
-        Coherent narrowband pressure (see above). Slice to one frequency first
-        (``field.at(frequency=…)``) — MFP is single-frequency.
+        Complex narrowband pressure of one frequency, axes among
+        ``source_depth``, ``depth`` (the elements) and ``range``.
     array_depths : array_like, optional
-        Expected element depths (m). When given, the ``depth`` axis is verified
-        against them and a mismatch raises.
+        Expected element depths, m, checked against the ``depth`` axis. Default
+        is None: not checked.
 
     Returns
     -------
     Replicas
-        One frequency (the field's), ``candidates`` the field's
-        non-``depth`` axes in order (``{'depth', 'range'}`` for a
-        source-depth sweep, ``{'range'}`` for one source depth), the
-        element axis last, and ``receiver_positions`` the vertical array
-        at the field's ``depth`` axis. The bank carries the field's
-        ``model``, ``backend``, engine (``model_source``) and environment
-        identity (``location``, ``transect``, ``date``, ``data_sources``).
+        One frequency, the field's; candidates the other axes in canonical
+        order, ``source_depth`` named ``'depth'``; the elements last;
+        ``receiver_positions`` the array at the field's depths. Each source's
+        unit-amplitude field, whatever weights the Source carried. It carries
+        the field's ``model``, ``backend``, ``model_source`` and environment identity
+        (``location``, ``transect``, ``date``, ``data_sources``).
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not a Field, a field not complex pressure, an axis
+        other than those three (``frequency`` included), no ``depth`` axis, a
+        ``depth`` axis that does not match ``array_depths``.
+
+    See Also
+    --------
+    replica_bank : The bank from Kraken modes.
+    uacpy.Field.at : Slices a band to one frequency first.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> from uacpy.sonar import replica_bank_from_field
+    >>> field = uacpy.Field(data=np.ones((3, 2), dtype=complex),
+    ...                     coords={'depth': [10.0, 20.0, 30.0],
+    ...                             'range': [1000.0, 2000.0]})
+    >>> bank = replica_bank_from_field(field)
+    >>> bank.replicas.shape, list(bank.candidates)
+    ((1, 2, 3), ['range'])
     """
     from uacpy.core.results import Field, Replicas
     if not isinstance(field, Field):
@@ -311,39 +337,46 @@ def replica_bank_from_field(field, *, array_depths=None):
 
 def csdm(snapshots: np.ndarray, *,
          diagonal_loading: float = 0.0) -> np.ndarray:
-    """Cross-spectral density matrix from complex single-frequency snapshots.
+    """Return the sample cross-spectral density matrix of complex snapshots.
 
-    The sample CSDM of JKPS §10.3.2.1, ``K = (1/L) Σ_l d_l d_l^†`` over ``L``
-    snapshots, optionally diagonally loaded: ``K + diagonal_loading ·
-    tr(K)/N · I``, the "small quantity" added to the diagonal that
-    Stergiopoulos (*Advanced Signal Processing Handbook*, §4.2.3) names for a
-    matrix the MV processor must invert. :func:`mvdr` applies its own
-    loading (default 1e-2), so a CSDM loaded here is loaded twice there
-    unless ``mvdr(..., diagonal_loading=0)``.
+    ``K = (1/L) Σ d d^H`` over the ``L`` snapshots, optionally loaded on the
+    diagonal by a fraction of the average eigenvalue ``tr(K)/N``.
 
     Parameters
     ----------
-    snapshots : ndarray, shape ``(N, L)``
-        ``N`` sensors, ``L`` snapshots.
+    snapshots : ndarray
+        Complex single-frequency snapshots, shape ``(N, L)``: ``N`` sensors,
+        ``L`` snapshots.
     diagonal_loading : float, optional
-        Loading as a fraction of the average eigenvalue ``tr(K)/N``, a finite
-        number ``>= 0``. Default 0: the plain average.
+        Loading as a fraction of ``tr(K)/N``, finite and at least 0. Default
+        is 0.0.
 
     Returns
     -------
-    ndarray, shape ``(N, N)``
-        ``K`` (Hermitian).
+    ndarray
+        ``K``, Hermitian, shape ``(N, N)``.
 
     Raises
     ------
     ConfigurationError
-        If ``snapshots`` is not 2-D, carries no snapshot column, or holds a
-        NaN/Inf, or ``diagonal_loading`` is negative or not finite. A single
-        non-finite sample makes every entry of ``K`` NaN and :func:`bartlett`
-        then returns an all-NaN ambiguity surface with no diagnostic —
-        engines NaN their ``r <= 0`` columns and Bellhop NaNs shadow-zone
-        cells, so snapshots assembled from modelled fields reach here
-        non-finite.
+        Without a code: ``snapshots`` not 2-D, with no snapshot column or
+        holding a NaN or inf; a ``diagonal_loading`` negative, not finite or a
+        bool.
+
+    See Also
+    --------
+    uacpy.sonar.bartlett : The linear processor on ``K``.
+    uacpy.sonar.mvdr : The adaptive processor, which loads ``K`` itself.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.sonar import csdm
+    >>> rng = np.random.default_rng(0)
+    >>> snapshots = rng.normal(size=(4, 16)) + 1j * rng.normal(size=(4, 16))
+    >>> K = csdm(snapshots, diagonal_loading=0.1)
+    >>> K.shape, bool(np.allclose(K, K.conj().T))
+    ((4, 4), True)
     """
     return snapshot_covariance(snapshots, "csdm",
                                diagonal_loading=diagonal_loading)
@@ -376,33 +409,63 @@ def _single_frequency_bank(covariance, replicas, who):
 
 
 def bartlett(covariance: np.ndarray, replicas):
-    """Bartlett (linear) matched-field ambiguity surface.
+    """Return the Bartlett matched-field ambiguity surface of a CSDM over a replica bank.
 
-    :func:`uacpy.acoustic_signal.bartlett` with ``normalize='trace'``:
-    ``P_B = e^H K e / tr K`` with unit-norm replicas ``e``, so a replica
-    matching a rank-one CSDM exactly scores 1; robust but broad-lobed.
-    :meth:`uacpy.core.results.Covariance.bartlett` is the same processor
-    over an OASN ``.xsm`` covariance, multi-frequency and unnormalised.
+    ``P_B = e^H K e / tr K`` over unit-norm replicas ``e``, so a replica
+    matching a rank-one ``K`` exactly scores 1: robust, broad-lobed.
 
     Parameters
     ----------
-    covariance : ndarray, shape ``(N, N)``
-        CSDM (:func:`csdm`), ``K`` in the formula above.
+    covariance : ndarray
+        CSDM ``K`` (:func:`csdm`), shape ``(N, N)``.
     replicas : Replicas
-        One frequency's replica bank (:func:`replica_bank`,
-        :func:`replica_bank_from_field`).
+        One frequency's bank over the same ``N`` elements
+        (:func:`replica_bank`, :func:`replica_bank_from_field`).
 
     Returns
     -------
     Field
-        ``kind='ambiguity'`` in dB re the surface's peak, on the replicas'
-        candidate axes; ``.max()`` is the localization estimate.
-        ``reference`` is the peak ``P_B`` (``reference_unit='1'``), so
-        ``reference * 10**(field.data / 10)`` is ``P_B`` itself. The surface
-        carries the replicas' ``model``, ``backend``, engine
-        (``model_source``) and environment identity (``location``,
-        ``transect``, ``date``, ``data_sources``), so its figure credits
-        that engine and those data.
+        ``kind='ambiguity'``, dB re the surface's peak, on the replicas'
+        candidate axes; ``.max()`` is the location estimate. ``reference`` is
+        the peak ``P_B`` (``reference_unit='1'``). It carries the replicas'
+        ``model``, ``backend``, ``model_source`` and environment identity
+        (``location``, ``transect``, ``date``, ``data_sources``).
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``replicas`` not a Replicas, replicas of several
+        frequencies, a ``covariance`` not ``(N, N)`` over the replicas'
+        elements, a surface with no finite positive peak (a covariance with
+        no power).
+
+    See Also
+    --------
+    uacpy.sonar.mvdr : The adaptive processor on the same inputs.
+    uacpy.acoustic_signal.bartlett : The processor on weight rows.
+    uacpy.Covariance.bartlett : The same over an OASN covariance, unnormalised.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> from uacpy.analytic import pekeris_modes
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
+    ...                                     attenuation=0.0))
+    >>> modes = pekeris_modes(env, 100.0)
+    >>> from uacpy.sonar import csdm, replica_bank, synthesize_replica
+    >>> array = np.linspace(10.0, 90.0, 9)
+    >>> bank = replica_bank(modes, array_depths=array,
+    ...                     candidate_depths=[20.0, 40.0, 60.0],
+    ...                     candidate_ranges=[1000.0, 2000.0, 3000.0])
+    >>> data = synthesize_replica(modes, source_depth=40.0, ranges=2000.0,
+    ...                           array_depths=array)
+    >>> K = csdm(data[:, None])
+    >>> from uacpy.sonar import bartlett
+    >>> bartlett(K, bank).max().pinned
+    {'depth': 40.0, 'range': 2000.0}
     """
     from uacpy.acoustic_signal.beamforming import bartlett as power
     from uacpy.core.results import ambiguity_field
@@ -419,40 +482,68 @@ def mvdr(
     covariance: np.ndarray, replicas, *,
     diagonal_loading: float = MVDR_DIAGONAL_LOADING
 ):
-    """Minimum-variance (Capon/MVDR) matched-field ambiguity surface.
+    """Return the minimum-variance (Capon) matched-field ambiguity surface.
 
-    :func:`uacpy.acoustic_signal.mvdr` with ``normalize='max'``:
-    ``P_MV = 1 / (e^H Kinv e)`` for unit-norm replicas, with diagonal
-    loading ``K + diagonal_loading * tr(K)/N * I``. Small loading gives sharp
-    Capon peaks but is sensitive to environmental mismatch; larger loading
-    flattens the surface toward Bartlett for robustness (JKPS §10.3.4.1:
-    "For a larger constraint, the processor starts to behave a bit like the
-    Bartlett"). Loading is required when ``K`` is rank-deficient (e.g. fewer
-    snapshots than sensors). :meth:`uacpy.core.results.Covariance.mvdr` is
-    this processor, called once per frequency of an OASN ``.xsm``
-    covariance, with the same default. A candidate the processor cannot
-    evaluate is NaN.
+    ``P_MV = 1 / (e^H K^-1 e)`` over unit-norm replicas, ``K`` loaded by
+    ``diagonal_loading * tr(K)/N`` on its diagonal, the surface scaled to its
+    maximum.
 
     Parameters
     ----------
-    covariance : ndarray, shape ``(N, N)``
-        CSDM (:func:`csdm`), ``K`` in the formulas above.
+    covariance : ndarray
+        CSDM ``K`` (:func:`csdm`), shape ``(N, N)``.
     replicas : Replicas
-        One frequency's replica bank.
+        One frequency's bank over the same ``N`` elements.
     diagonal_loading : float, optional
-        Diagonal-loading fraction of the average eigenvalue ``tr(K)/N``.
-        Default 1e-2 (``MVDR_DIAGONAL_LOADING``, uacpy guidance):
-        Stergiopoulos (*Advanced Signal Processing Handbook*, §4.2.3) says
-        only that "it may be necessary to diagonally load the matrix, i.e.,
-        add some small quantity to the diagonal", and JKPS §10.3.4.1 sets
-        the loading from an allowed white-noise-gain drop; neither gives a
-        fixed value.
+        Loading as a fraction of ``tr(K)/N``, at least 0: larger flattens the
+        surface toward Bartlett. Default is 0.01.
 
     Returns
     -------
     Field
-        As :func:`bartlett` (the replicas' identity included); ``reference``
-        is 1, the peak of the max-scaled surface.
+        As :func:`bartlett`; ``reference`` is 1, the peak, and a candidate the
+        processor cannot evaluate is NaN.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``replicas`` not a Replicas, replicas of several
+        frequencies, a ``covariance`` not ``(N, N)`` over the replicas'
+        elements, a surface with no finite positive peak (a covariance with
+        no power).
+
+    Warns
+    -----
+    ValidityWarning
+        A covariance carrying no power.
+
+    See Also
+    --------
+    uacpy.sonar.bartlett : The linear processor.
+    uacpy.acoustic_signal.mvdr : The processor on weight rows.
+    uacpy.Covariance.mvdr : The same per frequency of an OASN covariance.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> from uacpy.analytic import pekeris_modes
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
+    ...                                     attenuation=0.0))
+    >>> modes = pekeris_modes(env, 100.0)
+    >>> from uacpy.sonar import csdm, replica_bank, synthesize_replica
+    >>> array = np.linspace(10.0, 90.0, 9)
+    >>> bank = replica_bank(modes, array_depths=array,
+    ...                     candidate_depths=[20.0, 40.0, 60.0],
+    ...                     candidate_ranges=[1000.0, 2000.0, 3000.0])
+    >>> data = synthesize_replica(modes, source_depth=40.0, ranges=2000.0,
+    ...                           array_depths=array)
+    >>> K = csdm(data[:, None])
+    >>> from uacpy.sonar import mvdr
+    >>> mvdr(K, bank).max().pinned
+    {'depth': 40.0, 'range': 2000.0}
     """
     from uacpy.acoustic_signal.beamforming import mvdr as power
     from uacpy.core.results import ambiguity_field

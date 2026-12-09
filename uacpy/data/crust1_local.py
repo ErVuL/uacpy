@@ -148,35 +148,46 @@ _MIN_SEDIMENT_M = 1.0
 
 def download_crust1_db(cache_dir=None, *, url: Optional[str] = None,
                        timeout=180.0, verbose=False):
-    """Download + extract the CRUST1.0 grids (``crust1.bnds/vp/vs/rho``).
+    """Download and extract the CRUST1.0 grids into the cache.
 
-    Writes the four ASCII grids into ``<cache>/crust1/`` and returns that dir.
-
-    Every grid is checked against :data:`CRUST1_MD5` before it is written, so
-    what decides whether a download is CRUST1.0 is the data, not the host it
-    came from. A mismatch raises and leaves the cache untouched.
-
-    ``url`` fetches one address and only that one. Given nothing, the
-    published address :data:`CRUST1_URL` is tried first and
-    :data:`CRUST1_MIRROR_URLS` after it, so a restored publisher is preferred
-    to a mirror (those constants carry the state of each).
-
-    A copy of an existing ``<cache>/crust1/`` directory also works:
-    :func:`uacpy.data._cache.require` reads what is in the cache without
-    asking where it came from.
+    Writes ``crust1.bnds``, ``crust1.vp``, ``crust1.vs`` and ``crust1.rho``,
+    each checked against ``CRUST1_MD5`` first: the data decide, not the host,
+    and a mismatch leaves the cache untouched.
 
     Parameters
     ----------
-    cache_dir : str or Path, optional
-        Directory to write into; ``None`` is the dataset's own directory under
-        the cache root (:func:`dataset_root`).
+    cache_dir : str or path-like, optional
+        Directory to write into. Default is None: ``dataset_root('crust1')``.
     url : str, optional
-        The one address to fetch; ``None`` tries :data:`CRUST1_URL`, then
-        :data:`CRUST1_MIRROR_URLS`.
+        The one address to fetch. Default is None: ``CRUST1_URL``, then
+        ``CRUST1_MIRROR_URLS`` (of ``uacpy.data.crust1_local``).
     timeout : float, optional
-        Network timeout in seconds. Default 180.
+        Network timeout of the download, s. Default is 180.0.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
+
+    Returns
+    -------
+    pathlib.Path
+        The directory written.
+
+    Raises
+    ------
+    DataFetchError
+        No address answers; a grid that fails its checksum.
+
+    See Also
+    --------
+    fetch_crust1_profile : Reads it.
+    dataset_root : Where it is written; a copied directory works as well.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> path = uacpy.data.download_crust1_db()  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['crust1'].commercial_use
+    False
     """
     dest = _cache.prepare_download(
         'crust1', "downloading CRUST1.0 (Laske et al. 2013, ~1 MB)",
@@ -432,24 +443,38 @@ def _globsed_thickness(point, *, verbose):
 
 @dataclass(frozen=True, eq=False)
 class Crust1Profile(ExportRecord):
-    """The CRUST1.0 column at a point, as :func:`fetch_crust1_profile`
-    returns it: the sediment and crystalline layers present (thicker than
-    1 mm), top down.
+    """The CRUST1.0 column at a point, top down.
 
-    Attributes
+    What :func:`fetch_crust1_profile` returns: the sediment and crystalline
+    layers present (thicker than 1 mm); ``to_dataframe()`` gives one row per
+    layer.
+
+    Parameters
     ----------
     water_depth : float
-        The base of the water layer (m), negated elevation — so on land or
-        under an ice sheet, where CRUST1.0 puts no water, it is **negative**
-        and equals minus the ground/ice surface elevation.
+        Base of the water layer, m (negated elevation): negative on land or
+        under an ice sheet, minus the ground or ice surface elevation.
     sediment_thickness : float
-        The summed thickness of the sediment layers (m).
+        Summed thickness of the sediment layers, m.
     layer_names : tuple of str
-        CRUST1.0's layer names (``'upper_sed'`` ... ``'low_cryst'``).
+        CRUST1.0's layer names, ``'upper_sed'`` to ``'low_cryst'``.
     thickness, sound_speed, shear_speed, density : ndarray
         Per layer: m, m/s, m/s, g/cm³.
     provenance : DataProvenance
         The ``'crust1'`` record with the requested point.
+
+    See Also
+    --------
+    fetch_crust1_profile : What builds it.
+    fetch_bottom : ``source='crust1'``, a layered elastic seabed.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> column = uacpy.data.fetch_crust1_profile(
+    ...     (45.6, -6.2))  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['crust1'].id
+    'crust1'
     """
 
     water_depth: float
@@ -475,24 +500,52 @@ class Crust1Profile(ExportRecord):
 
 
 def fetch_crust1_profile(point, *, max_distance_km=None) -> Crust1Profile:
-    """Inspect the CRUST1.0 column at a point.
+    """Fetch the CRUST1.0 column at one point, for inspection.
 
-    Returns a :class:`Crust1Profile`: the water depth, the sediment
-    thickness, and per layer its name, thickness (m), Vp, Vs (m/s) and
-    density (g/cm³), with the ``'crust1'`` provenance; ``to_dataframe()``
-    gives one row per layer.
+    The water depth, the sediment thickness and, per layer, its name,
+    thickness, Vp, Vs and density.
 
     Parameters
     ----------
-    point : (lat, lon)
-        Site coordinates in decimal degrees.
+    point : (float, float)
+        ``(lat, lon)``, decimal degrees (WGS84).
     max_distance_km : float, optional
-        Refuse a cell whose centre stands farther than this (km) from
-        ``point`` (the offset rule); ``None`` (default) sets no limit.
+        Refuse a cell whose centre stands farther than this from the point,
+        km. Default is None: no limit.
 
-    CRUST1.0 has no formal licence, so every read emits a
-    :class:`~uacpy.core.exceptions.ProvenanceWarning`, as
-    :func:`uacpy.data.fetch_bottom` with ``source='crust1'`` does.
+    Returns
+    -------
+    Crust1Profile
+        The column, with the ``'crust1'`` provenance.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a ``max_distance_km`` not None or positive; the
+        ``crust1`` cache not installed (``MissingCacheError``, ``./install.sh
+        --data crust1``).
+    DataFetchError
+        The cell farther than ``max_distance_km``; the cached file unreadable
+        (``UnreadableCacheError``).
+
+    Warns
+    -----
+    ProvenanceWarning
+        Every read: CRUST1.0 has no formal licence (verify before commercial
+        use); the cell centre off the point.
+
+    See Also
+    --------
+    Crust1Profile : The record returned.
+    download_crust1_db : Installs the grids.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> column = uacpy.data.fetch_crust1_profile(
+    ...     (45.6, -6.2))  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['crust1'].commercial_use
+    False
     """
     _warn_non_commercial()
     lat, lon = as_coordinate(point)

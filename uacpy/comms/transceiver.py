@@ -103,18 +103,34 @@ def _seeded_symbols(n_symbols, scheme, seed):
 
 
 class Transmitter(SettingsRepr):
-    """Map an information payload to symbols, and optionally to real passband.
+    """Map information bits to symbols ``[preamble | payload]``, or to real passband.
 
     Parameters
     ----------
     modulation : str
-        Constellation name (see
-        :class:`~uacpy.comms.constellations.Modulator`).
+        Constellation name, as :class:`Modulator` takes it.
     code : ConvCode, optional
-        FEC codec applied before modulation.
+        Code applied before modulation. Default is None.
     preamble : array_like or int, optional
-        Known leading symbols for the receiver's sync + training. An int means
-        "generate this many" (matched by :class:`CommsReceiver` with the same count).
+        Leading symbols for sync and training, or a count of seeded ones.
+        Default is None: 64 seeded symbols.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown ``modulation``.
+
+    See Also
+    --------
+    CommsReceiver : The matching receiver.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> bits = np.random.default_rng(0).integers(0, 2, 256)
+    >>> comms.Transmitter('qpsk').transmit(bits).size
+    192
     """
 
     def __init__(self, modulation: str, code: Optional[ConvCode] = None,
@@ -125,7 +141,23 @@ class Transmitter(SettingsRepr):
         self.preamble = _preamble_symbols(preamble, modulation)
 
     def transmit(self, bits):
-        """Information bits -> complex symbols ``[preamble | payload]``."""
+        """Information bits to complex symbols ``[preamble | payload]``.
+
+        Parameters
+        ----------
+        bits : array_like of int
+            Information bits, 0/1.
+
+        Returns
+        -------
+        ndarray of complex
+            The symbols.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: bits not 0/1, the code's refusals.
+        """
         b = _encoded(self.code, bits)
         sym = self.modulator.modulate(b)
         return np.concatenate([self.preamble, sym])
@@ -134,65 +166,115 @@ class Transmitter(SettingsRepr):
                     span=8):
         """Pulse-shape and up-convert symbols to a real passband signal at ``fc``.
 
-        ``sample_rate`` and ``fc`` are keyword-only, as on every function
-        that creates samples. ``sps`` samples per symbol, root-raised-cosine ``rolloff`` and
-        ``span`` (symbols): defaults 8, 0.25 and 8, uacpy guidance;
-        :meth:`CommsReceiver.from_passband` has the same defaults, so a pair
-        left unset matches."""
+        Parameters
+        ----------
+        symbols : array_like
+            The symbols.
+        sample_rate : float
+            Sample rate, Hz.
+        fc : float
+            Carrier frequency, Hz.
+        sps : int, optional
+            Samples per symbol; uacpy guidance. Default is 8.
+        rolloff : float, optional
+            Root-raised-cosine roll-off, in ``[0, 1]``; uacpy guidance. Default is
+            0.25.
+        span : int, optional
+            Pulse length in symbols; uacpy guidance. Default is 8.
+
+        Returns
+        -------
+        ndarray
+            The real passband samples.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: a band ``sample_rate*(1 + rolloff)/sps`` that
+            fits at no carrier, an ``fc`` that puts it or its image across 0 or
+            ``sample_rate/2``, an ``sps`` not whole, a ``rolloff`` outside
+            ``[0, 1]``, a ``span`` below 1.
+        """
         _require_passband_fits(sample_rate, fc, sps, rolloff, 'to_passband')
         return upconvert(pulse_shape(symbols, sps, rolloff, span), sample_rate, fc)
 
     def transmit_passband(self, bits, *, sample_rate, fc, sps=8, rolloff=0.25,
                           span=8):
-        """Information bits straight to real passband samples (one call);
-        the keywords are :meth:`to_passband`'s."""
+        """Information bits straight to real passband samples.
+
+        :meth:`transmit`, then :meth:`to_passband`.
+
+        Parameters
+        ----------
+        bits : array_like of int
+            Information bits, 0/1.
+        sample_rate : float
+            Sample rate, Hz.
+        fc : float
+            Carrier frequency, Hz.
+        sps : int, optional
+            Samples per symbol; uacpy guidance. Default is 8.
+        rolloff : float, optional
+            Root-raised-cosine roll-off, in ``[0, 1]``; uacpy guidance. Default is
+            0.25.
+        span : int, optional
+            Pulse length in symbols; uacpy guidance. Default is 8.
+
+        Returns
+        -------
+        ndarray
+            The real passband samples.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: a band ``sample_rate*(1 + rolloff)/sps`` that
+            fits at no carrier, an ``fc`` that puts it or its image across 0 or
+            ``sample_rate/2``, an ``sps`` not whole, a ``rolloff`` outside
+            ``[0, 1]``, a ``span`` below 1, bits not 0/1.
+        """
         return self.to_passband(self.transmit(bits), sample_rate=sample_rate,
                                 fc=fc, sps=sps, rolloff=rolloff, span=span)
 
 
 @dataclass(frozen=True, eq=False)
 class ReceiverDiagnostics(ExportRecord):
-    """What a receiver computed on the way to its bits, for inspection and
-    plotting; returned by the ``receive`` methods of :class:`CommsReceiver`
-    and :class:`OFDMReceiver` with ``return_diagnostics=True``.
+    """What a receiver computed on the way to its bits.
 
-    A record on the export protocol: ``to_dict`` / ``from_dict``,
-    ``to_xarray`` / ``from_xarray`` and ``to_netcdf``; its arrays are
-    read-only views (``.copy()`` gives a writeable one).
+    Returned by the ``receive`` methods with ``return_diagnostics=True``; a
+    record on the export protocol, its arrays read-only views.
 
-    Attributes
+    Parameters
     ----------
     bits : ndarray
-        The decoded information bits (what ``receive`` returns by default).
+        The decoded information bits.
     symbols : ndarray
-        The equalised payload symbols handed to the demodulator. For
-        :class:`OFDMReceiver` these are every decoded block's symbols unless
-        ``receive(..., n_symbols=)`` limits them to the data symbols the
-        transmitter filled (:meth:`OFDMReceiver.payload_symbol_count`).
+        The equalised payload symbols demodulated.
     mse : ndarray or None
-        Squared error per symbol. :class:`CommsReceiver` with an equalizer:
-        the :class:`~uacpy.comms.equalize.DFE`'s ``|e|**2`` over the whole
-        frame (training, then decision-directed) — its convergence curve;
-        ``None`` without an equalizer. :class:`OFDMReceiver`: ``|y - d|**2``
-        of each payload symbol ``y`` against its nearest constellation point
-        ``d``, after the common-phase correction.
+        Squared error per symbol: the DFE's over the frame, None without an
+        equalizer; for OFDM, ``|y - d|**2`` to the nearest point.
     sync_metric : ndarray
-        The frame-synchronisation metric searched:
-        :func:`~uacpy.comms.sync.matched_filter_metric` of the symbols
-        against the preamble (:class:`CommsReceiver`), or
-        :func:`~uacpy.comms.ofdm.schmidl_cox_metric` of the baseband
-        record (:class:`OFDMReceiver`).
+        The frame-sync metric searched: matched-filter, or Schmidl & Cox.
     start : int or None
-        Index of the detected frame start in the record ``sync_metric``
-        scores; ``None`` when no preamble was detected (decoding then ran
-        from index 0, with a warning).
-    channel_estimate : ndarray or None
-        :class:`OFDMReceiver`: the channel response the payload was
-        equalised by, complex, one value per subcarrier (``n_subcarriers``,
-        indexed as :func:`~uacpy.comms.ofdm.subcarrier_response`) —
-        :func:`~uacpy.comms.ofdm.estimate_channel` of the frame's pilot
-        block after synchronisation and CFO removal. ``None`` for
-        :class:`CommsReceiver`.
+        The detected frame start in that record; None when none was found.
+    channel_estimate : ndarray or None, optional
+        OFDM: the pilot estimate per subcarrier the payload was equalised by.
+        Default is None.
+
+    See Also
+    --------
+    CommsReceiver.receive : Returns it.
+    OFDMReceiver.receive : Returns it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> bits = np.random.default_rng(0).integers(0, 2, 256)
+    >>> tx, rx = comms.Transmitter('qpsk'), comms.CommsReceiver('qpsk')
+    >>> d = rx.receive(tx.transmit(bits), return_diagnostics=True)
+    >>> d.start, bool(np.array_equal(d.bits, bits))
+    (0, True)
     """
     bits: np.ndarray
     symbols: np.ndarray
@@ -208,9 +290,44 @@ class ReceiverDiagnostics(ExportRecord):
 class CommsReceiver(SettingsRepr):
     """Recover information bits from symbols or real passband samples.
 
-    Parameters mirror :class:`Transmitter`; ``equalizer`` is an optional
-    :class:`~uacpy.comms.equalize.DFE` (trained on the preamble, with its PLL
-    tracking residual carrier offset). ``preamble`` must match the transmitter's.
+    The parameters mirror :class:`Transmitter`'s; ``preamble`` must match it.
+
+    Parameters
+    ----------
+    modulation : str
+        Constellation name, as :class:`Modulator` takes it.
+    code : ConvCode, optional
+        The transmitter's code. Default is None.
+    equalizer : DFE, optional
+        Equalizer trained on the preamble, its PLL tracking carrier phase.
+        Default is None: one complex gain from the preamble.
+    preamble : array_like or int, optional
+        The transmitter's preamble, or its count. Default is None: 64 seeded
+        symbols.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown ``modulation``.
+
+    Warns
+    -----
+    NumericsWarning
+        An LMS equalizer and a preamble shorter than ``20*(n_ff + n_fb)``.
+
+    See Also
+    --------
+    Transmitter : The matching transmitter.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> bits = np.random.default_rng(0).integers(0, 2, 256)
+    >>> tx, rx = comms.Transmitter('16qam'), comms.CommsReceiver('16qam')
+    >>> x = tx.transmit_passband(bits, sample_rate=48000.0, fc=12000.0)
+    >>> bool(np.array_equal(rx.receive_passband(x, 48000.0, 12000.0)[:256], bits))
+    True
     """
 
     def __init__(self, modulation: str, code: Optional[ConvCode] = None,
@@ -240,32 +357,43 @@ class CommsReceiver(SettingsRepr):
 
     def from_passband(self, samples, sample_rate, fc, sps=8, rolloff=0.25, span=8,
                       loop_bw=0.005):
-        """Down-convert, matched-filter, and timing-recover to symbol-rate samples.
+        """Down-convert, matched-filter and timing-recover to symbol-rate samples.
 
-        The sampling phase comes from the preamble: the matched-filter
-        output is correlated with the known preamble at sample resolution,
-        and the timing loop (:func:`~uacpy.comms.symbol_sync`) is started
-        once, on the first symbol of the earliest alignment that scores as
-        a detection (:data:`~uacpy.comms.sync.PREAMBLE_THRESHOLD`, 0.5):
-        already on the frame's symbol instants to within half a sample, it
-        tracks from there to the end of the record. A frame may therefore
-        arrive at any sample offset. The stretch ahead of it is tracked
-        from the matched filter's group delay (``span*sps`` samples), and
-        so is the whole of a record in which no preamble scores as a
-        detection.
+        The timing loop starts once, on the earliest preamble alignment that
+        scores as a detection.
 
-        The sampling phase is taken once, from the earliest preamble arrival
-        that clears the gate, and the loop is not started again: a later
-        alignment may be an echo of the frame as well as another frame.
-        Whatever follows is read on that first arrival's timing. A weaker
-        path ahead of the main arrival sets it when its own copy of the
-        preamble clears the gate: at 0.3 of the main arrival and 80.5
-        symbols ahead of it, half the bits are lost with the default
-        64-symbol preamble, with or without a DFE, and none with a preamble
-        of 128 symbols or more, which the main arrival overlaps (measured).
-        And a later frame of the same record that arrives on another
-        sampling phase has only the loop's own pull-in to bring it in
-        (several hundred symbols, :func:`~uacpy.comms.symbol_sync` Notes).
+        Parameters
+        ----------
+        samples : array_like
+            Real passband samples.
+        sample_rate : float
+            Sample rate, Hz.
+        fc : float
+            Carrier frequency, Hz.
+        sps : int, optional
+            Samples per symbol; uacpy guidance. Default is 8.
+        rolloff : float, optional
+            Root-raised-cosine roll-off, in ``[0, 1]``; uacpy guidance. Default is
+            0.25.
+        span : int, optional
+            Pulse length in symbols; uacpy guidance. Default is 8.
+        loop_bw : float, optional
+            Timing-loop bandwidth, as :func:`symbol_sync` takes it. Default is
+            0.005.
+
+        Returns
+        -------
+        ndarray of complex
+            The symbol-rate samples.
+
+        Raises
+        ------
+        ConfigurationError
+            ``value.not_positive``, ``value.not_finite``, ``value.not_a_number`` (``loop_bw``); without a code: a band ``sample_rate*(1 + rolloff)/sps`` that
+            fits at no carrier, an ``fc`` that puts it or its image across 0 or
+            ``sample_rate/2``, an ``sps`` not whole, a ``rolloff`` outside
+            ``[0, 1]``, a ``span`` below 1, an
+            ``sps`` below 2.
         """
         _require_passband_fits(sample_rate, fc, sps, rolloff, 'from_passband')
         bb = downconvert(np.asarray(samples, dtype=float), sample_rate, fc)
@@ -285,27 +413,37 @@ class CommsReceiver(SettingsRepr):
 
     def receive(self, symbols, threshold=PREAMBLE_THRESHOLD, *,
                 return_diagnostics=False):
-        """Symbols ``[preamble | payload]`` -> information bits.
+        """Decode symbols ``[preamble | payload]`` to information bits.
 
-        ``threshold`` is :func:`~uacpy.comms.detect_preamble`'s, on the same
-        matched-filter metric, with the same default,
-        :data:`~uacpy.comms.sync.PREAMBLE_THRESHOLD` (0.5, uacpy guidance;
-        its detection and false-alarm rates are measured there).
+        Detects the preamble, trains the equalizer on it or divides by its
+        complex gain, then demodulates and decodes the payload.
 
-        With ``return_diagnostics=True`` the return is a
-        :class:`ReceiverDiagnostics` carrying the bits together with the
-        equalised payload symbols, the equalizer's squared-error curve, the
-        preamble-detection metric and the detected start.
+        Parameters
+        ----------
+        symbols : array_like
+            Received symbols.
+        threshold : float, optional
+            Lowest matched-filter metric taken as the preamble, as
+            :func:`detect_preamble` takes it. Default is 0.5.
+        return_diagnostics : bool, optional
+            Return a :class:`ReceiverDiagnostics` instead of the bits. Default is
+            False.
 
-        Detects the preamble (frame sync), trains the equalizer on it, then
-        equalizes/demodulates/decodes the payload. Without an equalizer the
-        known preamble still sets the carrier phase and gain — one complex
-        least-squares scalar ``<pre, rx_pre> / <pre, pre>`` divides the
-        payload — and the payload is assumed to start exactly
-        ``len(preamble)`` symbols after the detected start: residual channel
-        delay spread leaks preamble ISI into the first payload symbols, and
-        nothing here tracks a phase that drifts through the frame (an
-        equalizer with ``pll_gain`` does).
+        Returns
+        -------
+        ndarray of int or ReceiverDiagnostics
+            The information bits.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: a preamble longer than ``symbols``, the equalizer's
+            and the code's refusals.
+
+        Warns
+        -----
+        FallbackWarning
+            No preamble detected: decoded from sample 0, not frame-aligned.
         """
         sym = np.asarray(symbols, dtype=complex).ravel()
         start = 0
@@ -354,16 +492,47 @@ class CommsReceiver(SettingsRepr):
     def receive_passband(self, samples, sample_rate, fc, sps=8, rolloff=0.25, span=8,
                          loop_bw=0.005, threshold=PREAMBLE_THRESHOLD, *,
                          return_diagnostics=False):
-        """Real passband samples straight to information bits (one call):
+        """Real passband samples straight to information bits.
+
         :meth:`from_passband`, then :meth:`receive`.
 
-        ``sps``, ``rolloff``, ``span`` and ``loop_bw`` are
-        :meth:`from_passband`'s; ``threshold`` and ``return_diagnostics``
-        are :meth:`receive`'s, with its default
-        :data:`~uacpy.comms.sync.PREAMBLE_THRESHOLD` (0.5, uacpy guidance),
-        so the one-call path detects the preamble by the same rule as the
-        two-call one. The symbols the diagnostics report are the
-        timing-recovered symbols :meth:`from_passband` produced.
+        Parameters
+        ----------
+        samples : array_like
+            Real passband samples.
+        sample_rate : float
+            Sample rate, Hz.
+        fc : float
+            Carrier frequency, Hz.
+        sps : int, optional
+            Samples per symbol; uacpy guidance. Default is 8.
+        rolloff : float, optional
+            Root-raised-cosine roll-off, in ``[0, 1]``; uacpy guidance. Default is
+            0.25.
+        span : int, optional
+            Pulse length in symbols; uacpy guidance. Default is 8.
+        loop_bw : float, optional
+            Timing-loop bandwidth. Default is 0.005.
+        threshold : float, optional
+            Lowest metric taken as the preamble. Default is 0.5.
+        return_diagnostics : bool, optional
+            Return a :class:`ReceiverDiagnostics` instead of the bits. Default is
+            False.
+
+        Returns
+        -------
+        ndarray of int or ReceiverDiagnostics
+            The information bits.
+
+        Raises
+        ------
+        ConfigurationError
+            :meth:`from_passband`'s and :meth:`receive`'s.
+
+        Warns
+        -----
+        FallbackWarning
+            No preamble detected: decoded from sample 0, not frame-aligned.
         """
         syms = self.from_passband(samples, sample_rate, fc, sps, rolloff, span, loop_bw)
         return self.receive(syms, threshold=threshold,
@@ -371,21 +540,41 @@ class CommsReceiver(SettingsRepr):
 
 
 class OFDMTransmitter(SettingsRepr):
-    """OFDM passband transmitter (FEC + QAM + Schmidl-Cox preamble + pilot + CP).
+    """OFDM transmitter: code, constellation, Schmidl & Cox preamble, pilot, cyclic prefix.
 
-    Frame layout: ``[SC preamble | pilot symbol | data symbols...]``, each block a
-    cyclic-prefixed OFDM symbol.
+    A frame is ``[preamble | pilot | data blocks | zero guard block]``, each a
+    cyclic-prefixed OFDM block.
 
     Parameters
     ----------
     modulation : str
-        Subcarrier constellation (see
-        :class:`~uacpy.comms.constellations.Modulator`).
-    n_subcarriers, cp_len : int
-        FFT size and cyclic-prefix length. Default 256 and 32 (uacpy
-        guidance).
+        Subcarrier constellation, as :class:`Modulator` takes it.
+    n_subcarriers : int, optional
+        FFT size, even; uacpy guidance. Default is 256.
+    cp_len : int, optional
+        Cyclic-prefix length, in ``0..n_subcarriers``; uacpy guidance. Default
+        is 32.
     code : ConvCode, optional
-        FEC codec applied before mapping.
+        Code applied before mapping. Default is None.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown ``modulation``, an ``n_subcarriers``
+        below 1 or odd, a ``cp_len`` outside ``0..n_subcarriers``.
+
+    See Also
+    --------
+    OFDMReceiver : The matching receiver.
+    ofdm_ber_sweep : Measures the pair.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> bits = np.random.default_rng(0).integers(0, 2, 256)
+    >>> comms.OFDMTransmitter('qpsk', 64, 16).transmit(bits).size
+    400
     """
 
     def __init__(self, modulation: str, n_subcarriers: int = 256,
@@ -400,7 +589,23 @@ class OFDMTransmitter(SettingsRepr):
                                           _PILOT_SEED)
 
     def transmit(self, bits):
-        """Information bits -> baseband OFDM frame (complex time samples)."""
+        """Information bits to a baseband OFDM frame.
+
+        Parameters
+        ----------
+        bits : array_like of int
+            Information bits, 0/1.
+
+        Returns
+        -------
+        ndarray of complex
+            The frame's samples.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: bits not 0/1, the code's refusals.
+        """
         b = _encoded(self.code, bits)
         sym = self.modulator.modulate(b)
         nsc = self.n_subcarriers
@@ -413,12 +618,33 @@ class OFDMTransmitter(SettingsRepr):
         return np.concatenate([self.preamble, pilot] + data + [guard])
 
     def to_passband(self, baseband, *, sample_rate, fc, oversample=4):
-        """Up-convert a baseband OFDM frame to real passband at carrier ``fc``.
+        """Interpolate a baseband OFDM frame by ``oversample`` and up-convert it to ``fc``.
 
-        ``sample_rate`` and ``fc`` are keyword-only, as on every function
-        that creates samples. The baseband is interpolated by ``oversample`` so the OFDM band occupies
-        ``sample_rate/oversample`` Hz around ``fc`` (leaving room in the passband and an
-        image gap the receiver's decimation filter rejects).
+        The band ``sample_rate/oversample`` wide around ``fc`` leaves an image gap
+        the receiver's decimation filter rejects.
+
+        Parameters
+        ----------
+        baseband : array_like
+            The baseband frame.
+        sample_rate : float
+            Passband sample rate, Hz.
+        fc : float
+            Carrier frequency, Hz.
+        oversample : int, optional
+            Passband samples per baseband sample. Default is 4.
+
+        Returns
+        -------
+        ndarray
+            The real passband samples.
+
+        Raises
+        ------
+        ConfigurationError
+            ``count.not_whole`` (``oversample``); ``value.not_finite`` (a NaN
+            ``sample_rate``); without a code: a band
+            ``fc ± sample_rate/(2*oversample)`` outside ``(0, sample_rate/2)``.
         """
         from scipy.signal import resample_poly
         factor = require_whole_count(
@@ -438,21 +664,76 @@ class OFDMTransmitter(SettingsRepr):
         return upconvert(up, sample_rate, fc)
 
     def transmit_passband(self, bits, *, sample_rate, fc, oversample=4):
-        """Information bits straight to real passband samples (one call);
-        the keywords are :meth:`to_passband`'s."""
+        """Information bits straight to real passband samples.
+
+        :meth:`transmit`, then :meth:`to_passband`.
+
+        Parameters
+        ----------
+        bits : array_like of int
+            Information bits, 0/1.
+        sample_rate : float
+            Passband sample rate, Hz.
+        fc : float
+            Carrier frequency, Hz.
+        oversample : int, optional
+            Passband samples per baseband sample. Default is 4.
+
+        Returns
+        -------
+        ndarray
+            The real passband samples.
+
+        Raises
+        ------
+        ConfigurationError
+            :meth:`transmit`'s and :meth:`to_passband`'s.
+        """
         return self.to_passband(self.transmit(bits), sample_rate=sample_rate,
                                 fc=fc, oversample=oversample)
 
 
 class OFDMReceiver(SettingsRepr):
-    """OFDM passband receiver: resample (Doppler) + Schmidl-Cox + residual CFO.
+    """OFDM receiver: Doppler resampling, Schmidl & Cox sync, pilot estimate, equalization.
 
-    Implements the practical underwater multicarrier receiver — estimate and
-    remove the common Doppler scale by resampling, then correct the residual
-    carrier frequency offset, FFT each block, estimate the channel from the pilot
-    symbol, and equalize each subcarrier (ZF, or MMSE with ``snr_linear``).
+    The parameters mirror :class:`OFDMTransmitter`'s.
 
-    Parameters mirror :class:`OFDMTransmitter`.
+    Parameters
+    ----------
+    modulation : str
+        Subcarrier constellation, as :class:`Modulator` takes it.
+    n_subcarriers : int, optional
+        FFT size, even; uacpy guidance. Default is 256.
+    cp_len : int, optional
+        Cyclic-prefix length, in ``0..n_subcarriers``; uacpy guidance. Default
+        is 32.
+    code : ConvCode, optional
+        The transmitter's code. Default is None.
+    snr_linear : float, optional
+        SNR at the equalizer input, a linear power ratio, selecting MMSE.
+        Default is None: zero-forcing.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown ``modulation``, an ``n_subcarriers``
+        below 1 or odd, a ``cp_len`` outside ``0..n_subcarriers``.
+
+    See Also
+    --------
+    OFDMTransmitter : The matching transmitter.
+    schmidl_cox_sync : The frame sync.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> bits = np.random.default_rng(0).integers(0, 2, 256)
+    >>> tx = comms.OFDMTransmitter('qpsk', 64, 16)
+    >>> rx = comms.OFDMReceiver('qpsk', 64, 16)
+    >>> x = tx.transmit_passband(bits, sample_rate=48000.0, fc=12000.0)
+    >>> bool(np.array_equal(rx.receive_passband(x, 48000.0, 12000.0)[:256], bits))
+    True
     """
 
     def __init__(self, modulation: str, n_subcarriers: int = 256,
@@ -469,14 +750,24 @@ class OFDMReceiver(SettingsRepr):
                                           _PILOT_SEED)
 
     def payload_symbol_count(self, n_bits):
-        """Data symbols :class:`OFDMTransmitter` fills for ``n_bits``
-        information bits under this receiver's code and modulation.
+        """Data symbols :class:`OFDMTransmitter` fills for ``n_bits`` information bits.
 
-        The FEC adds ``K - 1`` flush bits and multiplies by
-        ``len(polys)``, the interleaver pads to whole ``depth**2`` blocks (with
-        coded zeros, which are real symbols), and the result is mapped
-        ``bits_per_symbol`` at a time. The transmitter's zero padding to a
-        whole OFDM block and its trailing guard block come after these.
+        Before the transmitter's padding to a whole block and its guard block.
+
+        Parameters
+        ----------
+        n_bits : int
+            Information bits, >= 0.
+
+        Returns
+        -------
+        int
+            The data symbol count, for :meth:`receive`'s ``n_symbols``.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: a negative ``n_bits``.
         """
         n = int(n_bits)
         if n < 0:
@@ -492,30 +783,41 @@ class OFDMReceiver(SettingsRepr):
 
     def receive(self, baseband, threshold=_SCHMIDL_COX_THRESHOLD, *,
                 return_diagnostics=False, n_symbols=None):
-        """Baseband OFDM frame -> information bits (sync, channel est, equalize).
+        """Baseband OFDM frame to information bits: sync, CFO, pilot estimate, equalize.
 
-        ``threshold`` is :func:`~uacpy.comms.schmidl_cox_sync`'s: the timing
-        metric the preamble plateau must reach, whose height falls with the
-        SNR (see there).
+        Every whole block after the pilot is decoded, the guard block included, so
+        the bits run past the payload: slice them.
 
-        With ``return_diagnostics=True`` the return is a
-        :class:`ReceiverDiagnostics` carrying the bits together with the
-        equalised, phase-corrected data symbols, their squared decision
-        error, the Schmidl-Cox timing metric of ``baseband``, the detected
-        start and the per-subcarrier channel estimate the symbols were
-        equalised by. The receiver does not know where the payload ends, so pass
-        ``n_symbols`` — :meth:`payload_symbol_count` of the information bit
-        count — to limit the diagnostics' ``symbols`` and ``mse`` to the data
-        symbols the transmitter filled; left ``None`` they run over every
-        decoded block, and the transmitter's zero padding and guard block
-        appear as symbols at the origin. ``bits`` are not affected by
-        ``n_symbols``.
+        Parameters
+        ----------
+        baseband : array_like
+            The baseband frame.
+        threshold : float, optional
+            Lowest Schmidl & Cox plateau taken as the preamble, in ``(0, 1]``.
+            Default is 0.5.
+        return_diagnostics : bool, optional
+            Return a :class:`ReceiverDiagnostics` instead of the bits. Default is
+            False.
+        n_symbols : int, optional
+            Data symbols the diagnostics keep, from :meth:`payload_symbol_count`.
+            Default is None: every decoded block.
 
-        Every whole block after the pilot is decoded as data — the
-        transmitter's trailing zero guard block and any extra captured
-        samples included — so the returned stream runs past the payload (the
-        guard alone contributes ``n_subcarriers * bits_per_symbol`` coded
-        bits of noise). Slice the result to the known payload length.
+        Returns
+        -------
+        ndarray of int or ReceiverDiagnostics
+            The information bits.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: a ``threshold`` outside ``(0, 1]``, a
+            frame shorter than three blocks, an ``n_symbols`` outside the data
+            symbols decoded.
+
+        Warns
+        -----
+        FallbackWarning
+            No preamble found: decoded from sample 0 with no CFO correction.
         """
         nsc, cp = self.n_subcarriers, self.cp_len
         blk = nsc + cp
@@ -581,14 +883,40 @@ class OFDMReceiver(SettingsRepr):
 
     def from_passband(self, samples, sample_rate, fc, oversample=4, doppler_scale=None,
                       scales=None):
-        """Resample for Doppler, down-convert, and decimate to a baseband frame.
+        """Remove the Doppler scale by resampling, down-convert and decimate to baseband.
 
-        Estimates and removes the common Doppler scale by resampling the passband
-        (``doppler_scale=None`` estimates it from the known passband preamble,
-        over the ``scales`` grid of :func:`~uacpy.comms.estimate_doppler_scale`),
-        then down-converts and decimates by ``oversample`` (the polyphase filter
-        rejects the image), leaving residual CFO for :meth:`receive`. A given
-        ``doppler_scale`` is not estimated, so ``scales`` with it is refused.
+        The residual CFO is left for :meth:`receive`.
+
+        Parameters
+        ----------
+        samples : array_like
+            Real passband samples.
+        sample_rate : float
+            Sample rate, Hz.
+        fc : float
+            Carrier frequency, Hz.
+        oversample : int, optional
+            Passband samples per baseband sample. Default is 4.
+        doppler_scale : float, optional
+            The scale ``a = v/c`` to remove. Default is None: estimated from the
+            preamble.
+        scales : array_like, optional
+            Candidate scales for the estimate, refused with ``doppler_scale``.
+            Default is None: :func:`estimate_doppler_scale`'s grid.
+
+        Returns
+        -------
+        ndarray of complex
+            The baseband frame.
+
+        Raises
+        ------
+        ConfigurationError
+            ``count.not_whole`` (``oversample``); ``value.not_positive``, ``value.not_finite``, ``value.not_a_number`` (``sample_rate``);
+            ``frequency.above_nyquist`` (``fc``); without a code:
+            ``doppler_scale`` and ``scales`` both
+            given, ``estimate_doppler_scale``'s refusals, a ``doppler_scale`` of
+            magnitude above 0.1.
         """
         from scipy.signal import resample_poly
         if doppler_scale is not None and scales is not None:
@@ -620,11 +948,47 @@ class OFDMReceiver(SettingsRepr):
     def receive_passband(self, samples, sample_rate, fc, oversample=4, doppler_scale=None,
                          scales=None, threshold=_SCHMIDL_COX_THRESHOLD, *,
                          return_diagnostics=False, n_symbols=None):
-        """Real passband samples straight to information bits (one call).
+        """Real passband samples straight to information bits.
 
-        ``threshold``, ``return_diagnostics`` and ``n_symbols`` are
-        :meth:`receive`'s; the diagnostics' ``sync_metric`` and ``start``
-        refer to the baseband frame :meth:`from_passband` produced.
+        :meth:`from_passband`, then :meth:`receive`; the diagnostics refer to the
+        baseband frame.
+
+        Parameters
+        ----------
+        samples : array_like
+            Real passband samples.
+        sample_rate : float
+            Sample rate, Hz.
+        fc : float
+            Carrier frequency, Hz.
+        oversample : int, optional
+            Passband samples per baseband sample. Default is 4.
+        doppler_scale : float, optional
+            The scale ``a = v/c`` to remove. Default is None: estimated.
+        scales : array_like, optional
+            Candidate scales for the estimate. Default is None: the default grid.
+        threshold : float, optional
+            Lowest Schmidl & Cox plateau taken as the preamble. Default is 0.5.
+        return_diagnostics : bool, optional
+            Return a :class:`ReceiverDiagnostics` instead of the bits. Default is
+            False.
+        n_symbols : int, optional
+            Data symbols the diagnostics keep. Default is None: every block.
+
+        Returns
+        -------
+        ndarray of int or ReceiverDiagnostics
+            The information bits.
+
+        Raises
+        ------
+        ConfigurationError
+            :meth:`from_passband`'s and :meth:`receive`'s.
+
+        Warns
+        -----
+        FallbackWarning
+            No preamble found: decoded from sample 0 with no CFO correction.
         """
         return self.receive(self.from_passband(samples, sample_rate, fc, oversample,
                                                doppler_scale, scales),

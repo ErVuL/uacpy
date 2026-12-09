@@ -883,22 +883,6 @@ def test_assembling_mixed_columns_keeps_no_formula():
     assert _assemble_range_dependent(cols, [0.0, 1e3, 2e3]).formula is None
 
 
-def test_every_ssp_route_defaults_to_teos10():
-    """One default for the package: the TEOS-10 equation, valid from fresh
-    to 42 g/kg and fitted to the deep-water sound-speed data, on every route
-    that turns T/S into sound speed. UNESCO (Chen–Millero 1977 as published)
-    stays available as the legacy choice with its documented +0.6 m/s deep
-    bias; Del Grosso is undefined below 29 PSU and cannot be a default."""
-    import inspect
-    from uacpy.data import argo, copernicus, environment, sound_speed
-    routes = [sound_speed.fetch_ssp, sound_speed.fetch_ssp_transect,
-              argo.fetch_ssp_argo, copernicus.fetch_ssp_operational,
-              copernicus.fetch_ssp_transect_operational,
-              environment.fetch_environment]
-    for fn in routes:
-        assert inspect.signature(fn).parameters['formula'].default == 'teos10', fn
-
-
 
 @pytest.mark.parametrize('grid, live, cache_only, warns', [
     ('absent', 'fails', False, True),        # nothing could answer

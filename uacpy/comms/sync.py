@@ -36,52 +36,53 @@ def _interp(x, idx):
 
 
 def symbol_sync(samples, sps, loop_bw=0.005, damping=1.0, start=0):
-    """Gardner timing recovery: resolve one symbol-rate sample per symbol.
+    """Gardner timing recovery: one symbol-rate sample per symbol.
 
-    A non-data-aided Gardner timing-error detector (Gardner, F. M., "A
-    BPSK/QPSK timing-error detector for sampled receivers", IEEE Trans.
-    Commun. COM-34(5), 423-429, 1986) drives a PI loop filter that
-    steers a linear interpolator. The integer stride is pinned at ``sps`` (only
-    the fractional delay is adjusted, with anti-windup clamps), which avoids the
-    half-rate false lock that a free-running accumulator falls into. The
-    detector's mid-symbol sample is read half a symbol before the on-time
-    one, between two samples when ``sps`` is odd. Returns the symbol-rate
-    complex output.
+    A non-data-aided Gardner detector drives a PI loop that steers a linear
+    interpolator; the stride is pinned at ``sps``.
 
     Parameters
     ----------
     samples : array_like
-        Complex baseband at ``sps`` samples/symbol (matched-filtered).
+        Matched-filtered complex baseband at ``sps`` samples a symbol.
     sps : int
-        Samples per symbol (must be >= 2).
-    loop_bw : float
-        Normalized loop bandwidth (smaller = slower but steadier lock).
-        Default 0.005, uacpy guidance (its measured pull-in is in the Notes).
-    damping : float
-        Loop damping factor (~1.0 critically damped). Default 1.0 (uacpy
-        guidance).
-    start : int
-        Initial sample index — pass the matched-filter group delay
-        (``span*sps``) so the loop starts on the symbol grid.
+        Samples per symbol, a whole number >= 2.
+    loop_bw : float, optional
+        Normalised loop bandwidth, > 0; smaller is slower and steadier; uacpy
+        guidance. Default is 0.005.
+    damping : float, optional
+        Loop damping factor, > 0; 1.0 is critical damping, uacpy guidance.
+        Default is 1.0.
+    start : int, optional
+        Initial sample index; pass the matched filter's delay ``span*sps``.
+        Default is 0.
 
-    Notes
-    -----
-    Pull-in, measured noise-free on 16-QAM at ``sps=8``, ``rolloff=0.25``,
-    ``span=8``, ``loop_bw=0.005``, taking lock as a timing residual under 5 %
-    of a symbol: from a quarter-symbol offset the residual first crosses that
-    threshold at 91-160 symbols and stays under it from 420-560; from a half
-    symbol, 267-509 and 695-978. Half a symbol is the timing-error detector's
-    unstable equilibrium, which is why it costs several times more than the
-    larger-looking three-quarter case would suggest — pass ``start`` so the
-    loop begins near the grid rather than relying on a preamble to absorb a
-    half-symbol pull-in.
+    Returns
+    -------
+    ndarray of complex
+        The symbol-rate samples.
 
-    Locked, the loop sits a little late: about 0.06-0.11 sample (~1 % of a
-    symbol) with ~0.07 sample rms jitter and 0.3-0.4 sample peak-to-peak at
-    ``sps=8``. This is a steady-state property of the Gardner detector driving
-    the 2-point linear interpolator, not a pull-in residual — it is there even
-    when the loop starts exactly on the symbol grid — and it scales as a
-    fraction of a symbol (~0.013-0.016 symbol at ``sps`` 4 and 16).
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number`` (``loop_bw``, ``damping``); without a code: an ``sps`` not
+        whole or below 2.
+
+    See Also
+    --------
+    rrc_matched_filter : Its input.
+    CommsReceiver.from_passband : Starts it on the preamble.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> s = comms.psk_qam_modulate(np.random.default_rng(0).integers(0, 2, 400), 'qpsk')
+    >>> y = comms.rrc_matched_filter(comms.pulse_shape(s, 4), 4)
+    >>> r = comms.symbol_sync(y, 4, start=32)
+    >>> bool(np.array_equal(comms.psk_qam_demodulate(r[:150], 'qpsk'),
+    ...                     comms.psk_qam_demodulate(s[:150], 'qpsk')))
+    True
     """
     return _symbol_sync(samples, sps, loop_bw, damping, start, None)
 
@@ -178,10 +179,7 @@ def _symbol_sync(samples, sps, loop_bw, damping, start, stop):
 
 
 def matched_filter_metric(received, preamble):
-    """Energy-normalized cross-correlation magnitude of ``received`` with ``preamble``.
-
-    Returns a real metric in ``[0, 1]`` (1 = perfect match) aligned so that
-    ``metric[k]`` scores the window ``received[k:k+len(preamble)]``.
+    """Energy-normalised cross-correlation magnitude of ``received`` with ``preamble``.
 
     Parameters
     ----------
@@ -189,6 +187,31 @@ def matched_filter_metric(received, preamble):
         The record to search.
     preamble : array_like
         The known preamble, no longer than ``received``.
+
+    Returns
+    -------
+    ndarray
+        The metric in ``[0, 1]``, 1 a perfect match; entry ``k`` scores
+        ``received[k:k + len(preamble)]``.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a preamble longer than ``received``.
+
+    See Also
+    --------
+    detect_preamble : Its best peak.
+    detect_frames : All its peaks.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> x = np.r_[np.zeros(5), [1, -1, 1, 1], np.zeros(5)]
+    >>> m = comms.matched_filter_metric(x, [1, -1, 1, 1])
+    >>> m.size, int(np.argmax(m)), round(float(m.max()), 6)
+    (11, 5, 1.0)
     """
     r = np.asarray(received, dtype=complex)
     p = np.asarray(preamble, dtype=complex)
@@ -271,20 +294,41 @@ PREAMBLE_THRESHOLD = 0.5
 
 
 def detect_preamble(received, preamble, threshold=PREAMBLE_THRESHOLD):
-    """Index of the best preamble alignment if its metric exceeds ``threshold``.
-
-    Returns ``(start_index, metric_array)``; ``start_index`` is ``None`` when no
-    peak clears the threshold.
+    """Index of the best preamble alignment, if its metric clears ``threshold``.
 
     Parameters
     ----------
     received : array_like
         The record to search.
     preamble : array_like
-        The known preamble.
+        The known preamble, no longer than ``received``.
     threshold : float, optional
-        Lowest metric (in ``[0, 1]``) taken as a detection. Default
-        :data:`PREAMBLE_THRESHOLD`, 0.5 (uacpy guidance, measured there).
+        Lowest metric, in ``[0, 1]``, taken as a detection; uacpy guidance.
+        Default is 0.5.
+
+    Returns
+    -------
+    start_index : int or None
+        The best alignment; None when no peak clears ``threshold``.
+    metric : ndarray
+        :func:`matched_filter_metric` of the record.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a preamble longer than ``received``.
+
+    See Also
+    --------
+    detect_frames : Every frame start.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> x = np.r_[np.zeros(5), [1, -1, 1, 1], np.zeros(5)]
+    >>> comms.detect_preamble(x, [1, -1, 1, 1])[0]
+    5
     """
     metric = matched_filter_metric(received, preamble)
     k = int(np.argmax(metric))
@@ -343,23 +387,45 @@ def _preamble_sample_start(samples, preamble, sps):
 
 def detect_frames(received, preamble, threshold=PREAMBLE_THRESHOLD,
                   min_gap=None):
-    """All frame-start indices whose metric clears ``threshold`` (peak-picked).
-
-    ``min_gap`` (samples) suppresses detections closer than that to a stronger
-    one; defaults to the preamble length. Returns ``(starts, metric_array)``.
+    """Every frame start whose metric clears ``threshold``, peak-picked.
 
     Parameters
     ----------
     received : array_like
         The record to search.
     preamble : array_like
-        The known preamble.
+        The known preamble, no longer than ``received``.
     threshold : float, optional
-        Lowest metric (in ``[0, 1]``) taken as a detection. Default
-        :data:`PREAMBLE_THRESHOLD`, 0.5 (uacpy guidance, measured there).
+        Lowest metric, in ``[0, 1]``, taken as a detection; uacpy guidance.
+        Default is 0.5.
     min_gap : int, optional
-        Samples within which a weaker detection is suppressed; ``None`` is
-        the preamble length.
+        Samples within which a weaker detection is suppressed. Default is
+        None: the preamble length.
+
+    Returns
+    -------
+    starts : list of int
+        The frame starts.
+    metric : ndarray
+        :func:`matched_filter_metric` of the record.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a preamble longer than ``received``.
+
+    See Also
+    --------
+    detect_preamble : The best start only.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> p = [1, -1, 1, 1]
+    >>> x = np.r_[np.zeros(5), p, np.zeros(5), p]
+    >>> comms.detect_frames(x, p)[0]
+    [5, 14]
     """
     metric = matched_filter_metric(received, preamble)
     gap = int(min_gap) if min_gap is not None else np.asarray(preamble).size
@@ -379,24 +445,36 @@ _MAX_DOPPLER_SCALE = 0.1
 
 
 def doppler_from_speed(speed, sound_speed=None):
-    """Doppler scale factor ``a = v/c`` (positive when range is closing).
-
-    ``speed`` may be a scalar (returns a float) or an array (returns an
-    array of the same shape); ``sound_speed`` is one scalar.
-
-    This is the dimensionless scale a receiver compensates
-    (:func:`compensate_doppler`, :func:`estimate_doppler_scale`). The
-    Doppler-shifted *frequency* a tone of frequency ``f`` arrives at is
-    :func:`uacpy.acoustics.doppler_shifted_frequency`.
+    """Doppler scale factor ``a = v/c``, positive when the range is closing.
 
     Parameters
     ----------
     speed : float or array_like
-        Radial speed (m/s), positive when the range is closing.
+        Radial speed, m/s, positive closing.
     sound_speed : float, optional
-        Sound speed (m/s). ``None`` (default) is
-        :data:`~uacpy.core.constants.DEFAULT_SOUND_SPEED`, the default of
-        :func:`uacpy.acoustics.doppler_shifted_frequency` too.
+        Sound speed, m/s. Default is None: 1500.0.
+
+    Returns
+    -------
+    float or ndarray
+        ``a``, a float for a scalar ``speed``, else in its shape.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number`` (``sound_speed``).
+
+    See Also
+    --------
+    compensate_doppler : Removes the dilation ``a`` describes.
+    uacpy.acoustics.doppler_shifted_frequency : The shifted frequency of a tone.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> comms.doppler_from_speed(1.5)
+    0.001
     """
     if sound_speed is None:
         sound_speed = DEFAULT_SOUND_SPEED
@@ -408,30 +486,10 @@ def doppler_from_speed(speed, sound_speed=None):
 
 
 def compensate_doppler(signal, scale):
-    """Undo a Doppler dilation: stretch ``signal``'s time base by exactly
-    ``1 + scale``.
+    """Undo a Doppler dilation: stretch the time base of ``signal`` by ``1 + scale``.
 
-    ``scale = a = v/c``. A closing geometry (``a > 0``) compresses the received
-    waveform; output sample ``m`` is the record's band-limited (Fourier)
-    interpolant at input time ``m/(1+a)`` samples, which stretches it back to
-    the transmit time base by exactly ``1 + a``. The output holds
-    ``round((1+a)*N)`` samples, the stretched record's whole span; a
-    compressed one (``a < 0``) is low-passed to the band its sampling keeps.
-    Returns the resampled signal of the input's own kind: a real record comes
-    back real (float), a complex one complex.
-
-    Apply it to the passband (or analytic) record, where the dilation acts
-    on the carrier too. After down-conversion the carrier has been removed at
-    its transmit frequency, so resampling baseband restores the time base but
-    leaves a carrier offset of ``scale * fc`` to remove separately.
-    ``|scale| > 0.1`` raises: no underwater platform reaches a tenth of the
-    sound speed, and the output length scales as ``(1+scale)*N``.
-
-    The interpolant is the record's discrete Fourier series, so the record
-    is read as one period of a periodic signal: a record that does not start
-    and end in silence has the jump between its ends spread over its edges
-    (Gibbs). The series is evaluated with a chirp z-transform, in
-    ``O(N log N)``.
+    Output sample ``m`` is the band-limited interpolant of the record at input
+    time ``m/(1 + scale)``; apply it to the passband record.
 
     Parameters
     ----------
@@ -439,6 +497,29 @@ def compensate_doppler(signal, scale):
         The received record, real or complex.
     scale : float
         The Doppler factor ``a = v/c``, ``|a| <= 0.1``.
+
+    Returns
+    -------
+    ndarray
+        ``round((1 + scale) * N)`` samples, real for a real record.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``|scale| > 0.1``, an output of fewer than 2 samples.
+
+    See Also
+    --------
+    estimate_doppler_scale : Estimates ``scale``.
+    doppler_from_speed : ``scale`` from a speed.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> y = comms.compensate_doppler(np.cos(0.3 * np.arange(100)), 0.01)
+    >>> y.size, y.dtype
+    (101, dtype('float64'))
     """
     x = np.asarray(signal)
     a = float(scale)
@@ -497,17 +578,33 @@ def _dilate(x, a, n_out):
 
 class DopplerEstimate(PlottedResult, namedtuple(
         "DopplerEstimate", "best_scale scales peak_metric")):
-    """A Doppler-scale estimate and the scan it came from, what
-    :func:`estimate_doppler_scale` returns.
+    """A Doppler-scale estimate and its scan, as :func:`estimate_doppler_scale` returns it.
 
-    ``best_scale`` is the estimate (``a = v/c``, the scanned candidate with
-    the highest metric), ``scales`` the candidates scanned and
-    ``peak_metric`` the matched-filter metric at each, NaN at a candidate
-    the record cannot support (the template longer than the compensated
-    record), which was not evaluated. The tuple unpacks as
-    ``best_scale, scales, peak_metric = estimate_doppler_scale(...)``.
-    :meth:`plot` draws the ambiguity curve with
-    :func:`~uacpy.plot.plot_doppler_ambiguity`, which marks ``best_scale``.
+    Unpacks as ``best_scale, scales, peak_metric``; ``plot()`` draws the
+    ambiguity curve with :func:`~uacpy.plot.plot_doppler_ambiguity`.
+
+    Parameters
+    ----------
+    best_scale : float
+        The estimate ``a = v/c``, the scanned candidate of highest metric.
+    scales : ndarray
+        The candidates scanned.
+    peak_metric : ndarray
+        The matched-filter metric at each; NaN where the template outruns the
+        compensated record.
+
+    See Also
+    --------
+    estimate_doppler_scale : Builds it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> probe = np.sin(0.5 * np.arange(200))
+    >>> est = comms.estimate_doppler_scale(np.r_[probe, np.zeros(50)], probe)
+    >>> est.scales.size == est.peak_metric.size
+    True
     """
 
     _plotter = "plot_doppler_ambiguity"
@@ -519,55 +616,43 @@ class DopplerEstimate(PlottedResult, namedtuple(
 def estimate_doppler_scale(received, template, scales=None):
     """Estimate the Doppler scale ``a = v/c`` that distorts ``received``.
 
-    For each candidate ``a`` the receive signal is compensated by that same ``a``
-    (i.e. ``compensate_doppler(received, a)``) and scored against ``template`` with the
-    energy-normalized matched-filter metric (:func:`matched_filter_metric`,
-    a value in ``[0, 1]``); the best-scoring scale wins. Returns a
-    :class:`DopplerEstimate` ``(best_scale, scales, peak_metric)`` — the last
-    two the ambiguity curve its :meth:`~DopplerEstimate.plot` draws.
-    ``compensate_doppler`` applies each candidate exactly, so the metric is a
-    curve in ``a`` and ``best_scale`` is the scanned candidate at its
-    maximum.
-
-    The returned ``a`` follows the package convention (``doppler_from_speed`` /
-    ``compensate_doppler``): ``a = v/c``, positive for a closing geometry. It is
-    the value to feed straight back: ``compensate_doppler(received, a)`` removes the
-    Doppler. (A closing geometry compresses ``received``; the best compensation
-    stretches it back, so the estimate is ``+v/c``.)
-
-    Compensating ``received`` (rather than dilating the template) and using the doubly
-    normalized metric keeps the score comparable across candidates — a raw,
-    template-length-dependent inner product otherwise rails to a scan edge on a
-    Doppler-free, periodic, or multipath-smeared probe.
-
-    With ``scales=None`` the default +/-5e-3 grid of 601 candidates (step
-    1.67e-5, i.e. 0.025 m/s at c = 1500) is searched in two stages — every
-    ``stride``-th candidate first, then the ``2*stride - 1`` grid candidates
-    within +/-(``stride`` - 1) steps of the coarse peak — so only the
-    evaluated candidates come back in ``scales``/``peak_metric``.
-
-    ``stride`` is set from the record length ``N``: the coarse candidates
-    sit at most ``1/(4N)`` apart in ``a`` (``stride <= 1/(4 N grid_step)``,
-    capped at 15). On a real passband record the metric oscillates in ``a``
-    with a period near ``1/N`` — measured 0.68/N to 1.39/N on four LFM
-    probes (1-5.9 kHz at 12 kHz) — so a coarser pass can land on the wrong
-    fringe; four candidates per ``1/N`` give the two-stage answer the full
-    scan's on those probes (uacpy guidance). The stride falls to 1, a full
-    scan, from ``N = 15 000`` samples. An explicit ``scales`` array is
-    scanned in full.
-
-    The cost grows with the record passed: every candidate resamples and
-    correlates all of it. Pass the stretch around the probe, not a whole
-    capture; :meth:`~uacpy.comms.OFDMReceiver.from_passband` does.
+    Each candidate compensates ``received`` (:func:`compensate_doppler`) and
+    scores it by :func:`matched_filter_metric` against ``template``.
 
     Parameters
     ----------
     received : array_like
-        The received record.
+        The received record; pass the stretch around the probe.
     template : array_like
         The known transmitted waveform.
     scales : array_like, optional
-        Candidate scales; ``None`` is the default grid described above.
+        Candidate scales, scanned in full. Default is None: 601 candidates
+        over ``±5e-3``, searched coarse then fine.
+
+    Returns
+    -------
+    DopplerEstimate
+        ``(best_scale, scales, peak_metric)``, the scales evaluated only.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an empty template, no candidate yielding a metric, a
+        candidate of ``|a| > 0.1``.
+
+    See Also
+    --------
+    compensate_doppler : Feed ``best_scale`` straight back.
+    DopplerEstimate : The result.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import comms
+    >>> probe = np.sin(0.5 * np.arange(200))
+    >>> rx = np.r_[np.zeros(50), probe, np.zeros(50)]
+    >>> float(comms.estimate_doppler_scale(rx, probe).best_scale)
+    0.0
     """
     r = np.asarray(received)
     t = np.asarray(template)

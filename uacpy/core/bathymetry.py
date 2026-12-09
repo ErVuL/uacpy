@@ -26,24 +26,41 @@ __all__ = [
 # eq=False: a dataclass __eq__ over ndarray fields raises; compare by identity.
 @carrier(eq=False)
 class Bathymetry(_RangeProfile):
-    """Seafloor depth (m, positive down) as a function of range (m).
+    """Seafloor depth, m, positive down, as a function of range, m.
 
-    A 1-D grid library carrier mirroring :class:`SoundSpeedProfile`: select a
-    depth with :meth:`at` (nearest), :meth:`isel` (positional) or :meth:`eval`
-    (interpolated). Because bathymetry has a single axis (range), those
-    selectors collapse it and return the **depth value(s)** directly (a scalar
-    for a scalar range, an array for an array of ranges), and so does
-    :meth:`collapse_range`: the one depth that stands for the seafloor, a
-    float, where the other carriers' ``collapse_range`` returns a carrier
-    (``env.bathymetry = depth`` makes it a flat one again).
+    Its selectors ``at`` (nearest), ``isel`` (by position) and ``eval``
+    (interpolated) take ``range=`` and return depths, as
+    :meth:`collapse_range` does: a float for one range, an array for several.
 
-    Attributes
+    Parameters
     ----------
-    ranges : ndarray, shape (N,)
-        Range axis in metres, monotonically increasing (``[0.0]`` for a flat
-        bottom).
-    depths : ndarray, shape (N,)
-        Seafloor depth in metres at each range (positive down, > 0).
+    ranges : array_like, shape (N,)
+        Range axis, m, non-negative, increasing by more than 1 mm; ``[0.0]``
+        for a flat seafloor.
+    depths : array_like, shape (N,)
+        Seafloor depth at each range, m, positive down, above 0.
+    data_sources : tuple of DataProvenance, optional
+        Where the values came from. Default is ``()``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_a_number``, ``value.complex``, ``value.not_finite``,
+        ``value.not_positive`` (``depths``), ``value.negative``,
+        ``axis.not_increasing``, ``axis.step_too_small`` (``ranges``).
+        Without a code: axes of different lengths, or empty.
+
+    See Also
+    --------
+    Environment : Takes a Bathymetry, one depth or ``(range, depth)`` pairs.
+    Altimetry : The sea-surface counterpart.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> bathy = uacpy.Bathymetry(ranges=[0.0, 5000.0], depths=[100.0, 200.0])
+    >>> print(float(bathy.eval(range=2500.0)), bathy.depth)
+    150.0 200.0
     """
 
     ranges: np.ndarray
@@ -71,31 +88,25 @@ class Bathymetry(_RangeProfile):
             sign_hint="pass -z for a z-up axis")
 
     def collapse_range(self, method: str = 'max') -> float:
-        """The one depth (m) that stands for this seafloor: the reduction a
-        model that cannot take a sloping bottom runs on.
+        """The one depth, m, that stands for this seafloor.
 
-        ``method`` is one of :data:`~uacpy.core.collapse.DEPTH_COLLAPSE_METHODS`:
-
-        - ``'max'``: the deepest node (default, the project-wide
-          ``collapse={'bathymetry': 'max'}``);
-        - ``'median'``: the median over the nodes;
-        - ``'mean'``: the mean over the nodes. Every node weighs the same
-          whatever its spacing, so a profile sampled densely on a shelf leans
-          toward the shelf; for a range average use
-          ``np.trapezoid(depths, ranges) / span``;
-        - ``'min'``: the shallowest node;
-        - ``'r0'`` / ``'rmax'``: the first / last node's depth, the
-          spelling every other carrier's ``collapse_range`` takes.
-
-        >>> Bathymetry(ranges=[0, 5000, 10000],
-        ...            depths=[100, 200, 300]).collapse_range('median')
-        200.0
+        What an engine that cannot take a sloping bottom runs on.
 
         Parameters
         ----------
-        method : str, optional
-            One of :data:`~uacpy.core.collapse.DEPTH_COLLAPSE_METHODS` (see above).
-            Default ``'max'``.
+        method : {'max', 'median', 'mean', 'min', 'r0', 'rmax'}, optional
+            The deepest, median, mean (each node weighs the same) or shallowest
+            node, or the first or last one. Default is ``'max'``.
+
+        Returns
+        -------
+        float
+            The depth, m.
+
+        Raises
+        ------
+        ConfigurationError
+            An unknown ``method``.
         """
         depths = self.depths
         if method == 'median':
@@ -117,20 +128,25 @@ class Bathymetry(_RangeProfile):
     # ── constructors ────────────────────────────────────────────────────────
     @classmethod
     def coerce(cls, value) -> 'Bathymetry':
-        """Coerce ``Bathymetry`` / scalar depth / ``(N, 2)`` ``(range, depth)``
-        pairs into a :class:`Bathymetry`.
-
-        ``None`` is rejected (bathymetry is required; there is no default
-        seafloor). Two columns ``(ranges, depths)`` are refused with the
-        ``np.column_stack`` remedy: shape ``(2, N)`` with ``N != 2``, and two
-        1-D arrays or a tuple of two lists at any length. A list of tuples, a
-        ``2 x 2`` nested list or a ``2 x 2`` array is read as two
-        ``(range, depth)`` pairs, the documented form.
+        """A :class:`Bathymetry` from an ``Environment(bathymetry=...)`` value.
 
         Parameters
         ----------
         value : Bathymetry, float or array_like
-            The ``bathymetry=`` value (see above).
+            A carrier, returned as is; one depth in m (flat); or ``(range,
+            depth)`` pairs of shape (N, 2), a 2 x 2 input read as two pairs.
+
+        Returns
+        -------
+        Bathymetry
+            The carrier.
+
+        Raises
+        ------
+        ConfigurationError
+            ``table.two_columns``: ``(ranges, depths)`` columns;
+            ``value.not_a_number``: a bool; the constructor's codes. Without a
+            code: None (there is no default seafloor), text, another shape.
         """
         if isinstance(value, Bathymetry):
             return value
@@ -168,47 +184,57 @@ class Bathymetry(_RangeProfile):
     # ── derived ─────────────────────────────────────────────────────────────
     @property
     def depth(self) -> float:
-        """Maximum seafloor depth (m) — the deepest point of the profile."""
+        """The deepest seafloor depth of the profile, m.
+        """
         return float(np.max(self.depths))
 
 
 def mask_below_seafloor(data, depths, ranges, bathymetry, *,
                         paired: bool = False) -> np.ndarray:
-    """A copy of ``data`` with every sample below the local seafloor set to
-    NaN.
+    """A copy of ``data`` with every sample below the local seafloor set to NaN.
+
+    Bellhop's field routes apply it; the engines that compute into the seabed
+    do not, and this call puts them on the water column alone.
 
     Parameters
     ----------
-    data : array-like
-        Depth on axis 0 and range on axis 1; any trailing axes (frequency,
-        time) take the mask of their cell. With ``paired=True``, axis 0 is
-        the receiver pair and runs along ``depths`` and ``ranges`` together.
-    depths, ranges : array-like
-        Receiver depths and ranges (m) of ``data``'s first axes.
-    bathymetry : Bathymetry, float or array-like
-        The seafloor: a :class:`Bathymetry`, a flat depth, or ``(N, 2)``
-        ``(range, depth)`` pairs (checked by :meth:`Bathymetry.coerce`).
-        Read with :meth:`Bathymetry.eval` — linear, constant past the ends.
-    paired : bool, keyword-only
-        ``True`` when sample ``i`` is the receiver ``(depths[i], ranges[i])``
-        (a Bellhop irregular grid) rather than a ``depths x ranges`` grid.
+    data : array_like
+        Depth on axis 0, range on axis 1, trailing axes masked with their cell;
+        with ``paired``, axis 0 is the receiver pair.
+    depths : array_like
+        Receiver depths of ``data``, m.
+    ranges : array_like
+        Receiver ranges of ``data``, m.
+    bathymetry : Bathymetry, float or array_like
+        The seafloor: a ``Bathymetry``, a flat depth, or ``(range, depth)``
+        pairs, read linearly and held constant past the ends.
+    paired : bool, optional
+        Sample ``i`` is the receiver ``(depths[i], ranges[i])`` (a Bellhop
+        irregular grid), not a depth-by-range grid. Default is False.
 
     Returns
     -------
     ndarray
-        The masked copy: a sample deeper than the seafloor at its range is
-        NaN, one on the seafloor is kept. An inexact payload keeps its dtype
-        (a float32 one stays float32); an integer one, which cannot hold NaN,
-        becomes float64.
+        The masked copy; a sample on the seafloor is kept. A float payload
+        keeps its dtype, an integer one becomes float64.
 
-    Notes
-    -----
-    Bellhop's field routes pass their output through it. The engines that
-    compute a field in the seabed return it — Kraken, Scooter, SPARC and
-    the OASES models through their sediment layers, RAM down to the top of
-    its absorbing layer — so this is the call that puts every engine on the
-    water column alone, the depth that is the same on every engine and
-    every deck.
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``data``'s first axes not the depths and ranges, paired
+        depths and ranges of different lengths, a bathymetry that is not one.
+
+    See Also
+    --------
+    uacpy.Field.mask_below_seafloor : The same, on a Field.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.acoustics import mask_below_seafloor
+    >>> mask_below_seafloor(np.ones((2, 2)), [50.0, 150.0], [0.0, 1000.0],
+    ...                     100.0).tolist()
+    [[1.0, 1.0], [nan, nan]]
     """
     arr = np.asarray(data)
     dtype = arr.dtype if np.issubdtype(arr.dtype, np.inexact) else np.float64

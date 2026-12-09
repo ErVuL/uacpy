@@ -55,66 +55,54 @@ def read_oast_tl(
     *,
     frequencies: Optional[np.ndarray] = None,
 ) -> List[Field]:
-    """
-    Read OAST transmission loss output on its native grids.
-
-    OAST writes TL (dB) to a ``.plt`` and the plot description — the only
-    record of its range sampling — to the ``.plp`` beside it. This reader
-    returns the TL on OAST's own grids; resampling onto a receiver grid is
-    the caller's :meth:`Field.resample_to`.
+    """Read OAST transmission loss (``.plt`` beside its ``.plp``) on OAST's own grids.
 
     Parameters
     ----------
     filepath : str or Path
         The ``.plt`` or ``.plp`` file, or their base name.
     receiver_depths : ndarray, optional
-        The receiver depth axis (m) the deck asked for. The ``RD:`` labels
-        of the ``.plp`` (printed to 0.1 m) are matched against it, so the
-        depths carry the caller's precision; omitted, the depths are the
-        labels as printed, and a ``.plp`` without labels raises.
+        The deck's receiver depths, m, matched to the ``RD:`` labels (0.1 m).
+        Default is None: the labels as printed (a ``.plp`` without them raises).
     frequencies : array_like, optional
-        The frequencies (Hz) of the plotted blocks, one each, in the order
-        the run wrote them (the OAST deck's frequencies). Required for a
-        ``.plp`` without ``Freq:`` labels. On a labelled ``.plp`` it is
-        checked against the labels: within 0.05 Hz (half the ``F7.1``
-        label step) it is kept at its own precision, as receiver depths are
-        matched back to ``receiver_depths``; further away it is refused.
-        Omitted, the labels are the frequencies.
+        The plotted blocks' frequencies, Hz, in run order, checked against the
+        ``Freq:`` labels to 0.05 Hz. Default is None: the labels.
 
     Returns
     -------
-    tl : list of Field
-        **Always** a list — of length 1 for a single-frequency run — of real
-        TL :class:`~uacpy.core.results.Field` ``(n_depths, n_ranges)``, one
-        per plotted frequency in the run's order, so a caller never
-        branches on the type. Each carries its **own** native range axis:
-        OAST rebuilds its range grid inside the frequency loop (``DX``
-        scales as ``1/f``, ``unoast31.f:481``), so the frequencies share no
-        axis and are not one Field. Each Field's ``frequencies`` is its
-        frequency: ``frequencies`` when given (checked against the ``Freq:``
-        labels to their 0.05 Hz print quantum and kept at its own precision,
-        as the receiver depths are), else the label (``F7.1``,
-        ``oasfun22.f:368``). A file from a run with option ``'A'`` also
-        holds OAST's depth-averaged TL, which each Field carries as
-        ``components['depth_average']``: a real dB Field on ``{'range'}``,
-        the same native range axis — ``-10·log10`` of ``|p|²`` averaged
-        over every receiver of the deck (oasfun22.f:209-242,
-        oast.tex:144-146).
+    list of Field
+        One real TL Field ``(depth, range)`` per frequency, each on its own
+        native range axis; option ``'A'`` adds ``components['depth_average']``.
 
     Raises
     ------
     MissingFileError
-        If the ``.plp`` or the TL data file is missing.
+        The ``.plp`` or the ``.plt`` is missing.
     FileFormatError
-        If the ``.plp`` file cannot be parsed, if it carries
-        no TL-vs-range curve, if its ``Freq:``/``RD:`` labels do not form a
-        full grid, or if the receivers of one frequency disagree about the
-        range axis, or if its depth-averaged TL curves do not match the TL
-        curves, or if it carries no ``Freq:`` labels and no
-        ``frequencies`` is given.
+        An unparseable ``.plp``, no TL-vs-range curve, labels not forming a
+        full grid, receivers disagreeing on the range axis, depth-averaged
+        curves not matching, no ``Freq:`` labels and no ``frequencies``.
     ConfigurationError
-        If ``frequencies`` does not hold one value per plotted block, or
-        disagrees with the ``Freq:`` labels.
+        ``frequencies.wrong_count``, ``frequencies.disagree_with_file``.
+
+    Warns
+    -----
+    IOWarning
+        A ``.plp`` without labels whose curves are attributed by position.
+
+    See Also
+    --------
+    uacpy.OAST : The model that writes and reads the pair.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> from uacpy.io import read_oast_tl
+    >>> try:
+    ...     read_oast_tl('run.plp')
+    ... except uacpy.MissingFileError as err:
+    ...     print(type(err).__name__)
+    MissingFileError
     """
     parsed = parse_oast_tl(filepath, receiver_depths)
     n_freq = int(parsed['metadata']['n_frequencies'])
@@ -491,52 +479,51 @@ def read_oasp_trf(
     filepath: Union[str, Path],
     receiver_depths: np.ndarray,
 ) -> Field:
-    """
-    Read an OASP transfer function file (.trf) as a pressure Field.
+    """Read an OASP or OASSP transfer-function file (``.trf``) as a pressure Field.
 
-    OASP's default output parameter ``'K'`` is the bulk pressure, the
-    acoustic pressure in a fluid (``oases/doc/oasp.tex:178-183``), read as
-    written; the normal stress ``'N'``, ``sigma_zz = -p`` in fluids
-    (``oasp.tex:185``), is negated. Both are on the ``e^{+i omega t}``
-    convention every engine shares — the conversion the OASP model applies
-    to its own output (:func:`~uacpy.io._parsers.oasp_trf_pressure`). Inside
-    an elastic layer ``'K'`` is the bulk pressure of the compressional
-    potential alone, and ``-'N'`` a stress built from both potentials
-    (``oasaun31.f:1489-1491``, ``:1509-1513``).
+    The bulk pressure ``'K'`` is read as written, the normal stress ``'N'``
+    negated, both on the ``e^{+iωt}`` convention.
 
     Parameters
     ----------
     filepath : str or Path
-        Path to the ``.trf`` file.
+        The ``.trf`` file.
     receiver_depths : ndarray
-        Receiver depth axis (m), taken verbatim from the caller that wrote
-        the deck. The ``.trf`` cannot supply it: TRFHEAD writes the explicit
-        depth list only for ``IR < 0`` (oasiun23.f:870-877), but INREC has
-        already flipped IR positive in COMMON /VARS1/ (oaseun31.f:1185,
-        oases/src/compar.f:69-70) by the time TRFHEAD runs, so the header
-        carries only RD, RDLOW and ``|IR|`` — a uniform grid — whatever the
-        deck asked for. The header's count is cross-checked against this
-        axis.
+        The deck's receiver depths, m; the file holds only a uniform grid, whose count is checked.
 
     Returns
     -------
-    field : Field
-        Complex pressure, coords ``(depth, range, frequency)``,
-        ``phase_reference='travelling_wave'``, the source depth as
-        ``source_depths`` and the file's title and centre frequency in
-        ``metadata``; ``model`` is empty, the file being the source.
+    Field
+        Complex pressure ``(depth, range, frequency)``, travelling-wave phase,
+        ``source_depths`` and the title and centre frequency in ``metadata``.
 
     Raises
     ------
     MissingFileError
         The file is missing.
     FileFormatError
-        The file is not a PULSETRF file.
+        Not a PULSETRF file, or a malformed one.
     UnsupportedFeatureError
-        The file holds another output parameter (``V``/``H`` velocity,
-        ``R``/``S`` stress): a Field carries pressure, and labelling a
-        velocity or a stress as one would misread it. uacpy has no reader
-        for those records.
+        Another output parameter (``V``/``H`` velocity, ``R``/``S`` stress).
+
+    Warns
+    -----
+    IOWarning
+        A file integrated on a complex frequency contour, which synthesis does not undo.
+
+    See Also
+    --------
+    uacpy.OASP : The model that writes and reads the file.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> from uacpy.io import read_oasp_trf
+    >>> try:
+    ...     read_oasp_trf('pulse.trf', receiver_depths=[50.0])
+    ... except uacpy.MissingFileError as err:
+    ...     print(type(err).__name__)
+    MissingFileError
     """
     filepath = path_with_default_suffix(filepath, '.trf')
     raw = parse_oasp_trf(filepath, receiver_depths)
@@ -743,28 +730,39 @@ def _read_oasr_reflection_payload(
 
 @dataclass(frozen=True, eq=False)
 class OasesRhsHeader(ExportRecord):
-    """The header of a mean-field ``.rhs`` as :func:`read_oases_rhs_header`
-    reads it; the field names are OASP's reading of the first record (that
-    function says what an OAST or OASR producer writes into the same slots).
+    """The header of an OASES ``.rhs`` as :func:`~uacpy.io.read_oases_rhs_header` reads it, in OASP's names.
 
-    Attributes
+    Parameters
     ----------
     n_time_samples : int
-        ``NX`` (``nfreq`` from OAST/OASR).
-    freq_min, freq_max : float
-        ``FR1``, ``FR2`` (Hz); ``freq_min`` is *the* frequency from
-        OAST/OASR.
+        ``NX``; the frequency count from OAST or OASR.
+    freq_min : float
+        ``FR1``, Hz; the frequency from OAST or OASR.
+    freq_max : float
+        ``FR2``, Hz.
     time_step : float
-        ``DT`` (s; ``1/(nfreq*dlfreq)`` from OAST/OASR).
+        ``DT``, s; ``1/(nfreq*dlfreq)`` from OAST or OASR.
     frequency : float
-        The per-frequency header's own ``FREQ`` (Hz).
+        The per-frequency header's ``FREQ``, Hz.
     source_layer : int
         ``LAYS(1)``.
     n_wavenumbers : int
         ``NWVNO``.
     interface : int
-        ``IN1``, the 1-based OASES layer index of the first rough
-        interface.
+        ``IN1``, the 1-based OASES layer index of the first rough interface.
+
+    See Also
+    --------
+    uacpy.io.read_oases_rhs_header : Reads the file into this record.
+
+    Examples
+    --------
+    >>> from uacpy.io import OasesRhsHeader
+    >>> header = OasesRhsHeader(n_time_samples=1024, freq_min=0.0, freq_max=200.0,
+    ...                         time_step=0.002, frequency=100.0, source_layer=2,
+    ...                         n_wavenumbers=512, interface=2)
+    >>> header.n_time_samples * header.time_step
+    2.048
     """
 
     n_time_samples: int
@@ -782,41 +780,10 @@ class OasesRhsHeader(ExportRecord):
 
 @typed_format_error
 def read_oases_rhs_header(filepath: Union[str, Path]) -> OasesRhsHeader:
-    """Read the header of a mean-field ``.rhs`` (OASES unit 45).
+    """Read the header of an OASES mean-field file (``.rhs``, unit 45).
 
-    A producer run with option ``'s'`` writes three kinds of record
-    (``unoasp22.f:254``, ``oaseun31.f:1899``, ``:2395``)::
-
-        WRITE(45) NX, FR1, FR2, DT                      ! once
-        WRITE(45) FREQ, LAYS(1), NWVNO, NFLAG, FNI5     ! per frequency
-        WRITE(45) WVNO, IN1, DBDZ(1..4), BLC(1..4)      ! per rough interface
-                                                        ! and wavenumber
-
-    **The first record's four slots mean different things per producer**, and
-    the key names below are OASP's because that is the broadband path. OASP
-    writes a genuine FFT grid, ``nx, fr1, fr2, dt`` (``unoasp22.f:254``); a
-    single-frequency OAST or OASR writes ``nfreq, freq1, freq2,
-    1/(nfreq*dlfreq)`` into the same four slots (``unoast31.f:164-165``,
-    ``unoasr21.f:222-223``). So on the OAST/OASR path ``n_time_samples`` is the
-    frequency-block count — which OASS requires to be 1, since it pins
-    ``nfreq=1`` and reads exactly one per-frequency header
-    (``unoass21.f:123``, ``:136``) — and ``freq_min`` is the single frequency
-    the mean field ran at. The keys are not renamed per producer: the file
-    layout is one layout, and a caller that knows which producer it drove knows
-    which reading applies.
-
-    OASSP reads exactly the same three records — the first at
-    ``unoassp30.f:180``, the other two at ``:548-549`` — and then **replaces**
-    its own deck's ``NT/FR1/FR2/DT`` with the first record's values, warning
-    only when ``NX`` or ``DT`` differ (``:182-188``). A caller that writes the
-    deck from these values instead of from a second guess makes that
-    substitution a no-op, which is the only way to be sure the band that ran is
-    the band that was asked for.
-
-    ``interface`` is the third record's ``IN1``: ``SCTRHS`` loops over
-    interfaces innermost (``oaseun31.f:2306-2308``), so the first such record
-    carries the shallowest rough interface, and that is the single interface
-    OASSP scatters from.
+    OASP writes its FFT grid in the first record; OAST and OASR write
+    ``nfreq, freq1, freq2, 1/(nfreq*dlfreq)`` into the same four slots.
 
     Parameters
     ----------
@@ -826,12 +793,34 @@ def read_oases_rhs_header(filepath: Union[str, Path]) -> OasesRhsHeader:
     Returns
     -------
     OasesRhsHeader
-        ``n_time_samples`` (int, ``NX`` — ``nfreq`` from OAST/OASR),
-        ``freq_min`` / ``freq_max`` (Hz; ``freq_min`` is *the* frequency from
-        OAST/OASR), ``time_step`` (s, ``DT`` — ``1/(nfreq*dlfreq)`` from
-        OAST/OASR), ``frequency`` (Hz, the per-frequency header's own
-        ``FREQ``), ``source_layer`` (``LAYS(1)``), ``n_wavenumbers``
-        (``NWVNO``), ``interface`` (``IN1``, 1-based OASES layer index).
+        The first record, the first per-frequency header and the shallowest
+        rough interface's index.
+
+    Raises
+    ------
+    MissingFileError
+        No file at the path (a producer run without option ``'s'``).
+    FileFormatError
+        An empty or truncated file, no scattering record (a smooth
+        environment), a record of the wrong size, ``NX < 1`` or ``DT <= 0``.
+
+    See Also
+    --------
+    uacpy.io.write_oassp_input : Takes the band and interface from it.
+
+    Examples
+    --------
+    >>> import struct
+    >>> from uacpy.io import read_oases_rhs_header
+    >>> records = [struct.pack('<ifff', 1024, 0.0, 200.0, 0.002),
+    ...            struct.pack('<fiiif', 100.0, 2, 512, 0, 0.0),
+    ...            struct.pack('<ffi16f', 0.4, 0.0, 2, *[0.0] * 16)]
+    >>> with open('mean.rhs', 'wb') as f:
+    ...     for r in records:
+    ...         _ = f.write(struct.pack('<i', len(r)) + r + struct.pack('<i', len(r)))
+    >>> header = read_oases_rhs_header('mean.rhs')
+    >>> header.n_time_samples, header.freq_max, header.interface
+    (1024, 200.0, 2)
     """
     filepath = path_with_default_suffix(filepath, '.rhs')
 
@@ -950,41 +939,45 @@ def read_oasn_covariance(
     *,
     unit: str = '',
 ):
-    """Read an OASN/OASS ``.xsm`` as a :class:`~uacpy.core.results.Covariance`.
-
-    The file is Fortran direct access with 8-byte records: ten header
-    records (title, receiver and frequency counts, ``FREQ1``/``FREQ2``/
-    ``DELFRQ``, the surface and white noise levels), then the complex
-    covariance matrix ``COVMAT(IRCV, JRCV, IFREQ)`` IRCV-fastest
-    (``oasn.tex:583-618``), returned as ``covariance[ifreq, ircv, jrcv]``
-    in the binary's own units: the square of the reference the deck's
-    levels are in (µPa²/Hz for OASN noise levels re 1 µPa²/Hz). The OASN
-    model converts it to Pa²/Hz.
+    """Read an OASN or OASS cross-spectral matrix file (``.xsm``) as a Covariance.
 
     Parameters
     ----------
     filepath : str or Path
         The ``.xsm`` file.
     receiver_depths : ndarray, optional
-        Depths (m) of the array's elements. The file carries no positions;
-        given, and one per receiver, they fill ``receiver_positions`` as a
-        vertical array at ``x = y = 0``.
+        The array elements' depths, m, one per receiver: a vertical array at
+        x = y = 0. Default is None: no positions.
     unit : str, optional
-        The unit of the matrix as its producer states it, stamped on
-        ``Covariance.unit``. The file carries none, and the two programs
-        that write this layout differ: OASN writes µPa²/Hz (noise levels re
-        1 µPa²/Hz), OASS the variance of a CW field in Pa² for a 1 Pa
-        source (``oass.tex:216-218``). Default ``''``: not stated.
+        The matrix's unit, stamped on ``Covariance.unit``: OASN writes µPa²/Hz,
+        OASS Pa² for a 1 Pa source. Default is ``''``.
 
     Returns
     -------
     Covariance
-        ``covariance`` ``(n_freq, n_rcv, n_rcv)`` in the file's own scale;
-        ``unit`` as given; ``frequencies`` the header's uniform FREQ1…FREQ2
-        axis; ``model`` empty. ``metadata``
-        holds every header field: ``title``, ``n_receivers``,
-        ``n_frequencies``, ``freq_min``, ``freq_max``, ``freq_delta``,
-        ``surface_noise_level_dB``, ``white_noise_level_dB`` (dB).
+        ``covariance`` ``(n_freq, n_rcv, n_rcv)`` in the file's scale, the
+        header's FREQ1…FREQ2 axis; ``metadata`` every header field (levels in dB).
+
+    Raises
+    ------
+    MissingFileError
+        No file at the path.
+    FileFormatError
+        Covariance data shorter than the header declares.
+
+    See Also
+    --------
+    uacpy.OASN : Converts the matrix to Pa²/Hz.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> from uacpy.io import read_oasn_covariance
+    >>> try:
+    ...     read_oasn_covariance('noise.xsm')
+    ... except uacpy.MissingFileError as err:
+    ...     print(type(err).__name__)
+    MissingFileError
     """
     from uacpy.core.results import Covariance
     data = _read_oasn_covariance_payload(filepath)
@@ -1001,13 +994,7 @@ def read_oasn_covariance(
 
 @typed_format_error
 def read_oasn_replicas(filepath: Union[str, Path]):
-    """Read an OASN ``.rpo`` as a :class:`~uacpy.core.results.Replicas`.
-
-    Sequential binary: the header (title, counts, the frequency sweep, the
-    replica grid ``min max n`` per axis — z in m, x/y in km on disk,
-    ``oasn.tex:109-111``), one record per array element (X, Y, Z in m, type,
-    linear gain), then the replicas IRCV-innermost, then IYR, IXR, IZR,
-    IFREQ (``oasn.tex:651-689``).
+    """Read an OASN replica file (``.rpo``) as Replicas.
 
     Parameters
     ----------
@@ -1017,20 +1004,30 @@ def read_oasn_replicas(filepath: Union[str, Path]):
     Returns
     -------
     Replicas
-        ``replicas`` ``(n_freq, n_z, n_x, n_y, n_rcv)``, the file's values:
-        each element's field parameter as OASN writes it, chosen by its
-        receiver type (``oasnun22.f:97-120``) — for a hydrophone (type 1)
-        the normal stress ``σ_zz``, which in a fluid is ``-p``; for a
-        geophone a particle velocity. ``phase_reference`` is unset.
-        :class:`~uacpy.models.OASN` returns its hydrophone replicas negated
-        to pressure, with the travelling-wave phase reference, so a
-        re-read ``.rpo`` is the opposite sign of the model's result.
-        ``candidates`` ``{'depth', 'x', 'y'}``, the grid axes in metres
-        (OASN interpolates each linearly between its endpoints,
-        ``unoasn22.f:197-222``); ``receiver_positions`` from
-        the file. ``metadata`` holds the header fields — ``title``,
-        ``n_receivers``, the frequency sweep, the grid endpoints and counts
-        (metres), ``receiver_types`` and ``receiver_gains_dB`` (dB).
+        ``replicas`` ``(n_freq, n_z, n_x, n_y, n_rcv)`` as written: per element
+        the field its receiver type selects (``σ_zz = -p`` for a hydrophone).
+        ``candidates`` are the grid axes in m; ``phase_reference`` is unset.
+
+    Raises
+    ------
+    MissingFileError
+        No file at the path.
+    FileFormatError
+        Replica data shorter than declared, or unexpected record markers.
+
+    See Also
+    --------
+    uacpy.OASN : Returns hydrophone replicas negated to pressure.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> from uacpy.io import read_oasn_replicas
+    >>> try:
+    ...     read_oasn_replicas('replicas.rpo')
+    ... except uacpy.MissingFileError as err:
+    ...     print(type(err).__name__)
+    MissingFileError
     """
     from uacpy.core.results import Replicas
     data = _read_oasn_replicas_payload(filepath)
@@ -1110,40 +1107,51 @@ def read_oasr_reflection_coefficients(
     filepath: Union[str, Path],
     format_type: str = 'auto',
 ):
-    """Read an OASR grazing-angle table (``.trc``) as a
-    :class:`~uacpy.core.results.ReflectionCoefficient`.
+    r"""Read an OASR grazing-angle table (``.trc``) as a ReflectionCoefficient.
 
-    The per-frequency blocks are stacked into ``(n_angles[, n_frequencies])``
-    arrays with the phase (radians) unwrapped along the angle axis. The
-    header's fourth field is the abscissa code OASR stamps
-    (``unoasr21.f:204-205``: 2 grazing angle, 1 slowness), and it decides
-    the reading whatever the file is called; ``format_type`` is passed to
-    the table parser.
+    The header's sampling code decides the abscissa, whatever the file is called.
 
     Parameters
     ----------
     filepath : str or Path
         The file to read.
-    format_type : str, optional
-        Passed to the table parser. Default ``'auto'``.
+    format_type : {'auto', 'angle', 'slowness'}, optional
+        ``'auto'`` reads the header's code; another value overrides it. Default is ``'auto'``.
 
     Returns
     -------
     ReflectionCoefficient
-        ``angles_deg`` (grazing), ``magnitude``, ``phase``; ``frequencies`` one
-        per block; ``model`` empty; ``metadata`` the header fields
-        (``sampling_type``, ``n_frequencies``, ``freq_min``, ``freq_max``).
+        ``angles_deg`` (grazing), ``magnitude``, ``phase`` (rad, unwrapped along
+        angle), ``(n_angles[, n_frequencies])``; ``frequencies`` one per block.
 
     Raises
     ------
+    MissingFileError
+        No file at the path.
     UnsupportedFeatureError
-        A slowness-sampled table (``.rco``): the carrier is indexed by
-        grazing angle, and turning slowness into angle needs the incident
-        medium's sound speed, which the file does not carry. OASR writes
-        the angle table (``.trc``) beside it under option ``'T'``.
+        ``reflection_table.slowness_sampled``: an ``.rco`` (OASR writes the
+        ``.trc`` beside it under option ``'T'``).
     FileFormatError
-        No angle rows (OASR writes the table only under ``'T'``), or
-        blocks that do not share one angle grid.
+        No angle rows, blocks on different angle grids, an unknown sampling code, a malformed row.
+
+    Warns
+    -----
+    IOWarning
+        A file whose extension disagrees with its header's code.
+
+    See Also
+    --------
+    uacpy.OASR : The model that writes and reads the table.
+
+    Examples
+    --------
+    >>> from uacpy.io import read_oasr_reflection_coefficients
+    >>> with open('refl.trc', 'w') as f:
+    ...     _ = f.write('100.0 100.0 1 2\n100.0 3\n'
+    ...                 '0.0 1.0 180.0\n45.0 0.5 90.0\n90.0 0.2 0.0\n')
+    >>> rc = read_oasr_reflection_coefficients('refl.trc')
+    >>> rc.angles_deg.tolist(), rc.magnitude.ravel().tolist()
+    ([0.0, 45.0, 90.0], [1.0, 0.5, 0.2])
     """
     from uacpy.core.results import ReflectionCoefficient
     data = _read_oasr_reflection_payload(filepath, format_type=format_type)

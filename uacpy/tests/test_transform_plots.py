@@ -81,8 +81,8 @@ class TestTheTimeFrequencyPanelsDrawDBReTheirPeak:
 
     def test_the_absolute_fk_window_hangs_60_dB_from_its_peak(self):
         """The absolute f-k level takes the spectrogram's window, not the
-        data's min..max: a no-energy cell (the -600 dB marker) and the
-        rounding floor stay off the colour scale."""
+        data's min..max: a no-energy cell (-inf) and the rounding floor
+        stay off the colour scale, the silent cell drawn at its bottom."""
         f, k, p, _ = fk_transform(
             np.random.default_rng(1).standard_normal((128, 32)), 1000.0, 5.0)
         p = np.array(p)
@@ -93,7 +93,7 @@ class TestTheTimeFrequencyPanelsDrawDBReTheirPeak:
             low, high = ax.images[0].get_clim()
             assert high == pytest.approx(peak_dB, abs=1e-9)
             assert high - low == pytest.approx(60.0, abs=1e-9)
-            assert np.min(ax.images[0].get_array()) < low - 400.0
+            assert np.min(ax.images[0].get_array()) == low
         finally:
             plt.close(fig)
         fig, ax = plot_fk(f, k, p, scaling="density", ref=1.0,
@@ -392,7 +392,8 @@ class TestBeamPowerTakesAPointByItsCoordinate:
         positions = np.arange(8) * 0.75
         ranges = np.linspace(1000.0, 5000.0, 5)
         p = np.exp(1j * np.outer(np.arange(8), np.linspace(0.0, 1.0, 5)))
-        return beamform_field(p, positions, np.linspace(-90, 90, 37), 1000.0,
+        return beamform_field(p, np.linspace(-90, 90, 37),
+                              positions=positions, frequency=1000.0,
                               grid_coords={'range': ranges}), ranges
 
     @pytest.mark.parametrize('asked, drawn', [(3990.0, 4000.0),
@@ -412,6 +413,20 @@ class TestBeamPowerTakesAPointByItsCoordinate:
         beams, _ = self._beams()
         with pytest.raises(ConfigurationError, match=r"at= names \['depth'\]"):
             beams.plot(at={'depth': 50.0})
+
+    def test_a_coordinate_that_is_no_finite_label_is_refused(self):
+        beams, _ = self._beams()
+        with pytest.raises(ConfigurationError,
+                           match='range=nan is not a finite label'):
+            beams.plot(at={'range': np.nan})
+
+    def test_a_coordinate_past_the_grid_says_which_sample_it_drew(self):
+        from uacpy.core.exceptions import FallbackWarning
+        beams, _ = self._beams()
+        with pytest.warns(FallbackWarning,
+                          match="range=90000 lies outside the 'range' axis"):
+            beams.plot(at={'range': 9.0e4})
+        plt.close('all')
 
 
 def test_plot_lsfir_diagnostics_is_figure_level():
@@ -512,21 +527,6 @@ class TestFixedYWindowsAreEscapable:
         fig, ax = plot_coherence(self._F, np.full(3, 0.2), ymin=0.0)
         assert ax.get_ylim() == pytest.approx((0.0, 1.01))
         plt.close(fig)
-
-    def test_every_level_axis_is_spelled_ymin_ymax(self):
-        """One spelling for the level-axis window across the line plotters
-        (``ylim=`` on two of them was the odd one out), and ``freq_min``/``freq_max``
-        for the spectrogram's frequency axis, whose level window is
-        ``vmin``/``vmax`` like every image plotter's."""
-        from uacpy.visualization import plots
-        for name in ('plot_psd', 'plot_ppsd', 'plot_band_levels', 'plot_frf',
-                     'plot_coherence', 'plot_wenz'):
-            params = inspect.signature(getattr(plots, name)).parameters
-            assert {'ymin', 'ymax'} <= set(params), name
-            assert 'ylim' not in params, name
-        params = inspect.signature(plots.plot_spectrogram).parameters
-        assert {'freq_min', 'freq_max', 'vmin', 'vmax'} <= set(params)
-        assert not {'ymin', 'ymax'} & set(params)
 
     def test_low_coherence_outside_the_default_window_warns(self):
         with pytest.warns(UserWarning, match=r"outside the plotted y range"):

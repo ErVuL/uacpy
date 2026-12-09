@@ -18,9 +18,7 @@ from uacpy.models._launch import (
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.models._band import BAND_MODES
 from uacpy.models._conventions import _source_density, _source_sound_speed
-from uacpy.models._knobs import (
-    boolean_knob, is_whole_number, positive_finite, whole_count,
-)
+from uacpy.models._knobs import boolean_knob, positive_finite, whole_counts
 from uacpy.models._spec import EngineTraits, ModelSpec
 from uacpy.models._stacking import _slabs_of
 from uacpy.core.run_settings import Notice, OutputSpec, RunMode
@@ -28,13 +26,13 @@ from uacpy._log import log_message
 from uacpy.core.results import Field, PhaseReference
 from uacpy.core.results._superposition import (restack_source_depths,
                                                split_source_depths)
-from uacpy.core.constants import NO_ENERGY_DB
 from uacpy.core.exceptions import (
     ConfigurationError, FallbackWarning, ModelExecutionError,
     NumericsWarning, ValidityWarning,
 )
 from uacpy.io._parsers import parse_mode_blocks
 from uacpy.io.oalib_writer import (
+    at_deck_frequency,
     reject_unsupported_ssp_interp,
     reject_biological_edges_under_neighbour_interp,
     single_profile_ssp_interp,
@@ -66,17 +64,14 @@ from uacpy.models.kraken._window import (
     scholte_wave_notice,
     phase_speed_window,
     steep_path_notice,
-    validate_phase_speed_limits,
 )
 from uacpy.core._validate import (
-    require_non_negative, require_strictly_increasing,
+    require_non_negative, require_strictly_increasing, whole_count,
 )
 from uacpy.core.deck_limits import DECK_DEPTH_RESOLUTION
 from uacpy.models._budget import work_dir_is_memory_backed
 from uacpy.models.kraken._grid import (
     _FIELD_MAX_TABULATION_DEPTHS,
-    band_mesh_floor_notice,
-    band_n_mesh,
     build_field_option,
     check_field_tabulation_size,
     merge_depths,
@@ -110,7 +105,7 @@ from uacpy.models.kraken._modes import (
     trapped_phase_speeds,
     zero_mode_stop,
 )
-from uacpy.models._window import profiles_in_reach
+from uacpy.models._window import check_pinned_window, profiles_in_reach
 from uacpy.models.kraken._mode_check import (
     MAX_NAMED_SOLVES,
     acoustic_columns,
@@ -164,7 +159,7 @@ _EMPTY_TABLE = "an empty mode table in its .prt"
 _INVERSE_ITERATION_NOTE = (
     'Inverse iteration failed to converge',
     ' [the binary zeroes this mode\'s shape and keeps its root, so the mode '
-    'adds nothing to the field; docs/models/kraken.md §7]')
+    'adds nothing to the field; docs/reference/models/kraken.md §Gotchas]')
 
 
 def _no_level(data) -> bool:
@@ -212,422 +207,152 @@ class _BandDeck(NamedTuple):
 
 
 class Kraken(PropagationModel):
-    """
-    Kraken - Normal modes + field computation (multi-backend).
+    """Normal-mode model: KRAKEN or KRAKENC solves the modes, FIELD sums them.
 
-    One model over the AT Kraken pipeline, mirroring ``RAM``'s
-    ``backend=`` dispatcher. The modes binary is selected by ``backend=``
-    (``'kraken'`` real / ``'krakenc'`` complex, or ``None`` to auto-pick
-    krakenc for elastic / leaky media). ``field.exe`` runs only when the
-    requested run mode produces a field:
-
-    * ``RunMode.MODES`` (``compute_modes``) → runs the modes binary only,
-      returns a :class:`Modes` result (``k``, ``phi``).
-    * ``COHERENT_TL`` / ``BROADBAND`` / ``TIME_SERIES``
-      (``compute_field`` / ``compute_transfer_function`` / ``compute_time_series``)
-      → modes binary → ``field.exe`` → ``.shd``, returns a :class:`Field`.
-    * ``INCOHERENT_TL`` → same pipeline with ``field.exe`` ``Opt(4:4)='I'``,
-      which drops the range phase (``ik = REAL(ik)``) and returns
-      ``SQRT(SUM(z**2))`` over the per-mode contributions ``z``
-      (``EvaluateMod.f90:43,66``). That is the energy sum
-      ``SQRT(SUM(|z|**2))`` only while the mode functions are real, i.e.
-      on the ``kraken.exe`` path; with ``backend='krakenc'`` the complex
-      ``phi``/``k`` leave cross-mode phase in the square and the run
-      warns. The result is a real :class:`Field` in dB (``kind='pressure'``,
-      ``unit='dB'`` — transmission loss is the dB unit of the pressure
-      kind, not a kind of its own; see :attr:`Field.kind`). It
-      carries no phase, so it cannot feed a time-series synthesis.
-      ``mode_coupling='coupled'`` has no incoherent path in ``field.exe``
-      and is rejected.
-
-    Note that ``run()`` defaults to a field mode (``COHERENT_TL``, or
-    ``BROADBAND`` for a Source listing several frequencies) — use
-    ``compute_modes(...)`` (or ``run(run_mode=RunMode.MODES)``) for modes.
-
-    Supports range-independent and range-dependent environments via
-    adiabatic or coupled mode theory (delegated to AT's field.exe); the
-    MODES path is range-independent and reduces an RD environment to one
-    profile by the collapse methods (the package defaults, else the
-    caller's ``collapse=``), with a warning.
-
-    Note
-    ----
-    Range-dependent bathymetry is supported via environment segmentation
-    (multi-profile .env + field.exe coupled/adiabatic modes). Sea-surface
-    altimetry (non-flat sea surface) is NOT supported; Bellhop and RAM
-    (``ramsurf`` backend) support altimetry.
-
-    Note
-    ----
-    ``Source(beam_pattern=...)`` means something DIFFERENT here than it does
-    on Bellhop, and the ``.sbp`` file is not portable between the two.
-    ``field.exe`` shades the mode amplitudes rather than launch angles
-    (``KrakenField/field.f90:189-211``), which brings the restrictions the
-    file format itself does not show:
-
-    1. **Every source depth gets the same shading.** The factor is computed
-       once per frequency under ``IF ( iS == 1 )`` inside
-       ``SourceDepths: DO iS = 1, Pos%Nsz`` (``:184``) and applied to every
-       ``iS`` (``:211``) — the vendored ``field.f90`` is patched for this
-       (``third_party/MODIFICATIONS.md``), so a multi-depth ``Source`` with a
-       beam pattern shades every depth.
-    2. **The reference speed is hard-coded at 1500 m/s**, not the speed at
-       the source: ``c0 = 1500`` at ``:203``, carrying Porter's own
-       ``!!! ... should be speed at the source depth``. Every angle below is
-       computed against it, so in water that is not near 1500 m/s the
-       pattern is applied at the wrong angles.
-    3. **Sub-1500 m/s modes are all shaded at 0°, and the angle is
-       one-sided.** ``kz2 = omega**2/c0**2 - k**2`` (``:205``) is clamped by
-       ``WHERE ( kz2 < 0 ) kz2 = 0`` (``:206``), so every mode whose phase
-       speed is below ``c0`` gets ``kz2 = 0`` and lands in the same
-       ``thetaT = 0`` bin — including the near-horizontal, longest-ranging
-       modes. ``thetaT = ATAN( SQRT( kz2 ) / k )`` (``:208``) then takes the
-       non-negative root, so ``thetaT`` spans ``[0°, 90°)`` and the negative
-       half of the pattern table is never read.
-
-    Bellhop instead shades by the SIGNED take-off angle of each ray, in the
-    real ``c(z_s)`` (``Bellhop/bellhop.f90:263,267-274``), so it reads the
-    whole table and honours up/down asymmetry. A pattern authored for one
-    engine will not reproduce on the other.
+    ``run`` returns a :class:`~uacpy.Field` of complex pressure in Pa re 1 m
+    (``COHERENT_TL``, ``BROADBAND``), received pressure in Pa (``TIME_SERIES``)
+    or loss in dB (``INCOHERENT_TL``), or a :class:`~uacpy.Modes` (``MODES``).
 
     Parameters
     ----------
-    executable, field_executable : Path, optional
-        ``kraken.exe`` and ``field.exe`` paths. Auto-detected if ``None``;
-        a relative path is made absolute against the constructor's cwd.
-    mode_coupling : str, optional
-        ``'adiabatic'`` or ``'coupled'``: how ``field.exe`` handles
-        range-dependent mode transitions. ``None`` (default) is
-        ``'adiabatic'``, field.exe's own default (``doc/field.htm``: "'A'
-        Adiabatic mode theory (default)."). A range-independent run has one
-        profile, which field.exe evaluates whatever the option
-        (``field.f90:214-215``), and a ``MODES`` run sums no field: a value
-        set there is not used, and the run says so.
-        ``'coupled'`` marches forward only and projects only the pressure
-        onto each new segment's modes (``EvaluateCMMod.f90``), so it does
-        not conserve energy and its answer moves with ``n_segments``
-        rather than converging. On the shelf of docs/models/kraken.md §6.6
-        it sits 7.4 dB above a refined RAM run in the upper 100 m past
-        15 km, where the adiabatic run sits 0.15 dB below it; check either
-        option against :class:`~uacpy.models.RAM` on a slope.
-        A ``'coupled'`` deck forms its coupling integrals on the mode
-        tabulation, so on krakenc the lost-mode check adds no depth to it
-        (the field is the one a run without the check computes) and reads
-        the zero counts of a profile only where that tabulation holds
-        ``R1_MIN_SAMPLES_PER_HALF_WAVELENGTH`` (4) points per half
-        wavelength of the column's slowest speed, the run's notes naming
-        the profiles it left out; its mode count is read on every profile.
-    n_segments : int, optional
-        Range segments for RD scenarios. Default ``None`` lets
-        :func:`_segments.segment_environment_by_range` pick segment
-        edges from the union of bathymetry / RD-SSP / RD-bottom
-        change-points, inserting intermediates wherever the gap
-        exceeds :data:`_segments._MAX_SEGMENT_LENGTH_M` (2 km), spans a
-        seafloor depth change of more than a quarter of the shortest water
-        wavelength, or a sound-speed change of more than ``0.5·c/f`` (at the
-        highest frequency); the count is capped at
-        :data:`_segments._MAX_AUTO_SEGMENTS` (200), thinned evenly with a
-        ``NumericsWarning`` when the criteria ask for more. Pass
-        an explicit int (at least 2) to override with a uniform linspace
-        decomposition.
-    mode_points_per_meter : float, optional
-        Mode-depth grid density in pts/m. ``None`` (default) derives it from
-        the run as ``10 * freq_max / c_min`` — the ~10 points/wavelength the
-        KRAKEN and FIELD manuals require of the mode tabulation grid — with a
-        1.5 pts/m floor. An explicit value (positive) is used verbatim and
-        warns if it falls under that. On krakenc the lost-mode check's grid
-        (16 points per wavelength over the water and fluid sediment) joins
-        this grid on a range-independent or adiabatic deck, where the
-        receivers sit on the table and the field moves only by float
-        rounding (measured under 1e-5 dB); a coupled deck
-        keeps this grid alone (``mode_coupling``).
-    backend : str, optional
-        Force the modes binary: ``'kraken'`` or ``'krakenc'``. ``None``
-        (default) auto-selects — ``krakenc.exe`` for elastic media / leaky
-        modes (complex eigenvalues) and for a tabulated reflection
-        coefficient (``acoustic_type='file'`` / ``'precalc'``, which
-        ``kraken.exe`` either refuses or silently replaces with a rigid
-        boundary), ``kraken.exe`` otherwise. Forcing ``'kraken'`` on a
-        reflection table, or beside ``leaky_modes=True``, raises
-        ``ConfigurationError``; on elastic media it runs, with one
-        ``ValidityWarning`` stating what kraken.exe computes there: the
-        trapped modes only, ``c_high`` lowered to an elastic half-space's
-        shear speed (``Kraken/kraken.f90:209``, ``:221``), without the
-        elastic media's material loss in ``Im(k)`` (``:728``; ``doc/kraken.htm``:
-        "for attenuating elastic media, KRAKENC should be used"). Forcing
-        ``'krakenc'`` runs over a
-        rigid or vacuum floor too: KRAKENC's boundary condition sets the
-        vector it shoots for both floors
-        (``Kraken/BCImpedancecMod.f90:58-66``).
-
-        Over a fluid seabed ``None`` runs ``kraken.exe``, whose real
-        arithmetic solves the seabed above its compressional speed as rigid
-        (``Kraken/BCImpedanceMod.f90:83-88``), where KRAKENC computes leaky
-        modes (``doc/kraken.htm`` (7) Phase Speed Limits); the derived window
-        reaches above that speed. ``run_settings(...).engine.backend``
-        records which program ran. A default run says nothing of it;
-        ``'kraken'``, or a ``c_high`` pinned above the seabed speed, gives
-        one ``ValidityWarning`` saying so (``docs/models/kraken.md`` §3
-        compares the two programs on measured cases).
-
-        KRAKENC's root-finder restart option (``TopOpt(5:5) = '.'``,
-        ``krakenc.f90:323-327``: up to ``max(10, N/50)`` restarts) is not
-        offered and the deck is written with it off: each restart starts
-        from ``RANDOM_NUMBER`` draws (``krakenc.f90:393-395``) and the
-        toolbox sets no seed.
-
-        On krakenc every solve (each frequency, each profile) is checked for
-        modes the binary lost, on its own output: the zero counts of the
-        mode shapes and the mode count at the window edge (Jensen et al.
-        §5.8; :mod:`~uacpy.models.kraken._mode_check`), one
-        ``NumericsWarning`` per solve that fails. The modes deck tabulates
-        the shapes on a uniform grid over the water and fluid sediment, 16
-        points per wavelength at the top frequency, beside the run's own
-        depths (``launches[i].check_depths``; a coupled deck keeps its own,
-        ``mode_coupling``). Measured: 2-4 ms a solve, and a ``.mod`` up to
-        2.5 times larger on a field run and 26 times on a 400 Hz MODES run
-        at two receiver depths. kraken.exe isolates its roots with Sturm
-        sequences (``kraken.f90:914``) and runs no check.
+    executable : str or Path, optional
+        Modes binary, made absolute at construction. Default is None: the one
+        in ``uacpy/bin``.
+    field_executable : str or Path, optional
+        ``field.exe``, looked up at the first field run. Default is None: the
+        one in ``uacpy/bin``.
+    backend : {'kraken', 'krakenc'}, optional
+        Modes program, real or complex arithmetic. Default is None:
+        ``'krakenc'`` over elastic media, with ``leaky_modes`` or over a
+        reflection table; ``'kraken'`` otherwise.
     c_low : float, optional
-        Lower phase speed limit (m/s). None ⇒ 0.0 when no medium carries
-        shear, which makes KRAKEN compute cLow automatically — the
-        modal-solver default; when any medium is elastic, None ⇒ the
-        minimum compressional speed in the problem (SSP and bottom), which
-        keeps the search off the interfacial branch (``_window.c_low_for``).
-        A positive c_low skips every slower mode. That is safe up to c_ref,
-        the larger of the slowest sound speed at the source depths and the
-        slowest at the receivers, each the compressional speed of the
-        medium holding the depth: a slower mode is evanescent at the source
-        or at the receiver of every pair, past its WKB turning point
-        (Jensen et al., *Computational Ocean Acoustics*, §2.5.2), and its
-        term scales with its amplitude at both (§2.4.4.3). On a
-        range-dependent run the floor applies to every profile of the deck
-        and a mode's phase speed changes along range, so c_ref is the least
-        of that bound over the profiles, range 0 and the receiver ranges,
-        the source and receiver depths both read on each (measured on a
-        100 m guide whose water warms from 1490 to 1520 m/s over 10 km:
-        the source and receivers read at their own ranges gave 1517 m/s,
-        yet c_low = 1515 moved the TL by 8.3 dB 9-10 km out). An adiabatic
-        track (``mode_coupling='adiabatic'``) also pairs its modes by index
-        from profile to profile (``EvaluateADMod.f90:78``, ``:106``), so
-        there no floor above the slowest water or fluid-sediment speed of
-        any profile is safe: it can drop modes on one profile and not
-        another, and gives its own ``ValidityWarning``
-        (``_window.adiabatic_floor_notice``; measured on a 200 m channel
-        whose axis warms from 1480 to 1505 m/s: c_low 1490-1512 m/s, under
-        the 1517.5 m/s c_ref, moved the adiabatic TL by 11-23 dB and the
-        coupled one by under 0.9 dB). On a range-independent or a
-        coupled-mode run, a floor just under the speeds at near-surface
-        sources and receivers in deep water skips the modes trapped round
-        the channel axis, at less cost;
-        the minimum p-wave speed excludes the interfacial (Scholte /
-        Stoneley) modes — set it there if KRAKEN fails to converge on
-        those. Near c_ref the bound is approximate (a mode that turns just
-        past the source keeps an evanescent tail there and is partly
-        excited), so keep a margin under it. A field run whose c_low is
-        above c_ref gives a ``ValidityWarning`` naming the pair that sets
-        it (``_window.c_low_floor_notice``), and the range on a
-        range-dependent run: it skips any mode that propagates at a source
-        and a receiver, and the field can be wrong unless a study of a
-        subset of modes is intended. A MODES run returns the modes of its
-        band and is not warned. (``default_c_low`` in
-        ``core/engine_defaults.py`` is the Scooter/SPARC wavenumber-integration
-        default, not Kraken's.) A positive floor above a Scholte wave — the
-        derived one over shear always is — warns on a
-        field run whose source or receivers lie within one wavelength of
-        that interface (``_window.scholte_wave_notice``). Must be
-        non-negative and strictly less than ``c_high``. On krakenc a floor
-        above the slowest speed of the water and fluid sediment opens the
-        window past the first modes, so the lost-mode check reads only the
-        steps of the zero counts there, and ``run_settings.notes`` says its
-        mode count did not run.
+        Lowest phase speed searched, m/s, at least 0. Default is None: 0
+        (KRAKEN's own floor), or the slowest compressional speed once a medium
+        has shear.
     c_high : float, optional
-        Upper phase speed limit (m/s). None = auto, per profile of the deck:
-        1.05 x the fastest speed among the SSP and the seabed half-space;
-        10 x the fastest water speed over a 'file' / 'precalc'
-        reflection-table seabed (``_TABLE_BOTTOM_C_HIGH_FACTOR``), and over a
-        rigid or vacuum floor on krakenc; unbounded (1e9) over a rigid or
-        vacuum floor on kraken.exe; 10 x the fastest speed in the profile
-        with ``leaky_modes=True`` (``_LEAKY_C_HIGH_FACTOR``). Must be
-        strictly greater than ``c_low``. ``run_settings(...).engine`` shows
-        the window and the rule that set it. A window, derived or pinned,
-        that leaves out a direct or surface-reflected path the receivers
-        see gives a ``NumericsWarning``; a pinned value is kept.
+        Highest phase speed searched, m/s, above ``c_low``. Default is None,
+        per profile: 1.05 x the fastest water or seabed speed; 10 x the fastest
+        water speed over a reflection table, and over a rigid or vacuum floor
+        on krakenc; 1e9 over that floor on kraken.
     n_mesh : int or sequence of int, optional
-        Total number of mesh points PER MEDIUM used by the finite-difference
-        mode solver (AT's ``NMESH`` column on each medium line): one count
-        for every medium, or one per medium, water first. A count is the
-        mesh at the deck's frequency line ``source.frequencies[0]``; a band
-        deck solves each frequency ``f`` on that count times ``f / freq0``
-        (``Kraken/kraken.f90:75``, ``Kraken/krakenc.f90:77``). 0 lets AT
-        size the medium at 20 points per wavelength of the deck's frequency
-        line, 10 at least (``misc/ReadEnvironmentMod.f90:101-108``;
-        ``doc/EnvironmentalFile.htm``: "If you type 0 for the number of mesh
-        points, the code will calculate NMESH automatically"). ``None``
-        (default) is 0, except that on a band deck a medium whose own count
-        would leave fewer than 10 points at the band's lowest frequency is
-        written with the least count that leaves 10 there
-        (``run_settings(...).engine.launches``). A set value is written as
-        given (a range-dependent run takes one count for every medium); 0 on
-        a band deck that leaves a medium under 10 points at its lowest
-        frequency gives a ``NumericsWarning``.
-        Note: this is NOT a "points per wavelength" density — it is a total
-        point count per medium. On a hard elastic seabed the automatic mesh
-        is the coarse end of a converging ladder with holes in it — 100 m of
-        water over cp 3000 / cs 1400 at 100 Hz, against Scooter: 0.51 dB
-        median at 0 (auto), 0.24 at 250, 0.10 at 500, 0.055 at 1500, 0.050
-        at 3000, but 2.9 dB at 200, 400, 1000, 2000 and 4000, where KRAKENC
-        lost modes refining its mesh (fluid seabeds sit at 0.01-0.07 dB with
-        the default). A krakenc run checks every solve for lost modes and
-        warns of each one that lost some (``NumericsWarning``,
-        :mod:`~uacpy.models.kraken._mode_check`, ``docs/models/kraken.md``
-        §7); another count recovers them only where the loss depends on the
-        mesh, and a loss that repeats on every mesh needs a model with no
-        mode search (Scooter, OAST).
-    interp_ssp : str, optional
-        SSP connection scheme written into ``TopOpt(1)``. ``None``
-        (default) resolves to ``'linear'`` (C-linear). Explicit values:
-        ``'linear'``, ``'n2linear'``, ``'pchip'``,
-        ``'spline'``. ``'quad'`` is Bellhop-only and is
-        rejected with an :class:`UnsupportedFeatureError`.
+        Finite-difference points per medium (a total, not per wavelength), one
+        count or one per medium, at the deck's lowest frequency ``f0``; a band
+        solves ``f`` on ``n_mesh f / f0``; a range-dependent run takes one
+        count. Default is None: 0, AT's 20 points per wavelength, at least 10.
     n_modes : int, optional
-        Cap on the number of modes field.exe propagates (FLP ``MLimit``).
-        ``None`` (default) uses every mode the solver found, as
-        ``doc/field.htm`` does with a large count: "If the number of modes
-        specified exceeds the number computed then the program uses all the
-        computed modes." Also truncates a
-        :class:`Modes` result to the first ``n_modes``, matching what the
-        field evaluation used; :meth:`Modes.first_n` slices an existing result
-        after the fact.
+        Most modes summed, at least 1; also cuts a ``Modes`` result. Default is
+        None: every mode found.
     range_offsets : sequence of float, optional
-        Receiver range offsets (m), one per receiver depth, shallowest
-        first: field.exe's ``Rro`` (``field.f90:147-152``). ``doc/field.htm``:
-        "The field is computed by stepping through the ranges, Rr(1:NR), and
-        adding in the range displacements, Rro() before computing the field
-        on the array. Nonzero values are used to tilt or distort the
-        receiving array, thereby simulating the distortion which occurs on
-        an array deployed in the ocean." The receiver at depth ``z_i`` and
-        range ``r`` reads the field at ``r + ro_i`` (``EvaluateMod.f90:47``,
-        ``:72-73``). ``None`` (default) writes zeros, a vertical array.
-        field.exe sorts the offsets ascending, as it sorts the receiver
-        depths (``misc/SourceReceiverPositions.f90:224``, ``:267-268``), so
-        it pairs the smallest offset with the shallowest depth: offsets that
-        decrease with depth are refused. Only the range-independent sum
-        reads them (``Evaluate``, ``field.f90:214-215``); a range-dependent
-        run (``EvaluateAD`` / ``EvaluateCM``) and :meth:`compute_modes` do
-        not, with a notice.
+        Range offset in m per receiver depth, shallowest first, not decreasing
+        (a tilted array); read by range-independent field runs only. Default is
+        None: zeros.
+    interp_ssp : {'linear', 'n2linear', 'pchip', 'spline'}, optional
+        Sound-speed interpolation. Default is None: ``'linear'``.
     leaky_modes : bool, optional
-        If True, raise ``c_high`` to 10 x the fastest speed in each profile
-        (``_window._LEAKY_C_HIGH_FACTOR``; KRAKENC's root finder fails or
-        returns a wrong field at 1e9) so the modes binary attempts leaky
-        modes — modes whose phase speed exceeds the half-space S- or P-wave
-        speed, so they radiate into the half-space instead of being trapped.
-        This forces ``backend='krakenc'``, because only complex arithmetic can
-        represent a leaky eigenvalue: ``doc/kraken.htm:654-657`` has "KRAKENC
-        will attempt to compute leaky modes if CHIGH exceeds the phase velocity
-        of either the S-wave or P-wave speed in the half-space".
-
-        ``False`` (the default) does **not** mean "no leaky modes". The same
-        page claims KRAKEN "will (if necessary) reduce CHIGH so that only
-        trapped (non-leaky) modes are computed" (``doc/kraken.htm:648-650``),
-        but the vendored source only does that for an **elastic** half-space:
-        ``Kraken/kraken.f90:209`` clamps cHigh to the shear speed, while the
-        acoustic clamp one branch below is commented out —
-        ``Kraken/kraken.f90:212``, ``! cHigh = MIN( cHigh, DBLE( HSBot%cP ) )``.
-        Over a fluid seabed cHigh therefore stands as written, and the auto
-        value sits 5 % past the bottom speed
-        (:data:`~uacpy.models._window.C_HIGH_FACTOR`), so an ordinary run keeps
-        a few modes with ``c_p`` above it. :meth:`compute_modes` returns
-        them with the rest and logs how many at ``verbose='info'``; a field
-        run whose every summed mode is one of them warns (Computational Ocean
-        Acoustics §2.4.5.1). Default: False.
-
-        A field run warns when the receivers need paths steeper than the
-        window keeps (the near field of a trapped-mode sum,
-        measured +11.9 dB at 200 m on a 100 m Pekeris guide); ``True`` is the
-        remedy there (within 0.04 dB of Scooter). A rigid or vacuum seabed
-        has no half-space for a mode to leak into (``docs/models/kraken.md``
-        §7).
+        Search leaky modes: ``c_high`` becomes 10 x each profile's fastest
+        speed and ``'krakenc'`` runs. Default is False.
     rmax : float, optional
-        ``RMax`` written into the ``.env`` (m here; the writer converts to
-        the km the deck expects): set it to the farthest range you will
-        compute a field at — the Acoustics Toolbox manual's RMax, "the
-        largest range for which a field calculation will be desired"
-        (``doc/kraken.htm:674-685``). It sets how far the mode solver
-        converges the mesh, and moves no output range:
-        ``kraken.f90:80`` / ``krakenc.f90:82`` refine the mesh until
-        ``Error·1000·RMax < 1``, where ``Error`` is the change in the
-        Richardson-extrapolated eigenvalue between two successive meshes
-        and ``1000·RMax`` is RMax in metres. A **larger** RMax is a
-        **tighter** tolerance (finer mesh, slower, more accurate).
-        ``None`` (default) is the farthest receiver range, the manual's
-        value; with no positive receiver range it is 100 km
-        (``_grid.KRAKEN_RMAX_NO_RANGE``, uacpy guidance, measured: the
-        manual's 0 left a 1.09 rad mode phase error at 10 km on a Pekeris
-        guide). ``compute_modes`` takes no receiver, so it is that case
-        unless ``rmax`` is set. A set value is written as given, 0
-        included — ``doc/kraken.htm`` (8): "If you set it to zero, then no
-        mesh doublings will be performed" — with a ``NumericsWarning`` that
-        no mesh doubling follows; a negative one is refused.
-    mode_depths : ndarray, optional
-        Explicit depth grid (m) the ``.mod`` eigenfunctions are sampled
-        on by ``compute_modes``. ``None`` (default) builds
-        ``max(100, total_media_depth × mode_points_per_meter)`` points
-        spanning water + sediment. On krakenc the lost-mode check's grid
-        joins it in the deck and leaves the result, which holds this grid
-        (and the source depths) alone.
-    use_tmpfs, verbose, work_dir, cleanup, timeout, collapse : optional
-        Standard plumbing (see :class:`PropagationModel`).
+        Farthest field range in m: it sets the mode solver's mesh tolerance,
+        moves no output; 0 skips mesh doubling. Default is None: the farthest
+        receiver range, or 100 km with none.
+    mode_depths : array_like, optional
+        Increasing depths in m at which ``MODES`` samples the mode shapes.
+        Default is None: ``max(100, depth x mode_points_per_meter)`` points
+        over the water and sediment.
+    mode_points_per_meter : float, optional
+        Mode tabulation density, points per m, positive. Default is None:
+        ``10 f_max / c_min``, at least 1.5.
+    mode_coupling : {'adiabatic', 'coupled'}, optional
+        Mode coupling along a range-dependent track. Default is None:
+        ``'adiabatic'``, ``field.exe``'s own.
+    n_segments : int, optional
+        Profiles of a range-dependent track, at least 2, evenly spaced. Default
+        is None: at the environment's change points, split where a gap passes
+        2 km, the seafloor moves a quarter wavelength or the speed ``0.5 c/f``;
+        at most 200.
+    use_tmpfs : bool, optional
+        Work in a RAM-backed directory; refused beside ``work_dir``. Default is
+        False.
+    verbose : bool or str, optional
+        Log level: ``True`` or ``'info'``, or ``'debug'``. Default is False:
+        warnings and errors only.
+    work_dir : str or Path, optional
+        Directory for the run's files. Default is None: a temporary one per
+        run.
+    cleanup : bool, optional
+        Delete the run's files when it returns. Default is None: only a
+        directory uacpy created.
+    timeout : float or None, optional
+        Wall-clock limit per launch, s; None for none. Default is 600.0.
+    collapse : dict, optional
+        Collapse method per feature Kraken does not read, over the defaults of
+        :class:`~uacpy.PropagationModel`. Default is None.
 
-    Notes
+    Raises
+    ------
+    ConfigurationError
+        A knob out of range: ``value.not_a_number``, ``knob.not_finite``,
+        ``knob.not_positive``, ``knob.negative``, ``knob.not_a_whole_count``,
+        ``knob.not_boolean``, ``c_low.not_below_c_high``; ``mode_depths``:
+        ``value.negative``, ``value.not_finite``, ``axis.not_increasing``;
+        at run, ``reflection_file.not_irc``. Without a code: an unknown
+        ``backend`` or ``mode_coupling``, ``leaky_modes`` beside ``c_high``, a
+        negative ``rmax``, decreasing ``range_offsets``; at run,
+        ``backend='kraken'`` beside ``leaky_modes`` or a reflection table, and
+        coupled ``INCOHERENT_TL`` on a range-dependent track.
+    UnsupportedFeatureError
+        At run: ``surface.precalc_unsupported``; without a code,
+        ``interp_ssp='quad'``, a fluid medium under an elastic one, a rough
+        elastic layer.
+    ExecutableNotFoundError
+        ``executable.not_found``: a binary missing or not executable.
+    ModelExecutionError
+        A binary fails or exceeds ``timeout``.
+
+    Warns
     -----
-    ``field.exe`` ``Opt(3)`` only accepts ``'*'``, ``'O'``, or ``' '``
-    (``field.f90:83-90``); anything else raises FATAL ERROR. Purely
-    elastic component selection (H/V/T/N) is not reachable through
-    ``field.exe`` — an upstream Fortran limitation.
+    FallbackWarning
+        A knob or feature the run does not read; ``MODES`` reducing a
+        range-dependent environment to one profile; a band split over several
+        ``field.exe`` passes; receivers in an elastic sub-bottom, returned NaN.
+    ValidityWarning
+        kraken above a fluid seabed's speed (solved as rigid) or over elastic
+        media; ``c_low`` above the slowest speed at a source and a receiver,
+        or on an adiabatic track above the slowest water speed;
+        ``INCOHERENT_TL`` on krakenc; frequencies with no mode; modes that
+        leak; no finite level at any receiver.
+    NumericsWarning
+        Modes lost on a krakenc solve; ``mode_points_per_meter`` under 10 per
+        wavelength; ``rmax`` 0; segments thinned to 200; a window missing a
+        path the receivers see; a Scholte wave near the geometry; band bins
+        left unsummed; a track cut short; a large mode file.
+    IOWarning
+        ``field.exe`` exits non-zero after reporting completion; a ``.prt``
+        warning of the binary, relayed.
 
-    **Auto-route to krakenc.exe** when ``env`` carries shear (delegates the
-    modes step to the complex-arithmetic binary).
-
-    Defaults auto-derived at ``run()`` time (override only when tuning):
-
-    - ``c_low=None`` → ``0.0`` (KRAKEN computes cLow automatically); with
-      shear anywhere in the problem → the minimum compressional speed
-    - ``c_high=None`` → ``max(max(env.ssp), env.bottom.sound_speed) × 1.05``;
-      ``10 × max(env.ssp)`` over a 'file' / 'precalc' reflection-table seabed
-      (``_TABLE_BOTTOM_C_HIGH_FACTOR``) and over a rigid or vacuum floor on
-      krakenc; ``1e9`` over a rigid or vacuum floor on kraken.exe; ``10 x``
-      the fastest speed in the profile with ``leaky_modes=True``
-    - ``n_mesh=None`` → 0, AT sizing each medium at the deck's frequency
-      line; a band deck keeps 10 points per medium at its lowest frequency.
-    - ``mode_coupling=None`` → ``'adiabatic'``, field.exe's default.
-    - TopOpt position 4 reads ``env.absorption`` (``Thorp`` / ``FrancoisGarrison``
-      / ``Biological`` / ``ConstantAbsorption`` / ``None``).
-
-    With ``verbose='info'`` the resolved ``c_low`` / ``c_high`` are logged.
-
-    **Range dependence.** RD bathymetry, RD SSP and an RD bottom are
-    honoured natively on the field path (segments): each profile carries the
-    seabed column at its own range, layers included. ``compute_modes``
-    reduces a range-dependent environment to one profile by the
-    ``collapse=`` methods, else the package defaults (seabed median,
-    bathymetry deepest, the SSP by its track mean, the surface at r = 0),
-    and says so. A
-    range-dependent surface collapses by :data:`DEFAULT_COLLAPSE`.
+    See Also
+    --------
+    uacpy.PropagationModel.run : The run protocol and the refusals every engine shares.
+    Scooter : Wavenumber integration, with no mode search.
+    RAM : Parabolic equation, for range-dependent tracks.
+    uacpy.Modes : The ``MODES`` result.
 
     Examples
     --------
-    >>> kraken = Kraken()
-    >>> field = kraken.compute_field(env, source, receiver)     # field via field.exe
-
-    >>> modes = kraken.compute_modes(env, source)            # modes only (no receiver)
-
-    >>> # Elastic bottom → complex modes (auto, or force backend='krakenc')
-    >>> modes = Kraken(backend='krakenc').compute_modes(env_elastic, source)
-
-    >>> # Range-dependent with coupled modes
-    >>> kraken = Kraken(mode_coupling='coupled', n_segments=20)
-    >>> field = kraken.compute_field(env_rd, source, receiver)
+    >>> import numpy as np
+    >>> import uacpy
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1600.0, density=1.5,
+    ...                                     attenuation=0.5))
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> receiver = uacpy.Receiver(depths=np.linspace(5, 95, 10),
+    ...                           ranges=np.linspace(1000, 5000, 5))
+    >>> kraken = uacpy.Kraken()
+    >>> kraken.run_settings(env, source, receiver).engine.backend
+    'kraken'
+    >>> kraken.run(env, source, receiver).dB.shape
+    (10, 5)
     """
 
     def _run_kraken_executable(self, base_name: str, work_dir: Path,
@@ -936,7 +661,6 @@ class Kraken(PropagationModel):
         self.mode_points_per_meter = mode_points_per_meter
         self.n_segments = n_segments
         self._check_knobs()
-        self.n_modes = None if n_modes is None else int(n_modes)
         self.rmax = float(rmax) if rmax is not None else None
 
         # The resolved kraken.exe path lives in ``self._exe``;
@@ -986,33 +710,28 @@ class Kraken(PropagationModel):
         return fx
 
     def select_backend(self, env, run_mode=None) -> str:
-        """Logical name of the modes backend that would run for ``env`` —
-        ``'krakenc'`` for elastic media, leaky modes (complex eigenvalues)
-        or a tabulated reflection coefficient, ``'kraken'`` otherwise.
-        Round-trips with ``backend=``. ``run_mode`` is taken as
-        ``RAM.select_backend`` takes it, where it decides the binary; the
-        modes binary does not depend on it. Pure introspection of the
-        dispatch — no disk
-        access; :meth:`_modes_exe` resolves the named binary and
-        :func:`~uacpy.models._checks.reject_malformed_irc_bottom` checks a
-        ``'precalc'`` bottom's ``.irc`` header on the run path.
+        """Name of the modes program a run on ``env`` launches; reads no file.
 
         Parameters
         ----------
         env : Environment
-            The environment the dispatch is for.
+            The environment of the run.
         run_mode : RunMode, optional
-            Taken as on RAM; it does not change the choice.
+            Accepted as ``RAM.select_backend`` accepts it; the choice does not
+            depend on it. Default is None.
+
+        Returns
+        -------
+        str
+            ``'krakenc'`` over elastic media, with ``leaky_modes`` or over a
+            reflection table, ``'kraken'`` otherwise; a set ``backend`` wins.
 
         Raises
         ------
         UnsupportedFeatureError
-            For a ``'precalc'`` sea surface — no Kraken-family binary reads
-            a top ``.irc`` table.
+            A ``'precalc'`` sea surface, which no Kraken binary reads.
         ConfigurationError
-            When ``backend='kraken'`` is forced beside ``leaky_modes=True``,
-            or on a tabulated reflection coefficient kraken.exe cannot
-            read.
+            ``backend='kraken'`` beside ``leaky_modes`` or a reflection table.
         """
         reject_precalc_surface(env, model_name=self.model_name)
         complex_modes = (
@@ -1083,24 +802,13 @@ class Kraken(PropagationModel):
         once a run derives it (:func:`_window.phase_speed_window`).
         """
         boolean_knob('Kraken: leaky_modes', self.leaky_modes)
-        n_modes = self.n_modes
-        if n_modes is not None and not is_whole_number(n_modes):
-            raise ConfigurationError(
-                f"Kraken(n_modes={n_modes!r}): the mode cap must be an "
-                f"integer.")
-        if n_modes is not None and n_modes < 1:
-            raise ConfigurationError(
-                f"Kraken(n_modes={n_modes}): the mode cap must be >= 1. "
-                "field.exe treats MLimit <= 0 as zero propagating modes "
-                "(field.f90:68,185), which returns an empty field.")
+        # field.exe treats a mode cap MLimit <= 0 as zero propagating modes
+        # (field.f90:68,185), which returns an empty field.
+        whole_counts('Kraken', 'n_modes', self.n_modes, 1)
         # The deck's NMESH column is a point count per medium, 0 handing the
         # mesh to KRAKEN; a fraction was truncated and a negative count
         # reached the binary's "Mesh is too coarse" stop.
-        if isinstance(self.n_mesh, (list, tuple, np.ndarray)):
-            for count in self.n_mesh:
-                whole_count('Kraken: each n_mesh count', count, 0)
-        elif self.n_mesh is not None:
-            whole_count('Kraken: n_mesh', self.n_mesh, 0)
+        whole_counts('Kraken', 'n_mesh', self.n_mesh, 0)
         positive_finite('Kraken: mode_points_per_meter',
                         self.mode_points_per_meter, optional=True)
         # A range-dependent run needs two profiles
@@ -1176,8 +884,8 @@ class Kraken(PropagationModel):
                 f"profile, for krakenc to search leaky modes; an explicit "
                 f"c_high={self.c_high} contradicts it. Pass one or the other."
             )
-        validate_phase_speed_limits(pinned_c_high=self.c_high,
-                                    pinned_c_low=self.c_low)
+        check_pinned_window('Kraken', c_low=self.c_low, c_high=self.c_high,
+                            zero_c_low=True)
         if self.backend is not None and self.backend not in ('kraken',
                                                              'krakenc'):
             raise ConfigurationError(
@@ -1355,16 +1063,7 @@ class Kraken(PropagationModel):
         notices.append(partition_notice)
 
         if mode in BAND_MODES:
-            frequencies = settings.frequencies
-            if frequencies is None:
-                raise ConfigurationError(
-                    f"Kraken.run(run_mode={mode.name}): the source pulse "
-                    f"implies no frequency grid (it needs at least two "
-                    f"samples).",
-                    remediation="Pass a Source listing the frequencies to "
-                                "set the grid, or a source_waveform of two "
-                                "samples or more.")
-            frequencies = np.asarray(frequencies, dtype=float)
+            frequencies = np.asarray(settings.frequencies, dtype=float)
             self._log(f"Broadband: {len(frequencies)} frequencies, "
                       f"{frequencies[0]:.1f}-{frequencies[-1]:.1f} Hz")
             if env.is_range_dependent:
@@ -1453,13 +1152,15 @@ class Kraken(PropagationModel):
         )
 
     def _resolve_field_launch(self, env, source, receiver, *, marched_frequencies, run_mode,
-                              backend, notices):
+                              backend, notices, deck_band=None):
         """One launch of a field run: the modes deck (single- or
         multi-profile) and the field.exe option that sums it, for
         ``source`` (its frequency, or the ``marched_frequencies`` of a ``TopOpt(6)='B'``
         deck) on the evaluable ``receiver``. Appends the notices it finds to
         ``notices``. Returns ``(launch, c_low_origin, c_high_origin,
-        rmax_origin, mode_points_per_meter)``.
+        rmax_origin, mode_points_per_meter)``. A band deck's frequency line
+        is the lowest bin of ``deck_band``, the run's band whose bins
+        ``marched_frequencies`` are (``None``: those bins).
 
         Mode depths span the full ocean + sediment of every profile, and the
         caller's receiver depths join them. kraken.exe tabulates the mode
@@ -1515,8 +1216,8 @@ class Kraken(PropagationModel):
                 key=np.sum),
             memory_backed=work_dir_is_memory_backed(self.scratch_policy())))
 
-        freq0 = float(np.atleast_1d(
-            np.asarray(source.frequencies, dtype=float))[0])
+        freq0 = at_deck_frequency(
+            source, marched_frequencies if deck_band is None else deck_band)
         if segments is not None:
             rmax, rmax_origin = resolve_rmax(receiver,
                                              pinned_rmax=self.rmax)
@@ -1530,17 +1231,6 @@ class Kraken(PropagationModel):
             n_mesh = single_profile_n_mesh(env, self.n_mesh, freq0)
             rmax, rmax_origin = resolve_rmax(
                 receiver, pinned_rmax=self.rmax)
-            if marched_frequencies is not None:
-                lowest = float(np.min(marched_frequencies))
-                band_counts = band_n_mesh(env, deck_frequency=freq0,
-                                          lowest_frequency=lowest)
-                if self.n_mesh is None:
-                    n_mesh = band_counts
-                elif (self._caller_set('n_mesh') and n_mesh == 0
-                      and band_counts != 0):
-                    notices.append(band_mesh_floor_notice(
-                        band_counts, deck_frequency=freq0,
-                        lowest_frequency=lowest, model_name=self.model_name))
             profiles = [env]
         c_low, c_highs, c_low_origin, c_high_origin = \
             phase_speed_window(
@@ -1627,18 +1317,17 @@ class Kraken(PropagationModel):
         )
 
     def _sub_band_launch(self, inputs, band) -> KrakenLaunch:
-        """The launch of the bins ``band`` (Hz) of the run's band, resolved
-        as the run's own: a band deck, or for one bin a narrowband deck at
-        it."""
-        band = np.asarray(band, dtype=float)
-        source = (inputs.source if band.size > 1 else
-                  dataclasses.replace(inputs.source, frequencies=np.array(
-                      [float(band[0])])))
+        """The band deck of the bins ``band`` (Hz) of the run's band, one
+        bin too, resolved as the run's own: its frequency line and its
+        water absorption are the run band's (:func:`_extract.deck_band`)
+        whatever bins were dropped, so no kept bin's mesh depends on
+        them."""
         sub_launch, *_origins = self._resolve_field_launch(
-            inputs.env, source, evaluated_receiver(inputs),
-            marched_frequencies=band if band.size > 1 else None,
+            inputs.env, inputs.source, evaluated_receiver(inputs),
+            marched_frequencies=np.asarray(band, dtype=float),
             run_mode=RunMode.COHERENT_TL,
-            backend=inputs.settings.engine.backend, notices=[])
+            backend=inputs.settings.engine.backend, notices=[],
+            deck_band=inputs.settings.frequencies)
         return sub_launch
 
     def _unsummed_refusal(self, inputs, outcome, launch=None, *, band=None,
@@ -2063,20 +1752,16 @@ class Kraken(PropagationModel):
         run's band once its decks have dropped bins: the band's deck resolved
         as the run's own over every bin of the band no deck dropped
         (:meth:`_sub_band_launch`; held for the blocks after this one,
-        :meth:`_block_launch`), carrying ``block[kept]`` — for one bin a
-        narrowband deck at it. On a band of one deck that is the deck of its
-        bins left; on a band split into blocks every block's deck is that
-        one deck's."""
+        :meth:`_block_launch`), carrying ``block[kept]``, one bin too. On a
+        band of one deck that is the deck of its bins left; on a band split
+        into blocks every block's deck is that one deck's."""
         prepared = inputs.prepared
         kept_set = set(int(j) for j in kept)
         prepared.setdefault('dropped', set()).update(
             float(f) for j, f in enumerate(block) if j not in kept_set)
         band = np.asarray(inputs.settings.frequencies, dtype=float)
         left = band[[float(f) not in prepared['dropped'] for f in band]]
-        if left.size > 1:
-            prepared['band_launch'] = self._sub_band_launch(inputs, left)
-        if len(kept) == 1 or 'band_launch' not in prepared:
-            return self._sub_band_launch(inputs, block[kept])
+        prepared['band_launch'] = self._sub_band_launch(inputs, left)
         return dataclasses.replace(prepared['band_launch'],
                                    marched_frequencies=block[kept])
 
@@ -2378,7 +2063,7 @@ class Kraken(PropagationModel):
     def _warn_empty_sums(self, inputs, tf, exe, frequencies, solved):
         """Name, once, the band bins field.exe summed (``solved``) whose
         field ``tf`` is zero at every receiver: the binary's own answer
-        there, kept as no energy — the PRESSURE_FLOOR in dB views. One
+        there, kept as no energy — a loss of +inf in dB views. One
         cause the modes binary states itself: kraken and krakenc zero an
         eigenvector whose inverse iteration fails (``kraken.f90:665-668``,
         ``krakenc.f90:708-711``) and print the failure to the ``.prt``,
@@ -2394,8 +2079,8 @@ class Kraken(PropagationModel):
             f"{self.model_name}: field.exe's modal sum is zero at every "
             f"receiver at {len(empty)} of {len(frequencies)} band "
             f"frequencies ({listed} Hz), summing the modes "
-            f"{Path(exe).name} kept there; those bins are no energy (the "
-            f"600 dB no-energy floor in dB views). One cause is an "
+            f"{Path(exe).name} kept there; those bins are no energy (a "
+            f"loss of +inf in dB views). One cause is an "
             f"eigenvector the modes binary zeroes when its inverse iteration "
             f"fails (kraken.f90:665-668, krakenc.f90:708-711), named in the "
             f".prt warnings relayed with "
@@ -2519,17 +2204,14 @@ class Kraken(PropagationModel):
                         model_name=self.model_name,
                         provenance=self.model_source)
 
-        # An empty modal sum: field.exe's grid holds no level above the
-        # no-energy floor at any receiver. Tested on TL so it covers both the
-        # complex branches and the real dB INCOHERENT_TL one: an empty sum
-        # saturates at the PRESSURE_FLOOR clamp.
-        tl = np.asarray(field.dB, dtype=float)
-        finite = np.isfinite(tl)
-        if not np.any(tl[finite] < NO_ENERGY_DB):
+        # An empty modal sum: field.exe's grid holds no finite level at any
+        # receiver. Tested on TL so it covers both the complex branches and
+        # the real dB INCOHERENT_TL one: an empty sum is a loss of +inf.
+        if not np.isfinite(np.asarray(field.dB, dtype=float)).any():
             warnings.warn(
-                f"{self.model_name}: field.exe's sum holds no level above the "
-                f"no-energy floor at any receiver: the modes it summed carry "
-                f"nothing there. One cause is an eigenvector the modes "
+                f"{self.model_name}: field.exe's sum holds no finite level at "
+                f"any receiver: the modes it summed carry nothing there (a "
+                f"loss of +inf). One cause is an eigenvector the modes "
                 f"binary zeroes when its inverse iteration fails "
                 f"(kraken.f90:665-668, krakenc.f90:708-711). The "
                 f"modes run's .prt names its warnings (keep it with "

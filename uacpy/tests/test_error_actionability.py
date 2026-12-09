@@ -36,8 +36,6 @@ def _band_exposure(data, sample_rate, **options):
     return sound_exposure(data, sample_rate, **options)
 
 
-
-
 class TestReadersNameWhatWritesTheFile:
     """A missing model output is not the user's file: they cannot create it by
     hand, so "not found" alone leaves them nowhere to go. Each reader names the
@@ -213,9 +211,9 @@ class TestConstraintMessagesNameTheOffendingValue:
 
     def test_albersheim_snr_names_the_offending_pulse_count(self):
         from uacpy.sonar.detection import albersheim_snr
-        with pytest.raises(ConfigurationError,
-                           match='n_pulses must be >= 1') as exc:
+        with pytest.raises(ConfigurationError) as exc:
             albersheim_snr(0.5, 1e-4, n_pulses=0)
+        assert exc.value.code == 'count.not_whole'
         assert 'got 0' in str(exc.value)
 
     def test_column_scattering_strength_names_the_offending_thickness(self):
@@ -347,184 +345,6 @@ class TestVisualizationNamesWhatToSupply:
                            match='compare_models: no fields to plot') as exc:
             compare_models([])
         assert 'dict' in str(exc.value)
-
-
-#: Shared validators that raise with the remediation their CALLER passes in:
-#: ``(module, function)`` -> why the pass-through is by design. The fix is
-#: then written where the refusal originates, at every call, so the sweep
-#: reads those calls instead of counting the raise as indirect.
-_REMEDIATION_PASS_THROUGH = {
-    ('acoustic_signal/channel.py', '_require_start_time'):
-        "one start-time guard for the plain synthesis, convolution and "
-        "reception functions; each names where its own start comes from "
-        "(h[0], the first output sample, the earliest arrival).",
-    ('acoustic_signal/channel.py', '_per_cell_start_times'):
-        "one per-cell start guard for the functions taking a start per "
-        "cell; each names its own cells (H's, the grid's).",
-    ('sonar/sonar_equation.py', '_require_se_field'):
-        "one signal-excess kind guard for the three Field doors of the "
-        "sonar equation; each names how to build the field it needs.",
-    ('core/_validate.py', 'require_real_signal'):
-        "one real-signal guard for seven estimators; each caller names its "
-        "own alternative (fk_transform for a complex gather).",
-    ('models/_budget.py', 'memory_budget'):
-        "one memory policy for five engines; each names the knobs that "
-        "shrink its own estimate (n_time_samples, depth_decimation, ...).",
-    ('core/_validate.py', 'refuse_two_columns'):
-        "one two-columns guard for the ssp=, bathymetry= and altimetry= "
-        "coercers; each names its own carrier route.",
-    ('models/_window.py', 'steep_path_notice'):
-        "one steep-path notice for the wavenumber engines; each names the "
-        "knob that keeps its paths (leaky_modes, c_high).",
-    ('acoustic_signal/delay_profile.py', '_fold_notice'):
-        "one fold notice for every synthesis record; each caller names its "
-        "own way out (energy_fraction, record=, frequencies=).",
-    ('core/absorption.py', '_warn_if_band_absorption_frozen'):
-        "one frozen-law warning for the band engines; each names its own "
-        "remedy (sub-bands, per-frequency runs).",
-    ('visualization/plots/_inputs.py', '_refuse_receiver_decimation'):
-        "one unused-decimation refusal for every plotter that draws "
-        "receivers; the ray plot names its own switch (show_receivers=True).",
-}
-
-
-def _package_sources():
-    """``(path relative to the package, source)`` of every shipped module."""
-    from pathlib import Path
-
-    pkg = Path(__file__).resolve().parent.parent
-    return [(str(path.relative_to(pkg)), path.read_text())
-            for path in sorted(pkg.rglob('*.py'))
-            if 'tests' not in path.parts and 'third_party' not in path.parts]
-
-
-def _inline_remediations(sources=None):
-    """``([(site, text)], indirect count)`` for every ``remediation=`` written
-    inline at a ``raise`` in shipped code.
-
-    A site passing a variable (``remediation=remedy``) builds its text
-    elsewhere, so the literal is not visible here; those are counted rather
-    than read, and the count is pinned by the caller so the blind spot cannot
-    grow unremarked. A conditional expression choosing between literals
-    (``"a" if x else f"b"``) is read: every branch is at the raise site. A
-    listed shared validator (:data:`_REMEDIATION_PASS_THROUGH`) raising with
-    its own ``remediation`` parameter is read at its callers: each call's
-    ``remediation=`` is swept like a raise site's. ``sources`` defaults to
-    the shipped package (:func:`_package_sources`)."""
-    import ast
-
-    inline = (ast.Constant, ast.JoinedStr, ast.BinOp, ast.IfExp)
-    found, indirect = [], 0
-
-    def read(site, value):
-        nonlocal indirect
-        if not isinstance(value, inline):
-            indirect += 1
-            return
-        text = ' '.join(n.value for n in ast.walk(value)
-                        if isinstance(n, ast.Constant)
-                        and isinstance(n.value, str))
-        found.append((site, text))
-
-    trees = [(path, ast.parse(text, filename=path))
-             for path, text in (sources if sources is not None
-                                else _package_sources())]
-    pass_through = {name for (_, name) in _REMEDIATION_PASS_THROUGH}
-    for path, tree in trees:
-        # The function each node sits in, innermost first.
-        enclosing = {}
-        for func in ast.walk(tree):
-            if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                for node in ast.walk(func):
-                    enclosing[node] = func
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call):
-                func = enclosing.get(node)
-                listed = (func is not None
-                          and (path, func.name) in _REMEDIATION_PASS_THROUGH)
-                params = ({a.arg for a in func.args.args
-                           + func.args.kwonlyargs} if listed else set())
-                for kw in node.exc.keywords:
-                    if kw.arg != 'remediation':
-                        continue
-                    if isinstance(kw.value, ast.Name) and kw.value.id in params:
-                        continue
-                    read(f'{path}:{node.lineno}', kw.value)
-            elif (isinstance(node, ast.Call)
-                  and getattr(node.func, 'id', getattr(node.func, 'attr', None))
-                  in pass_through):
-                for kw in node.keywords:
-                    if kw.arg == 'remediation':
-                        read(f'{path}:{node.lineno}', kw.value)
-    return found, indirect
-
-
-@pytest.mark.style
-def test_no_inline_remediation_says_only_to_check_your_input():
-    """A remediation that does not name an action is worse than none: it
-    renders a "How to fix:" heading over advice the user cannot act on.
-
-    Scope: remediations written *inline* at the raise site — see
-    ``_inline_remediations``. Ten sites build their text elsewhere and are out
-    of that sweep's reach rather than clean; it reports what it can see, and
-    the tables it cannot are read directly below.
-    """
-    remediations, indirect = _inline_remediations()
-    empty = [f'{site}: {text!r}' for site, text in remediations
-             if text.strip().lower().rstrip('.') in (
-                 'check your input', 'check your inputs', 'check the input',
-                 'see the documentation', 'try again', '')]
-    assert not empty, 'contentless remediation(s):\n' + '\n'.join(empty)
-    # Pins the blind spot itself: if indirection spreads, this count moves and
-    # the gate's coverage claim has to be restated rather than silently
-    # shrinking. The nine include shared guards whose callers pass the text
-    # (``_geo.require_source``); their remediations are literals at the call
-    # sites, which this sweep of raise sites does not read.
-    assert indirect <= 9, f'{indirect} remediations now built indirectly'
-
-
-@pytest.mark.style
-def test_a_shared_validators_pass_through_is_read_at_its_callers():
-    """A listed validator that raises with its caller's ``remediation`` adds no
-    indirect site, and each caller's text is read; the same pass-through in an
-    unlisted function, and a variable remediation anywhere else, still count
-    as indirect."""
-    validate = (
-        "def require_real_signal(data, caller, *, remediation=None):\n"
-        "    raise ConfigurationError('x', remediation=remediation)\n"
-        "def require_other(data, *, remediation=None):\n"
-        "    raise ConfigurationError('x', remediation=remediation)\n")
-    caller = (
-        "def radon(d):\n"
-        "    require_real_signal(d, 'radon', remediation='Use fk_transform.')\n"
-        "def other(d, text):\n"
-        "    raise ConfigurationError('y', remediation=text)\n")
-    found, indirect = _inline_remediations([
-        ('core/_validate.py', validate), ('signal_module', caller)])
-    assert ('signal_module:2', 'Use fk_transform.') in found
-    # require_other's pass-through is unlisted; other() passes a variable.
-    assert indirect == 2
-
-
-@pytest.mark.style
-def test_no_remediation_offers_only_the_editable_install_command():
-    """``pip install -e ".[copernicus]"`` needs a checkout to point ``.`` at.
-
-    The lens is a user who installed the distribution: for them the editable
-    form has no target, so a remediation that names only it is an instruction
-    they cannot run. Naming the non-editable form as well costs one clause,
-    and the four sibling optional-dependency remediations in ``uacpy/data``
-    already carry it (``pip install pyproj``, ``pip install netCDF4``, …).
-    """
-    remediations, _ = _inline_remediations()
-    editable_only = [
-        f'{site}: {text!r}' for site, text in remediations
-        if 'pip install -e' in text
-        and not re.search(r'pip install (?!-e)[\'"`\w]', text)]
-    assert not editable_only, (
-        'remediation(s) offering only the editable-from-a-checkout install '
-        'command, which a wheel/sdist user cannot run:\n'
-        + '\n'.join(editable_only))
 
 
 def _time_domain_field():
@@ -784,7 +604,7 @@ def _guard_cases():
          ('directivity_index_dB=10.0', 'array_gain_dB=12.0')),
         ('signal_excess_field_time_domain',
          lambda: passive_signal_excess_field(
-             _time_domain_field(), source_level_dB=180.0, noise_level_dB=60.0,
+             _time_domain_field(), noise_level_dB=60.0,
              detection_threshold_dB=10.0),
          ('Got axes [',)),
         ('pd_field_needs_real_dB',

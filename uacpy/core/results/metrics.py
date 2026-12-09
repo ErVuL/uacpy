@@ -22,10 +22,9 @@ code) or two :class:`~uacpy.Field` instances on the same ``depth`` and/or
 grid, reads TL via ``field.dB`` (complex pressure or real dB alike) and
 hands the two arrays to the same computation the array form runs.
 
-A cell either field reports as carrying **no energy** (the 600 dB marker,
-:func:`~uacpy.core.acoustics.no_energy_mask`) is no data, not a 600 dB loss,
-and is left out of every metric the way a NaN is; a ``FallbackWarning`` counts
-the cells dropped. A receiver row at the pressure-release surface still
+A cell either field reports as carrying **no energy** (a loss of ``+inf``)
+holds no level to compare, and is left out of every metric the way a NaN
+is; a ``FallbackWarning`` counts the cells dropped. A receiver row at the pressure-release surface still
 compares genuine nulls — a model's 76 dB against another's 325 dB of
 round-off — so window it out (``depth_window``) when the models' null
 depths are not the question.
@@ -40,9 +39,8 @@ import warnings
 
 import numpy as np
 
-from uacpy.core.acoustics.levels import no_energy_mask
 from uacpy.core.results.field import Field
-from uacpy.core.results._base import (_window_pair,
+from uacpy.core.results._base import (_POSITION_AXES, _window_pair,
                                      joint_environment_identity,
                                      joint_model_source,
                                      model_source_id_attr, saved_model_source,
@@ -50,6 +48,7 @@ from uacpy.core.results._base import (_window_pair,
 from uacpy.core.exceptions import (ConfigurationError, FallbackWarning,
                                    ValidityWarning)
 from uacpy.core._export import ExportRecord
+from uacpy.core._grid import edge_sample_past_axis
 from uacpy.core._provenance import coerce_data_sources, dedupe_records
 from uacpy.core._plotting import plotter
 from uacpy.core._warn_frames import USER_FRAME_SKIP
@@ -60,8 +59,8 @@ def _warn_no_energy_cells(n: int, fname: str) -> None:
     never silently computed over fewer cells than the caller thinks."""
     if n:
         warnings.warn(
-            f"{fname}: {n} cell(s) where a field reports no energy (the "
-            f"600 dB marker) are left out, as NaN cells are; the metric is "
+            f"{fname}: {n} cell(s) where a field reports no energy (an "
+            f"infinite loss) are left out, as NaN cells are; the metric is "
             f"over the remaining cells.",
             FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
@@ -109,16 +108,11 @@ def _axes_agree(a, b) -> bool:
 
 
 def same_grid(field, reference) -> bool:
-    """Whether two Fields sample the same positions: the same axes in the
-    same order, each of one length, and every coordinate within a thousandth
-    of that axis' smallest cell of the other's (uacpy guidance). A 0.4 mm
-    offset on a 40 m range grid is one grid; a 5 cm one is not.
+    """Return whether two Fields sample the same positions.
 
-    The one rule the package applies: :func:`tl_rmse`, :func:`tl_max_error`,
-    :func:`tl_bias` and :func:`tl_difference` refuse a pair it rejects, and
-    :func:`uacpy.plot.compare_models` warns. Two fields on different grids
-    are compared with :func:`tl_rmse_on_shared_ranges`, or after
-    ``Field.resample_to``.
+    The same axes in the same order and lengths, every coordinate within a
+    thousandth of that axis' smallest cell of the other's (uacpy guidance):
+    the one rule the metrics refuse a pair by.
 
     Parameters
     ----------
@@ -128,6 +122,29 @@ def same_grid(field, reference) -> bool:
     Returns
     -------
     bool
+        True on one grid.
+
+    Raises
+    ------
+    ConfigurationError
+        An argument that is not a Field.
+
+    See Also
+    --------
+    uacpy.Field.resample_to : One field put on the other's grid.
+    uacpy.plot.compare_models : Warns on a pair this rejects.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> from uacpy.metrics import same_grid
+    >>> def sampled(first_range):
+    ...     return uacpy.Field(data=np.full((1, 3), 60.0),
+    ...                        coords={'depth': [50.0],
+    ...                                'range': [first_range, 80.0, 120.0]})
+    >>> same_grid(sampled(40.0), sampled(40.0004)), same_grid(sampled(40.0), sampled(40.05))
+    (True, False)
     """
     for label, f in (('field', field), ('reference', reference)):
         if not isinstance(f, Field):
@@ -142,7 +159,7 @@ def same_grid(field, reference) -> bool:
 
 # The coordinate axes a TL metric compares over. A Field on any other axis
 # (frequency, time, receiver) is not one TL value per cell of a grid.
-_TL_AXES = ('depth', 'range')
+_TL_AXES = _POSITION_AXES
 
 
 def _refuse_axes_beyond_tl(f, label: str, fname: str) -> None:
@@ -169,8 +186,9 @@ def _refuse_axes_beyond_tl(f, label: str, fname: str) -> None:
 
 def _refuse_unlike_tl_fields(field, reference, fname: str) -> None:
     """Refuse two Fields that are not one TL quantity: an axis besides depth
-    and range, two different ``kind``s, or a real field not in dB. The one
-    check every Field form of the metrics makes, in one order."""
+    and range, two different ``kind``s, or a field with no dB form
+    (:meth:`Field._require_dB_form`). The one check every Field form of the
+    metrics makes, in one order."""
     for label, f in (('field', field), ('reference', reference)):
         _refuse_axes_beyond_tl(f, label, fname)
     # Compare the QUANTITY, not the representation: complex pressure and real
@@ -186,18 +204,12 @@ def _refuse_unlike_tl_fields(field, reference, fname: str) -> None:
             remediation="Compare like with like (two TL fields, or two "
                         "reverberation fields).",
         )
-    # ``Field.dB`` refuses a real field whose unit is not dB, and raises
-    # AttributeError doing it. Matching the kind above is not enough to make
-    # the pair a TL pair — a probability-of-detection field passes it — so the
-    # unit is checked here, before ``Field.dB`` is read.
+    # Matching the kind above is not enough to make the pair a dB pair — a
+    # probability-of-detection field passes it. Whether a field has a dB
+    # form is the Field's own rule, asked here before ``Field.dB`` is read
+    # so that the refusal names this function and the argument.
     for label, f in (('field', field), ('reference', reference)):
-        if not f.is_complex and f.unit != 'dB':
-            raise ConfigurationError(
-                f"{fname}: {label} is in {f.unit!r}, not dB, so its values "
-                f"are not a level and their difference is not a TL error.",
-                remediation="Compare two TL (or complex pressure) fields; "
-                            "read the raw values via field.data.",
-            )
+        f._require_dB_form(f"{fname}, {label}")
 
 
 def _tl_difference(
@@ -208,13 +220,16 @@ def _tl_difference(
     window_note: str = "",
 ) -> Tuple[np.ndarray, np.ndarray]:
     """``(diff, kept)``: the signed difference ``tl_field - tl_reference``
-    and the mask of cells inside ``region`` where both are finite and
-    neither is the no-energy marker. The one computation both the array
-    and the Field forms of the metrics run."""
-    diff = tl_field - tl_reference
-    marker = no_energy_mask(tl_field) | no_energy_mask(tl_reference)
-    _warn_no_energy_cells(int(np.count_nonzero(marker & region)), fname)
-    kept = np.isfinite(diff) & ~marker & region
+    and the mask of cells inside ``region`` where both are finite (neither
+    a NaN no-data cell nor an infinite no-energy one). The one computation
+    both the array and the Field forms of the metrics run."""
+    # Two no-energy cells difference to inf - inf, NaN: those cells are
+    # left out below, and numpy's warning about them is not the caller's.
+    with np.errstate(invalid='ignore'):
+        diff = tl_field - tl_reference
+    silent = np.isinf(tl_field) | np.isinf(tl_reference)
+    _warn_no_energy_cells(int(np.count_nonzero(silent & region)), fname)
+    kept = np.isfinite(diff) & ~silent & region
     if not np.any(kept):
         raise ConfigurationError(
             f"{fname}: the comparison contains no finite cells{window_note}."
@@ -336,35 +351,56 @@ def tl_rmse(
     range_window: Optional[Tuple[float, float]] = None,
     depth_window: Optional[Tuple[float, float]] = None,
 ) -> float:
-    """Root-mean-square TL difference between ``field`` and ``reference``.
+    """Return the root-mean-square difference (dB) between two TL fields.
 
-    Takes two plain dB arrays of one shape, or two Fields on the same
-    ``depth`` and/or ``range`` axes (a 2-D grid or a 1-D cut). Two Fields'
-    axes must be one grid by :func:`same_grid` — every coordinate within a
-    thousandth of its axis' smallest cell of the other's (models interpolate
-    onto the requested receiver grid, so two runs of the same grid match
-    within it); grids differing by more raise — resample one onto the other
-    first, or use :func:`tl_rmse_on_shared_ranges`.
+    Over the cells both carry, non-finite and no-energy cells left out; two
+    Fields must sample one grid (:func:`same_grid`).
 
     Parameters
     ----------
     field, reference : Field or array_like
-        Two TL Fields (complex pressure or real dB, same ``kind``), or two
-        real dB arrays of one shape. A Field on a frequency or time axis
-        raises; a Field and an array together raise.
+        Two Fields of one ``kind`` (complex pressure or real dB) on one grid, or
+        two real dB arrays of one shape.
     range_window : (float, float), optional
-        ``(rmin, rmax)`` (m) inclusive, either end ``None`` to leave it open
-        (an inverted pair is refused), as every ``window`` on a result.
-        Defaults to all ranges. Fields only.
+        ``(rmin, rmax)`` (m), inclusive, an end None to leave it open; Fields
+        only. Default is None: every range.
     depth_window : (float, float), optional
-        ``(zmin, zmax)`` (m) inclusive, read the same way. Defaults to all
-        depths. Fields only.
+        ``(zmin, zmax)`` (m), read the same way; Fields only. Default is None:
+        every depth.
 
     Returns
     -------
     float
-        RMSE in dB over the windowed cells, ignoring non-finite and
-        no-energy cells (see the module notes).
+        The RMS of ``field - reference`` (dB) over the windowed cells.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: Fields of two ``kind`` or on two grids (resample one, or
+        use :func:`tl_rmse_on_shared_ranges`), a Field on an axis besides depth
+        and range, a real Field not in dB, a Field with an array, complex or
+        unequal arrays, a window on arrays or on a missing axis, an inverted
+        window, no finite cell.
+
+    Warns
+    -----
+    FallbackWarning
+        Cells either field reports as carrying no energy (a loss of ``+inf``),
+        left out and counted.
+
+    See Also
+    --------
+    uacpy.metrics.tl_rmse_on_shared_ranges : Two fields on different range axes.
+    uacpy.metrics.tl_difference : The difference as a map.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import metrics
+    >>> model = np.array([[60.0, 70.0, 80.0]])
+    >>> reference = np.array([[61.0, 69.0, 77.0]])
+    >>> round(metrics.tl_rmse(model, reference), 3)
+    1.915
     """
     diff, kept = _tl_pair(field, reference, range_window, depth_window,
                           fname='tl_rmse')
@@ -377,20 +413,55 @@ def tl_max_error(
     range_window: Optional[Tuple[float, float]] = None,
     depth_window: Optional[Tuple[float, float]] = None,
 ) -> float:
-    """Maximum absolute TL difference between ``field`` and ``reference``.
+    """Return the largest absolute difference (dB) between two TL fields.
 
-    Same inputs, windows and cell rules as :func:`tl_rmse`.
+    The inputs, windows and cell rules of :func:`tl_rmse`.
 
     Parameters
     ----------
     field, reference : Field or array_like
-        Two TL Fields of one ``kind``, or two real dB arrays of one shape
-        (see :func:`tl_rmse`).
+        Two Fields of one ``kind`` (complex pressure or real dB) on one grid, or
+        two real dB arrays of one shape.
     range_window : (float, float), optional
-        ``(rmin, rmax)`` (m) inclusive, either end ``None`` to leave it
-        open; Fields only.
+        ``(rmin, rmax)`` (m), inclusive, an end None to leave it open; Fields
+        only. Default is None: every range.
     depth_window : (float, float), optional
-        ``(zmin, zmax)`` (m) inclusive, read the same way; Fields only.
+        ``(zmin, zmax)`` (m), read the same way; Fields only. Default is None:
+        every depth.
+
+    Returns
+    -------
+    float
+        The largest ``|field - reference|`` (dB) over the windowed cells.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: Fields of two ``kind`` or on two grids (resample one, or
+        use :func:`tl_rmse_on_shared_ranges`), a Field on an axis besides depth
+        and range, a real Field not in dB, a Field with an array, complex or
+        unequal arrays, a window on arrays or on a missing axis, an inverted
+        window, no finite cell.
+
+    Warns
+    -----
+    FallbackWarning
+        Cells either field reports as carrying no energy (a loss of ``+inf``),
+        left out and counted.
+
+    See Also
+    --------
+    uacpy.metrics.tl_rmse : The RMS of the same difference.
+    uacpy.metrics.tl_bias : Its mean, signed.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import metrics
+    >>> model = np.array([[60.0, 70.0, 80.0]])
+    >>> reference = np.array([[61.0, 69.0, 77.0]])
+    >>> float(metrics.tl_max_error(model, reference))
+    3.0
     """
     diff, kept = _tl_pair(field, reference, range_window, depth_window,
                           fname='tl_max_error')
@@ -403,23 +474,57 @@ def tl_bias(
     range_window: Optional[Tuple[float, float]] = None,
     depth_window: Optional[Tuple[float, float]] = None,
 ) -> float:
-    """Mean signed difference ``field - reference`` (the bias), in dB.
+    """Return the mean signed difference ``field - reference`` (dB), the bias.
 
-    Positive values mean ``field`` reports a higher value than
-    ``reference`` on average: more loss for TL, a louder cell for a
-    ``kind='level'`` field. Same inputs, windows and cell rules as
+    Positive where ``field`` reads higher: more loss for TL, a louder cell for
+    a ``kind='level'`` field. The inputs, windows and cell rules of
     :func:`tl_rmse`.
 
     Parameters
     ----------
     field, reference : Field or array_like
-        Two TL Fields of one ``kind``, or two real dB arrays of one shape
-        (see :func:`tl_rmse`).
+        Two Fields of one ``kind`` (complex pressure or real dB) on one grid, or
+        two real dB arrays of one shape.
     range_window : (float, float), optional
-        ``(rmin, rmax)`` (m) inclusive, either end ``None`` to leave it
-        open; Fields only.
+        ``(rmin, rmax)`` (m), inclusive, an end None to leave it open; Fields
+        only. Default is None: every range.
     depth_window : (float, float), optional
-        ``(zmin, zmax)`` (m) inclusive, read the same way; Fields only.
+        ``(zmin, zmax)`` (m), read the same way; Fields only. Default is None:
+        every depth.
+
+    Returns
+    -------
+    float
+        The mean of ``field - reference`` (dB) over the windowed cells.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: Fields of two ``kind`` or on two grids (resample one, or
+        use :func:`tl_rmse_on_shared_ranges`), a Field on an axis besides depth
+        and range, a real Field not in dB, a Field with an array, complex or
+        unequal arrays, a window on arrays or on a missing axis, an inverted
+        window, no finite cell.
+
+    Warns
+    -----
+    FallbackWarning
+        Cells either field reports as carrying no energy (a loss of ``+inf``),
+        left out and counted.
+
+    See Also
+    --------
+    uacpy.metrics.tl_rmse : The RMS of the same difference.
+    uacpy.metrics.tl_difference : The difference as a map.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import metrics
+    >>> model = np.array([[60.0, 70.0, 80.0]])
+    >>> reference = np.array([[61.0, 69.0, 77.0]])
+    >>> float(metrics.tl_bias(model, reference))
+    1.0
     """
     diff, kept = _tl_pair(field, reference, range_window, depth_window,
                           fname='tl_bias')
@@ -438,20 +543,20 @@ def _rmse_on_coarser_shared_axis(r_a, tl_a, r_b, tl_b, fname: str) -> float:
     common = common[(common >= max(r_a[0], r_b[0]))
                     & (common <= min(r_a[-1], r_b[-1]))]
 
-    def _markers_read(r, tl):
+    def _silent_read(r, tl):
         # np.interp returns a sample a point falls on as it is, and reads
         # the next sample only for a point strictly between two.
         j = np.clip(np.searchsorted(r, common, side='right') - 1,
                     0, r.size - 1)
         between = (common > r[j]) & (j + 1 < r.size)
         read = np.unique(np.concatenate([j, j[between] + 1]))
-        return int(np.count_nonzero(no_energy_mask(tl[read])))
-    _warn_no_energy_cells(_markers_read(r_a, tl_a) + _markers_read(r_b, tl_b),
+        return int(np.count_nonzero(np.isinf(tl[read])))
+    _warn_no_energy_cells(_silent_read(r_a, tl_a) + _silent_read(r_b, tl_b),
                           fname)
     if common.size == 0:
         return float('nan')
-    tl_a = np.where(no_energy_mask(tl_a), np.nan, tl_a)
-    tl_b = np.where(no_energy_mask(tl_b), np.nan, tl_b)
+    tl_a = np.where(np.isinf(tl_a), np.nan, tl_a)
+    tl_b = np.where(np.isinf(tl_b), np.nan, tl_b)
     residual = np.interp(common, r_a, tl_a) - np.interp(common, r_b, tl_b)
     finite = np.isfinite(residual)
     return (float(np.sqrt(np.mean(residual[finite] ** 2)))
@@ -482,68 +587,55 @@ def _range_curve(curve, label: str, fname: str):
 
 def tl_rmse_on_shared_ranges(field, reference, *,
                              depth: Optional[float] = None) -> float:
-    """RMS dB difference at one depth, over the ranges both fields reach,
-    **resampling** onto the coarser of the two axes.
+    """Return the RMS difference (dB) at one depth over the ranges both fields reach, on the coarser range axis.
 
-    The companion to :func:`tl_rmse`, which requires the two fields to
-    already share a grid and raises otherwise. That refusal is right when
-    the question is "do these two runs agree" — a silent interpolation
-    would hide a grid mismatch that matters. It is the wrong answer when
-    the question is "how far apart are these two models", because models
-    run on different range axes by nature, and that comparison is the
-    whole point of the pairwise table :func:`field_statistics` returns.
-
-    Two functions rather than a flag on one: the refusal and the
-    resampling answer different questions, and a caller who picks the
-    wrong one should be picking a name, not a keyword.
-
-    The common grid is the **coarser** axis — the larger median spacing —
-    clipped to the shared span. ``np.interp`` reproduces a node exactly, NaN
-    included, so an already aligned pair is untouched; the clip keeps
-    ``np.interp``'s flat extrapolation past the ends of its own domain out of
-    the number. No-energy cells become NaN first and drop out with them.
-
-    A Field on a depth axis is read at its own depth sample nearest
-    ``depth``; a range cut (``field.at(depth=z)``) is used as it is, at the
-    depth it was read at. When the two depths differ, a ``FallbackWarning``
-    names both, because near a null TL changes tens of dB over metres and the
-    residual would then be a depth offset rather than a model disagreement. A
-    ``depth`` more than half a depth step outside a field's depth axis is
-    refused: its nearest sample would be the axis end, a depth nobody asked
-    for.
-
-    The same computation takes two ``(ranges, tl_dB)`` curves — a
-    measured TL curve, a table from another code — with no Field built:
-    ``tl_rmse_on_shared_ranges((r_meas, tl_meas), (r_model, tl_model))``.
+    For two models on their own range axes, where :func:`tl_rmse` refuses;
+    also two ``(ranges, tl_dB)`` curves, a measurement or another code's
+    table.
 
     Parameters
     ----------
-    field, reference : Field or (ranges, tl_dB) pair
-        TL-like Fields on a range axis — a ``(depth, range)`` grid or a
-        range cut — with a ``dB`` view; or two pairs of 1-D arrays, ranges
-        in metres (finite, strictly increasing) and TL in dB. Both Fields or
-        both pairs.
-    depth : float
-        The receiver depth to compare at (m). Required when either Field has
-        a depth axis; two range cuts and two pairs are one depth's curve
-        already and take none.
+    field, reference : Field or (ndarray, ndarray)
+        TL-like Fields on a range axis (a grid or a range cut) with a ``dB``
+        view, or two ``(ranges, tl_dB)`` pairs of 1-D arrays; both of one form.
+    depth : float, optional
+        Receiver depth (m), required when a Field has a depth axis, refused
+        otherwise. Default is None.
 
     Returns
     -------
     float
-        RMSE in dB, or ``nan`` when the two share no range at all — which
-        is not the same as agreeing.
+        The RMSE (dB), or NaN when the two share no range, which is not
+        agreement.
 
     Raises
     ------
     ConfigurationError
-        The two fields are different physical quantities (``kind``), so
-        their difference is not an agreement metric, a real field is not
-        in dB, a Field has no range axis, a field has an axis besides depth
-        and range (the
-        ``source_depth`` axis of a multi-depth run: pass one source,
-        ``field.at(source_depth=…)``, or the sum, ``field.superpose()``), or
-        ``depth`` lies outside a field's depth axis.
+        Without a code: two ``kind``, a real field not in dB, no range axis, an
+        axis besides depth and range (pass ``field.at(source_depth=...)`` or
+        ``field.superpose()``), ``depth`` missing or out of place or over half
+        a step outside a depth axis, a Field with a pair, ranges not finite and
+        strictly increasing.
+
+    Warns
+    -----
+    FallbackWarning
+        The two read at different depths, both named; no-energy cells left out,
+        counted.
+
+    See Also
+    --------
+    uacpy.metrics.tl_rmse : The same number on one shared grid.
+    uacpy.metrics.field_statistics : This for every pair of several fields.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.metrics import tl_rmse_on_shared_ranges
+    >>> measured = (np.array([100.0, 200.0, 300.0]), np.array([60.0, 66.0, 70.0]))
+    >>> model = (np.arange(50.0, 400.0, 50.0), np.full(7, 65.0))
+    >>> round(tl_rmse_on_shared_ranges(measured, model), 3)
+    4.123
     """
     fname = 'tl_rmse_on_shared_ranges'
     are_fields = [isinstance(f, Field) for f in (field, reference)]
@@ -582,8 +674,7 @@ def tl_rmse_on_shared_ranges(field, reference, *,
         z = np.asarray(f.coords.get('depth', ()), dtype=float)
         if z.size < 2:
             continue
-        half_step = 0.5 * float(np.median(np.abs(np.diff(z))))
-        if not (z.min() - half_step <= depth <= z.max() + half_step):
+        if edge_sample_past_axis(z, depth) is not None:
             raise ConfigurationError(
                 f"{fname}: depth={depth:g} m is outside {label}'s depth axis "
                 f"[{z.min():g}, {z.max():g}] m, so its nearest sample would "
@@ -613,38 +704,44 @@ def tl_rmse_on_shared_ranges(field, reference, *,
 
 
 def tl_difference(field, reference) -> Field:
-    """The signed difference ``field - reference`` in dB, cell by cell, as a
-    Field: the difference map of two models.
+    """Return the signed difference ``field - reference`` (dB), cell by cell, as a Field.
 
-    Same inputs and cell rules as :func:`tl_rmse`: two Fields of one quantity
-    (``kind``) on one grid (:func:`same_grid`), on ``depth`` and/or ``range``
-    axes, read through their ``dB`` view. A cell either field reports as
-    carrying no energy (the 600 dB marker) holds no level, so its difference
-    is NaN, as the metrics leave it out; a NaN cell of either field is NaN.
-    The map shows those cells blank, so no warning counts them (the scalar
-    metrics warn because their one number hides the cells it left out).
+    The inputs and cell rules of :func:`tl_rmse`; a no-energy or NaN cell of
+    either field is NaN, drawn blank, and no warning counts them.
 
     Parameters
     ----------
     field, reference : Field
-        The two fields; positive values are where ``field`` reads higher —
-        more loss for TL, a louder cell for a level.
+        The two fields; positive where ``field`` reads higher (more loss for
+        TL, a louder cell for a level).
 
     Returns
     -------
     Field
         ``kind='difference'``, ``unit='dB'``, on ``field``'s axes and pinned
-        coordinates, with the ``frequencies`` and ``source_depths`` the two
-        fields share (each unset when they differ) and the engines of both
-        as ``model_source`` — the tuple of their records, or the one record
-        two runs of one engine share — so its figure credits both. Its
-        ``location``, ``transect`` and ``date`` are the two fields' when
-        they hold the same, else ``None`` (the ``location`` else the
-        midpoint of the transect they share), and its ``data_sources`` both
-        fields' records, each once.
-        ``.plot()`` draws it with
-        :func:`uacpy.plot.plot_field_difference` (a diverging map
-        symmetric about zero).
+        labels, with the ``frequencies`` and ``source_depths`` both share and
+        both engines as ``model_source``.
+
+    Raises
+    ------
+    ConfigurationError
+        An argument that is not a Field, and the refusals of :func:`tl_rmse`.
+
+    See Also
+    --------
+    uacpy.plot.plot_field_difference : The map, symmetric about zero.
+    uacpy.metrics.same_grid : The grid rule the pair must meet.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> from uacpy.analytic import free_field, lloyd_mirror
+    >>> from uacpy.metrics import tl_difference
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> receiver = uacpy.Receiver(depths=[50.0], ranges=[1000.0, 2000.0])
+    >>> gap = tl_difference(lloyd_mirror(source, receiver), free_field(source, receiver))
+    >>> gap.kind, gap.unit, gap.shape
+    ('difference', 'dB', (1, 2))
     """
     fname = 'tl_difference'
     for label, f in (('field', field), ('reference', reference)):
@@ -656,10 +753,12 @@ def tl_difference(field, reference) -> Field:
                             "tl_field - tl_reference.")
     tl_field, tl_reference, _region = _tl_fields(field, reference, None,
                                                  None, fname)
-    marker = no_energy_mask(tl_field) | no_energy_mask(tl_reference)
+    silent = np.isinf(tl_field) | np.isinf(tl_reference)
+    with np.errstate(invalid='ignore'):        # inf - inf at silent cells
+        diff = tl_field - tl_reference
     # The two share one grid (``_tl_fields``), its auxiliary coordinates
     # (each receiver's depth along a paired grid's range axis) included.
-    return Field(data=np.where(marker, np.nan, tl_field - tl_reference),
+    return Field(data=np.where(silent, np.nan, diff),
                  coords=dict(field.coords), pinned=dict(field.pinned or {}),
                  aux_coords=dict(field.aux_coords) or None,
                  kind='difference', unit='dB',
@@ -684,39 +783,54 @@ def _shared_identity(field: Field, reference: Field) -> dict:
 
 @dataclass(frozen=True, eq=False)
 class FieldStatistics(ExportRecord):
-    """Several fields compared at one depth: each field's mean and standard
-    deviation of its dB view along range, and the pairwise RMS difference —
-    what :func:`field_statistics` returns.
+    """Several fields compared at one depth, what :func:`field_statistics` returns.
 
-    ``.plot()`` draws it with :func:`uacpy.plot.plot_field_statistics`;
-    ``to_dict`` / ``to_xarray`` export it.
+    Each field's mean and standard deviation of its dB view along range, and
+    the pairwise RMS difference; ``to_dict`` and ``to_xarray`` export it.
 
-    Attributes
+    Parameters
     ----------
     labels : tuple of str
         One name per field, in order.
-    mean_dB, std_dB : ndarray, shape ``(n,)``
-        Mean and standard deviation (dB) of each field's range cut, over
-        its finite cells that carry energy.
-    rms_dB : ndarray, shape ``(n, n)``
-        ``rms_dB[i, j]`` is :func:`tl_rmse_on_shared_ranges` of field ``i``
-        against field ``j`` (dB); ``0`` on the diagonal; NaN for a pair
-        sharing no range or of two different quantities.
+    mean_dB : ndarray
+        Mean (dB) of each field's range cut over its finite cells carrying
+        energy, shape ``(n,)``.
+    std_dB : ndarray
+        Standard deviation (dB) over the same cells, shape ``(n,)``.
+    rms_dB : ndarray
+        ``rms_dB[i, j]``, :func:`tl_rmse_on_shared_ranges` of field ``i``
+        against ``j`` (dB), shape ``(n, n)``; 0 on the diagonal, NaN unshared.
     depth : float
         The depth (m) every field was cut at.
     kinds : tuple of str
-        Each field's quantity (``Field.kind``), so the values are read as
-        what they are (``'pressure'``: transmission loss).
+        Each field's ``Field.kind`` (``'pressure'``: transmission loss).
     model_source : ModelProvenance or tuple of ModelProvenance, optional
-        The engines of the fields: a record, or a tuple of records for
-        fields of several engines, as :attr:`Field.model_source` holds it,
-        so the figure credits each. ``None`` when no field carries one.
-        :meth:`to_dict` keeps it; :meth:`to_xarray` writes the engines' ids
-        (``attrs['model_source_id']``), as a Field's export does.
-    data_sources : tuple of DataProvenance
-        Every field's ``data_sources`` records (the environments their runs
-        read), each once; ``()`` when they hold none. The figure credits
-        them.
+        The fields' engines, which the figure credits; ``to_xarray`` writes
+        their ids. Default is None.
+    data_sources : tuple of DataProvenance, optional
+        Every field's data records, each once, which the figure credits.
+        Default is ().
+
+    Raises
+    ------
+    ConfigurationError
+        ``mean_dB``, ``std_dB``, ``rms_dB`` or ``kinds`` not of the label
+        count.
+
+    See Also
+    --------
+    uacpy.metrics.field_statistics : What builds it.
+    uacpy.plot.plot_field_statistics : Its figure.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.metrics import FieldStatistics
+    >>> stats = FieldStatistics(labels=('a', 'b'), mean_dB=[60.0, 61.0],
+    ...                         std_dB=[3.0, 3.5], rms_dB=[[0.0, 1.2], [1.2, 0.0]],
+    ...                         depth=50.0, kinds=('pressure', 'pressure'))
+    >>> float(stats.rms_dB[0, 1])
+    1.2
     """
 
     labels: Tuple[str, ...]
@@ -764,10 +878,16 @@ class FieldStatistics(ExportRecord):
                 'other_field': (np.asarray(self.labels), '')}
 
     def to_xarray(self):
-        """These statistics as an ``xarray.Dataset`` (see
-        :class:`~uacpy.core._export.CarrierExport`), the engines written as
-        their ids in ``attrs['model_source_id']`` (the records themselves
-        do not travel through a file)."""
+        """Return these statistics as an ``xarray.Dataset``, the engines as ids.
+
+        The ids go in ``attrs['model_source_id']``: the records themselves do not
+        travel through a file.
+
+        Returns
+        -------
+        xarray.Dataset
+            The statistics, labelled.
+        """
         import dataclasses
         dataset = super(FieldStatistics, dataclasses.replace(
             self, model_source=None)).to_xarray()
@@ -777,44 +897,80 @@ class FieldStatistics(ExportRecord):
         return dataset
 
     def plot(self, **kwargs):
-        """Draw these statistics with
-        :func:`uacpy.plot.plot_field_statistics`; ``kwargs`` reach it.
-        Returns ``(fig, axes)``."""
+        """Draw these statistics with :func:`uacpy.plot.plot_field_statistics`.
+
+        Parameters
+        ----------
+        **kwargs
+            Passed to it.
+
+        Returns
+        -------
+        fig : matplotlib.figure.Figure
+            The figure.
+        axes : numpy.ndarray of matplotlib.axes.Axes
+            Its two panels.
+        """
         return plotter('plot_field_statistics')(self, **kwargs)
 
 
 def field_statistics(fields, labels=None, *, depth: float) -> FieldStatistics:
-    """Several fields compared at one depth: each one's mean and standard
-    deviation along range, and the pairwise RMS difference between them.
+    """Compare several fields at one depth: each one's mean and spread along range, and every pair's RMS difference.
 
-    Each field is cut at ``depth`` (``field.at(depth=depth)``); a field
-    with no depth axis (a range cut) is used as it is, with a
-    ``FallbackWarning`` when the depth it was read at is not ``depth``. The
-    mean and standard deviation are over the cut's finite cells that carry
-    energy (a no-energy cell, the 600 dB marker, is no level). Each
-    off-diagonal entry is :func:`tl_rmse_on_shared_ranges` — over the ranges
-    both fields computed, on the coarser range axis — and is NaN for a pair
-    sharing no range. A pair of two different quantities (``kind``) has no
-    agreement number: its entry is NaN, with one ``ValidityWarning`` per
-    pair.
+    Each field is cut at ``depth``, statistics over its finite cells; a pair's
+    entry is :func:`tl_rmse_on_shared_ranges`, NaN for no shared range or two
+    quantities.
 
     Parameters
     ----------
-    fields : sequence of Field, or {label: Field} dict
-        The fields; a ``None`` entry (a model that did not run) is dropped
-        with its label.
+    fields : sequence of Field, or dict of str to Field
+        The fields, or ``{label: Field}``; a None entry (a model that did not
+        run) is dropped with its label.
     labels : sequence of str, optional
-        One name per field; a dict's keys when it is one; otherwise each
-        field's ``model`` (``#i`` without one), numbered where two share it.
+        One name per field. Default is None: a dict's keys, else each ``model``
+        (``#i`` without one), numbered where two share it.
     depth : float
         The receiver depth (m) every field is cut at.
 
     Returns
     -------
     FieldStatistics
-        ``.plot()`` draws the two panels; its ``model_source`` is the
-        fields' engines (a record, or the tuple of records of several), its
-        ``data_sources`` every field's data records, each once.
+        ``.plot()`` draws its two panels; ``model_source`` holds the fields'
+        engines, ``data_sources`` every field's records, each once.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: no fields, a label count other than one per field, an
+        entry that is not a Field, a cut that still spans an axis besides
+        range, and the refusals of ``Field.at``.
+
+    Warns
+    -----
+    FallbackWarning
+        A range cut read at another depth than ``depth``, used as given.
+    ValidityWarning
+        A pair of two different quantities, one per pair: NaN.
+
+    See Also
+    --------
+    uacpy.metrics.FieldStatistics : What it returns.
+    uacpy.plot.plot_field_statistics : Its figure.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> from uacpy.analytic import free_field, lloyd_mirror
+    >>> from uacpy.metrics import field_statistics
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> receiver = uacpy.Receiver(depths=[25.0, 50.0],
+    ...                           ranges=np.linspace(500.0, 5000.0, 10))
+    >>> stats = field_statistics({'free': free_field(source, receiver),
+    ...                           'image': lloyd_mirror(source, receiver)},
+    ...                          depth=50.0)
+    >>> stats.labels, stats.rms_dB.shape
+    (('free', 'image'), (2, 2))
     """
     fname = 'field_statistics'
     if isinstance(fields, dict):
@@ -871,7 +1027,7 @@ def field_statistics(fields, labels=None, *, depth: float) -> FieldStatistics:
                 remediation=f"Select one value of each first, e.g. "
                             f"field.at({spread[0]}=...).")
         level = np.asarray(cut.dB, dtype=float)
-        level = level[np.isfinite(level) & ~no_energy_mask(level)]
+        level = level[np.isfinite(level)]
         means.append(float(np.mean(level)) if level.size else float('nan'))
         stds.append(float(np.std(level)) if level.size else float('nan'))
     n = len(kept)

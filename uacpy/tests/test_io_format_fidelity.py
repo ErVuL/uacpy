@@ -1006,7 +1006,7 @@ class TestShdBroadbandFrequencySlice:
     """A broadband ``.shd`` stacks its pressure records frequency-major
     (``KrakenField/field.f90`` resets iRec to 10 on the first frequency and
     bumps it once per (source depth, receiver depth) inside the frequency
-    loop), and ``read_shd_bin``'s record index is arithmetic (io.md §3b) —
+    loop), and ``read_shd_bin``'s record index is arithmetic —
     so ``frequency=`` must land on exactly the right slab and tag
     ``pressure_freq`` with the frequency it snapped to."""
 
@@ -1084,7 +1084,7 @@ class TestShdBroadbandFrequencySlice:
 
 
 class TestReadPsifFullContract:
-    """io.md §6: ``read_psif`` takes the directory (or the file), renames the header
+    """``read_psif`` takes the directory (or the file), renames the header
     scalars to the metadata schema (``Nsam`` → ``n_samples``, ``cmin`` →
     ``c_min``), returns the frq/rout/zg axes as written (Hz / m), and
     de-interleaves each depth record's real/imag pairs into a complex

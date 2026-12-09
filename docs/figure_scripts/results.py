@@ -1,7 +1,7 @@
 """Figures for ``docs/guide/results.md``.
 
-The code here is the code shown on the page: each builder is the worked
-example, so a figure cannot drift from the snippet that claims to produce it.
+A page section marked ``<!-- figure-script: NAME.py -->`` shows a builder's
+code, held to it line by line, so a figure cannot drift from its snippet.
 """
 
 from __future__ import annotations
@@ -11,116 +11,15 @@ import warnings
 import matplotlib.pyplot as plt
 import numpy as np
 
-from figure_scripts._common import WIDE, layered_elastic, shallow_water
+from figure_scripts._common import shallow_water
 
 import uacpy
 from uacpy.acoustic_signal import lfm_chirp
-from uacpy.models import Bellhop, Bounce, Kraken, RunMode
+from uacpy.models import Bellhop, Kraken, RunMode
 
 GUIDE = True
 
 CUT_DEPTH = 60.0        # m — the depth the range cut is taken at
-CUT_RANGE = 3000.0      # m — the range the depth cut is taken at
-
-
-def _broadband_point():
-    """``H(f)`` at one receiver cell — the source of every broadband figure."""
-    env, _, _ = shallow_water()
-    source = uacpy.Source(depths=25.0,
-                          frequencies=np.linspace(150.0, 450.0, 192))
-    point = uacpy.Receiver(depths=CUT_DEPTH, ranges=CUT_RANGE)
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore')
-        return Bellhop(n_beams=3000).run(env, source, point,
-                                         run_mode=RunMode.BROADBAND)
-
-
-def field_kinds():
-    """One container, four meanings — ``.kind`` derived from (dtype, coords).
-
-    Every panel is a ``Field``. Nothing declares what it holds: the dtype of
-    ``.data`` and the keys of ``.coords`` decide.
-    """
-    env, source, receiver = shallow_water()
-    pressure = Bellhop(n_beams=3000).run(env, source, receiver)
-    H = _broadband_point()
-    spectrum = H.isel(depth=0, range=0)
-    trace = H.to_time_trace(sample_rate=4000.0)
-
-    fig, axes = plt.subplots(2, 2, figsize=(11.0, 7.4))
-    pressure.to_dB().plot(
-        env=env, ax=axes[0][0], show_colorbar=False,
-        title="real + {depth, range}  →  TL, unit='dB'")
-    pressure.plot(
-        env=env, ax=axes[0][1], value='phase', show_colorbar=False,
-        title="complex + {depth, range}  →  .kind = 'pressure'")
-    spectrum.plot(
-        ax=axes[1][0], value='level',
-        title="complex + {frequency}  →  H(f), unit='Pa'")
-    # No source waveform, so the trace is the band-limited impulse
-    # response; the title reads kind and unit off the Field itself.
-    trace.plot(
-        ax=axes[1][1],
-        title=f"real + {{time}}  →  h(t), .kind='{trace.kind}', "
-              f"unit='{trace.unit}'")
-    for ax in axes.ravel():
-        ax.title.set_fontsize(10)
-    fig.suptitle('One Field class — the kind is derived, never declared',
-                 fontweight='bold', fontsize=13)
-    fig.tight_layout()
-    return fig
-
-
-def field_slicing():
-    """The same Field three ways: heatmap, range cut, depth cut.
-
-    ``at()`` picks the nearest stored sample, drops that axis from ``coords``
-    and records its value in ``pinned`` — which is what the cut panels are
-    titled with (no title was passed).
-    """
-    env, source, receiver = shallow_water()
-    tl = Bellhop(n_beams=3000).run(env, source, receiver).to_dB()
-    loudest = tl.max()
-
-    fig = plt.figure(figsize=(10.0, 7.6))
-    gs = fig.add_gridspec(2, 2, height_ratios=[1.3, 1.0],
-                          hspace=0.34, wspace=0.26)
-
-    ax_map = fig.add_subplot(gs[0, :])
-    tl.plot(env=env, source=source, ax=ax_map,
-            title='tl  —  coords = {depth, range}')
-    ax_map.axhline(CUT_DEPTH, color='white', lw=1.2, ls='--')
-    ax_map.axvline(CUT_RANGE / 1000.0, color='white', lw=1.2, ls='--')
-    ax_map.plot(loudest.pinned['range'] / 1000.0, loudest.pinned['depth'],
-                marker='*', markersize=13, color='white',
-                markeredgecolor='black', linestyle='none',
-                label='tl.max()')
-    ax_map.legend(loc='lower right', fontsize=8)
-
-    ax_r = fig.add_subplot(gs[1, 0])
-    tl.at(depth=CUT_DEPTH).plot(ax=ax_r)
-    ax_d = fig.add_subplot(gs[1, 1])
-    tl.at(range=CUT_RANGE).plot(ax=ax_d)
-    for ax in (ax_map, ax_r, ax_d):
-        ax.title.set_fontsize(10)
-
-    fig.suptitle('at() collapses an axis into pinned — the cut titles are '
-                 'field.pinned', fontweight='bold', fontsize=12)
-    return fig
-
-
-def source_depth_panels():
-    """A multi-source run returns one Field over source_depth, drawn one
-    panel per depth."""
-    env, _, receiver = shallow_water()
-    three_sources = uacpy.Source(depths=[15.0, 50.0, 85.0], frequencies=200.0)
-    field = Bellhop(n_beams=3000).run(env, three_sources, receiver)
-    fig, _ = field.plot(
-        env=env, figsize=(12.5, 3.8),
-        title='One Field over source_depth — one panel per source depth')
-    return fig
-
-
 def time_synthesis():
     """``synthesize_time_series`` — H(f) convolved with a source chirp.
 
@@ -163,46 +62,6 @@ def time_synthesis():
     return fig
 
 
-def rays_and_arrivals():
-    """The two sparse result types: the geometry, and what it delivers."""
-    env, source, _ = shallow_water()
-    point = uacpy.Receiver(depths=CUT_DEPTH, ranges=CUT_RANGE)
-    model = Bellhop(n_beams=4000, launch_angles_deg=(-45.0, 45.0))
-    eig = model.run(env, source, point, run_mode=RunMode.EIGENRAYS)
-    arr = model.run(env, source, point, run_mode=RunMode.ARRIVALS)
-
-    fig, (ax_rays, ax_arr) = plt.subplots(2, 1, figsize=(9.0, 7.0))
-    eig.top_n_by_miss(12).plot(
-        env=env, ax=ax_rays,
-        title='Rays — 12 closest eigenrays to (3 km, 60 m)')
-    arr.plot(ax=ax_arr,
-             title='Arrivals — amplitude and delay of every path')
-    for ax in (ax_rays, ax_arr):
-        ax.title.set_fontsize(10)
-    fig.tight_layout()
-    return fig
-
-
-def modes_and_reflection():
-    """Two more result types, from two other models."""
-    env, source, receiver = shallow_water()
-    modes = Kraken().run(env, source, receiver, run_mode=RunMode.MODES)
-
-    env_el, source_el, receiver_el = layered_elastic()
-    refl = Bounce().run(env_el, source_el, receiver_el,
-                        run_mode=RunMode.REFLECTION)
-
-    fig, (ax_m, ax_r) = plt.subplots(1, 2, figsize=(11.0, 4.6))
-    modes.plot(n_modes=6, ax=ax_m,
-               title='Modes — Kraken depth eigenfunctions ψ(z)')
-    refl.plot(ax=ax_r, show_phase=True,
-              title='ReflectionCoefficient — Bounce |R(θ)|')
-    for ax in (ax_m, ax_r):
-        ax.title.set_fontsize(10)
-    fig.tight_layout()
-    return fig
-
-
 def velocity_and_intensity():
     """A tone's particle velocity on a section, and the intensity it carries:
     the velocity derived on a λ/50 stencil about each display cell, at the
@@ -232,11 +91,6 @@ def velocity_and_intensity():
 
 
 FIGURES = {
-    'results_field_kinds': field_kinds,
-    'results_slicing': field_slicing,
-    'results_stack': source_depth_panels,
     'results_time_synthesis': time_synthesis,
-    'results_rays_arrivals': rays_and_arrivals,
-    'results_modes_reflection': modes_and_reflection,
     'results_velocity_intensity': velocity_and_intensity,
 }

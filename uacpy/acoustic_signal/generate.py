@@ -12,6 +12,7 @@ from typing import Optional, Tuple, Literal
 import numpy as np
 from uacpy.core.exceptions import ConfigurationError, NumericsWarning
 from uacpy.core.constants import REFERENCE_PRESSURE_WATER
+from uacpy.core.acoustics.levels import _integrate_psd
 from uacpy.core._validate import (
     require_below_nyquist, require_finite, require_generator,
     require_positive_finite_scalar, require_real_scalar,
@@ -50,81 +51,57 @@ def sparc_pulse(
     frequency: float,
     pulse_type: Literal["P", "R", "A", "S", "H", "N", "M", "G", "T", "C", "E"],
 ) -> Tuple[np.ndarray, str]:
-    """
-    Compute source time series for various pulse shapes.
+    """Return one of the SPARC library's analytic source pulses and its name.
 
-    Based on the original SPARC (1988) pulse library. Generates analytical
-    pulse shapes commonly used in underwater acoustics.
+    Coefficients transcribed from the Acoustics Toolbox; the code letter picks
+    the shape and the interval it is gated to.
 
     Parameters
     ----------
-    times : ndarray
-        Time vector (can be scalar or array)
+    times : float or ndarray
+        Times to evaluate at, s.
     frequency : float
-        The pulse's characteristic frequency ``F`` (Hz); the shapes are
-        written in ``omega = 2*pi*F``
+        Characteristic frequency ``F``, Hz, positive and finite; the shapes are
+        written in ``omega = 2*pi*F``.
     pulse_type : str
-        Single letter code indicating pulse type (upper or lower case; a
-        longer string is refused, so ``'sinc'`` is not read as ``'S'``, the
-        single sine). Each entry gives AT's own
-        **spectral** label — the frequency of the spectral peak and the band
-        occupied — then the time interval the code gates the pulse to:
-        - 'P': Pseudo gaussian; peak at 0, band [0, 3F]; t in (0, 1/F]
-        - 'R': Ricker wavelet; peak at F, band [0, 2F]; t > 0
-        - 'A': Approximate Ricker wavelet; peak at F, band [0, 2.5F];
-          t in (0, 1.55/F]
-        - 'S': Single sine; peak at F, band [0, inf) with nulls at nF;
-          t in (0, 1/F]
-        - 'H': Hanning weighted four sine; peak at F, first null near 1.5F;
-          t in (0, 4/F]
-        - 'N': N-wave; peak at F, band [0, 4F] ([0, 3F] also OK); t in (0, 1/F]
-        - 'M': Miracle wave; peak at 0, band [0, inf); t > 0
-        - 'G': Gaussian; peak at 0, band [0, inf); t > 0
-        - 'T': Tone burst / gated sinewave; peak at F, band [0, inf);
-          t in (0, 0.4 s]
-        - 'C': Sinc function; uniform spectrum [0, F]; every t != 0
-        - 'E': One-sided exponential (AT gives no label); t > 0
+        One code letter, any case, from the table in Notes; a longer string
+        is refused.
 
     Returns
     -------
     s : ndarray
-        Time series (same shape as t)
+        The pulse, the shape of ``times``.
     pulse_title : str
-        Descriptive name of the pulse
+        The pulse's name.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number`` (``frequency``); without a code: a ``pulse_type`` not one known
+        letter.
+
+    See Also
+    --------
+    ricker_wavelet : The Acoustics Toolbox Ricker, centred differently.
+    nwave : The N-wave alone.
 
     Notes
     -----
-    If forming a Hilbert transform, evaluate pulses at negative time to
-    avoid artifacts.
-
-    Most pulses have finite support (zero outside a time interval), making
-    them suitable for transient analysis.
+    Codes, with the interval each is gated to: ``'P'`` pseudo Gaussian,
+    ``(0, 1/F]``; ``'R'`` Ricker, ``t > 0``; ``'A'`` approximate Ricker,
+    ``(0, 1.55/F]``; ``'S'`` single sine, ``(0, 1/F]``; ``'H'``
+    Hanning-weighted four sine, ``(0, 4/F]``; ``'N'`` N-wave, ``(0, 1/F]``;
+    ``'M'`` miracle wave, ``'G'`` Gaussian and ``'E'`` one-sided exponential,
+    ``t > 0``; ``'T'`` tone burst, ``(0, 0.4]`` s; ``'C'`` sinc, two-sided,
+    every ``t != 0``.
 
     Examples
     --------
-    >>> # Generate a Ricker wavelet at 100 Hz
-    >>> times = np.linspace(-0.1, 0.1, 1000)
-    >>> s, title = sparc_pulse(times, 100.0, 'R')
-    >>> print(title)
-    Ricker wavelet
-
-    >>> # Generate pseudo-Gaussian pulse
-    >>> s_gauss, _ = sparc_pulse(times, 100.0, 'P')
-
-    References
-    ----------
-    Transcribed from the shipped SPARC pulse library,
-    ``Acoustics-Toolbox/Matlab/waveforms/cans.m`` (mbp's port of the 1988 SPARC
-    Fortran). The Fortran copy ``Acoustics-Toolbox/tslib/cans.f90:24-93``
-    carries identical coefficients but has no ``'E'`` case. Every coefficient
-    here is that source's, including the ``omega*T - 5`` Ricker centring and
-    the ``0.48829 / 0.14128 / 0.01168`` approximate-Ricker window. The
-    "peak / band" labels above are AT's own (``cans.f90:26-88``) and are
-    spectral, not time intervals: ``cans.f90:47`` labels the single sine
-    "support [0, infinity], nulls at nF" while gating it to ``t <= 1/F``.
-
-    Both AT copies gate every pulse to ``T > 0``; the sinc here is evaluated at
-    negative time too, so it is the full two-sided sinc.
+    >>> import numpy as np
+    >>> from uacpy.acoustic_signal import sparc_pulse
+    >>> s, title = sparc_pulse(np.linspace(-0.01, 0.02, 1000), 100.0, 'R')
+    >>> title, s.shape
+    ('Ricker wavelet', (1000,))
     """
     F = require_positive_finite_scalar(frequency, "sparc_pulse", "frequency",
                                        " Hz")
@@ -240,66 +217,42 @@ def sparc_pulse(
 
 def ricker_wavelet(times: np.ndarray, frequency: float,
                    delay: Optional[float] = None) -> np.ndarray:
-    """
-    Generate a Ricker wavelet (Mexican hat wavelet).
+    """Return the Acoustics Toolbox Ricker wavelet, the negated second derivative of a Gaussian.
 
-    The Ricker wavelet is the second derivative of a Gaussian and is
-    commonly used in seismic and acoustic applications. Uses the AT
-    ``Ricker.m`` centring ``u = 2πFt − 8``; SPARC's internal Ricker
-    (``cans.f90``, documented in ``models/sparc/_pulse.py``) centres at
-    ``ωT − 5`` — the two "Ricker" pulses are offset in time.
-
-    ``delay`` overrides that fixed centring and places the wavelet's centre at
-    a time you choose, which is what a gather needs: one pulse per trace at a
-    moveout-dependent time. It broadcasts against ``times``, so a whole gather
-    is one call. Omitting it keeps AT's centring exactly, and
-    ``delay=4/(pi*frequency)`` reproduces that same wavelet to within
-    floating-point round-off (~1e-15 of the lobe amplitude: the two
-    dimensionless-time expressions are algebraically equal but not
-    bit-identical).
+    Centred at ``4/(pi*frequency)``, a trough of -0.443, unless ``delay``
+    places it; offset in time from :func:`sparc_pulse`'s ``'R'``.
 
     Parameters
     ----------
     times : ndarray
-        Time vector
+        Sample times, s.
     frequency : float
-        Nominal source frequency in Hz
+        Peak frequency of the spectrum, Hz, positive and finite.
     delay : float or ndarray, optional
-        Centre the wavelet here instead of at AT's ``4/(pi*frequency)``.
-        Broadcast against ``times``. Note that AT's offset exists to make
-        truncation at ``times = 0`` free (``s(0)`` is 3e-6 of the lobe
-        amplitude); a delay smaller than that truncates the leading flank,
-        which is the caller's call to make.
+        Centre time, s, finite, broadcast against ``times`` (one per trace).
+        Default is None: ``4/(pi*frequency)``.
 
     Returns
     -------
-    s : ndarray
-        Ricker wavelet time series
+    ndarray
+        The wavelet.
 
-    Notes
-    -----
-    ``Ricker.m``'s label "peak at F, support [0, 2F]" is spectral, as AT's
-    labels are throughout the family (``cans.f90:47`` labels the one-period
-    single sine "support [0, infinity], nulls at nF"): the amplitude spectrum
-    peaks at ``frequency`` and is ~14 dB down by twice it.
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number`` (``frequency``); without a code: a non-finite ``delay``.
 
-    Substituting ``tau = times - 4/(pi*frequency)`` turns the expression into
-    ``0.25*sqrt(pi) * (2*pi^2*f^2*tau^2 - 1) * exp(-pi^2*f^2*tau^2)``, i.e. the
-    standard Ricker parameterised by *peak* frequency, scaled by
-    ``0.25*sqrt(pi)`` and **negated** — the central lobe at
-    ``times = 4/(pi*frequency)`` is a trough of -0.443, not a peak. The ``-8``
-    offset places that centre far enough from the origin that truncating at
-    ``times = 0`` costs nothing: ``s(0)`` is 3e-6 of the lobe amplitude, against
-    2e-2 for SPARC's ``omega*T - 5`` centring.
+    See Also
+    --------
+    sparc_pulse : SPARC's Ricker, centred at ``omega*T - 5``.
+    gaussian_pulse : The Gaussian itself.
 
     Examples
     --------
-    >>> times = np.linspace(0, 0.1, 1000)
-    >>> s = ricker_wavelet(times, 50.0)
-
-    References
-    ----------
-    Original MATLAB code: Ricker.m
+    >>> import numpy as np
+    >>> from uacpy.acoustic_signal import ricker_wavelet
+    >>> round(float(ricker_wavelet(np.linspace(0.0, 0.1, 1001), 50.0).min()), 3)
+    -0.443
     """
     frequency = require_positive_finite_scalar(frequency, "ricker_wavelet",
                                                "frequency", " Hz")
@@ -323,40 +276,41 @@ def ricker_wavelet(times: np.ndarray, frequency: float,
 
 def gaussian_pulse(times: np.ndarray, delay: float,
                    half_width: float) -> np.ndarray:
-    """
-    Generate a Gaussian pulse.
+    """Return the Gaussian pulse ``exp(-((t - delay) / half_width)**2)``.
+
+    ``times``, ``delay`` and ``half_width`` share one unit.
 
     Parameters
     ----------
     times : ndarray
-        Vector of sample times
+        Sample times.
     delay : float
-        Time of the pulse peak location; a finite number (a NaN or an
-        infinite delay is refused).
+        Time of the peak, finite.
     half_width : float
-        Half-width of the pulse at 1/e of its peak: the pulse falls to
-        ``exp(-1)`` at ``delay ± half_width``. A Gaussian of standard
-        deviation σ has ``half_width = σ·√2``.
+        Half-width at ``1/e`` of the peak, positive: ``sigma*sqrt(2)`` for a
+        Gaussian of standard deviation ``sigma``.
 
     Returns
     -------
-    y : ndarray
-        Gaussian pulse
+    ndarray
+        The pulse, peak 1.
 
-    Notes
-    -----
-    The pulse has form: exp(-((t - delay) / half_width)^2)
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``.
 
-    Time, delay, and half_width should all be in the same units (e.g., seconds).
+    See Also
+    --------
+    sparc_pulse : The SPARC library's Gaussian and others.
+    ricker_wavelet : The Gaussian's second derivative.
 
     Examples
     --------
-    >>> times = np.linspace(0, 1, 1000)
-    >>> pulse = gaussian_pulse(times, delay=0.5, half_width=0.1)
-
-    References
-    ----------
-    Original MATLAB code by mbp, 2001
+    >>> import numpy as np
+    >>> from uacpy.acoustic_signal import gaussian_pulse
+    >>> round(float(gaussian_pulse(np.array([0.4]), 0.5, 0.1)[0]), 4)
+    0.3679
     """
     half_width = require_positive_finite_scalar(half_width, "gaussian_pulse",
                                                 "half_width", " s")
@@ -370,58 +324,47 @@ def gaussian_pulse(times: np.ndarray, delay: float,
 def lfm_chirp(
     freq_start: float, freq_end: float, duration: float, *, sample_rate: float
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """
-    Generate a Linear Frequency Modulated (LFM) pulse (chirp).
+    """Return a linear frequency-modulated (LFM) sweep ``sin(2*pi*phi(t))``.
 
-    Creates a signal that sweeps linearly from freq_start to freq_end over ``duration``.
+    The instantaneous frequency ramps linearly from ``freq_start`` at 0 to
+    ``freq_end`` at ``duration``; equal frequencies give a tone.
 
     Parameters
     ----------
     freq_start : float
-        Sweep start frequency in Hz, ``>= 0``
+        Frequency at the start, Hz, finite and ``>= 0``.
     freq_end : float
-        Sweep end frequency in Hz, ``>= 0`` (may be below ``freq_start`` for a
-        downsweep)
+        Frequency at the end, Hz, finite and ``>= 0``; below ``freq_start``
+        the sweep runs down.
     duration : float
-        Duration of time-series in seconds
+        Duration, s, positive.
     sample_rate : float
-        Samples per second (Hz)
+        Sample rate, Hz, positive, above twice the sweep.
 
     Returns
     -------
     time : ndarray
-        Time vector
+        Sample times, s, ``round(duration*sample_rate)`` of them.
     s : ndarray
-        LFM signal
+        The pulse.
 
-    Notes
-    -----
-    The signal is the conventional linear sweep ``s(t) = sin(2π φ(t))``
-    with quadratic phase ``φ(t) = freq_start·t + (freq_end - freq_start)·t² / (2·T)``;
-    the instantaneous frequency ``dφ/dt = freq_start + (freq_end - freq_start)·t / T``
-    therefore ramps linearly from ``freq_start`` at ``t = 0`` to ``freq_end`` at
-    ``t = T``. This is a standard chirp used in sonar and radar
-    applications.
+    Raises
+    ------
+    ConfigurationError
+        ``frequency.above_nyquist``, ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: a negative or
+        non-finite frequency, under one sample.
 
-    ``freq_start == freq_end`` is accepted and yields a constant-frequency tone (the
-    sweep rate is simply zero); ``duration`` and ``sample_rate`` must be
-    positive and long enough for at least one sample, and the sweep must stay
-    below the Nyquist frequency ``sample_rate/2``, otherwise a
-    :class:`~uacpy.core.exceptions.ConfigurationError` is raised.
+    See Also
+    --------
+    hfm_chirp : The Doppler-tolerant sweep.
+    pulse_compression : Compresses it.
 
     Examples
     --------
-    >>> # Generate 1-second chirp from 100 to 1000 Hz
-    >>> t, s = lfm_chirp(100, 1000, 1.0, sample_rate=10000)
-
-    >>> # Can also use scipy.signal.chirp for similar functionality
-    >>> from scipy.signal import chirp
-    >>> t = np.linspace(0, 1, 10000)
-    >>> s_scipy = chirp(t, 100, 1, 1000)
-
-    References
-    ----------
-    Original MATLAB code: lfm.m
+    >>> from uacpy.acoustic_signal import lfm_chirp
+    >>> t, s = lfm_chirp(100.0, 1000.0, 1.0, sample_rate=10000.0)
+    >>> s.shape, float(t[1])
+    ((10000,), 0.0001)
     """
     duration = require_positive_finite_scalar(duration, "lfm_chirp",
                                               "duration", " s")
@@ -462,43 +405,49 @@ def tone_burst(
     frequency: float, n_cycles: int, *, sample_rate: float,
     window: Optional[str] = 'hann',
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """
-    Generate a tone burst (windowed sinusoid).
+    """Return a tone burst, a sinusoid of whole cycles under a window.
 
     Parameters
     ----------
     frequency : float
-        Tone frequency in Hz
+        Tone frequency, Hz, positive, under ``sample_rate/2``.
     n_cycles : int
-        Number of cycles
+        Number of cycles, positive.
     sample_rate : float
-        Sample rate in Hz
-    window : str, optional
-        The window across the burst: ``'hann'`` (the default, which ``None``
-        also selects), ``'hamming'``, ``'blackman'``, ``'tukey'``, or
-        ``'boxcar'`` for a rectangular gate.
+        Sample rate, Hz, positive.
+    window : {'hann', 'hamming', 'blackman', 'tukey', 'boxcar'}, optional
+        Window across the burst; ``'boxcar'`` is a rectangular gate, None is
+        ``'hann'``. Default is ``'hann'``.
 
     Returns
     -------
     time : ndarray
-        Time vector
+        Sample times, s, ``round(n_cycles/frequency*sample_rate)`` of them.
     s : ndarray
-        Tone burst signal
+        The burst.
 
-    Notes
+    Raises
+    ------
+    ConfigurationError
+        ``frequency.above_nyquist``, ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: under one sample,
+        an unknown window, a window other than ``'hann'`` on under 4 samples.
+
+    Warns
     -----
-    All parameters must be positive, the tone below the Nyquist frequency
-    ``sample_rate/2``, and the burst long enough for at least one sample
-    (``round(n_cycles / frequency * sample_rate) >= 1``), otherwise a
-    :class:`~uacpy.core.exceptions.ConfigurationError` is raised.
+    NumericsWarning
+        The default Hann on under 4 samples, left untapered.
+
+    See Also
+    --------
+    lfm_chirp : A swept pulse.
+    sparc_pulse : The SPARC gated sinewave, code ``'T'``.
 
     Examples
     --------
-    >>> # Generate 5-cycle 1000 Hz tone burst
-    >>> t, s = tone_burst(1000.0, 5, sample_rate=48000)
-
-    >>> # Without windowing
-    >>> t, s_rect = tone_burst(1000.0, 5, sample_rate=48000, window='boxcar')
+    >>> from uacpy.acoustic_signal import tone_burst
+    >>> t, s = tone_burst(1000.0, 5, sample_rate=48000.0)
+    >>> s.shape
+    (240,)
     """
 
     # ``T`` is the requested burst duration in seconds; the sample count
@@ -535,60 +484,46 @@ def tone_burst(
 def hfm_chirp(
     freq_start: float, freq_end: float, duration: float, *, sample_rate: float
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """
-    Generate a Hyperbolic Frequency Modulated (HFM) pulse.
+    """Return a hyperbolic frequency-modulated (HFM, linear-period) sweep.
 
-    Also known as Linear Period Modulation (LPM). The instantaneous
-    frequency varies hyperbolically with time.
+    The period changes at a constant rate, which makes it Doppler tolerant.
 
     Parameters
     ----------
     freq_start : float
-        Frequency at the start of the sweep in Hz
+        Frequency at the start, Hz, positive.
     freq_end : float
-        Frequency at the end of the sweep in Hz; below ``freq_start`` the
-        sweep runs down
+        Frequency at the end, Hz, positive and not ``freq_start``; below it
+        the sweep runs down.
     duration : float
-        Duration in seconds
+        Duration, s, positive.
     sample_rate : float
-        Sample rate in Hz
+        Sample rate, Hz, positive, above twice the sweep.
 
     Returns
     -------
     time : ndarray
-        Time vector
+        Sample times, s, ``round(duration*sample_rate)`` of them.
     s : ndarray
-        HFM signal
+        The pulse.
 
-    Notes
-    -----
-    HFM chirps have constant period change rate rather than constant
-    frequency change rate (like LFM). This makes them more Doppler-tolerant.
+    Raises
+    ------
+    ConfigurationError
+        ``frequency.above_nyquist``, ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: equal frequencies,
+        under one sample.
 
-    ``freq_start`` and ``freq_end`` must both be positive and distinct (the phase law
-    divides by ``freq_start - freq_end`` and by ``freq_start``), and the sweep must stay below
-    the Nyquist frequency ``sample_rate/2``; ``freq_start > freq_end`` is accepted
-    and gives a down-sweep. Degenerate parameters raise
-    :class:`~uacpy.core.exceptions.ConfigurationError`.
-
-    The phase is: φ(t) = (2π/b) * log(1 + b*t/P1)
-    where b = (freq_start - freq_end)/(freq_start*freq_end*T) and P1 = 1/freq_start
-
-    Sign convention: ``b`` here is the slope of the period, ``Period(t) =
-    1/freq_start + b*t``, running from ``1/freq_start`` at ``t = 0`` to ``1/freq_end`` at
-    ``t = T`` — so ``b`` is **negative** for an up-sweep. Abraham,
-    *Underwater Acoustic Signal Processing*, §8.3.6 defines the opposite sign,
-    ``b_A = (f1 - f0)/(f0*f1*Tp)`` with ``φ = -(2π/b_A)·log(1 - b_A*f0*t)``.
-    The two sign flips cancel identically, so this is Abraham's pulse, not a
-    down-sweep: do not "fix" either sign in isolation.
+    See Also
+    --------
+    lfm_chirp : The linear sweep.
+    ambiguity_function : Its delay-Doppler response.
 
     Examples
     --------
-    >>> t, s = hfm_chirp(1000, 5000, 0.1, sample_rate=48000)
-
-    References
-    ----------
-    Original MATLAB: ``third_party/Acoustics-Toolbox/Matlab/waveforms/hfm.m``
+    >>> from uacpy.acoustic_signal import hfm_chirp
+    >>> t, s = hfm_chirp(1000.0, 5000.0, 0.1, sample_rate=48000.0)
+    >>> s.shape
+    (4800,)
     """
     freq_start = require_positive_finite_scalar(freq_start, "hfm_chirp", "freq_start", " Hz")
     freq_end = require_positive_finite_scalar(freq_end, "hfm_chirp", "freq_end", " Hz")
@@ -623,44 +558,37 @@ def hfm_chirp(
 
 
 def nwave(times: np.ndarray, frequency: float) -> np.ndarray:
-    """
-    Generate an N-wave pulse.
+    """Return the N-wave ``sin(omega*t) - 0.5*sin(2*omega*t)`` on ``[0, 1/frequency]``.
 
-    An N-wave is a characteristic waveform shape consisting of a sin wave
-    minus half of its second harmonic, creating an N-shaped pulse.
+    Zero elsewhere; the spectrum peaks near ``frequency``.
 
     Parameters
     ----------
     times : ndarray
-        Time vector
+        Sample times, s.
     frequency : float
-        Nominal source frequency in Hz
+        Nominal frequency, Hz, positive and finite.
 
     Returns
     -------
-    s : ndarray
-        N-wave signal, zero outside [0, 1/frequency]
+    ndarray
+        The N-wave.
 
-    Notes
-    -----
-    The N-wave formula:
-        s(t) = sin(ωt) - 0.5*sin(2ωt)  for 0 ≤ t ≤ 1/F
-        s(t) = 0                         otherwise
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``.
 
-    ``Nwave.m``'s own label "peak at F, support [0, 4F], [0,3F] also OK" is
-    spectral (see :func:`ricker_wavelet`): the spectrum peaks near ``frequency``
-    and is essentially spent by 3-4 times it. The *time* extent is the gate
-    below, ``[0, 1/frequency]``.
-
-    Translated from ``third_party/Acoustics-Toolbox/Matlab/waveforms/Nwave.m``
+    See Also
+    --------
+    sparc_pulse : The SPARC library, code ``'N'``.
 
     Examples
     --------
-    >>> # Generate 100 Hz N-wave
-    >>> t = np.linspace(-0.01, 0.02, 1000)
-    >>> s = nwave(t, 100.0)
-    >>> print(f"Non-zero samples: {np.sum(s != 0)}")
-    Non-zero samples: 332
+    >>> import numpy as np
+    >>> from uacpy.acoustic_signal import nwave
+    >>> int(np.sum(nwave(np.linspace(-0.01, 0.02, 1000), 100.0) != 0))
+    332
     """
     frequency = require_positive_finite_scalar(frequency, "nwave",
                                                "frequency", " Hz")
@@ -699,55 +627,45 @@ def _samples_per_chip(sample_rate: float, chip_rate: float):
 def bpsk_modulate(
     chips: np.ndarray, fc: float, *, sample_rate: float, chip_rate: float
 ) -> np.ndarray:
-    """
-    Encode binary sequence as Binary Phase Shift Keying (BPSK) signal.
+    """Return the binary phase-shift keyed (BPSK) signal of a chip sequence.
+
+    Each chip is a carrier of ``sample_rate/chip_rate`` samples, phase 0 for
+    +1 and pi for -1, restarting at zero every chip.
 
     Parameters
     ----------
     chips : ndarray
-        Binary source sequence (+1/-1 values)
+        Chips, +1 or -1 only.
     fc : float
-        Carrier frequency in Hz
+        Carrier frequency, Hz, positive, under ``sample_rate/2``.
     sample_rate : float
-        Sample frequency in Hz
+        Sample rate, Hz, positive, a whole multiple of ``chip_rate``.
     chip_rate : float
-        Chip rate (symbols per second)
+        Chips per second, positive.
 
     Returns
     -------
-    s : ndarray
-        BPSK modulated signal
+    ndarray
+        The signal, ``len(chips) * sample_rate/chip_rate`` samples.
 
-    Notes
-    -----
-    Each binary symbol (chip) is represented by a sinusoid of length
-    samples_per_chip. The phase is 0 for +1, π for -1.
+    Raises
+    ------
+    ConfigurationError
+        ``frequency.above_nyquist``, ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: a chip not +1 or
+        -1 (0 would be on-off keying), ``sample_rate/chip_rate`` not whole.
 
-    One chip-length carrier is built once and replicated, so the carrier phase
-    **restarts at zero in every chip** (as in the ``bpsk.m`` original). The
-    result is phase-continuous across chip boundaries only when ``fc`` is an
-    integer multiple of ``chip_rate``; otherwise each boundary carries a
-    phase step that widens the transmitted spectrum.
-
-    Chip values outside {-1, +1} (a 0-valued chip emits silence — on-off
-    keying, not BPSK) and a carrier at or above ``sample_rate/2`` raise
-    :class:`~uacpy.core.exceptions.ConfigurationError`.
+    See Also
+    --------
+    m_sequence : A chip sequence to modulate.
+    make_mseq_probe : A full m-sequence sounding probe.
 
     Examples
     --------
-    >>> # Binary sequence
-    >>> bits = np.array([1, -1, 1, 1, -1, 1])
-    >>>
-    >>> # BPSK modulation
-    >>> fc = 12000  # 12 kHz carrier
-    >>> sample_rate = 48000  # 48 kHz sample rate
-    >>> chip_rate = 3000  # 3k chips/sec
-    >>> s = bpsk_modulate(bits, fc, sample_rate=sample_rate,
-    ...                   chip_rate=chip_rate)
-
-    References
-    ----------
-    Original MATLAB code by Michael B. Porter, April 2000
+    >>> import numpy as np
+    >>> from uacpy.acoustic_signal import bpsk_modulate
+    >>> bpsk_modulate(np.array([1, -1, 1]), 12000.0, sample_rate=48000.0,
+    ...               chip_rate=3000.0).shape
+    (48,)
     """
     sample_rate = require_positive_finite_scalar(
         sample_rate, "bpsk_modulate", "sample_rate", " Hz")
@@ -810,54 +728,45 @@ _MSEQ_FEEDBACK = {
 
 
 def m_sequence(n_register: int, taps=None) -> np.ndarray:
-    """
-    Maximal-length sequence (m-sequence) of ``2**n_register - 1`` chips ±1.
+    """Return a maximal-length sequence (m-sequence) of ``2**n_register - 1`` chips of +/-1.
 
-    M-sequences are pseudorandom binary sequences with a two-valued periodic
-    autocorrelation, used as coded sonar probes and as spreading codes.
+    Two-valued periodic autocorrelation (``N`` at lag 0, -1 elsewhere). The
+    register starts from one fixed seed, so a call is reproducible; chips
+    map ``s = 1 - 2*bit``.
 
     Parameters
     ----------
     n_register : int
-        Number of shift-register stages ``n``; the sequence has ``2**n - 1``
-        chips. With ``taps=None``, ``2 <= n <= 15``.
+        Shift-register stages ``n``, at least 2; 2 to 15 with ``taps=None``.
     taps : sequence of int, optional
-        1-based feedback tap positions of the register, the recursion
-        ``a[k] = XOR over t in taps of a[k - t]`` — e.g. ``[5, 2]`` for
-        ``x**5 + x**3 + 1``. It must include ``n_register`` and describe a
-        primitive polynomial; a tap set whose period falls short of
-        ``2**n - 1`` is refused. ``None`` takes the primitive polynomial of
-        the Acoustics-Toolbox ``mseq.m`` table for that length.
+        1-based feedback positions, including ``n_register``, of a primitive
+        polynomial (``[5, 2]`` for ``x**5 + x**3 + 1``). Default is None: the
+        Acoustics Toolbox ``mseq.m`` polynomial.
 
     Returns
     -------
     ndarray
-        ``2**n_register - 1`` chips of ±1 (float).
+        ``2**n_register - 1`` chips of +/-1, float, summing to -1.
 
-    Notes
-    -----
-    The register starts from the one seed every call uses — ``a[0] = 1``,
-    ``a[1..n-1] = 0`` — and the chips are ``a[1..2**n - 1]``, so the same
-    ``(n_register, taps)`` always gives the same sequence, and a spread and a
-    despread built from one call pair line up. The resulting sequence has:
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``n_register`` not an integer of at least 2, or past
+        15 without ``taps``, taps outside ``1..n`` or repeated, taps whose
+        period is not maximal.
 
-    - Length N = 2^n - 1
-    - Two-valued periodic autocorrelation (N at zero lag, -1 at every other
-      lag) — ideal for matched filtering
-    - Balanced to within one symbol: 2^(n-1) chips of -1 and 2^(n-1)-1 of +1,
-      so the sequence sums to -1 rather than 0
-
-    Chips use the standard BPSK mapping ``s = 1 - 2*bit`` (bit 0 → +1,
-    bit 1 → -1). The MATLAB ``mseq.m`` maps the opposite way
-    (``s(s == 0) = -1``, i.e. bit 1 → +1), so this sequence is the negative of
-    ``mseq.m``'s — the autocorrelation is unaffected.
+    See Also
+    --------
+    bpsk_modulate : Modulates it.
+    make_mseq_probe : A sounding probe from it.
 
     Examples
     --------
+    >>> import numpy as np
+    >>> from uacpy.acoustic_signal import m_sequence
     >>> s = m_sequence(5)
-    >>> print(f"Length: {len(s)} (should be 2^5-1 = 31)")
-    Length: 31 (should be 2^5-1 = 31)
-    >>> code = m_sequence(5, [5, 2])      # the same polynomial, explicit taps
+    >>> len(s), int(s.sum()), bool(np.array_equal(s, m_sequence(5, [5, 2])))
+    (31, -1, True)
     """
     try:
         n = int(n_register)
@@ -920,57 +829,46 @@ def m_sequence(n_register: int, taps=None) -> np.ndarray:
 
 def make_mseq_probe(freq_min: float, freq_max: float, duration: float, *,
                     sample_rate: float) -> np.ndarray:
-    """
-    Generate an m-sequence probe signal with BPSK modulation.
+    """Return an m-sequence channel-sounding probe: a leader, then repeated BPSK periods.
 
-    Creates a repeated m-sequence probe with a leader, suitable for
-    channel sounding experiments.
+    A 0.2 s silent leader, ``m_sequence(10)`` periods (1023 chips) at carrier
+    ``(freq_min + freq_max)/2`` and chip rate ``(freq_max - freq_min)/2``,
+    zero-padded, scaled to 0.95 of full scale.
 
     Parameters
     ----------
     freq_min : float
-        Minimum frequency in Hz
+        Lower band edge, Hz, ``>= 0``.
     freq_max : float
-        Maximum frequency in Hz
+        Upper band edge, Hz, above ``freq_min``.
     duration : float
-        Total duration in seconds, positional as on :func:`lfm_chirp`
+        Total duration, s, enough for the leader and one whole period.
     sample_rate : float
-        Sampling rate in Hz
+        Sample rate, Hz, positive.
 
     Returns
     -------
-    probe : ndarray
-        BPSK-modulated m-sequence probe signal
+    ndarray
+        The probe, ``round(duration * sample_rate)`` samples.
 
-    Notes
-    -----
-    The probe consists of:
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: a band out of order, carrier plus chip rate at
+        or past Nyquist, a chip under one whole sample count, a duration
+        shorter than the leader plus one period; the refusals of
+        :func:`bpsk_modulate`.
 
-    1. Leader (0.2 s of zeros)
-    2. Repeated m-sequence (``m_sequence(10)``, length 1023)
-    3. BPSK modulation at center frequency fc = (freq_min + freq_max) / 2
-    4. Zero-padding to duration
-
-    Chip rate is (freq_max - freq_min) / 2: a rectangular chip of duration ``T_chip``
-    has a sinc spectrum whose first nulls sit at ``+/- 1/T_chip``, so a chip
-    rate of half the requested width fills ``[freq_min, freq_max]`` between those
-    nulls. Output is normalized to 0.95 of full scale and is exactly
-    ``round(duration * sample_rate)`` samples long.
-
-    Raises :class:`~uacpy.core.exceptions.ConfigurationError` if ``duration`` is
-    too short to hold the leader plus one full m-sequence period — a partial
-    period would lose the two-valued autocorrelation the probe exists for, so
-    increase ``duration`` or widen ``freq_max - freq_min`` to raise the chip rate.
-
-    Translated from OALIB makemseq.m by mbp (vendored as
-    ``third_party/Acoustics-Toolbox/Matlab/waveforms/makemseq.m``).
+    See Also
+    --------
+    m_sequence : The code it repeats.
+    bpsk_modulate : The modulation.
 
     Examples
     --------
-    >>> # Generate 10-second probe, 1-2 kHz
-    >>> probe = make_mseq_probe(1000, 2000, 10.0, sample_rate=10000)
-    >>> print(f"Probe length: {len(probe)} samples")
-    Probe length: 100000 samples
+    >>> from uacpy.acoustic_signal import make_mseq_probe
+    >>> len(make_mseq_probe(1000.0, 2000.0, 10.0, sample_rate=10000.0))
+    100000
     """
     lead_time = MSEQ_PROBE_LEAD_TIME
     sample_rate = require_positive_finite_scalar(
@@ -1057,63 +955,67 @@ def make_mseq_probe(freq_min: float, freq_max: float, duration: float, *,
 def synthesize_noise_from_psd(psd, frequencies, duration=1, *,
                               nfft=NOISE_SYNTH_DEFAULT_NFFT, sample_rate=None, method='linear',
                               rng=None):
-    """
-    Spectral Synthesis of Random Processes.
+    """Return a noise realisation whose one-sided PSD matches a target ``psd(frequencies)``.
 
-    Generate a time-domain noise realisation whose one-sided PSD matches a
-    user-supplied target ``psd(frequencies)``. The target is resampled onto the
-    FFT-native frequency grid ``f_k = k * sample_rate / nfft`` before synthesis,
-    so ``frequencies`` may be uniform, log-spaced, or coarse (e.g. Wenz curves).
+    The target is resampled onto the FFT grid ``k*sample_rate/nfft``, so
+    ``frequencies`` may be uneven or coarse (a Wenz curve).
 
     Parameters
     ----------
     psd : array_like
-        One-sided power spectral density in U²/Hz, ``U`` the unit of the
-        output signal (Pa²/Hz for a pressure). Length ≥ 2, finite and
-        non-negative.
+        One-sided PSD, U²/Hz for an output in U (Pa²/Hz for pressure), at
+        least 2 points, finite and non-negative.
     frequencies : array_like
-        Frequency array in Hz, strictly increasing. Need not be uniform.
-    duration : float
-        Duration of the generated signal in seconds. Default 1 (uacpy
-        guidance).
+        Frequencies of ``psd``, Hz, strictly increasing, of its length.
+    duration : float, optional
+        Duration, s, positive. Default is 1.
     nfft : int, optional
-        IFFT chunk size, used as given: any even integer of at least 4
-        (the frequency resolution of the synthesis is ``sample_rate/nfft``).
-        Default 65536 (uacpy guidance). An odd length is refused: the
-        synthesis holds the last one-sided bin real as the Nyquist bin,
-        which only an even length has.
+        IFFT chunk size, even and at least 4; the resolution is
+        ``sample_rate/nfft``. Default is 65536.
     sample_rate : float, optional
-        Output sample rate in Hz. Unset, ``2*frequencies[-1]``, the lowest
-        rate that holds the whole target (uacpy guidance), its top point on
-        Nyquist. Target power above
-        ``sample_rate/2`` cannot be synthesised: it is dropped with a warning
-        naming the fraction of band power lost, and a target lying entirely
-        above it raises.
+        Output sample rate, Hz. Default is None: ``2*frequencies[-1]``.
     method : {'linear', 'log', 'pchip', 'nearest'}, optional
-        How to resample ``psd(frequencies)`` onto the FFT-native grid. ``'log'``
-        interpolates ``log10(psd)`` vs ``log10(f)`` — recommended for
-        broadband PSDs spanning many decades. Frequencies outside
-        ``[frequencies[0], frequencies[-1]]`` are set to zero.
+        Resampling of the target; ``'log'`` (log PSD on log f, positive values
+        only) suits many decades. Zero outside ``frequencies``. Default is ``'linear'``.
     rng : numpy.random.Generator, optional
-        Random generator for the spectral draw. Pass a seeded generator for a
-        reproducible realisation.
+        Generator of the random draw; seed one for a reproducible
+        realisation. Default is None: a fresh ``np.random.default_rng()``.
 
     Returns
     -------
     t : ndarray
-        Time array in seconds, ``arange(n) / sample_rate`` — with the default
-        rate, ``sample_rate = 2*frequencies[-1]``.
+        Sample times, s, ``arange(n)/sample_rate``.
     x : ndarray
-        Generated signal array of ``n = round(duration*sample_rate)``
-        samples.
+        The signal, ``n = round(duration*sample_rate)`` samples.
+
+    Raises
+    ------
+    ConfigurationError
+        ``rng.not_a_generator``, ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: arrays not 1-D of one
+        length, under 2 points, a negative or non-finite PSD, frequencies not
+        increasing or all at or past Nyquist, an odd or small ``nfft``, under
+        one sample, an unknown ``method``, ``'log'`` on a non-positive value.
+
+    Warns
+    -----
+    NumericsWarning
+        Target power above ``sample_rate/2``, dropped; the fraction lost named.
+
+    See Also
+    --------
+    make_bandlimited_noise : A flat band at a level.
+    welch : Checks the result's spectrum.
 
     Examples
     --------
     >>> import numpy as np
+    >>> from uacpy.acoustic_signal import synthesize_noise_from_psd
     >>> f = np.logspace(0, 4, 64)
-    >>> psd = 1e-6 / (1 + (f / 100) ** 2)
-    >>> t, x = synthesize_noise_from_psd(psd, f, duration=10,
-    ...                                  sample_rate=40_000, method='log')
+    >>> t, x = synthesize_noise_from_psd(1e-6 / (1 + (f / 100) ** 2), f,
+    ...                                  sample_rate=40000.0, method='log',
+    ...                                  rng=np.random.default_rng(0))
+    >>> x.shape
+    (40000,)
     """
     psd = np.asarray(psd, dtype=float)
     frequencies = np.asarray(frequencies, dtype=float)
@@ -1145,7 +1047,11 @@ def synthesize_noise_from_psd(psd, frequencies, duration=1, *,
         sample_rate, "synthesize_noise_from_psd", "sample_rate", " Hz")
     # The synthesis grid stops at sample_rate/2, so target power above it
     # cannot be drawn: all of it is a refusal, part of it a warning naming
-    # the fraction lost.
+    # the fraction lost. The target's power is its bin sum (integrate_psd's)
+    # over the band the synthesis draws, from its first sample to its last:
+    # unset, sample_rate puts that last sample on Nyquist and drops nothing.
+    # The part lost is the band from sample_rate/2 (above the first sample,
+    # or the refusal below) to the last sample.
     nyquist = sample_rate / 2.0
     if frequencies[0] >= nyquist:
         raise ConfigurationError(
@@ -1155,11 +1061,11 @@ def synthesize_noise_from_psd(psd, frequencies, duration=1, *,
             remediation=f"Raise sample_rate above {2 * frequencies[-1]:g} Hz, or leave "
                         f"it unset (2*frequencies[-1]).")
     if frequencies[-1] > nyquist * (1.0 + _ON_NYQUIST_RTOL):
-        total = np.trapezoid(psd, frequencies)
-        above = frequencies > nyquist
-        f_above = np.concatenate(([nyquist], frequencies[above]))
-        p_above = np.concatenate(([np.interp(nyquist, frequencies, psd)], psd[above]))
-        dropped = np.trapezoid(p_above, f_above)
+        who = "synthesize_noise_from_psd"
+        total = _integrate_psd(psd, frequencies, frequencies[0],
+                               frequencies[-1], -1, who=who)
+        dropped = _integrate_psd(psd, frequencies, nyquist, frequencies[-1],
+                                 -1, who=who)
         if dropped > 0:
             warnings.warn(
                 f"synthesize_noise_from_psd: frequencies reaches {frequencies[-1]:g} Hz, above "
@@ -1367,87 +1273,62 @@ def make_bandlimited_noise(
     n_channels: int = 1,
     rng=None
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """
-    Generate band-limited Gaussian noise, unit-RMS or at an absolute level.
+    """Return band-limited Gaussian noise, unit-RMS or at an absolute spectral level.
+
+    White noise through a zero-phase 4th-order Butterworth bandpass whose
+    single-pass -3 dB edges are ``fc +/- bandwidth/2``.
 
     Parameters
     ----------
     fc : float
-        Center frequency in Hz
+        Centre frequency, Hz, positive.
     bandwidth : float
-        Bandwidth in Hz
+        Bandwidth, Hz, positive; the band must lie strictly inside
+        ``(0, sample_rate/2)``.
     duration : float
-        Duration in seconds
+        Duration, s, positive.
     sample_rate : float
-        Sample rate in Hz
+        Sample rate, Hz, positive.
     psd_level_dB : float, optional
-        In-band one-sided power spectral density, in dB re ``ref**2``/Hz
-        (dB re 1 µPa²/Hz at the default ``ref``). ``None`` returns unit-RMS
-        noise instead.
+        In-band one-sided PSD, dB re ``ref**2``/Hz, finite. Default is None:
+        unit-RMS noise.
     ref : float, optional
-        Reference pressure (Pa) that ``psd_level_dB`` is stated against;
-        1 µPa by default, the underwater convention.
+        Reference pressure of ``psd_level_dB``, Pa. Default is 1e-06.
     n_channels : int, optional
-        Number of independent realisations. ``1`` returns a 1-D record;
-        more returns ``(n_samples, n_channels)`` — the layout
-        :func:`uacpy.io.read_wav` returns — with zero expected
-        cross-correlation between columns, which is what array-gain and
-        beamforming checks need.
+        Independent realisations, positive; more than 1 gives
+        ``(n_samples, n_channels)``, ``uacpy.io.read_wav``'s layout. Default is 1.
     rng : numpy.random.Generator, optional
-        Random generator for the white-noise draw. Pass a seeded generator for
-        a reproducible realisation.
+        Generator of the random draw; seed one for a reproducible
+        realisation. Default is None: a fresh ``np.random.default_rng()``.
 
     Returns
     -------
     time : ndarray
-        Sample times (s), ``np.arange(N)/sample_rate``.
+        Sample times, s, ``np.arange(N)/sample_rate``.
     noise : ndarray
-        ``round(duration*sample_rate)`` samples (the same count
-        ``lfm_chirp``, ``hfm_chirp`` and ``tone_burst`` return for the same
-        duration): unit RMS per channel when ``psd_level_dB`` is ``None``,
-        otherwise pressure in **Pa** whose in-band density is
-        ``psd_level_dB``.
+        ``round(duration*sample_rate)`` samples: unit RMS per channel, or Pa
+        at ``psd_level_dB``.
 
-    Notes
-    -----
-    White Gaussian noise is passed through a zero-phase (forward-backward,
-    ``sosfiltfilt``) 4th-order Butterworth bandpass whose single-pass -3 dB
-    edges are ``fc ± bandwidth/2`` (the filter type and order are uacpy
-    guidance), then scaled to unit RMS. The double pass
-    squares the power response, so ``fc ± bandwidth/2`` are the -6 dB points
-    of the result and its noise-equivalent bandwidth is about 0.90 ×
-    ``bandwidth`` (0.898 at ``fc=10`` kHz, ``bandwidth=2`` kHz,
-    ``sample_rate=48`` kHz).
+    Raises
+    ------
+    ConfigurationError
+        ``rng.not_a_generator``, ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: ``n_channels`` not a
+        positive integer, a non-finite ``psd_level_dB``, a band not inside
+        ``(0, sample_rate/2)``, a record too short for the filter's padding.
 
-    With ``psd_level_dB`` the unit-RMS record is scaled by
-    ``ref * sqrt(NEB * 10**(psd_level_dB/10))``, with NEB that
-    noise-equivalent bandwidth rather than the nominal ``bandwidth`` — a
-    level computed from ``bandwidth`` would sit about 0.5 dB off. Measured:
-    ``psd_level_dB=60`` at ``fc=10`` kHz, ``bandwidth=4`` kHz, 48 kHz, 4 s
-    reads 59.995 dB re 1 µPa²/Hz on a Welch estimate over the middle of the
-    band.
-
-    Placing a received signal at a source level is a separate multiply,
-    not a job of this function: a record ``x`` computed for a 0 dB source
-    (pressure re 1 m) becomes pressure in Pa at source level ``SL`` (dB re
-    1 µPa² m²) as ``x * REFERENCE_PRESSURE_WATER * 10**(SL/20)``, and the
-    noise adds to that. For noise set RELATIVE to a signal's own power, use
-    :func:`uacpy.comms.awgn`; for an arbitrary spectrum at an absolute
-    level, :func:`synthesize_noise_from_psd`.
+    See Also
+    --------
+    synthesize_noise_from_psd : Noise of any spectrum.
+    uacpy.comms.awgn : Noise relative to a signal's power.
 
     Examples
     --------
-    >>> t, noise = make_bandlimited_noise(10000.0, 5000.0, 1.0, sample_rate=48000.0)
-    >>> print(f"Generated {len(noise)} samples")
-    Generated 48000 samples
-
-    Received chirp plus noise at 60 dB re 1 µPa²/Hz, both in Pa:
-
-    >>> rng = np.random.default_rng(0)
-    >>> _, rx = lfm_chirp(8000.0, 12000.0, 1.0, sample_rate=48000.0)
-    >>> _, n = make_bandlimited_noise(10000.0, 4000.0, 1.0, sample_rate=48000.0,
-    ...                               psd_level_dB=60.0, rng=rng)
-    >>> noisy = rx * 1e-6 * 10 ** (150.0 / 20) + n
+    >>> import numpy as np
+    >>> from uacpy.acoustic_signal import make_bandlimited_noise
+    >>> t, n = make_bandlimited_noise(10000.0, 5000.0, 1.0, sample_rate=48000.0,
+    ...                               n_channels=2, rng=np.random.default_rng(0))
+    >>> n.shape, round(float(np.sqrt(np.mean(n[:, 0] ** 2))), 6)
+    ((48000, 2), 1.0)
     """
     sample_rate = require_positive_finite_scalar(
         sample_rate, "make_bandlimited_noise", "sample_rate", " Hz")

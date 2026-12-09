@@ -122,6 +122,28 @@ def great_circle_km(lat0, lon0, lat, lon):
     return 2.0 * EARTH_RADIUS_KM * np.arcsin(np.sqrt(d))
 
 
+def _require_one_great_circle(ang: float, who: str, parameter: str) -> None:
+    """Refuse endpoints a central angle ``ang`` (radians) apart that no single
+    great circle fixes: coincident (``transect.coincident_endpoints``), or
+    antipodal to within :data:`_ANTIPODAL_TOL_RAD`
+    (``transect.antipodal_endpoints``). ``who`` starts the refusal and
+    ``parameter`` names the argument that carries the endpoints."""
+    if ang == 0.0:
+        raise ConfigurationError(
+            f"{who}: the start and end coincide.",
+            remediation="Give the endpoints two distinct points.",
+            code='transect.coincident_endpoints', parameter=parameter)
+    if np.pi - ang < _ANTIPODAL_TOL_RAD:
+        raise ConfigurationError(
+            f"{who}: the endpoints are antipodal to within "
+            f"{(np.pi - ang) * EARTH_RADIUS:.1f} m, so no single great "
+            f"circle joins them.",
+            remediation="Move an endpoint away from the other's antipode, "
+                        "or split the path in two through an intermediate "
+                        "point.",
+            code='transect.antipodal_endpoints', parameter=parameter)
+
+
 def geodesic_waypoints(
     start: Coordinate, end: Coordinate, n_points: int,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -138,7 +160,9 @@ def geodesic_waypoints(
     Coincident endpoints, and endpoints antipodal to within
     :data:`_ANTIPODAL_TOL_RAD` (where infinitely many great circles join them
     and the slerp's ``1/sin(ang)`` returns waypoints that do not lie on the
-    reported ranges), raise :class:`ConfigurationError`.
+    reported ranges), raise :class:`ConfigurationError`
+    (``transect.coincident_endpoints``, ``transect.antipodal_endpoints``;
+    ``parameter='end'``).
     """
     if (isinstance(n_points, bool)
             or not isinstance(n_points, (int, np.integer)) or n_points < 2):
@@ -150,20 +174,7 @@ def geodesic_waypoints(
     lat2, lon2 = np.radians(as_coordinate(end))
 
     ang = central_angle(start, end)               # shared geodesic (haversine)
-    if ang == 0.0:
-        raise ConfigurationError(
-            "geodesic_waypoints: start and end coordinates coincide.",
-            remediation="Use a single-point fetch, or pass distinct endpoints.",
-        )
-    if np.pi - ang < _ANTIPODAL_TOL_RAD:
-        raise ConfigurationError(
-            f"geodesic_waypoints: the endpoints are antipodal to within "
-            f"{(np.pi - ang) * EARTH_RADIUS:.1f} m, so no single great "
-            f"circle joins them.",
-            remediation="Split the path into two transects through an "
-                        "intermediate waypoint, or move an endpoint away from "
-                        "the other's antipode.",
-        )
+    _require_one_great_circle(ang, 'geodesic_waypoints', 'end')
 
     f = np.linspace(0.0, 1.0, n_points)
     sin_ang = np.sin(ang)
@@ -179,6 +190,55 @@ def geodesic_waypoints(
     return lats, lons, ranges
 
 
+def _transect_bearings_deg(start: Coordinate, end: Coordinate, ranges, *,
+                           who: str = '_transect_bearings_deg') -> np.ndarray:
+    """Compass bearing (degrees from north toward east, in ``[0, 360)``) of
+    the direction of travel along the great circle ``start`` to ``end``, at
+    the surface distances ``ranges`` (m, any shape) from ``start``.
+
+    The geodesic is :func:`geodesic_waypoints`', a sphere of radius
+    :data:`EARTH_RADIUS`, so a bearing is consistent with the ranges of a
+    fetched transect. With ``a`` the unit vector of ``start`` and ``t`` the
+    unit tangent at ``a`` toward ``end``, the point at ``θ = r / R`` is
+    ``a cos θ + t sin θ`` and its tangent is ``-a sin θ + t cos θ``; the
+    bearing is the angle of that tangent from the local north toward the
+    local east. A range beyond the transect's length continues along the
+    same great circle. At a pole, where east and north are undefined, the
+    meridian through longitude 0 is taken as the reference.
+
+    Coincident endpoints and endpoints antipodal to within
+    :data:`_ANTIPODAL_TOL_RAD` raise :class:`ConfigurationError`, as in
+    :func:`geodesic_waypoints`, with the codes
+    ``transect.coincident_endpoints`` and ``transect.antipodal_endpoints``
+    (``parameter='transect'``: the endpoints are a result's ``transect``,
+    which its caller can replace); ``who`` starts the refusal.
+    """
+    ang = central_angle(start, end)
+    _require_one_great_circle(ang, who, 'transect')
+    lat1, lon1 = np.radians(as_coordinate(start))
+    lat2, lon2 = np.radians(as_coordinate(end))
+    a = np.array([np.cos(lat1) * np.cos(lon1), np.cos(lat1) * np.sin(lon1),
+                  np.sin(lat1)])
+    b = np.array([np.cos(lat2) * np.cos(lon2), np.cos(lat2) * np.sin(lon2),
+                  np.sin(lat2)])
+    t = (b - a * np.cos(ang)) / np.sin(ang)
+    theta = np.asarray(ranges, dtype=float)[..., np.newaxis] / EARTH_RADIUS
+    point = a * np.cos(theta) + t * np.sin(theta)
+    tangent = -a * np.sin(theta) + t * np.cos(theta)
+    px, py, pz = point[..., 0], point[..., 1], point[..., 2]
+    horizontal = np.hypot(px, py)
+    at_pole = horizontal < 1e-12
+    safe = np.where(at_pole, 1.0, horizontal)
+    cos_lon = np.where(at_pole, 1.0, px / safe)
+    sin_lon = np.where(at_pole, 0.0, py / safe)
+    tx, ty, tz = tangent[..., 0], tangent[..., 1], tangent[..., 2]
+    east = -tx * sin_lon + ty * cos_lon
+    north = -pz * (tx * cos_lon + ty * sin_lon) + horizontal * tz
+    bearing = np.degrees(np.arctan2(east, north)) % 360.0
+    # A tiny negative angle wraps to exactly 360.0 in floating point.
+    return np.where(bearing >= 360.0, 0.0, bearing)
+
+
 def great_circle_midpoint(start: Coordinate, end: Coordinate) -> Coordinate:
     """The point halfway along the great circle from ``start`` to ``end``.
 
@@ -186,17 +246,14 @@ def great_circle_midpoint(start: Coordinate, end: Coordinate) -> Coordinate:
     :func:`geodesic_waypoints` places at the middle of the path. Coincident
     endpoints return that point as given; endpoints antipodal to within
     :data:`_ANTIPODAL_TOL_RAD`, which no single great circle joins, are
-    refused.
+    refused (``transect.antipodal_endpoints``, ``parameter='end'``).
     """
     lat1, lon1 = as_coordinate(start)
     lat2, lon2 = as_coordinate(end)
     if (lat1, lon1) == (lat2, lon2):
         return lat1, lon1
-    if np.pi - central_angle(start, end) < _ANTIPODAL_TOL_RAD:
-        raise ConfigurationError(
-            "great_circle_midpoint: the endpoints are antipodal, so no single "
-            "great circle joins them.",
-            remediation="Move an endpoint away from the other's antipode.")
+    _require_one_great_circle(central_angle(start, end),
+                              'great_circle_midpoint', 'end')
     la1, lo1, la2, lo2 = np.radians([lat1, lon1, lat2, lon2])
     x = np.cos(la1) * np.cos(lo1) + np.cos(la2) * np.cos(lo2)
     y = np.cos(la1) * np.sin(lo1) + np.cos(la2) * np.sin(lo2)

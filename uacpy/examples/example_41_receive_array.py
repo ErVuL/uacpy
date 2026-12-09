@@ -69,7 +69,7 @@ fig, axes = plt.subplots(1, 3, figsize=(16, 4.4))
 
 # ── 1. what the array hears, against what the waveguide can send ────────
 ax = axes[0]
-scan = beamform_field(field, elements, angles, FREQ, sound_speed=C_REF)
+scan = beamform_field(field, angles, sound_speed=C_REF)
 theta_max = float(mode_angles.max())     # no trapped arrival is steeper
 ax.axvspan(-theta_max, theta_max, color='C3', alpha=0.10,
            label=f'trapped-mode fan (±{theta_max:.1f}°)')
@@ -82,7 +82,7 @@ ax.legend(fontsize=8, loc='lower right')
 # ── 2. shading: beamwidth against sidelobes ─────────────────────────────
 ax = axes[1]
 for name, style in (('boxcar', 'C0-'), ('hann', 'C1-'), ('hamming', 'C2--')):
-    shaded = beamform_field(field, elements, angles, FREQ, sound_speed=C_REF,
+    shaded = beamform_field(field, angles, sound_speed=C_REF,
                             weights=shading_taper(n_el, name))
     b = power_to_dB(shaded.power / shaded.power.max(), ref=1.0)
     out = np.abs(angles) > theta_max + 2.0     # sidelobes: outside the fan
@@ -94,8 +94,8 @@ ax.legend(fontsize=8, loc='lower right')
 # ── 3. element spacing: the grating lobe (same aperture, spacing λ) ─────
 ax = axes[2]
 coarse = elements[::2]
-aliased = beamform_field(np.asarray(field.data)[::2], coarse, angles, FREQ,
-                         sound_speed=C_REF)
+aliased = beamform_field(np.asarray(field.data)[::2], angles, positions=coarse,
+                         frequency=FREQ, sound_speed=C_REF)
 scan.plot(ax=ax, color='C0', lw=1.3, label=f'{HALF:.2f} m spacing (λ/2)')
 aliased.plot(ax=ax, color='C3', lw=1.3, alpha=0.85,
              label=f'{2 * HALF:.2f} m spacing (λ) — aliased')
@@ -108,8 +108,7 @@ fig.savefig(OUT / 'example_41_beam_response.png', dpi=140,
 plt.close(fig)
 
 # ── 4. SNR per look angle, and the beam power inside the fan ────────────
-snr = scan.snr_dB(source_level_dB=SOURCE_LEVEL_dB,
-                  noise_level_dB=NOISE_LEVEL_dB)               # (n_angles,)
+snr = scan.snr_dB(NOISE_LEVEL_dB)       # SL: the Source's, carried by the Field
 print(f"peak beam at {angles[int(np.nanargmax(snr))]:+.1f} deg, "
       f"SNR {np.nanmax(snr):.1f} dB (SL {SOURCE_LEVEL_dB:g}, "
       f"NL {NOISE_LEVEL_dB:g} per element)")

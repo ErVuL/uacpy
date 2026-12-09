@@ -265,62 +265,67 @@ def fetch_bathy(
     timeout: float = 30.0,
     verbose: Union[bool, str] = False,
 ) -> float:
-    """Water depth (m, positive down) at a single point.
+    """Fetch the water depth at one point, m, positive down.
+
+    The value is raw, with no provenance: :func:`fetch_environment` returns the
+    ``Bathymetry`` carrier that records it in ``.data_sources``.
 
     Parameters
     ----------
-    point : (lat, lon)
-        Latitude and longitude in decimal degrees (WGS84).
+    point : (float, float)
+        ``(lat, lon)``, decimal degrees (WGS84).
     source : str or sequence of str, optional
-        The catalogue ids ``fetch_environment`` uses. ``'gebco'`` (default)
-        samples the installed GEBCO 2025 grid (``install.sh --data gebco``)
-        and falls back to OpenTopoData's GEBCO online when it is not
-        installed — cache-first, like ``fetch_environment``; ``'gmrt'``
-        queries the GMRT multibeam synthesis (higher resolution where
-        surveyed, CC-BY, live); ``'emodnet_dtm'`` the EMODnet Bathymetry DTM
-        (~115 m, European seas + Caribbean only, CC-BY, live); ``'local'``
-        the installed GEBCO grid only (offline, no rate limit). ``'auto'``
-        (EMODnet DTM, else GMRT, else GEBCO) or a sequence of ids is a
-        chain: the first source that answers wins, each cached first — the
-        rule ``fetch_environment(bathymetry_sources=)`` resolves by.
+        ``'gebco'`` (installed grid, else OpenTopoData), ``'gmrt'`` (live),
+        ``'emodnet_dtm'`` (live, European seas and Caribbean), ``'local'``
+        (installed grid only), ``'auto'`` (EMODnet DTM, GMRT, GEBCO) or a
+        sequence: the first that answers wins, each cached first. Default is
+        ``'gebco'``.
     dataset : str, optional
-        OpenTopoData dataset name, read by ``'gebco'``'s online fallback
-        only. Default ``'gebco2020'``; another value gives a
-        ``FallbackWarning`` naming it when another backend answers.
+        OpenTopoData dataset, read by the ``'gebco'`` online fallback only.
+        Default is ``'gebco2020'``.
     base_url : str, optional
-        The address of the live service the source reads (a mirror or a
-        self-hosted instance): the OpenTopoData service root for
-        ``'gebco'``'s online fallback, the GMRT services root (under which
-        ``PointServer`` and ``GridServer`` hang) for ``'gmrt'``, the ERDDAP
-        griddap root for ``'emodnet_dtm'``. ``None`` (default) reads the
-        service's module constant (:data:`DEFAULT_BASE_URL`,
-        ``uacpy.data.gmrt_live.POINT_URL`` / ``GRID_URL``,
-        ``uacpy.data.emodnet_bathy_live.ERDDAP_URL``). Refused with a source
-        that reads no live service (``'local'``), and with one that reads
-        more than one (``'auto'``, a sequence of live ids): the three
-        services take different requests, so one address cannot serve them
-        all, and which of them it is meant for would be a guess. When the
-        installed grid answers no live service is contacted, and a set
-        ``base_url`` gives a ``FallbackWarning`` saying so.
+        Root of the one live service the source reads (OpenTopoData, GMRT,
+        the EMODnet ERDDAP), for a mirror. Default is None: the module's own
+        address.
     timeout : float, optional
-        Per-request network timeout in seconds.
+        Network timeout of each request, s. Default is 30.0.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
 
     Returns
     -------
     float
-        Depth in metres, suitable for ``Environment(bathymetry=depth)``.
+        Depth, m, ready for ``Environment(bathymetry=depth)``.
 
     Raises
     ------
+    ConfigurationError
+        Without a code: an unknown source; a ``base_url`` with a source that
+        reads no live service (``'local'``) or several (``'auto'``, a sequence
+        of live ids).
     DataFetchError
-        The service is unreachable/erroring, or the point is on land
-        (non-negative elevation, i.e. no water column).
+        The service fails or errs, or the point is on land (elevation at or
+        above 0).
 
-    The value is raw and carries no provenance;
-    :func:`uacpy.data.fetch_environment` (its ``Bathymetry``) returns the
-    carrier that records it in ``.data_sources``.
+    Warns
+    -----
+    FallbackWarning
+        A ``base_url`` or ``dataset`` the answering backend did not read; the
+        land check skipped when GEBCO cannot be reached.
+
+    See Also
+    --------
+    fetch_bathy_transect : The depth along a great circle.
+    fetch_bathy_grid : The depth on a latitude-longitude grid.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> depth = uacpy.data.fetch_bathy(
+    ...     (45.6, -6.2), source='local')  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['gebco'].name
+    'GEBCO grid'
     """
     return _cache_first(source, lambda backend: _fetch_bathy_backend(
         point, backend=backend, dataset=dataset, base_url=base_url,
@@ -409,48 +414,80 @@ def fetch_bathy_transect(
     timeout: float = 30.0,
     verbose: Union[bool, str] = False,
 ) -> np.ndarray:
-    """Range-dependent bathymetry along the great-circle ``start``→``end``.
+    """Fetch the depth along the great circle ``start`` to ``end``.
 
-    Samples evenly spaced (in distance) along the geodesic and returns an
-    ``(n, 2)`` array of ``[range, depth]`` with ``range`` measured from
-    ``start`` — exactly the shape consumed by ``Environment(bathymetry=...)``
-    for range-dependent runs. :func:`bathy_transect_sampling` resolves ``n``.
+    Samples evenly spaced in distance, raw, with no provenance.
 
     Parameters
     ----------
-    start, end : (lat, lon)
-        Endpoint coordinates in decimal degrees (WGS84).
-    n_points : int or 'auto', optional
-        Number of samples (≥2), used as given. ``None`` (default): 50
-        (uacpy guidance), within ``max_points`` when that is set.
-        ``'auto'`` targets GEBCO native resolution (see
-        :func:`bathy_transect_sampling`).
+    start, end : (float, float)
+        Transect endpoints ``(lat, lon)``, decimal degrees; ranges run from
+        ``start``.
+    n_points : int or {'auto'}, optional
+        Samples, at least 2; ``'auto'`` targets GEBCO's native resolution.
+        Default is None: 50 (uacpy guidance), within ``max_points``.
     max_points : int, optional
-        The sampling budget: an ``'auto'`` native count above it takes this
-        many samples, with a ``FallbackWarning``. ``None`` (default) is 1000
-        for ``'auto'`` (uacpy guidance). An explicit ``n_points`` above an
-        explicit ``max_points`` is refused (the two contradict each
-        other).
-    source, dataset, base_url, timeout, verbose
-        See :func:`fetch_bathy`.
+        An ``'auto'`` native count above it takes this many; an explicit
+        ``n_points`` above an explicit ``max_points`` is refused. Default is
+        None: 1000 for ``'auto'`` (uacpy guidance).
+    source : str or sequence of str, optional
+        ``'gebco'`` (installed grid, else OpenTopoData), ``'gmrt'`` (live),
+        ``'emodnet_dtm'`` (live, European seas and Caribbean), ``'local'``
+        (installed grid only), ``'auto'`` (EMODnet DTM, GMRT, GEBCO) or a
+        sequence: the first that answers wins, each cached first. Default is
+        ``'gebco'``.
+    dataset : str, optional
+        OpenTopoData dataset, read by the ``'gebco'`` online fallback only.
+        Default is ``'gebco2020'``.
+    base_url : str, optional
+        Root of the one live service the source reads (OpenTopoData, GMRT,
+        the EMODnet ERDDAP), for a mirror. Default is None: the module's own
+        address.
+    timeout : float, optional
+        Network timeout of each request, s. Default is 30.0.
+    verbose : bool or str, optional
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
 
     Returns
     -------
     numpy.ndarray
-        Shape ``(n, 2)``: column 0 range (m), column 1 depth (m), where ``n``
-        is the resolved sample count.
+        ``(n, 2)``: range from ``start`` and depth, m, as
+        ``Environment(bathymetry=)`` reads.
 
     Raises
     ------
     ConfigurationError
-        ``n_points < 2``, ``n_points > max_points`` (both given), or the two
-        endpoints coincide.
+        ``transect.coincident_endpoints``, ``transect.antipodal_endpoints``
+        (``end``); without a code: an ``n_points`` not a count of at least 2,
+        or above an explicit ``max_points``; an unknown source; a ``base_url``
+        with a source that reads no live service (``'local'``) or several
+        (``'auto'``, a sequence of live ids).
     DataFetchError
-        The service fails, or any sampled point falls on land.
+        The service fails, or a sampled point is on land.
 
-    The value is raw and carries no provenance;
-    :func:`uacpy.data.fetch_environment` (its ``Bathymetry``) returns the
-    carrier that records it in ``.data_sources``.
+    Warns
+    -----
+    FallbackWarning
+        An ``'auto'`` native count above the budget, taken at the budget; a
+        ``base_url`` or ``dataset`` not read.
+    IOWarning
+        Over 100 waypoints from a one-point-per-request live service
+        (``'gmrt'``, ``'emodnet_dtm'``).
+
+    See Also
+    --------
+    bathy_transect_sampling : The waypoints, without fetching.
+    fetch_bathy : One point.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> A, B = (45.0, -6.0), (45.0, -5.0)
+    >>> uacpy.data.bathy_transect_sampling(A, B)['n_points']
+    50
+    >>> profile = uacpy.data.fetch_bathy_transect(
+    ...     A, B, source='local')  # doctest: +SKIP
     """
     return _cache_first(source, lambda backend: _fetch_bathy_transect_backend(
         start, end, backend=backend, n_points=n_points, max_points=max_points,
@@ -555,30 +592,49 @@ def bathy_transect_sampling(
     n_points: Union[int, str, None] = None,
     max_points: Optional[int] = None,
 ) -> dict:
-    """Resolve how many bathymetry samples a transect would take, and where,
-    without fetching. Returns ``{'n_points', 'native_points', 'lats', 'lons',
-    'ranges'}``; ``native_points`` is the native-resolution count, which is
-    what :func:`fetch_bathy_transect` warns about when the budget of
-    ``'auto'`` binds.
+    """Resolve where a bathymetry transect would sample, without fetching.
 
-    Bathymetry is continuous, so ``'auto'`` targets GEBCO native resolution
-    (``length / GEBCO_NATIVE_KM``) bounded by ``max_points`` — there is no
-    duplicate-collapse step (cf. :func:`ssp_transect_sampling`). This is where
-    :func:`fetch_bathy_transect` resolves its sampling, with the same
-    defaults, so the two agree for the same arguments.
+    The rule :func:`fetch_bathy_transect` resolves by, with the same defaults.
+    ``'auto'`` targets GEBCO native resolution, bounded by ``max_points``.
 
     Parameters
     ----------
-    start, end : (lat, lon)
-        Transect endpoints in decimal degrees.
-    n_points : int or 'auto', optional
-        Samples, used as given, or ``'auto'`` for GEBCO native resolution.
-        ``None`` (default): 50 (uacpy guidance), within ``max_points`` when
-        that is set.
+    start, end : (float, float)
+        Transect endpoints ``(lat, lon)``, decimal degrees; ranges run from
+        ``start``.
+    n_points : int or {'auto'}, optional
+        Samples, used as given, or ``'auto'``. Default is None: 50 (uacpy
+        guidance), within ``max_points``.
     max_points : int, optional
-        The sampling budget; ``None`` (default) is 1000 for ``'auto'``
-        (uacpy guidance). An explicit ``n_points`` above an explicit
-        ``max_points`` is refused.
+        The waypoints ``'auto'`` probes; an explicit ``n_points`` above an
+        explicit ``max_points`` is refused. Default is None: 1000 for
+        ``'auto'`` (uacpy guidance).
+
+    Returns
+    -------
+    dict
+        ``'n_points'``, ``'native_points'`` (the native-resolution count),
+        ``'lats'``, ``'lons'`` and ``'ranges'`` (m).
+
+    Raises
+    ------
+    ConfigurationError
+        ``transect.coincident_endpoints``, ``transect.antipodal_endpoints``
+        (``end``); without a code: an ``n_points`` not a count of at least 2,
+        or above an explicit ``max_points``.
+
+    See Also
+    --------
+    fetch_bathy_transect : The fetch it plans.
+    ssp_transect_sampling : The plan of a sound-speed transect.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> plan = uacpy.data.bathy_transect_sampling(
+    ...     (45.0, -6.0), (45.0, -5.0), n_points='auto')
+    >>> plan['n_points'], plan['native_points']
+    (176, 176)
     """
     return _bathy_transect_sampling(start, end, n_points=n_points,
                                     max_points=max_points,
@@ -607,23 +663,38 @@ def _bathy_transect_sampling(start, end, *, n_points, max_points, who):
 
 @dataclass(frozen=True, eq=False)
 class BathyGrid(ExportRecord):
-    """Bathymetry on a regular lat/lon grid, as :func:`fetch_bathy_grid`
-    returns it.
+    """Bathymetry on a regular latitude-longitude grid.
 
-    Attributes
+    What :func:`fetch_bathy_grid` returns; ``plot`` draws it as a map.
+
+    Parameters
     ----------
     lats : ndarray
-        Latitudes (decimal degrees), ascending, shape ``(n_lat,)``.
+        Latitudes, decimal degrees, ascending, shape ``(n_lat,)``.
     lons : ndarray
-        Longitudes (decimal degrees), eastward from the range's first end,
+        Longitudes, decimal degrees, eastward from the range's first end,
         shape ``(n_lon,)``.
     depths : ndarray
-        Seafloor depth (m, positive down), shape ``(n_lat, n_lon)``; land
-        cells are ``NaN``.
-    provenance : DataProvenance or None
-        The catalogue record of the dataset the grid was sampled from, which
-        :func:`fetch_bathy_grid` always sets. ``None`` is user-supplied data:
-        no catalogue source, so no credit is drawn.
+        Seafloor depth, m, positive down, shape ``(n_lat, n_lon)``; land
+        cells are NaN.
+    provenance : DataProvenance, optional
+        The dataset's catalogue record, which :func:`fetch_bathy_grid` always
+        sets. Default is None: data of your own, no credit drawn.
+
+    See Also
+    --------
+    fetch_bathy_grid : What builds it.
+    uacpy.plot.plot_bathymetry_map : Its figure.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> grid = uacpy.data.BathyGrid(
+    ...     lats=np.array([45.0, 46.0]), lons=np.array([-6.0, -5.0]),
+    ...     depths=np.array([[100.0, 200.0], [np.nan, 50.0]]))
+    >>> grid.depths.shape
+    (2, 2)
     """
 
     lats: np.ndarray
@@ -638,12 +709,25 @@ class BathyGrid(ExportRecord):
     _plotter = 'plot_bathymetry_map'
 
     def plot(self, ax=None, **kwargs):
-        """Draw the grid as a geographic map; returns ``(fig, ax)``.
+        """Draw the grid as a geographic map.
 
-        The record's own view, :func:`uacpy.plot.plot_bathymetry_map` handed
-        the record whole (its credit names ``provenance``). ``ax`` draws into
-        an existing Axes; the remaining ``kwargs`` are that plotter's
-        (``transect=``, ``basemap=``, ``contours=`` …).
+        With :func:`uacpy.plot.plot_bathymetry_map`; its credit names
+        ``provenance``.
+
+        Parameters
+        ----------
+        ax : matplotlib.axes.Axes, optional
+            Axes to draw into. Default is None: a new figure.
+        **kwargs
+            Keywords of :func:`~uacpy.plot.plot_bathymetry_map`, such as
+            ``transect=``, ``basemap=``, ``contours=``.
+
+        Returns
+        -------
+        fig : matplotlib.figure.Figure
+            The figure.
+        ax : matplotlib.axes.Axes
+            The axes drawn in.
         """
         return plotter('plot_carrier')(self, ax=ax, **kwargs)
 
@@ -725,55 +809,69 @@ def fetch_bathy_grid(
     timeout: float = 60.0,
     verbose: Union[bool, str] = False,
 ) -> BathyGrid:
-    """Bathymetry on a regular lat/lon grid (batched GEBCO fetch).
+    """Fetch the depth on an ``n_lat`` by ``n_lon`` latitude-longitude grid.
 
-    Samples an ``n_lat × n_lon`` grid spanning ``lat_range`` × ``lon_range`` and
-    returns a :class:`BathyGrid`: ``lats``, ``lons`` and ``depths``, an
-    ``(n_lat, n_lon)`` array in metres (positive down), with the ``source``
-    dataset's provenance. **Land cells are ``NaN``** (so coastlines map
-    cleanly) — unlike the point/transect fetchers, which raise on land.
-
-    ``lats`` is **ascending** for every source, whatever order ``lat_range``
-    was given in; ``lons`` runs eastward from ``lon_range[0]`` (an end west of
-    the start crosses the antimeridian on ``'gebco'`` and ``'local'``, while
-    ``'gmrt'``/``'emodnet_dtm'`` reject such a range).
-
-    ``source='gebco'`` reads the installed GEBCO grid, else OpenTopoData's
-    GEBCO online; online, points are fetched in chunks of ≤100 (the
-    OpenTopoData per-call cap), so a default 50×50 grid is 25 requests; the
-    public host allows ≤1000 requests/day at ≤1/s, so very large grids need a
-    self-hosted ``base_url=`` or ``source='local'`` (the install-time GEBCO
-    grid, which has no request cap). The grid's ``provenance.data_date``
-    names the vintage read: the installed grid's release (e.g.
-    ``'GEBCO_2025'``) or ``'gebco2020 via OpenTopoData'``, as the GEBCO
-    citation asks.
+    Land cells are NaN (the point and transect fetchers raise there);
+    ``lats`` is ascending, ``lons`` runs eastward from ``lon_range[0]``.
 
     Parameters
     ----------
     lat_range, lon_range : (float, float)
-        The grid's latitude and longitude spans (deg).
-    n_lat, n_lon : int, optional
-        Grid points along each axis, >= 2. Default 50.
+        The grid's latitude and longitude spans, degrees.
+    n_lat : int, optional
+        Grid points in latitude, at least 2. Default is 50.
+    n_lon : int, optional
+        Grid points in longitude, at least 2. Default is 50.
     source : str, optional
-        One catalogue id, as on :func:`fetch_bathy`: ``'gebco'`` (default),
-        ``'gmrt'``, ``'emodnet_dtm'`` or ``'local'``; a chain is refused.
+        One id of :func:`fetch_bathy` (``'gebco'``, ``'gmrt'``,
+        ``'emodnet_dtm'``, ``'local'``); a chain is refused. Default is
+        ``'gebco'``.
     dataset : str, optional
-        OpenTopoData dataset name. Default ``'gebco2020'``.
+        OpenTopoData dataset, read by the ``'gebco'`` online fallback only.
+        Default is ``'gebco2020'``.
     base_url : str, optional
-        The address of the live service ``source`` reads, as on
-        :func:`fetch_bathy` (a self-hosted OpenTopoData for large grids);
-        ``None`` (default) reads the service's module constant. Refused with
-        ``'local'``, which reads no live service.
+        Root of the live service ``source`` reads (a self-hosted OpenTopoData
+        for a large grid). Default is None: the module's own address.
     timeout : float, optional
-        Per-request network timeout in seconds.
+        Network timeout of each request, s. Default is 60.0.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
+
+    Returns
+    -------
+    BathyGrid
+        The grid, with the dataset's provenance; its ``data_date`` names the
+        vintage read (``'GEBCO_2025'``, ``'gebco2020 via OpenTopoData'``).
 
     Raises
     ------
     ConfigurationError
-        ``n_lat``/``n_lon`` < 2, or the grid would need too many requests.
+        Without a code: ``n_lat`` or ``n_lon`` below 2; a grid needing more
+        OpenTopoData requests than allowed; a chain; ``base_url`` with
+        ``'local'``; a ``lon_range`` across the antimeridian on ``'gmrt'`` or
+        ``'emodnet_dtm'``.
+    DataFetchError
+        The service fails.
 
+    Warns
+    -----
+    FallbackWarning
+        A ``lon_range`` spanning more than 180 degrees eastward (the ends
+        may be swapped); a ``base_url`` or ``dataset`` not read.
+
+    See Also
+    --------
+    BathyGrid : The record returned.
+    fetch_bathy : One point.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> grid = uacpy.data.fetch_bathy_grid((45.0, 46.0), (-7.0, -6.0),
+    ...                                    source='local')  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['gmrt'].license
+    'CC-BY 4.0'
     """
     (lats, lons, depths), (src_id, backend) = _cache_first(
         source, lambda backend: _fetch_bathy_grid_backend(
@@ -789,49 +887,77 @@ def fetch_bathy_grid(
 
 
 def transect_length(start: Coordinate, end: Coordinate) -> float:
-    """Great-circle transect length (m) from ``start`` to ``end`` ``(lat, lon)``.
+    """Return the great-circle length from ``start`` to ``end``, m.
 
-    Uses the same spherical geodesic as the range-dependent fetchers, so it
-    equals the maximum range of the fetched bathymetry / SSP transect — size a
-    receiver grid directly::
-
-        L = uacpy.data.transect_length(A, B)
-        rcv = uacpy.Receiver(depths=..., ranges=np.linspace(0.0, L, n))
-
-    Returns ``0.0`` for coincident endpoints.
+    The geodesic the transect fetchers sample, so it is the largest range of a
+    fetched transect; 0.0 for coincident ends.
 
     Parameters
     ----------
-    start, end : (lat, lon)
-        Transect endpoints in decimal degrees.
+    start, end : (float, float)
+        Transect endpoints ``(lat, lon)``, decimal degrees; ranges run from
+        ``start``.
+
+    Returns
+    -------
+    float
+        The length, m.
+
+    See Also
+    --------
+    transect_waypoints : Points along the same geodesic.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> length = uacpy.data.transect_length((45.0, -6.0), (45.0, -5.0))
+    >>> round(length / 1000.0, 1)
+    78.6
     """
     return central_angle(start, end) * EARTH_RADIUS
 
 
 def transect_waypoints(start: Coordinate, end: Coordinate, *, n_points: int
                        ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """``(lats, lons, ranges)`` of ``n_points`` evenly spaced waypoints on
-    the great circle ``start`` → ``end``.
+    """Return evenly spaced waypoints on the great circle ``start`` to ``end``.
 
-    The geodesic every transect fetcher samples, so data of your own —
-    a regional grid, CTD casts, a measured seabed — lands on the same range
-    axis as the fetched layers::
-
-        lats, lons, r = uacpy.data.transect_waypoints(A, B, n_points=200)
-        z = my_grid.interp(lat=xr.DataArray(lats), lon=xr.DataArray(lons))
-        env = uacpy.data.fetch_environment(
-            A, transect_to=B, bathymetry=np.column_stack([r, z]), ...)
-
-    ``ranges`` runs from 0 at ``start`` to :func:`transect_length` at
-    ``end``. ``n_points`` is an integer ``>= 2``. Coincident or antipodal
-    endpoints raise :class:`~uacpy.core.exceptions.ConfigurationError`.
+    The geodesic every transect fetcher samples, so data of your own lands on
+    the same range axis as the fetched layers.
 
     Parameters
     ----------
-    start, end : (lat, lon)
-        Transect endpoints in decimal degrees.
+    start, end : (float, float)
+        Transect endpoints ``(lat, lon)``, decimal degrees; ranges run from
+        ``start``.
     n_points : int
-        Waypoints, >= 2.
+        Waypoints, at least 2.
+
+    Returns
+    -------
+    lats, lons : numpy.ndarray
+        The waypoints, decimal degrees, shape ``(n_points,)``.
+    ranges : numpy.ndarray
+        Their range from ``start``, m, 0 to :func:`transect_length`.
+
+    Raises
+    ------
+    ConfigurationError
+        ``transect.coincident_endpoints``, ``transect.antipodal_endpoints``
+        (``end``); without a code: an ``n_points`` that is not a count of at
+        least 2.
+
+    See Also
+    --------
+    transect_length : The geodesic's length.
+    fetch_environment : Takes a bathymetry built on these ranges.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> lats, lons, ranges = uacpy.data.transect_waypoints(
+    ...     (45.0, -6.0), (45.0, -5.0), n_points=5)
+    >>> ranges.shape, round(float(ranges[-1]))
+    ((5,), 78626)
     """
     n_points = checked_n_points(n_points, 'transect_waypoints')
     return geodesic_waypoints(start, end, n_points)

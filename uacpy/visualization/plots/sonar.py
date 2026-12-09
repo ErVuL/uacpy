@@ -25,35 +25,57 @@ from uacpy.visualization.style import (REVERBERATION_COLOURS,
 @typed_plot_error
 def plot_roc(pfa, pd=None, ax=None, *, label=None, title=None,
              figsize=(6.5, 5), **mpl_kw):
-    """Receiver Operating Characteristic — detection probability ``P_D`` vs
-    false-alarm probability ``P_F`` (log ``P_F`` axis).
+    """Plot a receiver operating characteristic: ``P_D`` against ``P_F`` on a log axis.
 
-    Draws a :class:`~uacpy.sonar.RocCurve` — ``plot_roc(curve)``, the call
-    ``uacpy.sonar.roc_curve(d).plot()`` makes — or the two arrays. Several
-    curves share one axes through ``ax=``::
-
-        fig, ax = uacpy.sonar.roc_curve(1.0).plot()
-        uacpy.sonar.roc_curve(3.0).plot(ax=ax)
+    A RocCurve (``uacpy.sonar.roc_curve(d).plot()`` is this call) or two
+    arrays; ``ax`` overlays several curves.
 
     Parameters
     ----------
     pfa : RocCurve or array_like
         The curve, or the false-alarm probability of each point.
     pd : array_like, optional
-        The detection probability of each point, with array input.
+        The detection probability of each point, with array input. Default is
+        None.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     label : str, optional
-        Legend label of the line. ``None`` names a ``RocCurve`` by its
-        deflection (``d'=2 (d=4.0)``, the detection index ``d = d'²``);
-        array input has none.
+        Legend label. Default is None: a RocCurve's deflection
+        (``d'=2 (d=4.0)``), none for arrays.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(6.5, 5)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (6.5, 5).
     **mpl_kw
         Matplotlib keywords for the line.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: neither a RocCurve nor both arrays, and input or a
+        keyword matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.sonar.roc_curve : The curve drawn.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_roc(uacpy.sonar.roc_curve(4.0))
+    >>> ax.get_xscale(), [t.get_text() for t in ax.get_legend().get_texts()]
+    ('log', ["d'=4 (d=16.0)"])
+    >>> plt.close(fig)
     """
     given = pfa
     _unpacked = _carrier_or_arrays(
@@ -100,54 +122,67 @@ def _budget_term(name, value, n_ranges):
 def plot_sonar_budget(ranges, *, echo_level_dB=None,
                       reverberation_level_dB=None, noise_background_dB=None,
                       ax=None, title=None, figsize=(9, 4.5), **mpl_kw):
-    """The terms of the active sonar equation against range: the echo level
-    and the two backgrounds it competes with, reverberation and noise.
+    """Plot the terms of the active sonar equation against range: the echo, the reverberation and the noise.
 
-    Each term is what the :mod:`uacpy.sonar` function of the same name
-    returns — :func:`~uacpy.sonar.echo_level` (``SL - 2·TL + TS``),
-    :func:`~uacpy.sonar.boundary_reverberation` /
-    :func:`~uacpy.sonar.volume_reverberation`,
-    :func:`~uacpy.sonar.noise_background` (``NL - DI``) — one level per
-    range (a line), or one number (a level flat with range). The noise-
-    and reverberation-limited forms of the signal excess difference the
-    echo against one background or the other (:mod:`uacpy.sonar.sonar_equation`),
-    so where each line lies against the echo is what the budget reads off::
-
-        fig, ax = uacpy.plot.plot_sonar_budget(
-            ranges, echo_level_dB=el, reverberation_level_dB=rl,
-            noise_background_dB=sonar.noise_background(nl, di))
-
-    ``reverberation_level_dB`` may also be a ``{label: levels}`` mapping, one
-    line per component (surface, bottom, volume, and their
-    :func:`~uacpy.acoustics.sum_levels_dB` total if it is passed). The
-    plotter draws what it is handed: no sum, crossover or signal excess is
-    computed. A sample at the no-energy marker (a TL no energy reached)
-    breaks its line. The level axis reads "Level (dB)": the terms share one
-    band reference, all spectral or all band levels
-    (:func:`~uacpy.sonar.noise_background` states the convention), which the
-    budget knows and the plotter does not.
+    Each term as the ``uacpy.sonar`` function of its name returns it, one
+    level per range or one number; nothing is summed or differenced. A
+    no-energy sample breaks its line; the terms share one band reference.
 
     Parameters
     ----------
     ranges : array_like
         Range (m) of each level, drawn in km.
     echo_level_dB : float or array_like, optional
-        Echo level (dB), one per range or one number.
+        Echo level (dB), ``SL - 2·TL + TS``. Default is None.
     reverberation_level_dB : float, array_like or dict, optional
-        Reverberation level (dB), one per range or one number, or a
-        ``{label: levels}`` mapping of components.
+        Reverberation level (dB), or ``{label: levels}``, a line per
+        component. Default is None.
     noise_background_dB : float or array_like, optional
-        Noise background ``NL - DI`` (dB), one per range or one number.
+        Noise background ``NL - DI`` (dB). Default is None.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(9, 4.5)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (9, 4.5).
     **mpl_kw
-        Matplotlib keywords for every line; they take over the default
-        colours and styles.
+        Matplotlib keywords for every line, over the default colours and
+        styles.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``ranges`` not 1-D, a term not one level per range
+        or one number, no term, an empty mapping, and input or a keyword
+        matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.sonar.echo_level : The echo term.
+    uacpy.sonar.noise_background : The noise term.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> fig, ax = uacpy.plot.plot_sonar_budget(
+    ...     np.array([1000.0, 2000.0, 4000.0]),
+    ...     echo_level_dB=np.array([120.0, 108.0, 96.0]),
+    ...     reverberation_level_dB=np.array([110.0, 100.0, 90.0]),
+    ...     noise_background_dB=80.0)
+    >>> ax.get_xlabel(), len(ax.lines)
+    ('Range (km)', 3)
+    >>> plt.close(fig)
     """
     _require_nonempty('plot_sonar_budget', ranges=ranges)
     ranges = np.asarray(ranges, dtype=float)
@@ -215,18 +250,11 @@ def plot_sonar_budget(ranges, *, echo_level_dB=None,
 def plot_scattering_strength(grazing_deg, strength_dB, ax=None, *,
                              label=None, title=None, figsize=(7, 4),
                              **mpl_kw):
-    """A boundary scattering strength against grazing angle: the law a
-    reverberation budget is built on (:func:`~uacpy.sonar.lambert_bottom`,
-    :func:`~uacpy.sonar.apl_uw_bottom_backscatter`,
-    :func:`~uacpy.sonar.chapman_harris_surface`), the counterpart of
-    :func:`plot_reflection_coefficient` for scattering::
+    """Plot a boundary scattering strength against grazing angle.
 
-        grazing = np.linspace(1.0, 90.0, 90)
-        fig, ax = uacpy.plot.plot_scattering_strength(
-            grazing, sonar.lambert_bottom(grazing), label='Lambert')
-
-    ``label=`` names the curve and adds a legend, so several laws overlay on
-    one ``ax=``.
+    The law a reverberation budget is built on (``lambert_bottom``,
+    ``apl_uw_bottom_backscatter``, ``chapman_harris_surface``); ``label``
+    with ``ax`` overlays several.
 
     Parameters
     ----------
@@ -235,16 +263,47 @@ def plot_scattering_strength(grazing_deg, strength_dB, ax=None, *,
     strength_dB : array_like
         Scattering strength (dB), one per angle.
     ax : matplotlib.axes.Axes, optional
-        Existing axes; a new figure is made when omitted.
+        Target axes. Default is None: a new figure.
     label : str, optional
-        Legend label of the line.
+        Legend label, adding a legend. Default is None.
     title : str, optional
-        Axes title. ``None`` draws the default caption; ``''`` draws none.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(7, 4)`` by default; unused when
-        ``ax`` is given.
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (7, 4).
     **mpl_kw
         Matplotlib keywords for the line.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not one strength per angle, and input or a keyword
+        matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.sonar.lambert_bottom : A law to draw.
+    uacpy.plot.plot_reflection_coefficient : The specular counterpart.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> grazing = np.linspace(1.0, 40.0, 40)
+    >>> fig, ax = uacpy.plot.plot_scattering_strength(
+    ...     grazing, uacpy.sonar.lambert_bottom(grazing), label='Lambert')
+    >>> ax.get_xlabel()
+    'Grazing angle (°)'
+    >>> plt.close(fig)
     """
     _require_nonempty('plot_scattering_strength', grazing_deg=grazing_deg,
                       strength_dB=strength_dB)

@@ -163,53 +163,68 @@ def fetch_emodnet_substrate(
     verbose: Union[bool, str] = False,
     max_distance_km: Optional[float] = None,
 ) -> SeabedSample:
-    """Raw EMODnet seabed-substrate record at a ``(lat, lon)`` point,
-    cache-first.
+    """Fetch the raw EMODnet seabed-substrate record at one point, cache first.
 
-    ``source='emodnet'`` reads the installed polygons (``./install.sh --data
-    emodnet``) and asks the live WFS only when they are absent or unreadable
-    — polygons that answered "no substrate here" end the call, the WFS
-    serving the same layer; ``source='local'`` reads the installed polygons
-    only, with no network. ``fetch_bottom(source='emodnet')`` resolves the
-    same way.
-
-    Returns a :class:`~uacpy.data.SeabedSample`: the ``folk_5cl`` code as
-    ``folk_class`` (scheme ``'folk5'``) and the ``'emodnet'`` provenance
-    with the requested point as its data point (the polygon contains it).
-    A record read from the live WFS fills ``details`` with ``folk_5cl_txt``
-    and ``original_grain_size``; one read from the installed polygons leaves
-    ``details`` empty, the cached index storing the Folk code only.
+    The installed polygons (``./install.sh --data emodnet``), else the live WFS
+    when they are absent or unreadable; a polygon answering "no substrate" ends
+    the call. ``fetch_bottom(source='emodnet')`` resolves the same way.
 
     Parameters
     ----------
-    point : (lat, lon)
-        Site coordinates in decimal degrees.
+    point : (float, float)
+        ``(lat, lon)``, decimal degrees (WGS84).
     source : {'emodnet', 'local'}, optional
-        The installed polygons, then the live WFS (default); or the
-        installed polygons only.
+        The installed polygons then the WFS, or the installed polygons only.
+        Default is ``'emodnet'``.
     layer : str, optional
-        The WFS layer queried.
+        The WFS layer queried. Default is ``'gtk:seabed_substrate_1m'``.
     base_url : str, optional
-        The WFS endpoint.
-        A ``layer`` or ``base_url`` other than its default, given when the
-        installed polygons answer, gives a ``FallbackWarning`` naming it: no
-        WFS was asked.
+        The WFS endpoint. Default is
+        ``'https://drive.emodnet-geology.eu/geoserver/wfs'``.
     timeout : float, optional
-        Per-request network timeout in seconds.
+        Network timeout of each request, s. Default is 60.0.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
     max_distance_km : float, optional
-        The offset rule's refusal distance (km). The polygon read contains
-        ``point``, so the offset is 0 km and every limit passes.
+        The offset rule's refusal distance, km; the polygon contains the
+        point, so every limit passes. Default is None.
+
+    Returns
+    -------
+    SeabedSample
+        ``folk_class`` (scheme ``'folk5'``), the ``'emodnet'`` provenance at
+        the point; from the WFS, ``details`` holds ``folk_5cl_txt`` and
+        ``original_grain_size``, from the cache nothing.
 
     Raises
     ------
     ConfigurationError
-        An unknown ``source``; ``source='local'`` with a ``layer`` or
-        ``base_url`` it does not read; ``source='local'`` without the
-        installed polygons.
+        Without a code: an unknown ``source``; ``'local'`` with a ``layer`` or
+        ``base_url`` it does not read; the ``emodnet`` cache not installed
+        (``MissingCacheError``, ``./install.sh --data emodnet``) with
+        ``'local'``; a ``max_distance_km`` not None or positive.
     DataFetchError
-        Service failure, or no coverage at the location (European seas + Caribbean only).
+        The service fails; no coverage (European seas and Caribbean only).
+
+    Warns
+    -----
+    FallbackWarning
+        A non-default ``layer`` or ``base_url`` when the installed polygons
+        answered.
+
+    See Also
+    --------
+    fetch_bottom : The substrate as a seabed.
+    download_emodnet_db : Installs the polygons.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> record = uacpy.data.fetch_emodnet_substrate(
+    ...     (45.6, -6.2))  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['emodnet'].license
+    'CC-BY 4.0'
     """
     source = lower_source_spec(source)
     require_source(source, ('emodnet', 'local'),

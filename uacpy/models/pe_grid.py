@@ -86,34 +86,53 @@ class GridChoice(ResultTuple, namedtuple('GridChoice', (
         'dr', 'dz', 'predicted_error', 'growth', 'c0', 'kz_max', 'alpha',
         'n_pade', 'xi_min', 'xi_max', 'xi_stab_min', 'xi_stab_max',
         'trapped_end_binds'))):
-    """The ``(Δx, Δz)`` :func:`optimize_grid` chose (or scored), with the
-    bands it was scored on: a named tuple with the package's result
-    exports (``to_dict`` / ``to_xarray`` / ``to_netcdf``).
+    """The grid :func:`optimize_grid` chose or scored, with the bands it was scored on.
 
-    Attributes
+    A named tuple with the package's result exports (``to_dict``,
+    ``to_xarray``, ``to_netcdf``).
+
+    Parameters
     ----------
-    dr, dz : float
-        Range and depth steps (m).
+    dr : float
+        Range step, m.
+    dz : float
+        Depth step, m.
     predicted_error : float
-        ``τ · n_steps`` at the grid.
+        Accumulated error ``τ n_steps`` at the grid.
     growth : float
-        ``max |P/Q| − 1`` per step over the stability band outside the
-        accuracy band; 0 when there is none.
+        ``max |P/Q| − 1`` per step on the stability band outside the accuracy
+        band; 0 when there is none.
     c0 : float
-        The reference sound speed (m/s), echoed back.
+        Reference sound speed, m/s.
     kz_max : float
-        Vertical wavenumber (rad/m) of the steepest scored component.
+        Vertical wavenumber of the steepest scored component, rad/m.
     alpha : float
-        The vertical-FD scheme parameter.
+        Depth-operator correction scored.
     n_pade : int
-        The Padé order scored.
-    xi_min, xi_max : float
-        The accuracy band at ``c0``.
-    xi_stab_min, xi_stab_max : float
-        The stability band.
+        Padé order scored.
+    xi_min : float
+        Lower end of the accuracy band of ``ξ`` at ``c0``.
+    xi_max : float
+        Upper end of the accuracy band.
+    xi_stab_min : float
+        Lower end of the stability band.
+    xi_stab_max : float
+        Upper end of the stability band.
     trapped_end_binds : bool
-        Whether the steepest scored component is the seabed's
-        critical-angle mode.
+        Whether the steepest scored component is the seabed's critical-angle
+        mode rather than the aperture's.
+
+    See Also
+    --------
+    optimize_grid : Returns it.
+
+    Examples
+    --------
+    >>> from uacpy.models import optimize_grid
+    >>> choice = optimize_grid(frequency=200.0, c_min=1500.0, c_max=1591.0,
+    ...                        rmax=5000.0, c0=1591.0, grid=(38.23, 0.366))
+    >>> choice.n_pade, choice.trapped_end_binds
+    (8, False)
     """
 
     __slots__ = ()
@@ -128,28 +147,49 @@ class GridChoice(ResultTuple, namedtuple('GridChoice', (
 class GrowthMargin(ResultTuple, namedtuple('GrowthMargin', (
         'floor', 'floor_leak', 'floor_xi', 'floor_excess', 'growth', 'leak',
         'xi', 'grazing_deg', 'excess'), defaults=(None,) * 5)):
-    """How far a rams0.5 march sits from divergence
-    (:func:`rams_growth_margin`): the rotation's own ``dr``-independent
-    growth (``floor*``) and, for a given ``dr``, the step's (``None``
-    without one). A named tuple with the package's result exports.
+    """How far a rams0.5 march sits from divergence, from :func:`rams_growth_margin`.
 
-    Attributes
+    The rotation's own growth, which no range step removes (``floor*``), and a
+    given step's (None without one). A named tuple with the package's result
+    exports.
+
+    Parameters
     ----------
-    floor, floor_leak : float
-        The rotation's growth (:func:`rotated_growth_floor`) and the seabed's
-        leak (Np/m) at the steep component where their excess is largest.
+    floor : float
+        The rotation's growth, Np/m, at the component where its excess is
+        largest.
+    floor_leak : float
+        The seabed's leak there, Np/m.
     floor_xi : float
         That component's ``ξ``.
     floor_excess : float
-        ``floor − leak/safety`` there; positive: no range step can cure it.
-    growth, leak : float or None
-        The step's amplification and the seabed's leak (Np/m) at the
-        component where ``growth − leak/safety`` is largest.
-    xi, grazing_deg : float or None
-        That component's ``ξ`` and grazing angle (degrees).
-    excess : float or None
-        ``growth − leak/safety``; positive means the rule predicts
-        divergence.
+        ``floor − floor_leak/safety``, Np/m; positive: no range step cures it.
+    growth : float, optional
+        The step's growth, Np/m, at the component where ``growth − leak/safety``
+        is largest. Default is None: no step given.
+    leak : float, optional
+        The seabed's leak there, Np/m. Default is None.
+    xi : float, optional
+        That component's ``ξ``. Default is None.
+    grazing_deg : float, optional
+        Its grazing angle in the water, degrees. Default is None.
+    excess : float, optional
+        ``growth − leak/safety``, Np/m; positive predicts divergence. Default
+        is None.
+
+    See Also
+    --------
+    rams_growth_margin : Returns it.
+
+    Examples
+    --------
+    >>> from uacpy.models import rams_growth_margin
+    >>> sand = dict(frequency=1000.0, c0=1591.0, water_sound_speed=1500.0,
+    ...             water_density=1.0, seabed_sound_speed=1700.0,
+    ...             seabed_density=1.8, seabed_attenuation=0.5, depth=100.0,
+    ...             n_pade=8, rams_rotation_angle_deg=45.0)
+    >>> rams_growth_margin(None, **sand).growth is None
+    True
     """
 
     __slots__ = ()
@@ -161,9 +201,36 @@ class GrowthMargin(ResultTuple, namedtuple('GrowthMargin', (
 
 
 class GridInfeasibleError(ConfigurationError):
-    """No ``(Δx, Δz)`` candidate meets :func:`optimize_grid`'s accuracy
-    budget ``ε`` at the requested frequency, sound-speed band, aperture and
-    range."""
+    """No grid on :func:`optimize_grid`'s ladders meets the accuracy budget ``eps``.
+
+    A :class:`~uacpy.ConfigurationError` whose message states the search, not a
+    remedy; RAM catches it to relax ``eps`` and the aperture.
+
+    Parameters
+    ----------
+    message : str
+        What was refused, and why.
+    remediation : str, optional
+        How to fix it. Default is None.
+    code : str, optional
+        The refusal's identifier. Default is None.
+    parameter : str, optional
+        The argument at fault. Default is None.
+
+    See Also
+    --------
+    optimize_grid : Raises it.
+
+    Examples
+    --------
+    >>> from uacpy.models import GridInfeasibleError, optimize_grid
+    >>> try:
+    ...     optimize_grid(frequency=200.0, c_min=1500.0, c_max=1500.0,
+    ...                   rmax=5000.0, c0=1500.0, eps=1e-12)
+    ... except GridInfeasibleError:
+    ...     print('no grid')
+    no grid
+    """
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Padé approximant of exp(ik·Δx·(√(1+ξ) − 1))
@@ -282,33 +349,44 @@ def numerov_error(
     alpha: float = 0.0, n_samples: int = 401,
     kz_max: Optional[float] = None,
 ) -> float:
-    """Max FD error of the depth operator on ``k_z ∈ [-k₀ sin θ_max, 0]``,
-    or on ``[-kz_max, 0]`` when ``kz_max`` (rad/m, the accuracy band's
-    steepest component, :func:`_bands`) is given.
+    """Largest error of the discrete depth operator over the scored vertical wavenumbers.
 
-    ``angle_max_deg`` is in degrees, the unit of every angle of this
-    module's public functions.
-
-    Lytaev (2023), Eq. (13) — *Mesh Optimization for the Acoustic
-    Parabolic Equation*, https://doi.org/10.3390/jmse11030496.
-    For ``alpha = 0`` this is the standard 3-point second-order operator;
-    ``alpha = 1/12`` is the 4th-order Numerov correction.
+    The operator's symbol against ``−k_z²`` for ``k_z`` in
+    ``[−k0 sin(angle_max_deg), 0]``, or in ``[−kz_max, 0]``.
 
     Parameters
     ----------
     dz : float
-        Depth step (m).
+        Depth step, m; a step not positive scores ``inf``.
     k0 : float
-        Reference wavenumber (rad/m).
+        Reference wavenumber, rad/m.
     angle_max_deg : float
-        Maximum propagation angle, in degrees.
+        Widest propagation angle, degrees; unread when ``kz_max`` is given.
     alpha : float, optional
-        Operator correction; 1/12 is Numerov. Default 0.
+        Operator correction: 0 the three-point operator, 1/12 Numerov's.
+        Default is 0.0.
     n_samples : int, optional
-        Samples of the ``k_z`` interval. Default 401.
+        Samples of the vertical-wavenumber interval. Default is 401.
     kz_max : float, optional
-        Steepest component (rad/m) of the accuracy band, in place of
+        Steepest scored vertical wavenumber, rad/m. Default is None:
         ``k0 sin(angle_max_deg)``.
+
+    Returns
+    -------
+    float
+        The largest ``|D(k_z) + k_z²|``, 1/m².
+
+    See Also
+    --------
+    combined_error : The step error the depth operator's spread enters.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.models import numerov_error
+    >>> k0 = 2 * np.pi * 200.0 / 1500.0
+    >>> numerov_error(0.5, k0, 30.0) > numerov_error(0.5, k0, 30.0, alpha=1 / 12)
+    True
     """
     return _numerov_error(dz, k0, np.deg2rad(float(angle_max_deg)),
                           alpha=alpha, n_samples=n_samples, kz_max=kz_max)
@@ -460,35 +538,62 @@ def combined_error(
     xi_stab_min: Optional[float] = None,
     xi_stab_max: Optional[float] = None,
 ) -> float:
-    """Per-step error τ(Δx, Δz) of a PE march step: the worst case of
-    ``|f(ξ₁) − P(ξ₂)/Q(ξ₂)|`` over the accuracy band ``[xi_min, xi_max]``
-    widened by the depth operator's spread (Lytaev 2023, τ formula above
-    Eq. 14 — https://doi.org/10.3390/jmse11030496).
+    """Per-step error τ of a PE march step on the accuracy band.
+
+    The largest ``|f(ξ₁) − P(ξ₂)/Q(ξ₂)|`` over ``ξ₁`` in
+    ``[xi_min, xi_max]`` and ``ξ₂`` within the depth operator's spread of it.
 
     Parameters
     ----------
-    dx, dz : float
-        Range and depth steps (m).
+    dx : float
+        Range step, m.
+    dz : float
+        Depth step, m.
     k0 : float
-        Reference wavenumber (rad/m).
+        Reference wavenumber, rad/m.
     n_pade : int
-        Padé order.
-    xi_min, xi_max : float
-        The accuracy band of ``ξ``.
+        Order ``p`` of the ``[p/p]`` Padé approximant.
+    xi_min : float
+        Lower end of the accuracy band of ``ξ``.
+    xi_max : float
+        Upper end of the accuracy band.
     angle_max_deg : float
-        Maximum propagation angle, in degrees.
+        Widest propagation angle, degrees; unread when ``kz_max`` is given.
     alpha : float, optional
-        Depth-operator correction; 1/12 is Numerov. Default 0.
-    n_xi, n_offsets : int, optional
-        Samples of the band and of the ``ξ`` spread. Defaults 161 and 5.
-    pade : (ndarray, ndarray), optional
-        A ``(P, Q)`` already built at ``(dx, k0, n_pade)``; ``None`` builds it.
+        Depth-operator correction; 1/12 is Numerov's. Default is 0.0.
+    n_xi : int, optional
+        Samples of the band. Default is 161.
+    n_offsets : int, optional
+        Samples of the spread of ``ξ``. Default is 5.
+    pade : tuple of ndarray, optional
+        A ``(P, Q)`` built at ``(dx, k0, n_pade)``. Default is None: built here.
     kz_max : float, optional
-        Steepest component (rad/m) of the band, in place of
+        Steepest scored vertical wavenumber, rad/m. Default is None:
         ``k0 sin(angle_max_deg)``.
-    xi_stab_min, xi_stab_max : float, optional
-        The stability band, on which the approximant must not amplify;
-        ``None`` takes the accuracy band.
+    xi_stab_min : float, optional
+        Lower end of the stability band, on which the approximant must not
+        amplify. Default is None: the accuracy band's.
+    xi_stab_max : float, optional
+        Upper end of the stability band. Default is None: the accuracy band's.
+
+    Returns
+    -------
+    float
+        The step error τ; ``inf`` for a score that is not finite or an approximant that
+        amplifies the evanescent band.
+
+    See Also
+    --------
+    optimize_grid : Accumulates τ over the march and searches the grid.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.models import combined_error
+    >>> k0 = 2 * np.pi * 200.0 / 1591.0
+    >>> coarse = combined_error(38.23, 0.366, k0, 8, -0.25, 0.125, 30.0)
+    >>> coarse > combined_error(38.23, 0.1, k0, 8, -0.25, 0.125, 30.0)
+    True
     """
     return _step_error(
         dx, dz, k0, n_pade, xi_min, xi_max, np.deg2rad(float(angle_max_deg)),
@@ -540,26 +645,40 @@ def _bands(
 
 def optimal_c0(c_min: float, c_max: float, angle_max_deg: float,
                c_max_all: Optional[float] = None) -> float:
-    """Picks ``c₀`` so the accuracy band centres on the Padé sweet spot
-    ``ξ = 0``: Lytaev (2023) Eq. (15) — *Mesh Optimization for the Acoustic
-    Parabolic Equation*, https://doi.org/10.3390/jmse11030496 — on
-    whichever end bounds the band (:func:`_bands`).
+    """Reference sound speed that centres the accuracy band on ``ξ = 0``.
 
-    ``angle_max_deg`` is in **degrees**. ``c_min`` / ``c_max`` bound the water
-    column; a seabed ``c_max_all`` faster than ``c_max`` adds the trapped
-    end's own symmetric solution (``ξ_min = −ξ_max`` there: Eq. 15 of
-    ``(c_min, c_max_all)`` at zero aperture), and the candidate leaving the
-    band's larger ``|ξ|`` smaller wins — 1591 m/s on 1500 m/s water over
-    sand (1600), 2047 m/s over hard rock (5500).
+    Eq. (15) of Lytaev (2023) on whichever end bounds the band: a seabed
+    faster than the water adds the trapped end's solution, and the narrower
+    band wins.
 
     Parameters
     ----------
-    c_min, c_max : float
-        Water-column speed bounds (m/s).
+    c_min : float
+        Slowest water sound speed, m/s.
+    c_max : float
+        Fastest water sound speed, m/s.
     angle_max_deg : float
-        Maximum propagation angle, in degrees.
+        Widest propagation angle, degrees.
     c_max_all : float, optional
-        The fastest speed (m/s) anywhere, a seabed included.
+        Fastest speed anywhere, the seabed included, m/s. Default is None:
+        ``c_max``.
+
+    Returns
+    -------
+    float
+        The reference speed ``c0``, m/s.
+
+    See Also
+    --------
+    optimize_grid : Scores grids at a given ``c0``.
+
+    Examples
+    --------
+    >>> from uacpy.models import optimal_c0
+    >>> round(optimal_c0(1500.0, 1500.0, 30.0, c_max_all=1600.0))
+    1591
+    >>> round(optimal_c0(1500.0, 1500.0, 30.0, c_max_all=5500.0))
+    2047
     """
     def eq15(c_hi, theta):
         s2 = np.sin(np.deg2rad(float(theta))) ** 2
@@ -636,77 +755,70 @@ def optimize_grid(
     c_max_all: Optional[float] = None,
     grid: Optional[Tuple[float, float]] = None,
 ) -> GridChoice:
-    """Find the coarsest ``(Δx, Δz)`` whose accumulated error stays under
-    ``ε`` over ``⌈rmax/Δx⌉`` march steps for the given ``c₀`` — or, with
-    ``grid=(dr, dz)``, score that pair instead of searching.
+    """Coarsest range and depth steps whose accumulated Padé error stays under ``eps``.
 
-    The search sees Lytaev's error model only. RAM applies its own
-    stability floors and array caps to the returned ``Δz`` afterwards and
-    re-reports the accuracy of the grid it actually marches through the
-    ``grid`` form, so a search's ``predicted_error`` describes the
-    unadjusted pair.
+    Scores ``τ ⌈rmax/dr⌉`` at the given ``c0`` on geometric ladders of
+    ``dr`` and ``dz``; with ``grid`` it scores a given pair instead.
 
     Parameters
     ----------
-    frequency, c_min, c_max : float
-        Operating frequency (Hz) and the slowest / fastest sound speeds
-        of the water column (m/s) — the medium of the accuracy band.
-    c_min_all, c_max_all : float, optional
-        Slowest / fastest sound speeds anywhere in the domain, seabed
-        included, bounding the stability band (:func:`_bands`).
-        Default: the water bounds, i.e. one band as in Lytaev §4.1.
+    frequency : float
+        Frequency, Hz.
+    c_min : float
+        Slowest water sound speed, m/s; the water bounds the accuracy band.
+    c_max : float
+        Fastest water sound speed, m/s.
     rmax : float
-        Maximum range (m) the PE will march to.
+        Farthest range the march reaches, m.
     c0 : float
-        Reference sound speed (m/s). The RAM wrapper resolves its
-        default via :func:`optimal_c0` before calling in here; pass any
-        pinned user value through unchanged.
-    angle_max_deg : float
-        Maximum propagation angle in **degrees**. Default
-        :data:`DEFAULT_ANGLE_MAX_DEG` (30°, Lytaev 2023 §5.1).
-    eps : float
-        Total accuracy budget (max ``|τ · n_steps|``). Default
-        :data:`DEFAULT_RAM_ACCURACY` (1e-3, Lytaev 2023 §5.1).
-        Unused with ``grid``.
-    n_pade : int
-        Padé order ``p`` of the ``[p/p]`` approximant. Default
-        :data:`DEFAULT_N_PADE` (8), the order a default RAM run marches.
-    alpha : float
-        Vertical-FD scheme parameter. ``0.0`` = standard second-order
-        tridiagonal (rams0.5 / ramsurf1.5). ``1/12`` = 4th-order Numerov
-        (Lytaev's enhancement, which no Collins binary marches).
+        PE reference sound speed, m/s, used as given; :func:`optimal_c0` gives
+        Eq. (15)'s.
+    angle_max_deg : float, optional
+        Widest propagation angle, degrees. Default is 30.0.
+    eps : float, optional
+        Budget on the accumulated error ``max |τ n_steps|``; unread with
+        ``grid``. Default is 0.001.
+    n_pade : int, optional
+        Order ``p`` of the ``[p/p]`` Padé approximant, a default RAM run's.
+        Default is 8.
+    alpha : float, optional
+        Depth-operator correction: 0 the three-point operator the Collins
+        binaries march, 1/12 Numerov's (none marches it). Default is 0.0.
     tau_cache : dict, optional
-        Memo for the per-step error τ(Δx, Δz), shareable across calls. τ is
-        a property of the grid and the medium; ``eps`` is only the threshold
-        it is compared against, so RAM's ε-relaxation ladder
-        (``ram._grid.optimize_grid_relaxing``) otherwise rescores an identical
-        candidate set on every retry. Each key carries every input τ depends
-        on, so a cache handed to a call with different physics misses rather
-        than answering from the wrong medium. This is **not** a search knob:
-        the ``(Δx, Δz)`` selected and its ``predicted_error`` are the same
-        values with the cache as without.
-    grid : (float, float), optional
-        A ``(dr, dz)`` to score in place of the ladders; the result then
-        describes that pair whatever its error (``inf`` when unusable).
-        With one of the two ``None`` the other is held and only the
-        ``None`` one is searched on its ladder under ``eps``: the coarsest
-        ``dz`` for a given ``dr`` (``(dr, None)``), or ``dr`` for a given
-        ``dz`` (``(None, dz)``).
+        Memo of τ per grid and medium, shareable across calls; it changes no
+        result. Default is None.
+    c_min_all : float, optional
+        Slowest speed anywhere, the seabed included, m/s; it bounds the
+        stability band. Default is None: ``c_min``.
+    c_max_all : float, optional
+        Fastest speed anywhere, m/s. Default is None: ``c_max``.
+    grid : tuple of float, optional
+        A ``(dr, dz)`` scored whatever its error (``inf`` when unusable); with
+        one of them None, that one is searched under ``eps``. Default is None.
 
     Returns
     -------
     GridChoice
-        The grid, its ``predicted_error`` and ``growth``, and the bands it
-        was scored on (attribute access: ``choice.dr``).
+        The grid, its ``predicted_error`` and ``growth``, and its bands.
 
     Raises
     ------
     GridInfeasibleError
-        If no candidate ``(Δx, Δz)`` meets the accuracy budget (a
-        :class:`~uacpy.core.exceptions.ConfigurationError`). The message
-        states the search, not a remedy: RAM catches it to relax ``ε`` /
-        ``θ_max`` and raises its own ``ConfigurationError`` when the whole
-        ladder fails.
+        No candidate meets ``eps`` (a ``ConfigurationError``).
+
+    See Also
+    --------
+    grid_error : The accumulated error of a given grid.
+    optimal_c0 : The reference speed Eq. (15) picks.
+    uacpy.RAM : Marches the grid, after its own floors and caps.
+
+    Examples
+    --------
+    >>> from uacpy.models import optimize_grid
+    >>> choice = optimize_grid(frequency=200.0, c_min=1500.0, c_max=1591.0,
+    ...                        rmax=5000.0, c0=1591.0, c_max_all=1600.0)
+    >>> round(choice.dr, 1), choice.predicted_error < 1e-3
+    (38.2, True)
     """
     c0_use = float(c0)
     k0 = 2.0 * np.pi * frequency / c0_use
@@ -805,18 +917,56 @@ def grid_error(
     c_min_all: Optional[float] = None,
     c_max_all: Optional[float] = None,
 ) -> float:
-    """Accumulated Padé error ``τ · n_steps`` at an arbitrary ``(dr, dz)``:
-    :func:`optimize_grid`'s ``predicted_error`` for ``grid=(dr, dz)``.
+    """Accumulated Padé error ``τ ⌈rmax/dr⌉`` of a given grid.
+
+    The ``predicted_error`` :func:`optimize_grid` reports for
+    ``grid=(dr, dz)``.
 
     Parameters
     ----------
-    dr, dz : float
-        The range and depth steps (m).
-    frequency, c_min, c_max, rmax, c0 : float
-        As in :func:`optimize_grid`.
-    angle_max_deg, n_pade, alpha, tau_cache, c_min_all, c_max_all : optional
-        As in :func:`optimize_grid` (``angle_max_deg`` in degrees; ``n_pade``
-        default :data:`DEFAULT_N_PADE`, RAM's own order).
+    dr : float
+        Range step, m.
+    dz : float
+        Depth step, m.
+    frequency : float
+        Frequency, Hz.
+    c_min : float
+        Slowest water sound speed, m/s.
+    c_max : float
+        Fastest water sound speed, m/s.
+    rmax : float
+        Farthest range the march reaches, m.
+    c0 : float
+        PE reference sound speed, m/s.
+    angle_max_deg : float, optional
+        Widest propagation angle, degrees. Default is 30.0.
+    n_pade : int, optional
+        Padé order, a default RAM run's. Default is 8.
+    alpha : float, optional
+        Depth-operator correction; 1/12 is Numerov's. Default is 0.0.
+    tau_cache : dict, optional
+        Memo of τ, as in :func:`optimize_grid`. Default is None.
+    c_min_all : float, optional
+        Slowest speed anywhere, m/s. Default is None: ``c_min``.
+    c_max_all : float, optional
+        Fastest speed anywhere, m/s. Default is None: ``c_max``.
+
+    Returns
+    -------
+    float
+        The accumulated error; ``inf`` for an unusable grid.
+
+    See Also
+    --------
+    optimize_grid : Searches the coarsest grid under a budget.
+
+    Examples
+    --------
+    >>> from uacpy.models import grid_error
+    >>> round(grid_error(dr=38.23, dz=0.366, frequency=200.0, c_min=1500.0,
+    ...                  c_max=1591.0, rmax=5000.0, c0=1591.0,
+    ...                  c_max_all=1600.0), 2)
+    0.99
     """
     return optimize_grid(
         frequency=frequency, c_min=c_min, c_max=c_max, rmax=rmax, c0=c0,
@@ -827,30 +977,33 @@ def grid_error(
 
 def rams_dz_shear_cap(c_shear_min: float, frequency: float,
                       per_wavelength: float = 14.0) -> float:
-    """Upper bound on ``Δz`` for the rams0.5 elastic march: the shear
-    wavelength must be resolved, so ``Δz <= λ_s / per_wavelength``.
+    """Largest depth step that resolves the shear wavelength on rams0.5.
 
-    Collins (1991), JASA 89(3) 1050-1057 — the higher-order-Padé elastic PE
-    rams0.5 implements — states the grid of all four of its worked examples,
-    and ``λ_s/Δz`` is 85 (ex. A), 24 (B), **14** (C) and 64 (D). 14 is the
-    coarsest grid the author himself uses, so it is the coarsest value with a
-    citation behind it; anything coarser rests on measurement alone.
-
-    Measured against OASES (wavenumber integration, exact for these
-    range-independent elastic half-spaces) on example D's own environment and
-    on a 50 Hz shelf case: ``λ_s/14`` gives 0.81 dB and 3.58 dB, while
-    ``0.55 λ_s`` gives 134 dB and 141 dB, the march having diverged.
-
-    Returns ``0`` for fluid envs (``c_shear_min == 0``).
+    ``λ_s / per_wavelength`` at the slowest shear speed.
 
     Parameters
     ----------
     c_shear_min : float
-        Slowest shear speed (m/s); 0 for a fluid environment.
+        Slowest shear speed, m/s; 0 for a fluid environment.
     frequency : float
-        Frequency (Hz).
+        Frequency, Hz, read as 1 Hz below that.
     per_wavelength : float, optional
-        Depth steps per shear wavelength. Default 14.
+        Depth steps per shear wavelength. Default is 14.0.
+
+    Returns
+    -------
+    float
+        The cap, m; 0.0 for a fluid environment (``c_shear_min`` not positive).
+
+    See Also
+    --------
+    rams_stable_dr : The range step rams0.5 marches without diverging.
+
+    Examples
+    --------
+    >>> from uacpy.models import rams_dz_shear_cap
+    >>> round(rams_dz_shear_cap(300.0, 100.0), 3), rams_dz_shear_cap(0.0, 100.0)
+    (0.214, 0.0)
     """
     if c_shear_min <= 0:
         return 0.0
@@ -913,16 +1066,37 @@ _RAMS_XI_GRID = np.linspace(-0.999, -1e-3, 2000)
 
 
 def rotated_pade_coefficients(n_pade: int, rams_rotation_angle_deg: float):
-    """``(rot1, rot2, rot0)`` of rams0.5's ``rpade`` — the rotated
-    rational-linear square root ``√(1+ξ) ≈ rot0 + Σ rot1 ξ/(1 + rot2 ξ)``
-    (``rams0.5.f:859-892``, before the Crank-Nicolson step is folded in).
+    """The coefficients of rams0.5's rotated Padé square root.
+
+    ``√(1+ξ) ≈ rot0 + Σ rot1 ξ/(1 + rot2 ξ)`` with the branch cut rotated,
+    before the Crank-Nicolson step is folded in.
 
     Parameters
     ----------
     n_pade : int
-        Padé order.
+        Padé order, the terms of the sum.
     rams_rotation_angle_deg : float
-        Rotation angle (deg).
+        Branch-cut rotation, degrees.
+
+    Returns
+    -------
+    rot1 : ndarray
+        The ``n_pade`` complex numerator coefficients.
+    rot2 : ndarray
+        The ``n_pade`` complex denominator coefficients.
+    rot0 : complex
+        The constant term.
+
+    See Also
+    --------
+    rotated_cn_growth : The growth of one range step built on them.
+
+    Examples
+    --------
+    >>> from uacpy.models import rotated_pade_coefficients
+    >>> rot1, rot2, rot0 = rotated_pade_coefficients(8, 45.0)
+    >>> rot1.shape, rot2.shape
+    ((8,), (8,))
     """
     tfact = np.exp(-1j * np.deg2rad(float(rams_rotation_angle_deg)) / 2.0)
     den = float(2 * int(n_pade) + 1)
@@ -940,24 +1114,41 @@ def rotated_pade_coefficients(n_pade: int, rams_rotation_angle_deg: float):
 
 def rotated_cn_growth(xi, k0: float, dr: float, n_pade: int,
                       rams_rotation_angle_deg: float) -> np.ndarray:
-    """Per-metre amplification ``ln|G(ξ)| / dr`` (Np/m) of one rams0.5 range
-    step on the spectral component ``ξ = (k_r/k0)² − 1``: the product of the
-    ``n_pade`` Crank-Nicolson factors ``(1 + pd1 ξ)/(1 + pd2 ξ)`` and the
-    carrier ``g0 = exp(i k0 dr rot0)`` (``rams0.5.f:780-850, 848-851``).
-    Positive is growth. Vectorised over ``xi``.
+    """Growth per metre of one rams0.5 range step on each spectral component.
+
+    ``ln|G(ξ)| / dr``, Np/m, of the ``n_pade`` Crank-Nicolson factors and the
+    carrier; positive is growth.
 
     Parameters
     ----------
     xi : array_like
         Spectral components ``ξ = (k_r/k0)² − 1``.
     k0 : float
-        Reference wavenumber (rad/m).
+        Reference wavenumber, rad/m.
     dr : float
-        Range step (m).
+        Range step, m.
     n_pade : int
         Padé order.
     rams_rotation_angle_deg : float
-        Rotation angle (deg).
+        Branch-cut rotation, degrees.
+
+    Returns
+    -------
+    ndarray
+        The growth, Np/m, in the shape of ``xi``.
+
+    See Also
+    --------
+    rotated_growth_floor : Its limit as ``dr`` goes to 0.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.models import rotated_cn_growth
+    >>> xi = np.linspace(-0.99, -0.01, 50)
+    >>> growth = rotated_cn_growth(xi, 2 * np.pi * 1000.0 / 1591.0, 1.0, 8, 45.0)
+    >>> growth.shape, bool(growth.max() > 0)
+    ((50,), True)
     """
     xi = np.asarray(xi, dtype=float)
     rot1, rot2, rot0 = rotated_pade_coefficients(n_pade, rams_rotation_angle_deg)
@@ -972,25 +1163,39 @@ def rotated_cn_growth(xi, k0: float, dr: float, n_pade: int,
 
 def rotated_growth_floor(xi, k0: float, n_pade: int,
                          rams_rotation_angle_deg: float) -> np.ndarray:
-    """The part of :func:`rotated_cn_growth` no range step removes: the
-    per-metre amplification ``−k0·Im s(ξ)`` (Np/m) of the rotated square
-    root ``s(ξ)`` itself, which is what the Crank-Nicolson step converges
-    to as ``dr → 0``. It scales with ``k0 = 2πf/c0``; at 1 kHz and
-    c0 = 1500 m/s, θ = 45°, it peaks just above cutoff at 3.9e-4 Np/m with
-    np = 6 (ξ ≈ −0.89) and 2.4e-4 with np = 8 (ξ ≈ −0.93) — a rotation that
-    maps the steepest propagating components slightly into the lower
-    half-plane — and it stays below 1e-6 Np/m at θ ≤ 20° (2.8e-7 at 20°).
+    """Growth per metre that no range step removes: the rotated square root's own.
+
+    ``−k0 Im s(ξ)``, Np/m, the limit of :func:`rotated_cn_growth` as ``dr``
+    goes to 0; it scales with ``k0``.
 
     Parameters
     ----------
     xi : array_like
         Spectral components ``ξ = (k_r/k0)² − 1``.
     k0 : float
-        Reference wavenumber (rad/m).
+        Reference wavenumber, rad/m.
     n_pade : int
         Padé order.
     rams_rotation_angle_deg : float
-        Rotation angle (deg).
+        Branch-cut rotation, degrees.
+
+    Returns
+    -------
+    ndarray
+        The growth, Np/m, in the shape of ``xi``.
+
+    See Also
+    --------
+    rams_stable_theta : The largest rotation whose floor the seabed drains.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.models import rotated_growth_floor
+    >>> xi = np.linspace(-0.999, -0.001, 2000)
+    >>> floor = rotated_growth_floor(xi, 2 * np.pi * 1000.0 / 1500.0, 8, 45.0)
+    >>> f'{floor.max():.1e}'
+    '2.4e-04'
     """
     xi = np.asarray(xi, dtype=float)
     rot1, rot2, rot0 = rotated_pade_coefficients(n_pade, rams_rotation_angle_deg)
@@ -1003,31 +1208,49 @@ def seabed_leak_rate(xi, *, c0: float, water_sound_speed: float,
                      seabed_density: float,
                      seabed_attenuation: float,
                      depth: float) -> np.ndarray:
-    """Per-metre loss (Np/m) of the steep component ``ξ`` to the seabed of a
-    ``depth`` m channel: the fluid-fluid Rayleigh reflection loss at its
-    grazing angle, paid once per bottom-bounce cycle ``2·depth/tan θ``.
-    ``ξ = (k_r/k0)² − 1`` with ``k0 = ω/c0``, so the grazing angle in the
-    water is ``arccos(√(1+ξ)·c_w/c0)``. Components at or below grazing 0
-    (``ξ`` above the water band) return 0.
+    """Loss per metre of each steep spectral component to the seabed of a channel.
+
+    The fluid-fluid Rayleigh loss at the component's grazing angle, paid once
+    per bottom-bounce cycle ``2 depth / tan θ``; 0 for one that does not
+    propagate in the water.
 
     Parameters
     ----------
     xi : array_like
-        Spectral components ``ξ = (k_r/k0)² − 1``.
+        Spectral components ``ξ = (k_r/k0)² − 1``, ``k0 = ω/c0``.
     c0 : float
-        PE reference sound speed (m/s).
+        PE reference sound speed, m/s.
     water_sound_speed : float
-        Water sound speed (m/s) at the seabed.
+        Water sound speed at the seabed, m/s.
     water_density : float
-        Water density (g/cm³).
+        Water density, g/cm³.
     seabed_sound_speed : float
-        Seabed compressional speed (m/s).
+        Seabed compressional speed, m/s.
     seabed_density : float
-        Seabed density (g/cm³).
+        Seabed density, g/cm³.
     seabed_attenuation : float
-        Seabed attenuation (dB/wavelength).
+        Seabed attenuation, dB/λ.
     depth : float
-        Water depth (m).
+        Water depth, m.
+
+    Returns
+    -------
+    ndarray
+        The leak, Np/m, in the shape of ``xi``.
+
+    See Also
+    --------
+    rams_growth_margin : Weighs a step's growth against it.
+
+    Examples
+    --------
+    >>> from uacpy.models import seabed_leak_rate
+    >>> leak = seabed_leak_rate([-0.9, 0.2], c0=1591.0, water_sound_speed=1500.0,
+    ...                         water_density=1.0, seabed_sound_speed=1700.0,
+    ...                         seabed_density=1.8, seabed_attenuation=0.5,
+    ...                         depth=100.0)
+    >>> bool(leak[0] > 0), float(leak[1])
+    (True, 0.0)
     """
     from uacpy.core.acoustics import reflection_coeff
     xi = np.asarray(xi, dtype=float)
@@ -1068,42 +1291,57 @@ def rams_growth_margin(dr: Optional[float], *, frequency: float, c0: float,
                        seabed_attenuation: float, depth: float,
                        n_pade: int, rams_rotation_angle_deg: float,
                        safety: float = RAMS_STABILITY_SAFETY) -> GrowthMargin:
-    """How far the rams0.5 march at ``dr`` sits from divergence, as a
-    :class:`GrowthMargin`: at the steep component where
-    ``growth − leak/safety`` is largest, the step's amplification and the
-    seabed's leak (both Np/m), that ``ξ``, and the excess itself — positive
-    means the rule predicts divergence — and the same three for the
-    rotation's own ``dr``-independent growth (:func:`rotated_growth_floor`),
-    which a positive ``floor_excess`` says no range step can cure. With
-    ``dr=None`` the step's fields are ``None``.
+    """How far a rams0.5 march at ``dr`` sits from divergence.
+
+    At the steep component where ``growth − leak/safety`` is largest, and the
+    same for the rotation's own growth, which no range step cures.
 
     Parameters
     ----------
     dr : float or None
-        Range step (m); ``None`` returns only the floor entries.
+        Range step, m; None scores the rotation's floor only.
     frequency : float
-        Frequency (Hz).
+        Frequency, Hz.
     c0 : float
-        PE reference sound speed (m/s).
+        PE reference sound speed, m/s.
     water_sound_speed : float
-        Water sound speed (m/s) at the seabed.
+        Water sound speed at the seabed, m/s.
     water_density : float
-        Water density (g/cm³).
+        Water density, g/cm³.
     seabed_sound_speed : float
-        Seabed compressional speed (m/s).
+        Seabed compressional speed, m/s.
     seabed_density : float
-        Seabed density (g/cm³).
+        Seabed density, g/cm³.
     seabed_attenuation : float
-        Seabed attenuation (dB/wavelength).
+        Seabed attenuation, dB/λ.
     depth : float
-        Water depth (m).
+        Water depth, m.
     n_pade : int
         Padé order.
     rams_rotation_angle_deg : float
-        Rotation angle (deg).
+        Branch-cut rotation, degrees.
     safety : float, optional
-        Factor the leak is divided by. Default
-        :data:`RAMS_STABILITY_SAFETY`.
+        Factor the leak is divided by. Default is 2.0.
+
+    Returns
+    -------
+    GrowthMargin
+        The growths, leaks and excesses; a positive excess predicts divergence.
+
+    See Also
+    --------
+    rams_stable_dr : The largest step whose excess is not positive.
+
+    Examples
+    --------
+    >>> from uacpy.models import rams_growth_margin
+    >>> sand = dict(frequency=1000.0, c0=1591.0, water_sound_speed=1500.0,
+    ...             water_density=1.0, seabed_sound_speed=1700.0,
+    ...             seabed_density=1.8, seabed_attenuation=0.5, depth=100.0,
+    ...             n_pade=8, rams_rotation_angle_deg=45.0)
+    >>> margin = rams_growth_margin(1.0, **sand)
+    >>> margin.excess > 0, round(margin.grazing_deg)
+    (True, 67)
     """
     xi = _rams_steep_band(c0, water_sound_speed, seabed_sound_speed)
     k0 = 2.0 * np.pi * float(frequency) / float(c0)
@@ -1137,44 +1375,59 @@ def rams_stable_dr(dr_max: float, *, frequency: float, c0: float,
                    seabed_attenuation: float, depth: float,
                    n_pade: int, rams_rotation_angle_deg: float,
                    safety: float = RAMS_STABILITY_SAFETY) -> Optional[float]:
-    """The largest range step ``<= dr_max`` at which the rams0.5 rotated
-    Crank-Nicolson march is predicted not to diverge: the step's growth rate
-    on every steep component stays under the seabed's leak rate divided by
-    ``safety`` (:func:`rams_growth_margin`, whose keywords these are). The
-    growth rate rises monotonically with ``dr`` (as ``dr²`` for small
-    ``k0·dr``), so a bisection on ``log dr`` finds the boundary to 1 %.
-    Returns ``None`` when the rotation's own growth already exceeds the leak
-    (``floor_excess > 0``): a smaller ``rams_rotation_angle_deg`` or a higher order is then
-    the only remedy — see :func:`rams_stable_theta`; also ``None`` when no
-    step down to ``2⁻³⁰`` of the ceiling is found stable.
+    """Largest range step at most ``dr_max`` at which a rams0.5 march does not diverge.
+
+    The step's growth stays under the seabed's leak over ``safety`` on every
+    steep component (:func:`rams_growth_margin`); bisected on ``log dr`` to
+    1 %, at most one wavelength.
 
     Parameters
     ----------
     dr_max : float
-        The largest range step (m) to consider.
+        The largest range step considered, m.
     frequency : float
-        Frequency (Hz).
+        Frequency, Hz.
     c0 : float
-        PE reference sound speed (m/s).
+        PE reference sound speed, m/s.
     water_sound_speed : float
-        Water sound speed (m/s) at the seabed.
+        Water sound speed at the seabed, m/s.
     water_density : float
-        Water density (g/cm³).
+        Water density, g/cm³.
     seabed_sound_speed : float
-        Seabed compressional speed (m/s).
+        Seabed compressional speed, m/s.
     seabed_density : float
-        Seabed density (g/cm³).
+        Seabed density, g/cm³.
     seabed_attenuation : float
-        Seabed attenuation (dB/wavelength).
+        Seabed attenuation, dB/λ.
     depth : float
-        Water depth (m).
+        Water depth, m.
     n_pade : int
         Padé order.
     rams_rotation_angle_deg : float
-        Rotation angle (deg).
+        Branch-cut rotation, degrees.
     safety : float, optional
-        Factor the leak is divided by. Default
-        :data:`RAMS_STABILITY_SAFETY`.
+        Factor the leak is divided by. Default is 2.0.
+
+    Returns
+    -------
+    float or None
+        The step, m; None when the rotation's own growth exceeds the leak (see
+        :func:`rams_stable_theta`) or no step down to ``2**-30`` of the ceiling
+        holds.
+
+    See Also
+    --------
+    rams_stable_theta : A rotation angle when no step holds.
+
+    Examples
+    --------
+    >>> from uacpy.models import rams_stable_dr
+    >>> sand = dict(frequency=1000.0, c0=1591.0, water_sound_speed=1500.0,
+    ...             water_density=1.0, seabed_sound_speed=1700.0,
+    ...             seabed_density=1.8, seabed_attenuation=0.5, depth=100.0,
+    ...             n_pade=8, rams_rotation_angle_deg=45.0)
+    >>> round(rams_stable_dr(5.0, **sand), 2)
+    0.91
     """
     params = dict(frequency=frequency, c0=c0,
                   water_sound_speed=water_sound_speed,
@@ -1226,38 +1479,55 @@ def rams_stable_theta(*, frequency: float, c0: float,
                       seabed_attenuation: float, depth: float,
                       n_pade: int, rams_rotation_angle_deg: float,
                       safety: float = RAMS_STABILITY_SAFETY) -> Optional[float]:
-    """The largest rotation angle on :data:`RAMS_THETA_LADDER_DEG` at or
-    below the requested ``rams_rotation_angle_deg`` whose own growth
-    (:func:`rotated_growth_floor`) stays under the seabed's leak over
-    ``safety``; ``None`` when none does (a higher ``n_pade``, or a
-    wavenumber-integration model, is then the way out). The keywords are
-    :func:`rams_growth_margin`'s.
+    """Largest rotation angle, at most the requested one, whose own growth the seabed drains.
+
+    Tried from 45, 40, 30, 25, 20, 15, 10 and 5 degrees: the first whose
+    :func:`rotated_growth_floor` stays under the seabed's leak over ``safety``.
 
     Parameters
     ----------
     frequency : float
-        Frequency (Hz).
+        Frequency, Hz.
     c0 : float
-        PE reference sound speed (m/s).
+        PE reference sound speed, m/s.
     water_sound_speed : float
-        Water sound speed (m/s) at the seabed.
+        Water sound speed at the seabed, m/s.
     water_density : float
-        Water density (g/cm³).
+        Water density, g/cm³.
     seabed_sound_speed : float
-        Seabed compressional speed (m/s).
+        Seabed compressional speed, m/s.
     seabed_density : float
-        Seabed density (g/cm³).
+        Seabed density, g/cm³.
     seabed_attenuation : float
-        Seabed attenuation (dB/wavelength).
+        Seabed attenuation, dB/λ.
     depth : float
-        Water depth (m).
+        Water depth, m.
     n_pade : int
         Padé order.
     rams_rotation_angle_deg : float
-        The requested rotation angle (deg).
+        The requested rotation angle, degrees.
     safety : float, optional
-        Factor the leak is divided by. Default
-        :data:`RAMS_STABILITY_SAFETY`.
+        Factor the leak is divided by. Default is 2.0.
+
+    Returns
+    -------
+    float or None
+        The angle, degrees; None when none holds (a higher ``n_pade``, or a
+        wavenumber-integration model, is then the way out).
+
+    See Also
+    --------
+    rams_stable_dr : The range step at a stable angle.
+
+    Examples
+    --------
+    >>> from uacpy.models import rams_stable_theta
+    >>> sand = dict(frequency=1000.0, c0=1591.0, water_sound_speed=1500.0,
+    ...             water_density=1.0, seabed_sound_speed=1700.0,
+    ...             seabed_density=1.8, seabed_attenuation=0.5, depth=100.0,
+    ...             n_pade=8, rams_rotation_angle_deg=45.0)
+    >>> rams_stable_theta(**sand)
+    45.0
     """
     params = dict(frequency=frequency, c0=c0,
                   water_sound_speed=water_sound_speed,

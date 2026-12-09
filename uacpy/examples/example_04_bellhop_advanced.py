@@ -72,7 +72,7 @@ line = uacpy.Bellhop(backend='fortran', beam_type='B', n_beams=500).run(
     receiver)
 
 # Three source depths in ONE binary call (all inside the 100 m water at r = 0);
-# the default n_beams lets Bellhop count the beams (docs/models/bellhop.md §5)
+# the default n_beams lets Bellhop count the beams (the Bellhop docstring)
 array_source = uacpy.Source(depths=[20.0, 50.0, 80.0], frequencies=300.0)
 multi = uacpy.Bellhop(backend='fortran', launch_angles_deg=(-85, 85)).run(
     env, array_source, receiver)
@@ -82,13 +82,13 @@ print(f"  {multi!r}")
 for depth in multi.coords['source_depth']:
     one = multi.at(source_depth=depth)
     tl = np.asarray(one.dB)
-    # NaN = no data (r = 0, below the seafloor); 600 dB = no beam reached
-    finite = tl[np.isfinite(tl) & ~uacpy.acoustics.no_energy_mask(tl)]
+    # NaN = no data (r = 0, below the seafloor); +inf = no beam reached
+    finite = tl[np.isfinite(tl)]
     print(f"    source depth {depth:5.1f} m → median TL "
           f"{np.median(finite):.1f} dB")
 
 # Phased array: superpose(weights) sums wᵢ·pᵢ; exp(-i·k·n·d·sinθ) steers it θ
-# down (d ≈ 6 λ at 300 Hz, so grating lobes recur every ≈10°, arrays.md §2)
+# down (d ≈ 6 λ at 300 Hz, so grating lobes recur every ≈10°)
 array_depths = multi.coords['source_depth']
 c_at_array = env.ssp.eval(depth=float(array_depths.mean())).value
 k_at_array = 2 * np.pi * 300.0 / c_at_array
@@ -106,8 +106,8 @@ rays = uacpy.Bellhop(backend='fortran', beam_type='g', n_beams=50,
     env, source, receiver, run_mode=uacpy.RunMode.RAYS)
 
 # Directional source: a sinc lobe BEAMWIDTH wide between its -3 dB points,
-# tilted TILT_DEG below the horizontal (positive angles point down,
-# docs/guide/source-receiver.md §5)
+# tilted TILT_DEG below the horizontal (positive angles point down:
+# source_receiver.md §Gotchas "Beam-pattern angles are positive downward")
 pattern_angles = np.linspace(-90.0, 90.0, 721)
 lobe = 0.442946 * (pattern_angles - TILT_DEG) / (0.5 * BEAMWIDTH_DEG)
 pattern_levels = 20.0 * np.log10(

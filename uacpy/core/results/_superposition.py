@@ -13,12 +13,12 @@ from typing import Any, Dict, List, Tuple
 import numpy as np
 
 from uacpy.core.acoustics.levels import sum_levels_dB
-from uacpy.core.constants import PRESSURE_FLOOR
 from uacpy.core.exceptions import ConfigurationError, FallbackWarning
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core._validate import real_array_or_none
 from uacpy.core.results import quantities as _quantities
-from uacpy.core.results._base import (PhaseReference, axis_match_tolerance,
+from uacpy.core._grid import axis_match_tolerance
+from uacpy.core.results._base import (PhaseReference,
                                       joint_environment_identity)
 
 
@@ -26,7 +26,8 @@ from uacpy.core.results._base import (PhaseReference, axis_match_tolerance,
 #: mutually incoherent sources add them in intensity: a propagation loss and
 #: OASS reverberation (losses), a received level and a sound exposure
 #: (levels). A residual, a probability, a signal excess, a peak, a
-#: normalised ambiguity power and an impulse response do not add this way.
+#: normalised ambiguity power, an impulse response and a received spectrum
+#: do not add this way.
 _INTENSITY_SUM_KINDS = ('pressure', 'reverberation', 'level', 'sound_exposure')
 
 #: The axis the fields of several sources are stacked on.
@@ -181,8 +182,8 @@ def superpose_field(field, weights=None, *, coherent: bool = True,
                                 'weights': w.tolist(), 'coherent': True},
             **id_kwargs)
 
-    # An intensity sum: √Σ|wᵢ·pᵢ|² as a real dB field. It reads magnitudes
-    # only, so a dB-only field adds as well as a complex one.
+    # An intensity sum: √Σ|wᵢ·pᵢ|² as a real dB field. It reads the level
+    # of each source only, so a dB-only field adds as well as a complex one.
     if 'time' in field.coords or 'time' in field.pinned:
         raise ConfigurationError(
             f"{who}(coherent=False): the field holds time-domain traces or "
@@ -196,15 +197,11 @@ def superpose_field(field, weights=None, *, coherent: bool = True,
             f"power behind a loss or a level "
             f"({', '.join(_INTENSITY_SUM_KINDS)}).",
             remediation="Superpose the propagation field the run returned, "
-                        "then derive this quantity from the sum.")
-    from uacpy.core.results.field import (_RECEIVED_SPECTRUM_UNIT,
-                                          _received_spectrum_refusal)
-    if field.unit == _RECEIVED_SPECTRUM_UNIT:
-        # Its real-dB sum would come back as a pressure field in dB, which
-        # reads as TL.
-        raise ConfigurationError(_received_spectrum_refusal(
-            f"{who}(coherent=False)",
-            "its intensity sum would come back as one in dB"))
+                        "then derive this quantity from the sum.",
+            code='field.no_intensity_sum', parameter='kind')
+    # The sum adds the levels a dB form gives and returns them as real dB,
+    # so a field with none (real values in a linear unit) is refused.
+    field._require_dB_form(f"{who}(coherent=False)")
     if np.any(w.imag != 0.0):
         warnings.warn(
             f"{who}(coherent=False): an intensity sum carries no phase, so "
@@ -220,18 +217,17 @@ def superpose_field(field, weights=None, *, coherent: bool = True,
     # instead of 123.01.
     sign = -1.0 if _quantities.is_loss(field.kind) else 1.0
     with np.errstate(divide='ignore'):
-        if field.is_complex or field.unit != 'dB':
-            # Complex pressure, or real values in 'Pa' read as linear
-            # magnitudes: the level of each source counting up.
+        if field.is_complex:
+            # Complex pressure: the level of each source counting up.
             up = 20.0 * np.log10(np.abs(planes))
         else:
+            # A cell no energy reached (a loss of +inf, a level of -inf) is
+            # -inf counting up: it adds no power.
             up = sign * np.asarray(planes, dtype=float)
         up = up + (20.0 * np.log10(amp)).reshape((n,) + (1,) * (up.ndim - 1))
-    # The power sum of the per-source levels, clamped like every other dB
-    # view (``transmission_loss_dB``) so a cell no energy reached reads the
-    # package's no-energy marker instead of ``inf``.
-    summed = sum_levels_dB(up, axis=0)
-    level = sign * np.maximum(summed, 20.0 * np.log10(PRESSURE_FLOOR))
+    # The power sum of the per-source levels; a cell no source reached
+    # reads -inf counting up, a loss of +inf.
+    level = sign * sum_levels_dB(up, axis=0)
     id_kwargs['phase_reference'] = None
     # An intensity sum is incoherent whatever run mode produced the fields;
     # the run mode it inherits would say otherwise.
@@ -345,7 +341,7 @@ def _check_labels(slabs, coordinate, coordinate_name: str, who: str, *,
     one-depth run's ``source_depths``, a one-frequency field's
     ``frequencies``, or that coordinate pinned — is the field of that value,
     so its label must be it (within a deck's rounding,
-    :func:`~uacpy.core.results._base.axis_match_tolerance`)."""
+    :func:`~uacpy.core._grid.axis_match_tolerance`)."""
     from uacpy.core.results.field import _AXIS_IDENTITY_ATTR
     if not np.all(np.isfinite(coordinate)):
         raise ConfigurationError(
@@ -469,6 +465,25 @@ def _check_one_quantity(slabs, who: str) -> None:
                 f"one way.",
                 remediation="Convert the fields to one form first (e.g. "
                             "to_dB() on every one).")
+    # A received spectrum's sample rate places its 0 Hz and Nyquist bins,
+    # which its one-sided level weighs once: spectra of records at other
+    # rates weigh other bins so, and one Field states one rate. Rates read
+    # off time axes agree to rounding only.
+    rate = slabs[0]._sample_rate
+    if rate is None:
+        return
+    for i, slab in enumerate(slabs[1:], start=1):
+        if not np.isclose(slab._sample_rate, rate, rtol=1e-9, atol=0.0):
+            raise ConfigurationError(
+                f"{who}: fields[{i}] is the received spectrum of a record "
+                f"at {slab._sample_rate:.12g} Hz and fields[0] of one at "
+                f"{rate:.12g} Hz; their levels count other bins once (0 Hz "
+                f"and the Nyquist frequency), and one Field states one "
+                f"sample rate.",
+                remediation="Stack the spectra of records at one sample "
+                            "rate: resample the traces to one rate before "
+                            "to_transfer_function().",
+                code='stack.sample_rates_differ', parameter='sample_rate')
 
 
 def _check_one_identity(slabs, coordinate_name: str, who: str) -> None:
@@ -520,85 +535,60 @@ def _check_one_identity(slabs, coordinate_name: str, who: str) -> None:
 
 #: The axes a stack places last, after the fields' own: the canonical
 #: order is ``source_depth → depth → range → frequency`` (or ``time``)
-#: (DOCUMENTATION §8), the layout the synthesis and every producer use.
+#: (reference/results/field.md §Gotchas "The canonical order is"), the
+#: layout the synthesis and every producer use.
 _TRAILING_AXES = ('frequency', 'time')
 
 
 def stack_fields(fields, coordinate, *,
                  coordinate_name: str = SOURCE_AXIS):
-    """One :class:`~uacpy.core.results.Field` holding ``fields`` along a
-    new axis: the fields of several separately computed sources as one
-    multi-depth field, which :meth:`Field.superpose
-    <uacpy.core.results.Field.superpose>` sums.
+    """Join the fields of several sources or frequencies along a new axis, as one Field.
 
-    The new axis takes its place in the canonical order every producer
-    uses, ``source_depth → depth → range → frequency`` (or ``time``): a
-    ``frequency`` or ``time`` axis goes last, after the fields' own axes,
-    so a stack of single-frequency fields is the ``(depth, range,
-    frequency)`` grid the synthesis takes; any other axis goes first.
-
-    It is how a run joins the field of each depth of a multi-depth
-    ``Source``, and how the fields of sources run separately (two runs, a
-    ``run_parallel`` sweep over source depths) become that one field. The
-    fields must lie on one grid, hold one quantity (storage, kind, unit,
-    coherence, phase convention) and share their identity — model,
-    backend, run mode, source level, frequencies — except the identity
-    the new axis lists (``source_depths`` for a ``source_depth`` axis,
-    ``frequencies`` for a ``frequency`` axis), which becomes the axis
-    labels. A metadata entry the fields disagree on holds one value per
-    field; components are kept when every field holds the same object and
-    stacked along the axis otherwise. The run record is the fields' shared
-    one, the multi-depth record when they are one-depth runs that differ
-    only in their source depth, and ``None`` when they ran under different
-    settings (each field keeps its own). The ``location``, ``transect`` and
-    ``date`` are the ones every field holds, else ``None`` (a sweep over
-    sites; the ``location`` else the midpoint of the transect they share),
-    and the ``data_sources`` every field's records, each once.
-    Nothing is resampled: fields on different grids are refused.
+    The field of each depth of a multi-depth ``Source``, or of separate runs,
+    as the one field :meth:`uacpy.Field.superpose` sums. Nothing is resampled.
 
     Parameters
     ----------
     fields : sequence of Field
-        The fields to join, one per label, each without a
-        ``coordinate_name`` axis of its own.
+        One per label, on one grid, of one quantity and identity, none on the
+        new axis.
     coordinate : array_like of float
-        The label of each field on the new axis, in the order of
-        ``fields`` (the source depths in m for ``'source_depth'``).
-    coordinate_name : str, keyword-only
-        The new axis, ``'source_depth'`` by default; ``'frequency'``
-        stacks the fields of several frequencies, any other name a sweep.
+        The label of each field, in order (source depths in m for
+        ``'source_depth'``).
+    coordinate_name : str, optional
+        The new axis; ``'frequency'`` joins frequencies, another name a sweep.
+        Default is ``'source_depth'``.
 
     Returns
     -------
     Field
-        The fields over a new ``coordinate_name`` axis: last for
-        ``frequency`` / ``time``, leading for any other.
+        The fields over the new axis, last for ``frequency`` or ``time``, first
+        otherwise; the identity that axis lists is its labels.
 
     Raises
     ------
     ConfigurationError
-        No fields, labels that are not one flat list of real numbers (a
-        bool, a complex value or a string is not one), a label
-        count that is not one per field, a non-finite label, a label used
-        twice (on ``source_depth`` and ``frequency``, two within a deck's
-        rounding of each other — 1e-6 of the largest of the axis span, the
-        label and 1 — are one), a label
-        that contradicts its field's own one value on that
-        axis (a 30 m run labelled 60), a field that is not a Field or
-        already has the axis, or fields on different grids, of different
-        quantities or of different identities.
+        ``stack.sample_rates_differ`` (received spectra of two sample rates);
+        without a code, no fields, labels that are not one flat list of finite
+        real numbers, one per field and each once, a label contradicting its
+        field's own value, a field that is not a Field or already has the axis,
+        fields on different grids, of different quantities or identities.
+
+    See Also
+    --------
+    uacpy.Field.superpose : The sum over a ``source_depth`` axis.
+    uacpy.ResultStack : Results that cannot share a grid.
 
     Examples
     --------
     >>> import numpy as np
-    >>> from uacpy.core.results import Field, stack_fields
+    >>> import uacpy
     >>> def one_source(z, p):
-    ...     return Field(data=np.full((1, 2), p, dtype=complex),
-    ...                  coords={'depth': np.array([50.0]),
-    ...                          'range': np.array([1000.0, 2000.0])},
-    ...                  source_depths=[z], frequencies=100.0)
-    >>> pair = stack_fields([one_source(10.0, 1.0), one_source(30.0, 0.5j)],
-    ...                     [10.0, 30.0])
+    ...     return uacpy.Field(data=np.full((1, 2), p, dtype=complex),
+    ...                        coords={'depth': [50.0], 'range': [1000.0, 2000.0]},
+    ...                        source_depths=[z], frequencies=100.0)
+    >>> pair = uacpy.stack_fields([one_source(10.0, 1.0), one_source(30.0, 0.5j)],
+    ...                           [10.0, 30.0])
     >>> list(pair.coords)
     ['source_depth', 'depth', 'range']
     >>> pair.superpose([1.0, -1.0]).data

@@ -8,6 +8,7 @@ import matplotlib.pyplot as plt
 from typing import Optional, Sequence, Tuple
 
 from uacpy.core.environment import Environment
+from uacpy.core._grid import nearest_drawn_index
 from uacpy.core.exceptions import ConfigurationError
 from uacpy.core.results import Field
 from uacpy.core.results._superposition import split_source_depths
@@ -127,74 +128,74 @@ def animate_field(
     show_colorbar: bool = True,
     figsize: Tuple[float, float] = (8, 4.5),
 ):
-    """Animate a time-series :class:`Field` as a (depth, range) heatmap
-    that evolves along the time axis.
+    """Animate a time-series Field as a ``(depth, range)`` heatmap evolving in time.
 
     Parameters
     ----------
     field : Field
-        Must have ``coords={'depth', 'range',
-        'time'}``. Data is real-valued p(d, r, t).
-    env : Environment, optional
-        When supplied, the seafloor overlay is drawn on top of the field —
-        same convention as :func:`plot_field`.
-    fps : int, optional
-        Playback frame rate. Default 30. The animation's elapsed wall-
-        time is ``n_frames / fps``.
-    frame_stride : int, optional
-        Sub-sample the time axis. ``None`` (default) caps the animation
-        at 300 frames: the stride is ``ceil(n_t / 300)``. Set to 1 to
-        render every sample (large outputs).
-    p_max : float, optional
-        Symmetric colour-scale range ``[-p_max, +p_max]``. ``None``
-        (default) uses the 99.5th percentile of ``|data|`` over the
-        whole field — keeps the wave visible without the early-time
-        near-source spike washing out later frames.
-    cmap : str, optional
-        Diverging colormap for ±pressure. ``None`` (default) is the signed
-        map every linear pressure view shares,
-        :data:`uacpy.visualization.style.LINEAR_VIEW_COLORMAP`.
+        Real ``p(depth, range, time)``.
     ax : matplotlib.axes.Axes, optional
-        Target axes. ``None`` creates a fresh figure.
+        Target axes. Default is None: a new figure.
+    env : Environment, optional
+        Draws the seafloor over the field. Default is None.
+    fps : int, optional
+        Playback frame rate; the animation lasts ``n_frames / fps``. Default
+        is 30.
+    frame_stride : int, optional
+        Every n-th time sample a frame. Default is None: ``ceil(n_t / 300)``.
+    p_max : float, optional
+        Colour window ``[-p_max, +p_max]``. Default is None: the 99.5th
+        percentile of ``|data|``.
+    cmap : str, optional
+        Colormap. Default is None: ``'seismic'``.
     show_source : bool, optional
-        Mark the source at range 0 and ``field.source_depths`` when the
-        field carries them, as :func:`plot_field`'s ``source=`` does; the
-        x axis widens so the marker stays on screen when the grid starts
-        past r = 0.
+        Mark the source at range 0 and ``field.source_depths``. Default is True.
     show_seafloor : bool, optional
-        Overlay env.bathymetry (or env.depth) on every frame.
+        Draw ``env.bathymetry`` on every frame. Default is True.
     show_time : bool, optional
-        Draw the current frame time (ms) in a boxed label in the top-right
-        corner of the axes.
+        Write the frame time (ms) in the top-right corner. Default is True.
     title : str, optional
-        Custom title prefix. ``None`` uses ``f"{field.model} — p(d, r, t)"``.
+        Title prefix. Default is None: ``'<model> — p(d, r, t)'``.
     aspect : str or float, optional
-        The axes aspect, as on :func:`plot_time_snapshots` (the same
-        (depth, range) panel). ``None`` (default) stretches a panel whose
-        range axis spans more than ten times its depth axis to a 4:1 floor
-        — at least a quarter as tall as it is wide — and gives every other
-        panel ``'auto'``. Pass a number to override, e.g. ``aspect=1/1000``
-        for an isotropic panel (range in km, depth in m: wavefronts
-        round).
+        Axes aspect; ``1/1000`` is isotropic (range km, depth m). Default is
+        None: 4:1 for a panel over 10 times wider than deep, else ``'auto'``.
     show_colorbar : bool, optional
-        Draw the pressure colorbar, labelled from the field's own kind and
-        unit as :func:`plot_field` labels it. Default True.
-    figsize : tuple, optional
-        Size (inches) of the new figure, ``(8, 4.5)`` by default; unused
-        when ``ax`` is given.
-
-    Each cell is drawn at its own coordinates: an evenly spaced grid as an
-    image, any other grid (a receiver fan dense near the surface) as a mesh
-    centred on each sample. The field's model, and the data sources of the
-    ``env`` drawn, are credited in the figure's footnote.
+        Draw the colorbar. Default is True.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (8, 4.5).
 
     Returns
     -------
     matplotlib.animation.FuncAnimation
-        Caller decides how to render: ``ani.save('out.mp4',
-        writer='ffmpeg')`` (requires ffmpeg), ``ani.save('out.gif',
-        writer=PillowWriter(fps=fps))`` (no extra deps), or
-        ``HTML(ani.to_jshtml())`` for notebook embedding.
+        The animation; ``.save('out.gif', writer='pillow')`` writes it.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: no ``time`` axis, a field not over exactly
+        ``depth``, ``range`` and ``time``, a ``frame_stride`` under 1, and
+        input or a keyword matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.plot.save_animation : Render it to a file in one call.
+    uacpy.plot.plot_time_snapshots : Chosen instants side by side.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> field = uacpy.Field(data=np.random.default_rng(0).normal(size=(2, 3, 4)),
+    ...                     coords={'depth': [10.0, 20.0], 'range': [100.0, 200.0, 300.0],
+    ...                             'time': np.arange(4) * 1e-3})
+    >>> animation = uacpy.plot.animate_field(field)
+    >>> type(animation).__name__
+    'FuncAnimation'
+    >>> animation.save('field.gif', writer='pillow')
+    >>> plt.close('all')
     """
     from matplotlib.animation import FuncAnimation
 
@@ -289,33 +290,55 @@ def save_animation(
     writer=None,
     **animate_kwargs,
 ):
-    """Render a time-series :class:`Field` to a GIF or MP4 file.
+    """Render a time-series Field to a GIF or MP4 file.
 
-    Wraps :func:`animate_field` with a fresh figure, the right
-    matplotlib writer (inferred from ``path`` suffix when ``writer`` is
-    ``None``), and closes the figure on the way out. All
-    ``animate_field`` knobs are forwarded — e.g. ``aspect``, ``cmap``,
-    ``frame_stride``, ``p_max``, ``title``, ``env``.
+    :func:`~uacpy.plot.animate_field` on a new figure, written with the writer
+    the suffix names, the figure closed after.
 
     Parameters
     ----------
     field : Field
-        Time-domain field (carrying a ``'time'`` axis).
+        A field over ``time``.
     path : str or Path
-        Output file. ``.gif`` → :class:`PillowWriter`; ``.mp4`` →
-        ``'ffmpeg'`` (requires ffmpeg installed).
+        Output file: ``.gif`` (Pillow) or ``.mp4`` (needs ffmpeg).
     fps : int, optional
-        Playback frame rate. Default 30, as :func:`animate_field`'s.
-    figsize : tuple, optional
-        Figure size (inches). Default ``(8, 4.5)``, as
-        :func:`animate_field`'s.
-    writer : matplotlib animation writer, optional
-        Override the suffix-inferred writer.
+        Playback frame rate. Default is 30.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (8, 4.5).
+    writer : matplotlib.animation.AbstractMovieWriter or str, optional
+        The writer. Default is None: from the suffix.
+    **animate_kwargs
+        Keywords of :func:`~uacpy.plot.animate_field` (``aspect``, ``cmap``,
+        ``frame_stride``, ``p_max``, ``title``, ``env``).
 
     Returns
     -------
     pathlib.Path
         The path written.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a suffix with no known writer and no ``writer``, and
+        the refusals of :func:`~uacpy.plot.animate_field`, and input or a
+        keyword matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.plot.animate_field : The animation, rendered by the caller.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> field = uacpy.Field(data=np.random.default_rng(0).normal(size=(2, 3, 4)),
+    ...                     coords={'depth': [10.0, 20.0], 'range': [100.0, 200.0, 300.0],
+    ...                             'time': np.arange(4) * 1e-3})
+    >>> uacpy.plot.save_animation(field, 'wave.gif').name
+    'wave.gif'
     """
     from pathlib import Path as _Path
     out = _Path(path)
@@ -355,77 +378,68 @@ def plot_time_snapshots(
     fig=None,
     show_colorbar: bool = True,
 ):
-    """Snapshot grid: per-model rows × per-time columns of ``p(d, r, t)``.
-
-    Time-series analogue of :func:`compare_models`. Each row is one
-    field, each column is the time slice nearest ``times[j]``. Useful
-    for multi-solver comparison panels where the same propagation event
-    is captured at matched wall-clock times across rows.
+    """Draw a grid of wavefield snapshots: one row per field, one column per time.
 
     Parameters
     ----------
-    fields : Field, Mapping[str, Field], Sequence[(str, Field)] or Sequence[Field]
-        Time-series fields, one row each, in the order given. A Field with a
-        ``source_depth`` axis (a multi-depth run) gives one row per source
-        depth, named by the depth in the unit its axis is drawn in
-        (``'Source depth = 20 m'``); a mapping or a sequence of
-        ``(name, field)`` pairs names them explicitly; any other bare
-        :class:`Field` or a sequence of fields is named by each field's
-        ``model``.
+    fields : Field, mapping, or sequence of Field or (str, Field)
+        One row each; a ``source_depth`` axis gives a row per depth; rows
+        named by a mapping or pairs, else by ``model``.
     times : sequence of float
-        Wall-clock times to sample (s). Each model's nearest time bin
-        is picked independently, and each cell is titled with its own.
+        Times (s) sampled, the nearest per field.
     env : Environment, optional
-        When supplied, the seafloor overlay is drawn on every panel.
+        Draws the seafloor over the map. Default is None.
     cmap : str, optional
-        Diverging colormap for ±pressure. ``None`` (default) is
-        :data:`uacpy.visualization.style.LINEAR_VIEW_COLORMAP`, as on
-        :func:`animate_field` and :func:`plot_field`.
+        Colormap. Default is None: ``'seismic'``.
     aspect : str or float, optional
-        The panels' axes aspect. ``None`` (default) stretches a panel whose
-        range axis spans more than ten times its depth axis to a 4:1 floor —
-        at least a quarter as tall as it is wide — since drawn isotropically
-        (``1/1000.0``, 1 m of depth as long as 1 m of range, wavefronts round
-        with range in km and depth in m) such a panel is an unreadable sliver.
-        Every other panel gets ``'auto'``. Pass a number to override, e.g.
-        ``aspect=1/1000`` for a genuinely isotropic panel.
-    p_max : float or sequence, optional
-        Symmetric colour-scale ``[-p_max, +p_max]``. ``None`` (default)
-        picks a per-row 99.5th-percentile of ``|data|`` so each model's
-        absolute amplitude normalisation doesn't wash out the others.
-        Pass a scalar for a global scale, or a sequence of length
-        ``n_models`` for explicit per-row scales. Each row carries its own
-        colour bar, labelled from the field's kind and unit as
-        :func:`plot_field` labels a view of a time-series field
-        (``'p(t) (Pa)'``), with ``', row scale'`` appended unless a scalar
-        ``p_max`` puts every row on one scale.
-    figsize_per_panel : tuple, optional
-        ``(width, height)`` inches per snapshot panel of a new figure.
-        ``None`` (default) is ``(3.2, 2.8)``, or ``(3.2, 1.8)`` when every
-        panel is drawn at the 4:1 floor (a quarter of the width tall, plus
-        its title and labels).
+        Axes aspect; ``1/1000`` is isotropic (range km, depth m). Default is
+        None: 4:1 for a panel over 10 times wider than deep, else ``'auto'``.
+    p_max : float or sequence of float, optional
+        Colour window ``[-p_max, +p_max]``, one for all or one per row.
+        Default is None: each row's 99.5th percentile of ``|data|``.
+    figsize_per_panel : (float, float), optional
+        Inches per panel of a new figure. Default is None: (3.2, 2.8), or
+        (3.2, 1.8) at 4:1.
     title : str, optional
-        ``fig.suptitle`` text.
-    fig : Figure or SubFigure, optional
-        Draw the grid into this (a panel of a larger figure) instead of a new
-        figure. Its size and layout are then the caller's — give the parent
-        ``layout='constrained'`` — so each row's colorbar takes its space
-        from that row's panels, and ``figsize_per_panel=`` is refused.
+        Figure title. Default is None: none.
+    fig : matplotlib.figure.Figure or SubFigure, optional
+        Figure the panels are drawn into. Default is None: a new figure.
     show_colorbar : bool, optional
-        Draw each row's colour bar. Default True; ``False`` leaves the
-        rows for a :func:`shared_colorbar` (pass a scalar ``p_max`` so the
-        rows share one scale).
-
-    Each cell is drawn at its own coordinates: an evenly spaced grid as an
-    image, any other grid (a receiver fan dense near the surface) as a mesh
-    centred on each sample. Every row's model, and the data sources of
-    ``env``, are credited in the figure's footnote, as on
-    :func:`compare_models`.
+        Draw each row's colorbar. Default is True.
 
     Returns
     -------
-    matplotlib.figure.Figure, numpy.ndarray[matplotlib.axes.Axes]
-        Figure and 2-D axes array (shape ``(n_models, n_times)``).
+    fig : matplotlib.figure.Figure
+        The figure drawn in.
+    axes : numpy.ndarray of matplotlib.axes.Axes
+        The panels, ``(n_fields, n_times)``.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: no field or no time, a ``p_max`` sequence not one
+        per row, a field not over exactly ``depth``, ``range`` and ``time``,
+        ``figsize_per_panel`` beside ``fig``, and input or a keyword
+        matplotlib cannot take, leaving no figure.
+
+    See Also
+    --------
+    uacpy.plot.animate_field : Every instant, animated.
+
+    Examples
+    --------
+    >>> import matplotlib
+    >>> matplotlib.use('Agg')
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> field = uacpy.Field(data=np.random.default_rng(0).normal(size=(2, 3, 4)),
+    ...                     coords={'depth': [10.0, 20.0], 'range': [100.0, 200.0, 300.0],
+    ...                             'time': np.arange(4) * 1e-3})
+    >>> fig, axes = uacpy.plot.plot_time_snapshots(field, [0.0, 0.002])
+    >>> axes.shape, axes[0, 1].get_title()
+    ((1, 2), 't = 2 ms')
+    >>> plt.close(fig)
     """
     # Accept a multi-depth Field (one row per source depth), a single
     # Field, a sequence of Fields (auto-named by model), a {name: field}
@@ -496,7 +510,8 @@ def plot_time_snapshots(
         row_aspect = row_aspects[i]
         pm = p_max_per_row[i]
         for j, t_target in enumerate(times):
-            k = int(np.argmin(np.abs(field_times - t_target)))
+            k = nearest_drawn_index(field_times, t_target, 'time',
+                                    who='plot_time_snapshots')
             slab = data3[:, :, k]
             ax = axes[i, j]
             im = _depth_range_heatmap(

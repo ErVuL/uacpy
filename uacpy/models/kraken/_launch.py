@@ -16,7 +16,8 @@ from uacpy.io.refl_io import stage_source_beam_pattern
 from uacpy.models._launch import _read_prt_if_present, attach_prt_tail
 from uacpy.models.kraken._settings import KrakenLaunch
 from uacpy.models.kraken._segments import segments_at_ranges
-from uacpy.models.kraken._extract import deck_source, evaluated_receiver
+from uacpy.models.kraken._extract import (
+    deck_band, deck_source, evaluated_receiver)
 
 
 # Cleared before each launch so a pinned work_dir cannot return an earlier
@@ -171,12 +172,13 @@ def require_band_axis(work_dir: Path, base: str, band, *, model_name) -> None:
     all-zero) frequency axis from a multi-frequency ``.mod`` it did not
     read whole. A zero-mode bin, which leaves the ``.mod`` so, never
     reaches field.exe (:meth:`Kraken._launch_band_deck` takes it out), so
-    this is a failure, raised rather than returned as a zero field."""
+    this is a failure, raised rather than returned as a zero field. The
+    ``.shd`` lists the deck's frequencies in the deck's order, ascending as
+    a run lists its band, so the two axes are compared as they are."""
     freqs_read = np.asarray(
         read_shd_bin(str(work_dir / f'{base}.shd')).frequencies, dtype=float)
     if (len(freqs_read) == len(band)
-            and np.allclose(np.sort(freqs_read),
-                            np.sort(np.asarray(band, float)),
+            and np.allclose(freqs_read, np.asarray(band, float),
                             rtol=1e-3, atol=1e-6)):
         return
     exc = ModelExecutionError(
@@ -190,13 +192,16 @@ def require_band_axis(work_dir: Path, base: str, band, *, model_name) -> None:
 
 
 def write_modes_deck(deck: Path, env, source, receiver,
-                      launch: KrakenLaunch, *, interp_ssp) -> None:
+                      launch: KrakenLaunch, *, interp_ssp,
+                      band=None) -> None:
     """Write the modes ``.env`` of ``launch`` with the io writers: the
     single-profile deck (:func:`write_kraken_env_file`), or the
     multi-profile one (:func:`write_multi_profile_env`) over the
     segments at the recorded profile ranges. The mode tabulation grid
     is the deck's receiver-depth line; with no ``receiver`` (MODES) the
-    depth array is written alone, RMax being the launch's."""
+    depth array is written alone, RMax being the launch's. ``band`` is the
+    band whose bins the launch's frequencies are (:func:`deck_band`;
+    ``None``, those frequencies)."""
     tabulation = (np.array(launch.tabulation_depths) if receiver is None
                   else Receiver(depths=np.array(launch.tabulation_depths),
                                 ranges=receiver.ranges))
@@ -209,6 +214,7 @@ def write_modes_deck(deck: Path, env, source, receiver,
             n_mesh=launch.n_mesh,
             rmax=launch.rmax,
             c_low=launch.c_low, c_high=launch.c_high[0],
+            band=band,
         )
         return
     write_multi_profile_env(
@@ -233,7 +239,8 @@ def write_decks(inputs, launch: KrakenLaunch, *, interp_ssp, log) -> Path:
     deck = inputs.work_dir / f'{base}.env'
     log(f"Writing environment file: {deck}")
     write_modes_deck(deck, inputs.env, source, inputs.receiver,
-                     launch, interp_ssp=interp_ssp)
+                     launch, interp_ssp=interp_ssp,
+                     band=deck_band(inputs, launch))
     if launch.field_option is None:
         return deck
     receiver = evaluated_receiver(inputs)

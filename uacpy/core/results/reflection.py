@@ -24,53 +24,54 @@ from uacpy.core.results.quantities import coordinate_unit
 
 
 class ReflectionCoefficient(Result):
-    """Angle-dependent reflection coefficient ``R(theta[, f])``.
+    """Angle-dependent reflection coefficient ``R(θ)`` or ``R(θ, f)``, as Bounce and OASR produce it.
 
-    Unifies what Bounce and OASR produce. Used for both bottom (BRC) and
-    top (TRC) reflection coefficients. ``magnitude`` and ``phase`` may be
-    1-D (single-frequency) or 2-D (frequency-resolved); ``angles_deg`` is always
-    1-D.
+    A bottom or top table: ``magnitude`` and ``phase`` 1-D, or 2-D over
+    frequency, on one 1-D angle axis, the phase in the travelling-wave
+    convention.
 
-    Attributes
+    Parameters
     ----------
-    angles_deg : ndarray, shape ``(n_angles,)`` — grazing angles in degrees
-    magnitude : ndarray, shape ``(n_angles,)`` or ``(n_angles, n_frequencies)``
-            — ``|R|``. In ``[0, 1]`` for a reflection coefficient, and
-            **not bounded by 1** when :attr:`reflection_type` is
-            ``'transmission'`` or ``'P-SV transmission'``: a transmission
-            coefficient is an amplitude
-            ratio *across* an interface, so into a higher-impedance medium
-            it exceeds 1 (Medwin & Clay, *Fundamentals of Acoustical
-            Oceanography*, give ``T12 = 2ρ2c2cosθ1 / (ρ2c2cosθ1 +
-            ρ1c1cosθ2)`` and note that air→water gives ``T12 ≈ 2``, "the
-            pressure is doubled at the surface"; 1.15 measured here on a
-            1700/400 m/s elastic half-space). Nothing in this class clamps
-            or validates it, so ``-20·log10(R)`` is negative there.
-    phase : ndarray, same shape as ``magnitude`` — phase in radians, assumed
-            **unwrapped**; see :meth:`eval` for what a table carrying the
-            ±π branch cut interpolates to.
-    frequencies : ndarray, optional, shape ``(n_frequencies,)`` — Hz
-        Required when ``magnitude`` is 2-D.
-    is_broadband : bool — True iff ``magnitude.ndim == 2``.
+    angles_deg : array_like
+        Grazing angles (deg), 1-D, finite.
+    magnitude : array_like
+        ``|R|``, shape ``(n_angles,)`` or ``(n_angles, n_frequencies)``, real,
+        non-negative; not bounded by 1 on a transmission table.
+    phase : array_like
+        Phase (rad), the shape of ``magnitude``, real and unwrapped; positive
+        below the critical angle of a lossy fluid half-space.
+    reflection_type : str, optional
+        What the magnitude column is, OASR's name (``'P-P'``,
+        ``'transmission'``). Default is None: a reflection coefficient.
+    critical_angle_deg : float, optional
+        The boundary's compressional critical grazing angle (deg), NaN for one
+        slower than the water. Default is None: not known.
+    **kwargs
+        The identity keywords of :class:`~uacpy.Result`: ``frequencies`` (Hz)
+        required for a 2-D table; ``phase_reference`` ``'travelling_wave'``.
 
-    Sign convention of ``phase``: the package's travelling-wave form
-    (:attr:`~uacpy.core.results.PhaseReference.TRAVELLING_WAVE`, time
-    dependence ``exp(+iωt)``, propagator ``exp(-ikr)``), which is what
-    Bounce writes and the Acoustics Toolbox engines read from a ``.brc`` /
-    ``.trc`` table: a lossy fluid half-space below its critical angle has a
-    **positive** ``phase``. A table derived under the physics ``exp(-iωt)``
-    convention carries the opposite sign and must be conjugated before it
-    is handed to this class. A result built without an explicit
-    ``phase_reference`` is stamped ``'travelling_wave'``.
+    Raises
+    ------
+    ConfigurationError
+        ``metadata.restates_field`` (``reflection_type`` or
+        ``critical_angle_deg`` in ``metadata``); without a code, a complex
+        magnitude or phase, a non-finite angle, a negative magnitude, lengths
+        or shapes that disagree, a 2-D table without ``frequencies`` or with
+        another count, an array neither 1-D nor 2-D; and the refusals of :class:`~uacpy.Result`.
 
-    :attr:`reflection_type` names what the magnitude column is (OASR's
-    ``reflection_type``: ``'transmission'`` for a transmission
-    coefficient), an attribute of the table (a ``metadata`` carrying
-    ``reflection_type`` is refused); ``None`` is a reflection
-    coefficient. :attr:`critical_angle_deg` is the boundary's compressional
-    critical grazing angle (degrees) when the table's producer knows it —
-    :func:`bottom_loss_curve` does — NaN for a boundary slower than the
-    water (it has none), ``None`` when not known.
+    See Also
+    --------
+    uacpy.acoustics.bottom_loss_curve : The table of a seabed, computed.
+    uacpy.io.read_reflection_coefficient : A table read from a file.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> table = uacpy.ReflectionCoefficient(angles_deg=[10.0, 20.0, 30.0],
+    ...                                     magnitude=[0.5, 0.1, 0.01],
+    ...                                     phase=[0.0, 0.0, 0.0])
+    >>> table.dB.round(2).tolist(), table.at(angle_deg=19.0).angles_deg.tolist()
+    ([6.02, 20.0, 40.0], [20.0])
     """
 
     #: The plotter that draws this result (``.plot()``).
@@ -96,7 +97,8 @@ class ReflectionCoefficient(Result):
                 f"are attributes of the table, not metadata.",
                 remediation="Pass them as keywords: ReflectionCoefficient("
                             "..., " + ", ".join(f"{k}=..." for k in carried)
-                            + ").")
+                            + ").",
+                code='metadata.restates_field', parameter='metadata')
         kwargs.setdefault('phase_reference', PhaseReference.TRAVELLING_WAVE)
         super().__init__(**kwargs)
         self._reflection_type = (None if reflection_type is None
@@ -170,26 +172,34 @@ class ReflectionCoefficient(Result):
     def from_complex(cls, angles_deg, coefficient, frequencies=None, *,
                      critical_angle_deg: Optional[float] = None
                      ) -> "ReflectionCoefficient":
-        """A table from the complex coefficient ``coefficient = |R|·e^{iφ}``.
+        """Build a table from the complex coefficient ``|R| e^{iφ}``.
 
-        ``magnitude`` is ``|coefficient|`` and ``phase`` its angle, unwrapped
-        along ``angles_deg`` (per frequency column for a 2-D table), which is the form
-        :meth:`eval` interpolates and ``misc/RefCoef.f90:119`` assumes. The
-        coefficient must be in the package's travelling-wave convention, as
-        :func:`~uacpy.core.acoustics.reflection_coeff` returns it; a table
-        derived under ``exp(-iωt)`` is conjugated first. :attr:`coefficient`
-        returns it back.
+        ``magnitude`` is its modulus and ``phase`` its angle unwrapped along
+        ``angles_deg`` (per column), the form :meth:`eval` interpolates;
+        :attr:`coefficient` gives it back.
 
         Parameters
         ----------
-        angles_deg : array_like, shape ``(n_angles,)``
-            Grazing angles in degrees.
-        coefficient : array_like, shape ``(n_angles,)`` or ``(n_angles, n_frequencies)``
-            The complex reflection coefficient.
+        angles_deg : array_like
+            Grazing angles (deg), shape ``(n_angles,)``.
+        coefficient : array_like
+            The complex coefficient, ``(n_angles,)`` or ``(n_angles, n_frequencies)``,
+            travelling-wave: conjugate an ``exp(-iωt)`` one first.
         frequencies : array_like, optional
-            Hz; required for a 2-D table.
+            Frequencies (Hz), required for a 2-D table. Default is None.
         critical_angle_deg : float, optional
-            The boundary's critical grazing angle (deg), when known.
+            The boundary's critical grazing angle (deg), when known. Default is
+            None.
+
+        Returns
+        -------
+        ReflectionCoefficient
+            The table.
+
+        Raises
+        ------
+        ConfigurationError
+            The constructor's refusals.
         """
         coefficient = np.asarray(coefficient)
         return cls(angles_deg=angles_deg, magnitude=np.abs(coefficient),
@@ -199,31 +209,32 @@ class ReflectionCoefficient(Result):
     @classmethod
     def stack(cls, tables: Sequence["ReflectionCoefficient"], *,
               angles_deg=None) -> "ReflectionCoefficient":
-        """One broadband table ``R(θ, f)`` from narrowband tables, one per
-        frequency — several Bounce or OASR runs, say.
+        """Join narrowband tables, one per frequency, into one broadband table ``R(θ, f)``.
 
-        Each table holds one frequency (its ``frequencies``); the columns are
-        sorted by frequency. The tables share their ``angles_deg``, or, given
-        ``angles_deg=``, each is read there by linear interpolation of its
-        magnitude and its (unwrapped) phase — the rule :meth:`eval` and
-        ``misc/RefCoef.f90:167`` apply — which puts tables a solver
-        tabulated on grids of its own (BOUNCE chooses one per frequency) on
-        one axis; an angle outside a table is refused. The table keeps the
-        first one's identity and ``reflection_type`` (which must be one for
-        all), and the ``critical_angle_deg`` they all carry, else none.
+        Columns are sorted by frequency; the result keeps the first table's
+        identity, the ``reflection_type`` they share, and the
+        ``critical_angle_deg`` all carry, else none.
 
         Parameters
         ----------
         tables : sequence of ReflectionCoefficient
-            Narrowband tables at distinct frequencies.
+            Two or more narrowband tables at distinct frequencies (several Bounce
+            or OASR runs).
         angles_deg : array_like, optional
-            Grazing angles (deg) to read every table at; ``None`` takes the
-            tables' shared axis.
+            Grazing angles (deg) to read each table at, magnitude and unwrapped
+            phase linearly. Default is None: the tables' shared axis.
 
         Returns
         -------
         ReflectionCoefficient
             The broadband table; ``.plot()`` draws ``|R|(θ, f)``.
+
+        Raises
+        ------
+        ConfigurationError
+            Fewer than two tables, a table that is not narrowband or has no single
+            frequency, tables on other angles without ``angles_deg``, an angle
+            outside a table, two ``reflection_type``, a frequency twice.
         """
         tables = list(tables)
         who = 'ReflectionCoefficient.stack'
@@ -294,19 +305,20 @@ class ReflectionCoefficient(Result):
 
     @property
     def reflection_type(self) -> Optional[str]:
-        """What the magnitude column is, as OASR's ``reflection_type``
-        names it (``'P-P'``, ``'transmission'``, ...), or ``None``: a
-        reflection coefficient (Bounce, a table built by hand). A
-        ``'transmission'`` table is not bounded by 1."""
+        """What the magnitude column is, OASR's ``reflection_type`` (``'P-P'``, ``'transmission'``), or None.
+
+        None is a reflection coefficient (Bounce, a table built by hand); a
+        ``'transmission'`` table is not bounded by 1.
+        """
         return self._reflection_type
 
     @property
     def critical_angle_deg(self) -> Optional[float]:
-        """The boundary's compressional critical grazing angle (degrees),
-        ``arccos(c_water / c_boundary)``, when the table's producer knows it
-        (:func:`bottom_loss_curve`); NaN for a boundary slower than the
-        water, which has none; ``None`` when not known. The loss view of
-        :meth:`plot` marks it with ``mark_critical=True``."""
+        """The boundary's compressional critical grazing angle (deg), ``arccos(c_water / c_boundary)``, or None.
+
+        NaN for a boundary slower than the water, None when not known;
+        ``plot(mark_critical=True)`` marks it on the loss view.
+        """
         return self._critical_angle
 
     @property
@@ -319,24 +331,19 @@ class ReflectionCoefficient(Result):
 
     @property
     def coefficient(self) -> np.ndarray:
-        """The complex coefficient ``|R|·exp(iφ)``, shape of :attr:`magnitude`.
+        """The complex coefficient ``|R| exp(iφ)``, of the shape of ``magnitude``.
 
-        In the package's travelling-wave convention, like :attr:`phase`, so it
-        compares directly with :func:`~uacpy.core.acoustics.reflection_coeff`
+        Travelling-wave, so it compares with :func:`uacpy.acoustics.reflection_coeff`
         and sums coherently with an engine's field.
         """
         return self.magnitude * np.exp(1j * self.phase)
 
     @property
     def dB(self) -> np.ndarray:
-        """Reflection (bottom) loss ``-20·log10|R|`` in dB, shape of
-        :attr:`magnitude`.
+        """The reflection loss ``-20 log10 |R|`` (dB), of the shape of ``magnitude``.
 
-        The conversion is :func:`~uacpy.core.acoustics.transmission_loss_dB`'s,
-        so a zero magnitude caps at the package's no-energy 600 dB rather than
-        ``+inf``, as a Field's dB view does. A transmission table
-        (:attr:`reflection_type` ``== 'transmission'``) can have
-        ``|R| > 1``, and its dB view is then negative.
+        ``+inf`` where ``|R| = 0``, as :func:`uacpy.acoustics.transmission_loss_dB`
+        gives it; negative where a transmission table exceeds 1.
         """
         return transmission_loss_dB(self.magnitude)
 
@@ -344,13 +351,17 @@ class ReflectionCoefficient(Result):
         return [coordinate_axis('angle_deg', self.angles_deg), self.reflection_type]
 
     def to_dict(self) -> dict:
-        """Serialise this table to plain arrays: ``angles_deg`` (degrees),
-        ``magnitude``, ``phase`` (radians), :attr:`reflection_type` and the
-        identity, as :meth:`Field.to_dict` writes
-        it. ``np.savez(f, **d)`` stores it; read it back with
-        ``np.load(f, allow_pickle=True)`` into :meth:`from_dict`. That load
-        unpickles, so use it only on files you wrote; :meth:`to_netcdf` /
-        :meth:`from_netcdf` is the route for a file from elsewhere."""
+        """Return this table as plain arrays and the identity, as ``Field.to_dict`` writes it.
+
+        ``angles_deg`` (deg), ``magnitude``, ``phase`` (rad) and
+        :attr:`reflection_type`. ``np.savez(f, **d)`` stores it; ``np.load(f, allow_pickle=True)``
+        unpickles, so load only files you wrote, and use ``to_netcdf`` for others.
+
+        Returns
+        -------
+        dict
+            Rebuilt by :meth:`from_dict`.
+        """
         return {
             'angles_deg': self.angles_deg.copy(),
             'magnitude': self.magnitude.copy(),
@@ -408,15 +419,18 @@ class ReflectionCoefficient(Result):
 
     @classmethod
     def from_dict(cls, d: dict) -> "ReflectionCoefficient":
-        """Reconstruct a :class:`ReflectionCoefficient` from :meth:`to_dict`
-        output, or from the mapping ``np.load(f, allow_pickle=True)`` returns
-        for a file written with ``np.savez(f, **table.to_dict())``. Load such
-        a file only if you wrote it: ``allow_pickle=True`` unpickles.
+        """Rebuild a ReflectionCoefficient from :meth:`to_dict` output.
 
         Parameters
         ----------
         d : mapping
-            :meth:`to_dict` output, or the mapping ``np.load`` returns for it.
+            :meth:`to_dict` output, or ``np.load(f, allow_pickle=True)`` of its
+            ``np.savez`` file, which unpickles: load only files you wrote.
+
+        Returns
+        -------
+        ReflectionCoefficient
+            As it was written.
         """
         d = cls._unwrap_saved(d, payload=('angles_deg', 'magnitude', 'phase'),
                               required=('reflection_type', 'critical_angle_deg'))
@@ -426,58 +440,85 @@ class ReflectionCoefficient(Result):
                    critical_angle_deg=d['critical_angle_deg'], **identity)
 
     def at(self, **kwargs) -> "ReflectionCoefficient":
-        """Nearest-sample slice along the ``angle_deg`` and/or ``frequency`` axis.
+        """Select the nearest sample on ``angle_deg`` and/or ``frequency``.
 
-        The generic ``Field.at``-style form: each kwarg names an axis and gives
-        a value; the nearest stored sample is selected (never fabricated) and
-        that axis collapsed. Axes are ``angle_deg`` (the abscissa, degrees) and
-        ``frequency``; ``frequency=`` is valid only for broadband
-        (2-D) coefficients. See :meth:`eval` (interpolate) and :meth:`isel`
-        (positional index).
+        One frequency drops the frequency axis; one angle keeps ``angles_deg`` as a
+        length-1 axis, the table being anchored on its angles, unlike ``Field.at``.
 
-        Collapse is deliberately asymmetric because ``angles_deg`` is the
-        permanent abscissa of this type (a 1-D ``magnitude`` is *by
-        definition* indexed by ``angles_deg``): selecting one **frequency**
-        removes the optional second dimension and returns a narrowband
-        ``R(theta)`` of shape ``(n_angles,)``; selecting one **angle** keeps
-        ``angles_deg`` as a length-1 axis, so ``magnitude`` stays 2-D
-        ``(1, n_frequencies)``. This differs from
-        ``Field.at`` (which drops any sliced axis) precisely because a
-        reflection coefficient is anchored on its angle abscissa."""
+        Parameters
+        ----------
+        **kwargs
+            ``angle_deg=`` (deg) and/or ``frequency=`` (Hz, a broadband table
+            only), one finite real number each.
+
+        Returns
+        -------
+        ReflectionCoefficient
+            The slice, its ``angles_deg`` the angle used.
+
+        Raises
+        ------
+        ConfigurationError
+            An unknown axis, ``frequency=`` on a narrowband table, a label that is not one finite real number.
+
+        Warns
+        -----
+        FallbackWarning
+            An ``angle_deg`` outside the table: the end value is held.
+        """
         angle, frequency = self._resolve_axes(kwargs, 'at')
         return self._select(angle, frequency, method='nearest',
                             who='ReflectionCoefficient.at')
 
     def isel(self, **kwargs) -> "ReflectionCoefficient":
-        """Integer-index slice — the positional counterpart of :meth:`at`."""
+        """Select a sample by integer index on each named axis, as :meth:`at` does by label.
+
+        Parameters
+        ----------
+        **kwargs
+            ``angle_deg=`` and/or ``frequency=``, integer indices.
+
+        Returns
+        -------
+        ReflectionCoefficient
+            As :meth:`at` returns it.
+
+        Raises
+        ------
+        ConfigurationError
+            An unknown axis, ``frequency=`` on a narrowband table, an index that
+            is not an integer.
+        """
         angle, frequency = self._resolve_axes(kwargs, 'isel')
         return self._index_select(angle, frequency)
 
     def eval(self, **kwargs) -> "ReflectionCoefficient":
-        """Interpolated slice — the interpolating counterpart of :meth:`at`.
+        """Interpolate a slice on ``angle_deg`` and/or ``frequency``, as :meth:`at` selects one.
 
-        ``method=`` picks the scheme (``'linear'`` default, ``'nearest'``,
-        ``'cubic'``); constant extrapolation past the ends.
+        The ends are held. The phase is interpolated as a plain column, so it must
+        already be unwrapped.
 
-        **:attr:`phase` must already be unwrapped.** The phase column is
-        interpolated as a plain real column, exactly as Acoustics-Toolbox
-        does (``misc/RefCoef.f90:167`` is the same
-        ``(1-alpha)*phi_left + alpha*phi_right``), and AT states the
-        precondition that goes with it: "Assumes phi has been unwrapped so
-        that it varies smoothly" (``misc/RefCoef.f90:119``). uacpy holds the
-        same assumption, so a table that steps across the ±π branch cut
-        interpolates *through* the short way rather than around it. On
-        ``angles_deg = [10, 20, 30]`` with ``phase = [2.5, 3.0, -3.0]`` radians,
-        ``eval(angle_deg=25)`` returns 0.0 where the unwrapped table returns
-        3.1416 — a phase reversal reported as no phase shift at all.
+        Parameters
+        ----------
+        **kwargs
+            ``angle_deg=`` and ``frequency=`` as :meth:`at` takes them, and
+            ``method=``: ``'linear'`` (the default), ``'nearest'`` or ``'cubic'``.
 
-        Nothing here unwraps for you, and that is deliberate: silently
-        unwrapping would make this method disagree with every AT solver
-        reading the same file. Call ``np.unwrap`` on the phase column when
-        you build the table from a source that wraps it.
+        Returns
+        -------
+        ReflectionCoefficient
+            The slice, its ``angles_deg`` the angle used.
 
-        :meth:`at` and ``method='nearest'`` return a tabulated sample rather
-        than a blend, so neither is affected."""
+        Raises
+        ------
+        ConfigurationError
+            An unknown axis, ``frequency=`` on a narrowband table, a label that is not one finite real number.
+
+        Warns
+        -----
+        FallbackWarning
+            An ``angle_deg`` outside the table: the end value is held.
+        """
         method = kwargs.pop('method', 'linear')
         angle, frequency = self._resolve_axes(kwargs, 'eval')
         return self._select(angle, frequency, method=method,
@@ -585,66 +626,53 @@ def bottom_loss_curve(
     water_sound_speed: float = DEFAULT_SOUND_SPEED,
     water_density: float = DEFAULT_WATER_DENSITY,
 ) -> ReflectionCoefficient:
-    """Plane-wave reflection of a seabed against grazing angle — fluid, or
-    elastic when the seabed carries a shear speed — as a
-    :class:`ReflectionCoefficient` whose loss view is the bottom loss.
+    """A seabed's plane-wave reflection coefficient over grazing angle.
 
-    :func:`~uacpy.core.acoustics.reflection_coeff` swept over grazing angle
-    for a seabed given by name, properties or carrier, with its critical
-    angle (:func:`~uacpy.core.acoustics.critical_angle_deg`) carried as
-    ``critical_angle_deg``. ``rc.plot(value='loss')`` draws the loss
-    ``-20·log10|R|`` (``rc.dB``), ``mark_critical=True`` rules the critical
-    angle, and ``label=``/``ax=`` overlay several seabeds. A preset name is
-    the seabed ``BoundaryProperties.from_preset(name)`` builds, elastic by
-    default (its shear kept). A seabed whose ``shear_speed`` is positive
-    (such a preset, a carrier or dict carrying shear, the half-space of an
-    elastic environment) gives the elastic coefficient, its ``shear_speed``
-    and ``shear_attenuation`` passed to
-    :func:`~uacpy.core.acoustics.reflection_coeff` (Brekhovskikh & Lysanov
-    Eq. 3.4.22), as BOUNCE and OASR compute it; the fluid curve is
-    ``bottom_loss_curve(BoundaryProperties.from_preset(name, elastic=False))``
-    (or the half-space of ``env.without_shear()``). An elastic seabed also
-    loses energy to shear waves (Jensen
-    et al., *Computational Ocean Acoustics*, §1.6.2, Eq. 1.61), most between
-    the shear and compressional critical angles: lossless basalt (c_p 5250,
-    c_s 2500 m/s, ρ 2.7 g/cm³) loses 2.8-3.6 dB per bounce at 55-70°
-    grazing against the default water, where its fluid curve gives 0 dB.
+    Fluid, or elastic when the seabed carries a shear speed (as BOUNCE and OASR
+    compute it); ``rc.dB`` is the bottom loss ``-20 log10|R|``.
 
     Parameters
     ----------
     material : str, dict, BoundaryProperties, SedimentLayer or Bottom
-        Preset name (``'sand'``, ``'silt'``, …; the seabed
-        ``BoundaryProperties.from_preset(name)`` builds), a dict carrying
-        ``sound_speed`` (m/s), ``density`` (g/cm³), ``attenuation``
-        (dB/λ_p), a seabed carrier holding those three attributes — e.g.
-        ``env.bottom.halfspace_at(range=0.0)`` — or an unlayered,
-        range-independent ``Bottom`` (``env.bottom``), read at its
-        half-space (a layered or range-dependent one is refused). A carrier's
-        ``acoustic_type`` decides what those attributes mean: a
-        ``'half-space'`` reads them; a ``'rigid'`` boundary reflects with
-        ``R = +1`` and a ``'vacuum'`` (pressure-release) one with ``R = -1``
-        at every angle (0 dB loss), their three numbers construction
-        placeholders that are not read; a ``'file'`` or ``'precalc'``
-        boundary carries its loss in a reflection table and is refused.
+        A preset name (elastic, as ``BoundaryProperties.from_preset`` builds
+        it), a dict or carrier with ``sound_speed`` m/s, ``density`` g/cm³ and
+        ``attenuation`` dB/λ, or an unlayered range-independent ``Bottom``.
     grazing_deg : array_like, optional
-        Grazing-angle grid in degrees (``0`` = parallel to interface,
-        ``90`` = normal incidence). Default ``np.linspace(0, 90, 181)``.
-    water_sound_speed, water_density : float
-        Water-column reference values (m/s, g/cm³). ``water_density``
-        defaults to :data:`~uacpy.core.constants.DEFAULT_WATER_DENSITY`
-        (1.027 g/cm³), the value every deck writes for the water column, so
-        the curve matches what the propagation models see; pass ``1.0`` to
-        reproduce a textbook benchmark that takes ρ_w = 1 (on 'sand' the
-        two differ by at most 0.28 dB, at normal incidence).
+        Grazing angles, degrees, 0 along the interface, 90 normal. Default is
+        None: 0 to 90 in 0.5° steps.
+    water_sound_speed : float, optional
+        Water sound speed, m/s, positive. Default is 1500.0.
+    water_density : float, optional
+        Water density, g/cm³, positive; 1.0 reproduces a textbook benchmark
+        (on ``'sand'`` at most 0.28 dB, at normal incidence). Default is 1.027.
 
     Returns
     -------
     ReflectionCoefficient
-        Narrowband (no frequency: with attenuations in dB/λ the coefficient
-        does not depend on it): ``angles_deg``, ``magnitude`` ``|R|``, ``phase`` (rad),
-        ``critical_angle_deg`` (NaN for a seabed slower than the water or a
-        rigid / pressure-release boundary). ``rc.dB`` is the bottom loss
-        ``-20·log10|R|``.
+        ``angles_deg``, ``magnitude``, ``phase`` in rad and
+        ``critical_angle_deg`` (NaN under a slower seabed, a rigid or a vacuum
+        one); no frequency. A ``'rigid'`` boundary gives R = +1, ``'vacuum'``
+        R = -1.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown preset, a dict or carrier missing a
+        property, another type, a ``'file'`` or ``'precalc'`` seabed, a layered
+        or range-dependent ``Bottom``, a grazing angle outside 0-90° or not
+        finite, a water speed or density not positive.
+
+    See Also
+    --------
+    uacpy.acoustics.reflection_coeff : The coefficient at given angles.
+    uacpy.Bounce : The same table, computed by BOUNCE for a layered seabed.
+
+    Examples
+    --------
+    >>> from uacpy.acoustics import bottom_loss_curve
+    >>> rc = bottom_loss_curve('sand', grazing_deg=[10.0, 45.0, 80.0])
+    >>> rc.angles_deg.tolist()
+    [10.0, 45.0, 80.0]
     """
     who = 'bottom_loss_curve'
     if grazing_deg is None:

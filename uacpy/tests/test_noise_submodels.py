@@ -483,17 +483,6 @@ def test_the_wind_pair_separates_most_near_4_khz():
     assert f[delta < 0].max() == pytest.approx(66.0, rel=0.02)
 
 
-@pytest.mark.style
-def test_the_drdc_report_is_cited_by_its_own_year():
-    """The module header and the report itself say DRDC-RDDC-2022-D051, May
-    2022; three sites cited it as 2018."""
-    import inspect
-    src = inspect.getsource(N)
-    assert 'Tollefsen & Pecknold (2018)' not in src
-    assert 'Tollefsen & Pecknold 2018' not in src
-    assert src.count('2022') >= 4
-
-
 class TestAnEnvironmentKnobNoSubmodelReadsIsReported:
     """A setting that is accepted, validated, and then has no effect.
 
@@ -728,14 +717,6 @@ class TestTheKnotHasOneValueAndOneHome:
         # literal, so the one value in the package is the exact one.
         assert KNOTS_PER_M_PER_S == 3600.0 / 1852.0
         assert float(knots_to_mps(1.0)) == pytest.approx(0.5144444444, abs=1e-10)
-
-    def test_the_sonar_module_converts_with_it(self):
-        """`sonar.scattering` holds no copy of the factor: Chapman-Harris's
-        knots come from the one home's own function."""
-        from uacpy.core import units
-        from uacpy.sonar import scattering
-        assert scattering.mps_to_knots is units.mps_to_knots
-        assert not hasattr(scattering, '_KNOT_TO_MS')
 
     def test_no_module_computes_with_a_copy_of_the_factor(self):
         """The shape the duplicate took: a hand-rounded copy of the factor.

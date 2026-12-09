@@ -84,7 +84,7 @@ class TestBottomLossCurve:
 
 
 class TestPresetBottomLossAnchors:
-    """docs/models/bounce.md §"Reading the catalogue" anchors, reproduced by
+    """The seabed presets' bottom-loss anchors, reproduced by
     the Rayleigh closed form (no binary) against the 1.027 g/cm³ water every
     deck writes. The presets carry Jensen et al. Table 1.3's RATIOS against
     that water, so the anchors are the table's: sand 0.7 dB per bounce at 10°
@@ -142,8 +142,7 @@ class TestPresetBottomLossAnchors:
 
 
 class TestSlowBottomIntromission:
-    """A seabed slower than the water (docs/guide/utilities.md,
-    docs/models/bounce.md): no critical angle, but an intromission angle
+    """A seabed slower than the water: no critical angle, but an intromission angle
     where the impedances match and |R| → 0. Soft mud at 1450 m/s and
     1.4 g/cm³ over 1.027 g/cm³ water puts it at grazing 16.6° —
     sin²θ_inc = (m²−n²)/(m²−1) with m = ρ₂/ρ_w (COA eq. 1.60; their
@@ -366,8 +365,7 @@ class TestACarriersShearIsPassedOn:
 
 
 class TestShearLossMagnitude:
-    """docs/guide/environment.md §"What shear does": treating an elastic
-    seabed as fluid under-predicts bottom loss. Quantified against the
+    """Treating an elastic seabed as fluid under-predicts bottom loss. Quantified against the
     fluid–solid closed form above: clay–gravel (c_s 80–180 m/s) cost under
     0.25 dB; chalk and limestone lose an extra 11–16 dB near 20–30°
     grazing; basalt/granite (c_s > 1500 m/s) lose nothing below their shear
@@ -451,13 +449,6 @@ class TestReflectionCoeffSpeaksThePackagesUnits:
                              water_density=20.001)
         assert np.isfinite(np.abs(reflection_coeff(
             30.0, sound_speed=1700.0, density=1.8, water_density=20.0)))
-
-    def test_bottom_loss_curve_names_the_water_speed_water_sound_speed(self):
-        with pytest.raises(TypeError,
-                           match="unexpected keyword argument 'water_speed'"):
-            _curve('sand', water_speed=1490.0)
-        g, loss = _curve('sand', water_sound_speed=1490.0)
-        assert np.all(np.isfinite(loss))
 
 
 class TestTheBottomLossIsAReflectionCoefficient:
@@ -636,18 +627,6 @@ class TestTheCriticalAngleHasAnEntryPointOfItsOwn:
         with pytest.raises(ConfigurationError, match='must be > 0'):
             uacpy.acoustics.critical_angle_deg(0.0, 1500.0)
 
-    def test_the_seabed_speed_is_spelled_as_on_reflection_coeff(self):
-        """`sound_speed` beside `water_sound_speed`, as `reflection_coeff`
-        and `BottomParameters.from_geoacoustics` spell them."""
-        import inspect
-        import uacpy
-        assert uacpy.acoustics.critical_angle_deg(
-            sound_speed=1650.0, water_sound_speed=1500.0) == \
-            uacpy.acoustics.critical_angle_deg(1650.0, 1500.0)
-        names = list(inspect.signature(
-            uacpy.acoustics.critical_angle_deg).parameters)
-        assert names == ['sound_speed', 'water_sound_speed']
-
     def test_the_figure_rules_exactly_what_the_function_returns(self):
         """One formula: the table carries it, the plotter draws it."""
         import matplotlib
@@ -763,11 +742,6 @@ class TestBottomLossCurveReadsTheSeabedCarriers:
     def test_an_object_without_the_properties_is_refused(self):
         with pytest.raises(ConfigurationError, match='bottom_loss_curve'):
             bottom_loss_curve(object())
-
-    @pytest.mark.style
-    def test_the_module_docstring_describes_one_water(self):
-        import uacpy.core.acoustics.boundaries as B
-        assert '27 °C' not in B.__doc__ and '4 dB' not in B.__doc__
 
 
 class TestANonHalfSpaceCarrierIsNotReadAsOne:

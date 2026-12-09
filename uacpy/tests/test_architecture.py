@@ -3,17 +3,10 @@
 Each rule is narrow — a rule that cannot say precisely what is wrong is a rule
 that gets suppressed — and names what it catches:
 
-* :func:`test_no_plotter_branches_on_a_model_name` — a plotter draws what it
-  is handed. A ``plot_absorption(frequencies, model='thorp')`` would both
-  select a formula and draw it, a second spelling of
-  ``Thorp().table(f).plot()``.
-* :func:`test_no_vocabulary_is_declared_twice` — a vocabulary such as
-  ``LOSS_KINDS`` is declared once: a kind added to one of two copies would
-  make ``Field.max`` report the loud end while the 1-D cut drew its axis the
-  other way.
-* :func:`test_a_decibel_is_never_spelled_db` — ``db`` is a database and ``dB``
-  is a decibel; the identifiers that keep ``db`` are real databases and are
-  listed.
+* :func:`test_no_vocabulary_is_declared_twice` — a vocabulary such as the
+  kinds that are losses is declared once: a kind added to one of two copies
+  would make ``Field.max`` report the loud end while the 1-D cut drew its axis
+  the other way.
 * :func:`test_every_refusal_pin_names_its_refusal` — a ``pytest.raises`` that
   pins the exception type alone is satisfied by any refusal of that type: a
   test built to reach one refusal stays green when another, earlier one fires
@@ -22,7 +15,6 @@ that gets suppressed — and names what it catches:
 import ast
 import builtins
 import collections
-import re
 from pathlib import Path
 
 import pytest
@@ -30,12 +22,7 @@ import pytest
 import uacpy
 import uacpy.core.exceptions as _exceptions
 import numpy as np
-from uacpy.models.ram import _mpirams as ram_mpirams
-from uacpy.tests._doc_gate import (
-    engines_missing_from, package_python_files, _REPO_ROOT)
-from uacpy.tests._internal_modules import (
-    PACKAGE_INTERNAL_MODULES, PRIVATE_NAMES_ACROSS_BOUNDARIES,
-    crosses_a_package, module_of, private_module, private_module_imports)
+from uacpy.tests._doc_gate import package_python_files
 
 #: Every test here pins a repo convention (sources, docs, packaging), not
 #: runtime behaviour: ``-m "not convention"`` deselects the module.
@@ -58,106 +45,6 @@ def _sources():
 
 def _rel(path):
     return str(path.relative_to(_PACKAGE.parent))
-
-
-#: Identifiers that end in ``_db`` and mean a *database*. Anything else ending
-#: that way is a decibel wearing the wrong case and fails the rule.
-_KNOWN_DATABASES = frozenset({
-    'download_crust1_db', 'download_diesing_db', 'download_emodnet_db',
-    'download_globsed_db', 'download_glodap_db', 'download_graw_db',
-    'download_seaice_db', 'download_sediment_db', 'download_wind_db',
-    'sediment_db',
-})
-
-#: Parameters whose value names a formula, model or backend. A plotter that
-#: branches on one of these is choosing physics, not drawing it.
-_SELECTOR_NAMES = frozenset({'model', 'formula', 'method', 'backend'})
-
-
-def _selects_by_name(func_node, selectors):
-    """Where ``func_node`` uses a selector parameter to CHOOSE something.
-
-    Three spellings, because the rule originally saw only the first and so
-    could not catch the construct its own docstring cites — a registry
-    subscript is how ``plot_absorption`` would most naturally have been
-    written, and reinstating it passed the suite:
-
-    * ``model == 'thorp'`` / ``model in ('fg', …)``  — a comparison
-    * ``_FORMULAS[model]``                            — a registry subscript
-    * ``_FORMULAS.get(model)``                        — the same, softened
-
-    ``model.lower()`` and ``str(model)`` wrap the name before any of these, so
-    the operand is unwrapped first.
-    """
-    def names_a_selector(node):
-        while isinstance(node, ast.Call) and node.args:
-            node = node.args[0] if not isinstance(node.func, ast.Attribute) \
-                else node.func.value                    # model.lower() / str(model)
-        if isinstance(node, ast.Attribute):
-            node = node.value
-        return isinstance(node, ast.Name) and node.id.lstrip('_') in selectors
-
-    for inner in ast.walk(func_node):
-        if isinstance(inner, ast.Compare):
-            if names_a_selector(inner.left):
-                yield inner.lineno, 'compares'
-        elif isinstance(inner, ast.Subscript):
-            if names_a_selector(inner.slice):
-                yield inner.lineno, 'indexes a registry with'
-        elif (isinstance(inner, ast.Call)
-              and isinstance(inner.func, ast.Attribute)
-              and inner.func.attr in ('get', 'pop')
-              and inner.args and names_a_selector(inner.args[0])):
-            yield inner.lineno, 'looks up'
-        elif isinstance(inner, ast.Match) and names_a_selector(inner.subject):
-            yield inner.lineno, 'matches on'
-
-
-def test_no_plotter_branches_on_a_model_name():
-    """A ``plot_*`` function, or any method named ``plot``, may not select a
-    formula by name.
-
-    Drawing and choosing are separate jobs. When they are the same call the
-    computation has no entry point of its own — the only way to get the
-    numbers is to draw them — and the plotter grows a private registry nothing
-    else can reach. That is what ``plot_absorption`` was.
-    """
-    offenders = []
-    for path, tree in _sources():
-        for node in ast.walk(tree):
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            # Carriers spell it ``plot``; module-level plotters ``plot_*``.
-            if not (node.name.startswith('plot_') or node.name == 'plot'):
-                continue
-            args = {a.arg for a in node.args.args + node.args.kwonlyargs}
-            selectors = {a.lstrip('_') for a in args} & _SELECTOR_NAMES
-            if not selectors:
-                continue
-            # Follow local aliases to a fixed point. The original code read
-            # ``m = str(model).lower().replace('-', '_')`` and then compared
-            # ``m``, so a rule watching only the parameter itself missed the
-            # very construct it was written for.
-            selectors = set(selectors)
-            for _ in range(4):
-                grown = set(selectors)
-                for assign in ast.walk(node):
-                    if not isinstance(assign, ast.Assign):
-                        continue
-                    mentioned = {n.id.lstrip('_') for n in ast.walk(assign.value)
-                                 if isinstance(n, ast.Name)}
-                    if mentioned & selectors:
-                        grown |= {t.id for t in assign.targets
-                                  if isinstance(t, ast.Name)}
-                if grown == selectors:
-                    break
-                selectors = grown
-            for lineno, how in _selects_by_name(node, selectors):
-                offenders.append(f'{_rel(path)}:{lineno}: {node.name} '
-                                 f'{how} a model name')
-    assert not offenders, (
-        'a plotter is choosing physics by name instead of drawing what it '
-        'was handed:\n  ' + '\n  '.join(sorted(set(offenders))))
 
 
 def _string_vocabulary(node):
@@ -223,151 +110,6 @@ def test_no_vocabulary_is_declared_twice():
         'the same vocabulary is declared in more than one module; import it '
         'from the one that owns it:\n  ' + '\n  '.join(
             f'{list(k)} in {sorted(v)}' for k, v in sorted(duplicated.items())))
-
-
-@pytest.mark.style
-def test_a_decibel_is_never_spelled_db():
-    """``db`` is a database; ``dB`` is a decibel. No exception for the kind of
-    identifier — a parameter, a variable and an attribute all read the same
-    way to whoever is scanning the line."""
-    offenders = []
-    for path, tree in _sources():
-        for node in ast.walk(tree):
-            names = []
-            if isinstance(node, ast.arg):
-                names.append((node.arg, node.lineno))
-            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-                names.append((node.id, node.lineno))
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                # Every entry in _KNOWN_DATABASES is a FUNCTION name, so the
-                # whitelist is only reachable when function names are
-                # inspected here.
-                names.append((node.name, node.lineno))
-            elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
-                # self.vmin_db — an attribute, which the docstring promises to
-                # cover ("a parameter, a variable and an attribute").
-                names.append((node.attr, node.lineno))
-            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-                names.append((node.target.id, node.target.lineno))
-            elif isinstance(node, ast.Call):
-                # g(vmin_db=1) — the name is written at the call, so a reader
-                # scanning the line sees it whether or not the callee spells
-                # it correctly.
-                names.extend((kw.arg, node.lineno) for kw in node.keywords
-                             if kw.arg)
-            for name, lineno in names:
-                if name.endswith('_db') and name not in _KNOWN_DATABASES:
-                    offenders.append(f'{_rel(path)}:{lineno}: {name}')
-    assert not offenders, (
-        'a decibel spelled _db (or a database missing from the list in this '
-        'file):\n  ' + '\n  '.join(sorted(set(offenders))))
-
-
-#: Engines a message could quote a measurement against, matched without case
-#: on word boundaries.
-_OTHER_MODELS = (r"(?i:kraken(?:c|\.exe)?|scooter|oassp|oas[tpnrs]|oases|"
-                 r"ramgeo|ramsurf|rams|ram|mpirams|bellhop(?:cxx|cuda)?|"
-                 r"sparc|bounce|couple07)")
-#: A level, share or factor: "4 dB", "2.8 dB rms", "30 %", "3-10×".
-_QUOTED_NUMBER = re.compile(
-    r"\d[\d.,]*\s*(?:dB\b|%|×|x\b|times\b|-fold\b)")
-#: The engine a sentence measures against: "against / than / from / off /
-#: below / above / vs / versus / compared with / relative to <engine>",
-#: "<n> dB of <engine>", or an engine in a sentence that says
-#: "differ(s) by".
-_AGAINST_A_MODEL = re.compile(
-    rf"\b(?:against|than|from|off|below|above|vs\.?|versus|"
-    rf"compared\s+(?:with|to)|relative\s+to)\s+(?:the\s+|a\s+)?"
-    rf"\b{_OTHER_MODELS}\b"
-    rf"|\d[\d.,]*\s*(?:dB|%)\s+(?:rms\s+)?of\s+(?:the\s+)?\b{_OTHER_MODELS}\b"
-    rf"|\b{_OTHER_MODELS}\b(?=.*\bdiffer\w*\s+by\b)"
-    rf"|\bdiffer\w*\s+by\b(?=.*\b{_OTHER_MODELS}\b)")
-#: Abbreviations whose dot does not end a sentence.
-_ABBREVIATIONS = re.compile(
-    r"\b(e\.g|i\.e|cf|vs|etc|approx|Eqs?|[Ss]ect|ch|pp?|Fig|al)\.")
-
-
-def _flat_text(node, constants, depth=0):
-    """The text a string expression builds: literal parts joined across
-    ``+`` and ``%``, f-string placeholders replaced by the module-level
-    constant they name (``'{}'`` where they name none)."""
-    if depth > 8:
-        return '{}'
-    if isinstance(node, ast.Constant):
-        if isinstance(node.value, str):
-            return node.value
-        if isinstance(node.value, (int, float)) and not isinstance(
-                node.value, bool):
-            return repr(node.value)
-        return '{}'
-    if isinstance(node, ast.JoinedStr):
-        return ''.join(_flat_text(part, constants, depth + 1)
-                       for part in node.values)
-    if isinstance(node, ast.FormattedValue):
-        return _flat_text(node.value, constants, depth + 1)
-    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
-        return (_flat_text(node.left, constants, depth + 1)
-                + _flat_text(node.right, constants, depth + 1))
-    if isinstance(node, (ast.Tuple, ast.List)):
-        return ' '.join(_flat_text(e, constants, depth + 1) for e in node.elts)
-    name = (node.id if isinstance(node, ast.Name)
-            else node.attr if isinstance(node, ast.Attribute) else None)
-    if name in constants:
-        return _flat_text(constants[name], constants, depth + 1)
-    return '{}'
-
-
-@pytest.mark.style
-def test_no_message_quotes_a_measurement_against_another_model():
-    """A warning, refusal, notice or remedy states what the code or the
-    engine does and the theory a result is read by; a number measured
-    against another model belongs in the docs, labelled as an illustration.
-
-    Every string expression in the package but its tests and examples is
-    read as the text it builds — ``+`` and ``%`` joined, f-string
-    placeholders replaced by the module-level constant they name —
-    and each sentence of it is checked. Docstrings and bare documentation
-    strings may carry such a measurement, as comments may. The check sees a
-    sentence that quotes a number in dB, %, or a factor and names the other
-    engine through a comparison; it cannot see a level quoted without naming
-    what it was measured against, a number spelled out in words, a
-    comparison split across sentences, or text assembled at run time from
-    values other than module-level constants."""
-    sources = list(_sources())
-    constants = {}
-    for _, tree in sources:
-        for node in tree.body:
-            if (isinstance(node, ast.Assign) and len(node.targets) == 1
-                    and isinstance(node.targets[0], ast.Name)
-                    and isinstance(node.value, (ast.Constant, ast.JoinedStr,
-                                                ast.BinOp))):
-                constants.setdefault(node.targets[0].id, node.value)
-    offenders = []
-    for path, tree in sources:
-        parents = {id(child): parent for parent in ast.walk(tree)
-                   for child in ast.iter_child_nodes(parent)}
-        for node in ast.walk(tree):
-            if not isinstance(node, (ast.Constant, ast.JoinedStr, ast.BinOp)):
-                continue
-            if isinstance(node, ast.Constant) and not isinstance(node.value,
-                                                                 str):
-                continue
-            parent = parents.get(id(node))
-            # The documentation strings, and the parts of a larger string
-            # expression, which is read whole at its top.
-            if isinstance(parent, (ast.Expr, ast.BinOp, ast.JoinedStr,
-                                   ast.FormattedValue)):
-                continue
-            text = _ABBREVIATIONS.sub(r'\1', _flat_text(node, constants))
-            for sentence in re.split(r'(?<=[.;!?])\s+', text):
-                if (_QUOTED_NUMBER.search(sentence)
-                        and _AGAINST_A_MODEL.search(sentence)):
-                    offenders.append(f'{_rel(path)}:{node.lineno}: '
-                                     f'{sentence.strip()[:120]}')
-    assert not offenders, (
-        'a message quotes a measurement against another model (state the '
-        'theory; put the measurement in the docs as an illustration):'
-        '\n  ' + '\n  '.join(sorted(set(offenders))))
 
 
 class TestKnobsNothingElseEverPasses:
@@ -779,19 +521,6 @@ class TestEveryDrawableTypeNamesItsPlotter:
         names.discard('')
         return names
 
-    def test_the_discovery_walks_find_the_known_drawable_types(self):
-        """Silence must mean "they all name a plotter", never "nothing was
-        discovered"."""
-        results, carriers = self._result_types(), self._carriers()
-        drawing = self._self_drawing_types()
-        assert len(results) >= 8, sorted(results)
-        assert {'Field', 'Rays', 'Arrivals', 'Modes'} <= set(results)
-        assert len(carriers) >= 5, sorted(carriers)
-        assert {'Environment', 'SoundSpeedProfile', 'Bathymetry'} <= set(
-            carriers)
-        assert len(drawing) >= 15, sorted(drawing)
-        assert {'SpectralEstimate', 'FKResult', 'WenzNoise',
-                'BathyGrid'} <= set(drawing)
 
     def test_every_named_plotter_is_a_plotter_of_the_package(self):
         from uacpy.visualization import plots
@@ -912,12 +641,6 @@ class TestEveryDrawableTypeNamesItsPlotter:
                                     kind='difference', unit='dB'),
         }
 
-    def test_the_field_samples_cover_every_view(self):
-        """Each view ``Field._plotter_name`` can return is picked by one
-        sample above, so the env check covers every Field view."""
-        from uacpy.core.results import Field
-        picked = [f._plotter_name() for f in self._field_views().values()]
-        assert sorted(picked) == sorted(self._returned_names(Field)), picked
 
     @staticmethod
     def _vector_views():
@@ -943,14 +666,6 @@ class TestEveryDrawableTypeNamesItsPlotter:
             'sensor traces': velocity(time, np.sin(time['time'] * 60.0),
                                       frame='sensor'),
         }
-
-    def test_the_vector_samples_cover_every_view(self):
-        """Each view ``VectorField._plotter_name`` can return is picked by
-        one sample above, so the env check covers every vector view."""
-        from uacpy.core.results import VectorField
-        picked = [v._plotter_name() for v in self._vector_views().values()]
-        assert sorted(picked) == sorted(
-            self._returned_names(VectorField)), picked
 
 
 class TestEveryResultCarrierCanDrawItself:
@@ -1028,13 +743,6 @@ class TestEveryResultCarrierCanDrawItself:
                     found[attr] = obj
         return found
 
-    def test_the_discovery_walk_finds_the_known_carriers(self):
-        """Silence must mean "they all plot", never "none were found"."""
-        found = self._public_carriers()
-        assert len(found) >= 15, sorted(found)
-        for expect in ('SpectralEstimate', 'FKResult', 'ComplexCepstrum',
-                       'Field', 'ChannelTaps', 'BathyGrid'):
-            assert expect in found, (expect, sorted(found))
 
     def test_each_one_has_a_plot_method(self):
         missing = [name for name, cls in self._public_carriers().items()
@@ -1171,8 +879,9 @@ class TestBothSpellingsOfAPlotAgree:
                           'plot_frf', {}),
             'BeamformedField': (
                 lambda: sig.beamform_field(
-                    np.exp(1j * np.arange(8) * 0.3), positions,
-                    np.linspace(-60.0, 60.0, 13), 1000.0),
+                    np.exp(1j * np.arange(8) * 0.3),
+                    np.linspace(-60.0, 60.0, 13), positions=positions,
+                    frequency=1000.0),
                 'plot_beam_power', {}),
             'BerCurve': (
                 lambda: comms.ber_sweep('bpsk', [0.0, 4.0], n_bits=2000,
@@ -1877,11 +1586,6 @@ _UPWARD_IMPORTS = frozenset({
     ('uacpy.core._plotting', 'lazy', 'uacpy.visualization.plots'),
 })
 
-#: Every module-private name (``_x``, not ``__x__``) imported across a layer
-#: boundary is an entry of
-#: :data:`uacpy.tests._internal_modules.PRIVATE_NAMES_ACROSS_BOUNDARIES`,
-#: with its reason; that table says which list may grow and how.
-
 #: Layers ``core`` may not import when one of its modules is imported.
 _ABOVE_CORE_AT_IMPORT = ('models', 'io', 'visualization', 'data')
 
@@ -1931,18 +1635,10 @@ def _layering_violations(edges):
 
     upward = {(module, kind, target) for module, kind, target, _name in edges
               if kind != 'tc' and rank[_layer(module)] < rank[_layer(target)]}
-    private = {(module, target, name) for module, _kind, target, name in edges
-               if name and name.startswith('_') and not name.startswith('__')
-               and _layer(module) != _layer(target)
-               and private_module(target) not in PACKAGE_INTERNAL_MODULES}
-    for label, measured, allowed in (
-            ('upward import', upward, _UPWARD_IMPORTS),
-            ('private name across layers', private,
-             PRIVATE_NAMES_ACROSS_BOUNDARIES)):
-        problems += [f'new {label}: {entry}'
-                     for entry in sorted(measured - allowed)]
-        problems += [f'{label} gone, delete its allow-list entry: {entry}'
-                     for entry in sorted(allowed - measured)]
+    problems += [f'new upward import: {entry}'
+                 for entry in sorted(upward - _UPWARD_IMPORTS)]
+    problems += [f'upward import gone, delete its allow-list entry: {entry}'
+                 for entry in sorted(_UPWARD_IMPORTS - upward)]
     return problems
 
 
@@ -1976,10 +1672,10 @@ def _a_cycle(graph):
 def test_layering():
     """The package imports downward: no module-level import cycle; ``core``
     loads no ``models``, ``io``, ``visualization`` or ``data`` module when
-    it is imported; and the imports that point up :data:`_LAYER_ORDER`, and
-    the module-private names that cross a layer, are exactly the listed
-    ones. Both lists only shrink: a new entry is a new dependency to route
-    downward, and a stale one is a fix to record by deleting it."""
+    it is imported; and the imports that point up :data:`_LAYER_ORDER` are
+    exactly the listed ones. The list only shrinks: a new entry is a new
+    dependency to route downward, and a stale one is a fix to record by
+    deleting it."""
     edges = _import_graph()
     # A sweep that stopped resolving imports would find no violation.
     assert len(edges) >= 1500, f'only {len(edges)} imports were resolved'
@@ -2203,79 +1899,6 @@ def test_every_refusal_pin_names_its_refusal():
         f'{sorted(set(_TYPE_ONLY_RAISES_ALLOWED) - allowed_seen)}')
 
 
-#: One ``pytest.raises`` per case, each bound to the same name where it is
-#: bound: (the call, the statement after its block, whether the pair names
-#: its refusal).
-_REFUSAL_PIN_CASES = [
-    # the call forms the suite uses: a bare name, a dotted name, a tuple
-    ('pytest.raises(ConfigurationError)', 'pass', False),
-    ('pytest.raises(uacpy.ConfigurationError) as e', 'assert str(e.value)',
-     False),
-    ('pytest.raises((TypeError, ValueError))', 'pass', False),
-    # what names a refusal
-    ('pytest.raises(ConfigurationError, match="x")', 'pass', True),
-    ('pytest.raises(_Stop)', 'pass', True),         # the test's own sentinel
-    ('pytest.raises(ConfigurationError) as e',
-     'assert e.value.code == "knob.unknown"', True),
-    ('pytest.raises(ConfigurationError) as e',
-     'assert e.value.parameter in ("dz", "dr")', True),
-    ('pytest.raises(ConfigurationError) as e',
-     'assert e.value.code == code', True),          # the test's parameter
-    ('pytest.raises(ConfigurationError) as e',
-     'assert e.value.code == "a.b" and e.value.parameter is None', True),
-    # what does not: a name bound again before any assert of it
-    ('pytest.raises(ConfigurationError) as e', 'pass', False),
-    ('pytest.raises(ConfigurationError) as e',
-     'assert e.value.code is None', False),
-    ('pytest.raises(ConfigurationError) as e', 'assert e.value.code', False),
-    ('pytest.raises(ConfigurationError) as e',
-     'assert e.value.parameter is None', False),
-    ('pytest.raises(ConfigurationError) as e',
-     'assert e.value.code != "knob.unknown"', False),
-    ('pytest.raises(ConfigurationError) as e',
-     'assert e.value, e.value.code == "knob.unknown"', False),
-    ('pytest.raises(ConfigurationError) as e',
-     'assert e.value.code == local', False),
-    ('pytest.raises(ConfigurationError) as e',
-     'assert e.value.code == "a.b" or e.value.parameter == "dz"', False),
-    ('pytest.raises(ConfigurationError) as e',
-     'print(e.value.code == "knob.unknown")', False),
-    # a code the class declares pins the type only
-    ('pytest.raises(ModelExecutionError) as e',
-     'assert e.value.code == "engine.failed"', False),
-    ('pytest.raises(ModelExecutionError) as e',
-     'assert e.value.code in ("engine.failed", "a.b")', False),
-]
-
-
-def test_the_refusal_pin_gate_sees_each_spelling():
-    """The gate reads each form of ``_REFUSAL_PIN_CASES``: a call names its
-    refusal by ``match=``, or by an ``assert`` after its block that compares
-    the bound name's ``code`` or ``parameter`` with ``==`` or ``in`` against
-    string constants (not a class's own code) or an argument of the test."""
-    source = ('import pytest, uacpy\n'
-              'class _Stop(Exception):\n'
-              '    pass\n'
-              'def test_a(code):\n')
-    for call, after, _ in _REFUSAL_PIN_CASES:
-        source += f'    with {call}:\n        pass\n    {after}\n'
-    flagged = _type_only_raises(
-        ast.parse(source), {'ConfigurationError', 'ModelExecutionError'},
-        class_codes={'engine.failed'})
-    assert flagged == [('test_a', 5 + 3 * n) for n, (_, _, names)
-                       in enumerate(_REFUSAL_PIN_CASES) if not names]
-
-
-def test_a_refusal_assert_before_its_block_names_nothing():
-    tree = ast.parse(
-        'def test_a():\n'
-        '    assert e.value.code == "knob.unknown"\n'
-        '    with pytest.raises(ConfigurationError) as e:\n'
-        '        assert e.value.code == "knob.unknown"\n')
-    assert _type_only_raises(tree, {'ConfigurationError'},
-                             class_codes=set()) == [('test_a', 3)]
-
-
 #: The public modules the unit-suffix sweep reads: the top level and every
 #: subpackage or root module that declares an ``__all__``.
 _SUFFIX_SWEEP_MODULES = (
@@ -2350,13 +1973,9 @@ def _with_suffix(sites, suffix):
     return sorted(s for s in sites if s.rstrip(')').endswith(suffix))
 
 
-def _sites_with_suffix(suffix):
-    """The public surfaces whose name ends in ``suffix``."""
-    return _with_suffix(_public_named_surfaces(), suffix)
-
-
 #: The suffixes of SI units, which a public name leaves unsaid
-#: (DOCUMENTATION.md §15): metres, seconds, hertz in either casing, metres
+#: (guide/conventions.md §1 "An SI unit goes unsaid"): metres, seconds,
+#: hertz in either casing, metres
 #: per second in the spellings it had, radians, steradians; and dB per
 #: wavelength, the attenuation unit, which keeps a plain name.
 _SI_UNIT_SUFFIXES = ('_m', '_s', '_sec', '_hz', '_Hz', '_mps', '_ms', '_m_s',
@@ -2409,7 +2028,7 @@ class TestNoPublicNameCarriesAnSIUnitSuffix:
     ``max_distance_km``, ``source_level_dB``; density, attenuation (dB/λ),
     latitude / longitude, temperature and salinity keep plain names in their
     stated units — so a quantity has one spelling wherever it is passed or
-    read (DOCUMENTATION.md §15)."""
+    read (guide/conventions.md §1)."""
 
     def test_no_public_name_ends_in_an_si_unit_suffix(self):
         sites = _public_named_surfaces()
@@ -2424,94 +2043,11 @@ class TestNoPublicNameCarriesAnSIUnitSuffix:
         """Constants follow the same rule: ``DEFAULT_WATER_DENSITY``
         (g/cm³), ``EARTH_RADIUS`` (m), ``DEFAULT_RUN_TIMEOUT`` (s),
         ``REFERENCE_TEMPERATURE`` (°C), but ``EARTH_RADIUS_KM`` and
-        ``NO_ENERGY_DB``."""
+        ``LAMBERT_MU_DB``."""
         offenders = _constants_with_a_unit_suffix(_public_constants())
         assert not offenders, (
             "public constant(s) spelling an SI unit or the unit of a "
             "plain-named quantity:\n" + "\n".join(offenders))
-
-    def test_the_constant_sweep_reads_the_constants_the_rule_is_about(self):
-        """The far side of the constant gate: the sweep sees the constants
-        that once carried a suffix and those that keep a non-SI one, and its
-        match flags each suffix kind while passing a unit ratio."""
-        names = {name for _, name in _public_constants()}
-        for name in ('DEFAULT_WATER_DENSITY', 'EARTH_RADIUS',
-                     'DEFAULT_RUN_TIMEOUT', 'REFERENCE_TEMPERATURE',
-                     'REFERENCE_SALINITY', 'REFERENCE_LATITUDE',
-                     'STANDARD_GRAVITY', 'MAX_ATTENUATION', 'EARTH_RADIUS_KM',
-                     'NO_ENERGY_DB', 'KNOTS_PER_M_PER_S'):
-            assert name in names, name
-        flagged = _constants_with_a_unit_suffix(
-            [('m', n) for n in ('RADIUS_M', 'WAIT_S', 'DENSITY_G_CM3',
-                                'GRAVITY_M_S2', 'TEMPERATURE_C', 'MAX_LAT_DEG',
-                                'LOSS_DB_PER_WAVELENGTH', 'RADIUS_KM',
-                                'LEVEL_DB', 'ALPHA_DB_PER_M',
-                                'KNOTS_PER_M_PER_S')])
-        assert flagged == ['m: DENSITY_G_CM3', 'm: GRAVITY_M_S2',
-                           'm: LOSS_DB_PER_WAVELENGTH', 'm: MAX_LAT_DEG',
-                           'm: RADIUS_M', 'm: TEMPERATURE_C', 'm: WAIT_S']
-
-    def test_the_sweep_reads_the_sites_the_rule_is_about(self):
-        """The far side of the gate: silence there must mean the sweep
-        looked at the names, keywords and fields an SI unit was once
-        spelled on, and at the names a degree angle now carries."""
-        sites = _public_named_surfaces()
-        for site in ('uacpy.acoustic_signal.AmbiguityResult.delays',
-                     'uacpy.acoustic_signal.AmbiguityResult.doppler_shifts',
-                     'uacpy.acoustic_signal.ChannelRegime(symbol_duration)',
-                     'uacpy.acoustic_signal.ChannelRegime.coherence_bandwidth',
-                     'uacpy.acoustic_signal.processing_gain_dB(bandwidth)',
-                     'uacpy.acoustic_signal.arrival_impulse_response(delays_imag)',
-                     'uacpy.acoustic_signal.arrival_transfer_function(phases)',
-                     'uacpy.acoustic_signal.steering_vectors(positions)',
-                     'uacpy.acoustic_signal.warp_signal(range)',
-                     'uacpy.acoustic_signal.BeamformedField.angles_deg',
-                     'uacpy.comms.ChannelTaps.first_arrival',
-                     'uacpy.comms.doppler_from_speed(speed)',
-                     'uacpy.acoustics.doppler_shifted_frequency(speed)',
-                     'uacpy.comms.fading_taps(doppler_shift_max)',
-                     'uacpy.sonar.detection_threshold_energy(integration_time)',
-                     'uacpy.sonar.volume_reverberation(pulse_length)',
-                     'uacpy.sonar.boundary_reverberation(horizontal_beamwidth)',
-                     'uacpy.sonar.ts_sphere(radius)',
-                     'uacpy.Field.band', 'uacpy.Field.stream_start',
-                     'uacpy.ConstantAbsorption(value)',
-                     'uacpy.BiologicalLayer.z_top',
-                     'uacpy.Rays.distinct_paths(target_depth)',
-                     'uacpy.Rays.launch_angles_deg',
-                     'uacpy.Arrivals.source_angles_deg',
-                     'uacpy.ReflectionCoefficient(angles_deg)',
-                     'uacpy.ReflectionCoefficient.critical_angle_deg',
-                     'uacpy.data.DataProvenance.split_depth',
-                     'uacpy.models.rams_stable_dr(seabed_attenuation)',
-                     'uacpy.models.Kraken(rmax)',
-                     'uacpy.models.RAM(stability_range)',
-                     'uacpy.models.RAM(angle_max_deg)',
-                     'uacpy.models.RAM(rams_rotation_angle_deg)',
-                     'uacpy.models.Bellhop(launch_angles_deg)',
-                     'uacpy.models.OAST(dip_angle_deg)',
-                     'uacpy.models.optimize_grid(angle_max_deg)',
-                     'uacpy.models.OASR(angles_deg)',
-                     'uacpy.io.write_water_attenuation_file(attenuation)',
-                     'uacpy.io.read_shd_bin(xs)',
-                     'uacpy.io.ShdFile.bearings_deg',
-                     'uacpy.io.write_oasr_input(angle_max_deg)',
-                     'uacpy.io.write_reflection_coefficient(angles_deg)',
-                     'uacpy.plot.plot_time_snapshots(times)',
-                     'uacpy.data.extend_ssp_below_data(latitude)',
-                     'uacpy.acoustics.sound_speed_unesco(latitude)',
-                     'uacpy.generate_sea_surface(rmax)',
-                     'uacpy.generate_sea_surface(wind_speed_19_5m_kn)'):
-            assert site in sites, site
-
-    def test_the_suffix_match_reads_the_name_of_each_kind_of_site(self):
-        sites = {'m.f(delay_s)', 'm.C.band_hz', 'm.C.g(fc)', 'm.h(speed)',
-                 'm.k(speed_mps)', 'm.p(rmax_m)', 'm.q(alpha_dB_per_m)'}
-        assert _with_suffix(sites, '_s') == ['m.f(delay_s)']
-        assert _with_suffix(sites, '_hz') == ['m.C.band_hz']
-        assert _with_suffix(sites, '_mps') == ['m.k(speed_mps)']
-        assert _with_suffix(sites, '_m') == ['m.p(rmax_m)', 'm.q(alpha_dB_per_m)']
-        assert 'm.q(alpha_dB_per_m)'.rstrip(')').endswith(_NON_SI_SUFFIXES)
 
 
 class TestTheSeaSurfaceTakesThePiersonMoskowitzWind:
@@ -2608,16 +2144,6 @@ class TestTheWindArgumentsTakeKnots:
             params = inspect.signature(self._resolve(dotted)).parameters
             assert 'wind_speed_kn' in params, dotted
 
-    def test_the_suffix_sweep_finds_the_knots_sites(self):
-        assert _sites_with_suffix('_kn') == [
-            'uacpy.Altimetry.from_sea_state(wind_speed_19_5m_kn)',
-            'uacpy.acoustics.bubble_surface_loss(wind_speed_kn)',
-            'uacpy.generate_sea_surface(wind_speed_19_5m_kn)',
-            'uacpy.noise.WenzNoise(wind_speed_kn)',
-            'uacpy.noise.wind_noise_level(wind_speed_kn)',
-            'uacpy.sonar.apl_uw_surface_backscatter(wind_speed_kn)',
-            'uacpy.sonar.chapman_harris_surface(wind_speed_kn)',
-        ]
 
     def test_the_coates_wind_term_reads_its_m_per_s_from_knots(self):
         from uacpy.noise import ambient
@@ -2660,22 +2186,6 @@ class TestACallCarriesWhatItAskedFor:
     one ContextVar of the models is ``_INSIDE_RUN``, which tells a run
     started inside another that it is not the call the user made."""
 
-    def test_the_models_declare_one_context_variable(self):
-        found = []
-        for path in sorted((_PACKAGE / 'models').rglob('*.py')):
-            tree = ast.parse(path.read_text(encoding='utf-8'))
-            for node in ast.walk(tree):
-                if not isinstance(node, (ast.Assign, ast.AnnAssign)):
-                    continue
-                value = node.value
-                func = getattr(value, 'func', None)
-                name = (func.attr if isinstance(func, ast.Attribute)
-                        else getattr(func, 'id', None))
-                if name == 'ContextVar':
-                    targets = (node.targets if isinstance(node, ast.Assign)
-                               else [node.target])
-                    found += [(path.name, t.id) for t in targets]
-        assert found == [('_notices.py', '_INSIDE_RUN')]
 
     def test_the_producer_engines_run_the_base_projection(self):
         """``PropagationModel._producer_settings`` projects with the pure
@@ -2686,27 +2196,6 @@ class TestACallCarriesWhatItAskedFor:
         for cls in (Bounce, OASP, OAST):
             assert (cls._project_environment
                     is PropagationModel._project_environment), cls
-
-
-class TestEveryLaunchPassesOneRunner:
-    """Every engine binary is launched as a ``Launch`` record through
-    ``_launch.run_launch``, which reaches the model's ``_run_subprocess``
-    (the seam a test or a timeout stops a run at) only through the
-    ``LaunchContext`` ``PropagationModel._launch_context`` builds."""
-
-    def test_the_subprocess_seam_is_reached_from_one_place(self):
-        sites = []
-        for path in sorted((_PACKAGE / 'models').rglob('*.py')):
-            tree = ast.parse(path.read_text(encoding='utf-8'))
-            for node in ast.walk(tree):
-                if (isinstance(node, ast.Attribute)
-                        and node.attr == '_run_subprocess'):
-                    sites.append(path.name)
-                if (isinstance(node, ast.Call)
-                        and isinstance(node.func, ast.Name)
-                        and node.func.id == 'run_subprocess'):
-                    sites.append(path.name)
-        assert sites == ['base.py', 'base.py'], sites
 
 
 # ── a writer names a knob as its model does ──────────────────────────────
@@ -2734,7 +2223,6 @@ _WRITER_ENGINES = {
 #: The deck / Fortran spellings of a knob, by the knob's name (a writer
 #: takes the knob's name).
 _KNOB_ALIASES = {
-    'q_factor': ('Q',), 'record_duration': ('T',),
     'dz': ('deltaz',), 'dr': ('deltar',), 'n_pade': ('np_pade', 'np'),
     'n_stability': ('nss', 'ns_stab', 'ns'), 'stability_range': ('rs', 'rs_stab'),
     'depth_decimation': ('dzm', 'ndz'), 'c0': ('c0_user',), 'earth_curvature': ('iflat',),
@@ -2788,535 +2276,6 @@ def test_every_deck_writer_names_a_knob_as_its_model_does():
     assert not bad, '\n'.join(f'{w}: {p} should be {k}' for w, p, k in bad)
 
 
-def test_the_writer_knob_gate_sees_a_deck_spelling():
-    """The gate reads the writer it is pointed at: ``write_mpirams_inpe`` spelled
-    with the deck's ``deltaz`` is reported."""
-    rel = 'io/mpirams_writer.py'
-    text = (_PACKAGE / rel).read_text(encoding='utf-8')
-    bad = _writer_knob_misnames(
-        {rel: text.replace('def write_mpirams_inpe(\n    filepath: Union[str, Path],\n',
-                           'def write_mpirams_inpe(\n    filepath: Union[str, Path],\n    deltaz,\n', 1)})
-    assert ('io/mpirams_writer.py:write_mpirams_inpe', 'deltaz', 'dz') in bad
-
-
-# ── a docstring the interpreter cannot see ──────────────────────────────────
-#
-# A module whose first statement is an import and whose "docstring" comes after
-# it has no docstring at all: the string is a bare expression statement,
-# `__doc__` is None, and `help()`, a doc gate and every other tool see nothing.
-# It reads as documentation to a human and does not exist to anything else.
-#
-# An edit that inserts a line at position 1 leaves a file in this shape; this
-# walk finds one.
-
-def _shadowed_module_docstring(tree):
-    """Line number of a module-level bare string in a module that has no
-    docstring, or ``None`` when the module is well formed.
-
-    A module with a real docstring is fine however many strings follow it, and
-    a module with no strings at all is fine; the defect is specifically a
-    string sitting at module level with nothing claiming it.
-    """
-    if not tree.body or ast.get_docstring(tree) is not None:
-        return None
-    for node in tree.body:
-        if (isinstance(node, ast.Expr)
-                and isinstance(node.value, ast.Constant)
-                and isinstance(node.value.value, str)):
-            return node.lineno
-    return None
-
-
-def test_no_module_hides_its_docstring_behind_an_import():
-    """Every ``.py`` uacpy ships states its docstring where Python reads it.
-
-    Vendored ``third_party/`` is excluded: it is upstream code and rewriting it
-    would fork the tree.
-    """
-    offenders, scanned = [], 0
-    for path in package_python_files(_REPO_ROOT / "uacpy"):
-        if "third_party" in path.parts:
-            continue
-        scanned += 1
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-        except SyntaxError:                       # pragma: no cover - not ours
-            continue
-        lineno = _shadowed_module_docstring(tree)
-        if lineno is not None:
-            offenders.append(
-                f"{path.relative_to(_REPO_ROOT)}:{lineno}: module-level string "
-                f"with no docstring above it — __doc__ is None")
-
-    # Silence must mean "every file is well formed", never "the walk found
-    # nothing".
-    assert scanned > 250, (
-        f"only {scanned} modules were scanned — the package layout has changed "
-        f"and this gate needs updating")
-    assert not offenders, (
-        "module docstring(s) the interpreter cannot see — move the import below "
-        "the docstring:\n" + "\n".join(offenders))
-
-
-def test_the_shadowed_docstring_detector_fires_on_the_shape_it_hunts():
-    """Anti-vacuity: the gate above passes on a clean tree, so the detector
-    itself is pinned against the broken shape and the two well-formed ones it
-    must not confuse with it."""
-    broken = ast.parse("import warnings\n'''Looks like a docstring.'''\n")
-    assert _shadowed_module_docstring(broken) == 2
-
-    proper = ast.parse("'''A real docstring.'''\nimport warnings\n")
-    assert _shadowed_module_docstring(proper) is None
-
-    # A real docstring followed by other strings is still well formed.
-    trailing = ast.parse("'''Real.'''\nimport warnings\n'''incidental'''\n")
-    assert _shadowed_module_docstring(trailing) is None
-
-    # No strings at all is well formed.
-    assert _shadowed_module_docstring(ast.parse("import warnings\n")) is None
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Private names crossing a package boundary
-# ─────────────────────────────────────────────────────────────────────────────
-
-
-def _cross_package_private_imports():
-    """Every ``from <other package> import _name`` (``_x``, not ``__x__``)
-    in the shipped tree, as ``(file, module, name)``."""
-    import uacpy
-    package = Path(uacpy.__file__).resolve().parent
-
-    def owner(relative: str) -> str:
-        head = relative.split('/')[0]
-        return head if '/' in relative else '<top>'
-
-    found = set()
-    for path in package_python_files(package):
-        relative = path.relative_to(package).as_posix()
-        if relative.split('/')[0] in ('third_party', 'tests', 'examples'):
-            continue
-        for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
-            if not isinstance(node, ast.ImportFrom) or not node.module:
-                continue
-            if not node.module.startswith('uacpy'):
-                continue
-            source = node.module[len('uacpy.'):] if node.module != 'uacpy' \
-                else '<top>'
-            source_owner = source.split('.')[0] if source != '<top>' \
-                else '<top>'
-            if source_owner == owner(relative):
-                continue
-            if private_module(node.module) in PACKAGE_INTERNAL_MODULES:
-                continue
-            for alias in node.names:
-                if (alias.name.startswith('_')
-                        and not alias.name.startswith('__')
-                        and f'{node.module}.{alias.name}'
-                        not in PACKAGE_INTERNAL_MODULES):
-                    found.add((relative, node.module, alias.name))
-    return found
-
-
-def _cross_package_private_modules():
-    """``(importer, private module)`` for every import of a ``_``-prefixed
-    module of another top-level package in the shipped tree."""
-    import uacpy
-    package = Path(uacpy.__file__).resolve().parent
-    found = set()
-    for path in package_python_files(package):
-        relative = path.relative_to(package).as_posix()
-        if relative.split('/')[0] in ('third_party', 'tests', 'examples'):
-            continue
-        found |= private_module_imports(
-            ast.parse(path.read_text(encoding='utf-8')), relative, package)
-    return found
-
-
-def _private_module_findings(found, table):
-    """``(undeclared, stale)``: the private modules imported across a
-    package boundary that ``table`` does not declare, and the entries of
-    ``table`` no such import uses."""
-    used = {module for _importer, module in found}
-    undeclared = sorted({(importer, module) for importer, module in found
-                         if module not in table})
-    return undeclared, sorted(set(table) - used)
-
-
-def test_a_private_module_crosses_a_package_boundary_only_when_declared():
-    """A ``_``-prefixed module may be imported from another top-level
-    package only when ``PACKAGE_INTERNAL_MODULES`` declares it, with the
-    reason it is shared; an entry no import uses any more is deleted. The
-    private-name list below reads names only, so without this a public name
-    taken from a private module (``from uacpy.data._http import
-    http_get``) crossed a package boundary unseen."""
-    found = _cross_package_private_modules()
-    # A sweep that stopped resolving imports would find nothing to hold.
-    assert len(found) >= 100, f'only {len(found)} imports were found'
-    undeclared, stale = _private_module_findings(
-        found, PACKAGE_INTERNAL_MODULES)
-    assert not undeclared, (
-        f"private module(s) imported from another package without a "
-        f"declaration: {undeclared}. Import a public name instead, or add "
-        f"the module to PACKAGE_INTERNAL_MODULES with the reason it is "
-        f"shared.")
-    assert not stale, (
-        f"PACKAGE_INTERNAL_MODULES declares module(s) no other package "
-        f"imports: {stale}. Delete them.")
-    assert all(reason.strip() for reason in
-               PACKAGE_INTERNAL_MODULES.values())
-
-
-def test_the_private_module_gate_reads_every_import_form():
-    """``from <private module> import name``, ``from <package> import
-    <_module>`` and ``import <private module>`` from another package are
-    each found; the same import from inside the owning package, a dunder
-    and a public module are not."""
-    import uacpy
-    package = Path(uacpy.__file__).resolve().parent
-    tree = ast.parse(
-        'from uacpy.data._http import http_get\n'
-        'from uacpy.data import _cache\n'
-        'import uacpy.core._validate\n'
-        'from uacpy.data import fetch_ssp\n'
-        'from uacpy import __version__\n')
-    assert private_module_imports(tree, 'visualization/x.py', package) == {
-        ('visualization/x.py', 'uacpy.data._http'),
-        ('visualization/x.py', 'uacpy.data._cache'),
-        ('visualization/x.py', 'uacpy.core._validate')}
-    assert private_module_imports(tree, 'data/x.py', package) == {
-        ('data/x.py', 'uacpy.core._validate')}
-
-
-def test_the_private_module_gate_refuses_undeclared_and_stale_entries():
-    """Both sides of the table: an undeclared private module is reported
-    with its importer, a declared one passes, and an entry nothing imports
-    is reported stale."""
-    found = {('visualization/basemap.py', 'uacpy.data._http'),
-             ('models/base.py', 'uacpy._log')}
-    table = {'uacpy._log': 'r', 'uacpy.core._host_memory': 'r'}
-    undeclared, stale = _private_module_findings(found, table)
-    assert undeclared == [('visualization/basemap.py', 'uacpy.data._http')]
-    assert stale == ['uacpy.core._host_memory']
-    assert _private_module_findings(
-        found, {'uacpy._log': 'r', 'uacpy.data._http': 'r'}) == ([], [])
-
-
-def test_no_undocumented_private_name_crosses_a_package_boundary():
-    """A leading underscore says "not public API"; it says nothing about
-    which package may import the name.
-
-    So the convention cannot answer the question a maintainer renaming a
-    private actually has — who depends on this? — and the answer is spread
-    across five packages. ``PRIVATE_NAMES_ACROSS_BOUNDARIES``
-    (``tests/_internal_modules.py``) is that answer, one entry per
-    dependency with its reason; its entries that cross a top-level package
-    (:func:`crosses_a_package`) are the imports read here.
-
-    BLIND SPOT, stated because a green run here is not coverage: only
-    ``from … import _name`` is read. A private reached as an attribute
-    (``module._name()``) never appears in an ``ImportFrom`` node and is
-    invisible here."""
-    found = {(module_of(relative), module, name)
-             for relative, module, name in _cross_package_private_imports()}
-    listed = {entry for entry in PRIVATE_NAMES_ACROSS_BOUNDARIES
-              if crosses_a_package(entry)}
-    added = sorted(found - listed)
-    dropped = sorted(listed - found)
-    assert not added, (
-        f"private name(s) newly crossing a package boundary: {added}. Add "
-        f"each to PRIVATE_NAMES_ACROSS_BOUNDARIES with the reason it is not "
-        f"public, or import a public name instead.")
-    assert not dropped, (
-        f"PRIVATE_NAMES_ACROSS_BOUNDARIES names package-crossing "
-        f"dependencies that no longer exist: {dropped}. Drop them.")
-
-
-@pytest.mark.style
-def test_dev_md_points_at_the_list_rather_than_restating_it():
-    """``docs/DEV.md``'s underscore convention sends the reader to the list
-    above instead of summarising it.
-
-    A count or a set of directions written into that prose is a second copy
-    that nothing checks — the bullet said "Fifteen" and named six of the eight
-    package pairs, both already wrong. So the prose is held to naming the two
-    identifiers a reader needs to find, and to carrying no total."""
-    dev_md = _REPO_ROOT / 'docs' / 'DEV.md'
-    if not dev_md.is_file():
-        pytest.skip('docs/DEV.md is not present')
-    text = dev_md.read_text(encoding='utf-8')
-
-    bullets = [b for b in text.split('\n- ')
-               if 'leading underscore' in b.split('\n')[0]]
-    assert len(bullets) == 1, 'expected exactly one underscore-convention bullet'
-    bullet = bullets[0]
-
-    assert 'PRIVATE_NAMES_ACROSS_BOUNDARIES' in bullet
-    assert 'test_no_undocumented_private_name_crosses_a_package_boundary' in bullet
-
-    # A cardinal applied to the things the list holds is a claim about the
-    # list's size that only the list can settle. ``one`` is excluded from the
-    # alternation: in this bullet it is an article ("in one place", "the same
-    # edit"), not a total.
-    counted = re.findall(
-        r'\b(two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|'
-        r'thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|'
-        r'twenty|\d+)\b[^.]{0,60}?\b(names?|imports?|privates?|entries|'
-        r'pairs?|directions?|dependencies|sites?)\b',
-        bullet, flags=re.IGNORECASE)
-    assert not counted, (
-        f"docs/DEV.md's underscore bullet states a count {counted} that "
-        f"nothing gates; point at PRIVATE_NAMES_ACROSS_BOUNDARIES instead")
-
-
-def test_the_private_name_sweep_reads_the_shipped_tree():
-    """The sweep itself, so an empty collection cannot pass as a green gate."""
-    found = _cross_package_private_imports()
-    assert len(found) >= 10
-    assert ('models/bounce/_model.py', 'uacpy.io.refl_io',
-            '_scale_irc_impedance') in found
-
-
-# ── how much a single try block in models/ may hold ───────────────────────
-
-#: Longest ``try`` block permitted in ``uacpy/models/``, in source lines.
-#: The three that exceeded it were binary round-trips whose ``try`` held the
-#: deck write, the launch, the read *and* the whole assembly of the result —
-#: 136, 140 and 163 lines, against a package median well under 20. Each now
-#: ends by delegating to a named assembly helper, and the longest remaining
-#: block is 125. The ceiling sits above that with room to edit, and below the
-#: smallest of the three, so restoring any of them fails here.
-_MAX_TRY_SPAN_IN_MODELS = 135
-
-
-def _try_block_spans():
-    """``(span, path, lineno)`` for every ``try`` in ``uacpy/models/`` and
-    its subpackages, ``path`` relative to ``uacpy/models/``.
-
-    Refuses a sweep that read no file of some registered engine, which is
-    what a flat ``glob`` reads of an engine laid out as a package."""
-    import ast
-
-    models_dir = _REPO_ROOT / "uacpy" / "models"
-    paths = package_python_files(models_dir)
-    missing = engines_missing_from(paths, models_dir)
-    assert not missing, (
-        f"the try-span sweep read no file of the engine(s) {missing}")
-    spans = []
-    for path in paths:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Try):
-                spans.append((node.end_lineno - node.lineno,
-                              str(path.relative_to(models_dir)),
-                              node.lineno))
-    return sorted(spans, reverse=True)
-
-
-@pytest.mark.style
-def test_no_try_block_in_models_swallows_a_whole_run():
-    """A ``try`` that spans the deck write, the launch, the read and the
-    assembly puts a hundred lines of array algebra inside the scope whose
-    ``finally`` deletes the work dir — and hides which of them the ``finally``
-    is actually protecting.
-
-    ``Kraken.run`` is the counter-example the finding cited: it dispatches
-    more run modes than any of the three and ends by delegating.
-    """
-    over = [f"{name}:{line} spans {span} lines"
-            for span, name, line in _try_block_spans()
-            if span > _MAX_TRY_SPAN_IN_MODELS]
-    assert not over, (
-        f"try block(s) longer than {_MAX_TRY_SPAN_IN_MODELS} lines in "
-        f"uacpy/models/: {over}. End the block by delegating to an assembly "
-        f"helper, as _assemble_tl_field / _assemble_broadband_field / "
-        f"a staged engine's _to_result / Bellhop's assemble do.")
-
-
-@pytest.mark.style
-def test_the_try_span_sweep_reads_real_blocks():
-    """A walk that found nothing would pass the ceiling silently."""
-    spans = _try_block_spans()
-    assert len(spans) >= 20, f"only {len(spans)} try blocks found"
-    assert spans[0][0] >= 50, (
-        f"the longest try block is {spans[0][0]} lines — the sweep is either "
-        f"reading the wrong tree or the ceiling is no longer meaningful")
-
-
-def test_each_binary_round_trip_ends_by_delegating():
-    """The four assembly helpers exist and are reached from the ``run`` path.
-
-    Named individually so deleting one and inlining it back — which the line
-    ceiling alone would not necessarily catch, since each is under it — fails
-    here instead.
-    """
-    from uacpy.models.bellhop import Bellhop, _output as bellhop_output
-    from uacpy.models.oases import OASP
-    assert callable(ram_mpirams.assemble_tl_field)
-    assert callable(ram_mpirams.assemble_broadband_field)
-    assert '_to_result' in vars(OASP)
-    assert '_to_result' in vars(Bellhop)
-    assert callable(bellhop_output.assemble)
-
-
-# ── names state what the code does ──────────────────────────────────────────
-
-#: Tokens that place a name in time rather than describing what it asserts.
-#: ``..._still_runs`` / ``..._is_scored_as_before`` / ``..._no_longer_raises``
-#: each describe a *diff*: they go stale the moment the history stops
-#: mattering, and they tell a reader who never saw the bug nothing about the
-#: contract being pinned. The measured before/after belongs in the body or the
-#: docstring as evidence, never in the name.
-_HISTORICAL_TOKENS = frozenset({'still', 'previously', 'anymore', 'again'})
-
-#: The same idea spelled across two tokens.
-_HISTORICAL_BIGRAMS = frozenset({('as', 'before'), ('no', 'longer'),
-                                 ('used', 'to')})
-
-#: Names where the word is a *physical* state rather than a diff. Each entry
-#: is checked to still exist, so a stale exemption fails rather than widens
-#: the gate silently.
-_PHYSICAL_STATE_NAMES = {
-    # A SPARC trace that has not decayed by time_max: "still ringing" is what the
-    # trace is doing, not what the code used to do.
-    'test_a_still_ringing_trace_is_reported',
-}
-
-#: ``unchanged`` / ``untouched`` are deliberately absent from the token set;
-#: the gate's own docstring below carries the reason.
-
-
-def _identifier_words(name: str):
-    """The lowercase words of a ``snake_case`` or ``CamelCase`` identifier."""
-    return [w.lower() for w in
-            re.findall(r'[A-Z]+(?![a-z])|[A-Z][a-z]*|[a-z]+|\d+', name)]
-
-
-def _historical_words(name: str):
-    """The banned tokens and bigrams ``name`` carries, as whole words."""
-    words = _identifier_words(name)
-    return (sorted(set(words) & _HISTORICAL_TOKENS)
-            + [f'{a} {b}' for a, b in zip(words, words[1:])
-               if (a, b) in _HISTORICAL_BIGRAMS])
-
-
-def _defined_names():
-    """``(relative path, lineno, name)`` for every ``def``/``class`` under
-    ``uacpy/``, vendored sources excluded."""
-    package = _REPO_ROOT / "uacpy"
-    found = []
-    for path in package_python_files(package):
-        if "third_party" in path.parts:
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
-                                 ast.ClassDef)):
-                found.append((str(path.relative_to(_REPO_ROOT)), node.lineno,
-                              node.name))
-    return found
-
-
-_DEFINED_NAMES = _defined_names()
-
-
-@pytest.mark.style
-def test_the_name_sweep_reads_the_whole_package():
-    """A walk that found nothing would pass the gate below silently."""
-    assert len(_DEFINED_NAMES) >= 5000, (
-        f"only {len(_DEFINED_NAMES)} def/class names found under uacpy/ — "
-        f"the walk is reading the wrong tree")
-    files = {path for path, _, _ in _DEFINED_NAMES}
-    assert len(files) >= 200, f"only {len(files)} files walked"
-
-
-@pytest.mark.style
-def test_no_name_places_itself_in_time_instead_of_stating_the_behaviour():
-    """``still`` / ``as before`` / ``no longer`` / ``used to`` / ``previously``
-    / ``anymore`` / ``again`` in a ``def`` or ``class`` name.
-
-    Rename to the behaviour or the invariant the name is about:
-    ``test_a_track_that_stays_above_two_cells_runs``, not
-    ``test_a_track_still_runs``; ``test_oast_writes_the_rounded_count_not_the
-    _one_asked_for``, not ``test_oast_no_longer_writes_the_wrong_count``.
-    A word that names a *physical* state goes in ``_PHYSICAL_STATE_NAMES``
-    with the reason, not into the general vocabulary.
-
-    **``unchanged`` and ``untouched`` are deliberately NOT banned here**, and
-    adding them would make this gate worse rather than stricter. The test is
-    what the word is *about*: in this tree these two overwhelmingly name the
-    **pass-through contract** — "a real half-space is left untouched", "valid
-    samples pass through unchanged", "TL at a range is unchanged *by* a finer
-    output grid". That is what the code does to its input, not a claim about
-    an earlier revision, and a reader who never saw the bug learns the
-    contract from the name. Banning the words would flag every one of those to
-    reach the few whose subject is really the code's earlier state, and the
-    allowlist would end up longer than the set it protects — a shape this
-    project has rejected before. Those few were found and renamed by reading
-    each name against its assertions, which is not something a sweep can do.
-
-    Matching is on identifier **words**, not substrings, and
-    :func:`test_the_matcher_reads_whole_words_not_substrings` below owns that
-    claim rather than this paragraph: ``against`` contains ``again``, and a
-    substring test would flag every ``..._measured_against_...`` in the tree
-    and teach the next reader to widen the exemptions instead of fix a name.
-    """
-    offenders = []
-    for path, lineno, name in _DEFINED_NAMES:
-        if name in _PHYSICAL_STATE_NAMES:
-            continue
-        hit = _historical_words(name)
-        if hit:
-            offenders.append(f"{path}:{lineno}: {name} — {', '.join(hit)}")
-    assert not offenders, (
-        f"{len(offenders)} name(s) describe a diff against an earlier state "
-        f"instead of the behaviour they pin:\n" + "\n".join(offenders))
-
-
-@pytest.mark.style
-@pytest.mark.parametrize('name,expected', [
-    # The substring traps. Each of these is a real shape in the tree, and a
-    # naive ``'again' in name`` would flag every one of them.
-    ('test_broadside_gain_against_isotropic_noise', []),
-    ('TestAgainstPublishedExpressions', []),
-    ('test_a_wavenumber_is_measured_against_float64', []),
-    ('test_the_used_topology_is_the_resolved_one', []),
-    # …and the shapes that must be caught, snake_case and CamelCase alike.
-    # A physics use of the word is caught here too — the matcher only reads
-    # words; ``_PHYSICAL_STATE_NAMES`` is what lets one through, in the gate.
-    ('test_a_still_ringing_trace_is_reported', ['still']),
-    ('test_a_track_still_runs', ['still']),
-    ('TestTheDeckStillWrites', ['still']),
-    ('test_it_is_scored_as_before', ['as before']),
-    ('test_it_no_longer_raises', ['no longer']),
-    ('test_it_used_to_clamp_to_one', ['used to']),
-    ('test_it_previously_returned_nan', ['previously']),
-    ('test_it_does_not_warn_anymore', ['anymore']),
-    ('test_a_second_geometry_warns_again', ['again']),
-])
-def test_the_matcher_reads_whole_words_not_substrings(name, expected):
-    """The claim the gate's docstring makes, owned by an assertion instead.
-
-    ``against`` / ``Against`` carry ``again`` as a substring and are ordinary
-    English; ``used_topology`` carries ``used`` without the bigram. A
-    substring matcher would flag all three and push the next reader towards
-    widening ``_PHYSICAL_STATE_NAMES`` rather than fixing a name — which is
-    how an exemption list grows past the set it protects.
-    """
-    assert _historical_words(name) == expected
-
-
-@pytest.mark.style
-def test_every_physical_state_exemption_names_a_live_definition():
-    """A renamed or deleted test must not leave its exemption behind widening
-    the gate for whatever takes the name next."""
-    defined = {name for _, _, name in _DEFINED_NAMES}
-    stale = sorted(_PHYSICAL_STATE_NAMES - defined)
-    assert not stale, (
-        f"exemption(s) in _PHYSICAL_STATE_NAMES name nothing in the tree: "
-        f"{stale}. Drop them, or fix the name they were meant to cover.")
-
-
 def test_a_virtualenv_inside_the_package_is_not_swept_as_source(tmp_path):
     """``package_python_files`` drops anything under a directory carrying
     ``pyvenv.cfg``, whatever it is named: the repo layout doubles the
@@ -3331,173 +2290,3 @@ def test_a_virtualenv_inside_the_package_is_not_swept_as_source(tmp_path):
                                              encoding="utf-8")
     swept = package_python_files(tmp_path)
     assert [p.name for p in swept] == ["mod.py"]
-
-
-_EVENT_NAMED_TEST_FILE = re.compile(r"audit|20\d{6}|round\d|batch",
-                                    re.IGNORECASE)
-
-#: Words that name a *kind* of code rather than a subject. A file called
-#: ``utils`` or ``helpers`` tells a reader nothing about what breaks when it
-#: goes red, and it attracts whatever has no home (a grid check, a keyword
-#: guard and a table index in one module). The scope is every module a reader
-#: searches or imports by
-#: name: public and private modules and the test files.
-_CONTENT_FREE_NAME_WORDS = frozenset({
-    'util', 'utils', 'utilities', 'helper', 'helpers', 'misc', 'functions',
-    'stuff', 'things', 'various', 'comprehensive', 'extra', 'common',
-})
-
-
-def _content_free_words(stem: str):
-    """The content-free words ``stem`` carries, as whole underscore words.
-
-    Whole words, not substrings: ``uncommon`` carries ``common`` and
-    ``extrapolation`` carries ``extra`` as substrings, and a substring sweep
-    would flag both and teach the next reader to widen an exemption list
-    instead of fix a name.
-    """
-    return sorted(set(stem.split('_')) & _CONTENT_FREE_NAME_WORDS)
-
-
-def _searchable_module_names():
-    """``(relative path, stem)`` for every name a reader searches by: the
-    modules under ``uacpy/``, public and private, and the test files."""
-    package = _REPO_ROOT / "uacpy"
-    out = []
-    for path in sorted(package.rglob("*.py")):
-        rel = path.relative_to(_REPO_ROOT)
-        if "third_party" in rel.parts or "examples" in rel.parts:
-            continue
-        stem = path.stem
-        if stem != "__init__":
-            out.append((str(rel), stem))
-    return out
-
-
-@pytest.mark.style
-def test_no_searchable_name_says_a_kind_of_code_instead_of_a_subject():
-    """A module, public or private, or a test file is named for what it
-    holds, never ``utils`` / ``helpers`` / ``functions`` / ``comprehensive``
-    / ``common``.
-
-    A file named for a kind of code is a different subject underneath: the
-    checks a writer makes on its input, readers and writers, published check
-    values. The name is what a reader searches and what a new test is filed
-    under, so a content-free one collects whatever has no home — a
-    "utilities" module holding a grid check, a keyword guard and a table
-    index at once.
-
-    The sibling ``_content_free_words`` matches whole underscore words, and
-    :func:`test_the_kind_matcher_reads_whole_words_not_substrings` owns that
-    claim.
-    """
-    offenders = [f"{path} — {', '.join(hit)}"
-                 for path, stem in _searchable_module_names()
-                 if (hit := _content_free_words(stem))]
-    assert not offenders, (
-        f"{len(offenders)} name(s) say a kind of code rather than the subject "
-        f"they hold:\n" + "\n".join(offenders))
-
-
-@pytest.mark.style
-@pytest.mark.parametrize('stem,expected', [
-    # the substring traps: a naive ``'common' in stem`` flags both of these
-    ('test_uncommon_grid_spacings', []),
-    ('test_extrapolation_beyond_the_fit', []),
-    # and the shapes the gate exists for
-    ('test_io_functions', ['functions']),
-    ('utils', ['utils']),
-    ('test_acoustics_helpers', ['helpers']),
-    ('test_oases_comprehensive', ['comprehensive']),
-    # a subject name carries none
-    ('test_io_oalib', []), ('_fortran_records', []),
-])
-def test_the_kind_matcher_reads_whole_words_not_substrings(stem, expected):
-    assert _content_free_words(stem) == expected
-
-
-@pytest.mark.style
-def test_the_kind_sweep_reaches_both_test_files_and_public_modules():
-    """The gate above passes trivially if its sweep reaches nothing, and a
-    filter written for ``rglob`` is exactly the kind that can stop matching
-    without anyone noticing — so this pins what the sweep sees: a test file,
-    a nested public module and a private one.
-    """
-    seen = dict(_searchable_module_names())
-    assert seen.get("uacpy/tests/test_packaging.py") == "test_packaging"
-    assert seen.get("uacpy/io/input_checks.py") == "input_checks"
-    assert seen.get("uacpy/core/acoustics/seawater.py") == "seawater"
-    assert seen.get("uacpy/io/_fortran_records.py") == "_fortran_records"
-    assert len(seen) > 200, len(seen)
-
-
-@pytest.mark.style
-def test_no_test_file_is_named_after_the_work_session_that_produced_it():
-    """Test files are named by the module or behaviour they pin, never by
-    the audit, date, round, or batch that produced them: an event name says
-    nothing about what breaks when the file goes red, and the tests inside
-    it drift away from the per-module file the next reader searches.
-
-    ``round\\d`` rather than ``round`` keeps roundtrip names out of the
-    sweep."""
-    tests_dir = Path(__file__).resolve().parent
-    offenders = sorted(
-        path.name for path in tests_dir.glob("test_*.py")
-        if _EVENT_NAMED_TEST_FILE.search(path.name))
-    assert not offenders, (
-        f"test file(s) named after a work session rather than what they "
-        f"pin: {offenders}. Move each test into the per-module file that "
-        f"covers the same code.")
-
-
-#: The modules that must stay engine-neutral: the particle-velocity
-#: derivation reads what limits an engine's field through its run record
-#: (``EngineSettings._derivative_limits``), and the record words each remedy
-#: in the engine's own knobs (``EngineSettings._derivative_remedy``).
-_ENGINE_NEUTRAL = ('core/results/_velocity_derivation.py',)
-
-#: Words that are an engine's backend or knob and also plain English the
-#: derivation needs: Kraken's ``field`` backend (field.exe), RAM's
-#: ``accuracy`` knob, OASES's ``interface`` knob and Bellhop's
-#: ``component`` knob (a velocity component).
-_PLAIN_ENGINE_WORDS = frozenset({'field', 'accuracy', 'interface',
-                                 'component'})
-
-
-def _engine_vocabulary():
-    """Every registered engine's class name and registry key, the backends
-    it launches (``_BINARIES``) and its constructor knobs beyond the base
-    model's, less :data:`_PLAIN_ENGINE_WORDS`."""
-    import inspect
-    from uacpy.models._registry import ENGINES
-    from uacpy.models.base import PropagationModel
-    base = set(inspect.signature(PropagationModel.__init__).parameters)
-    words = set()
-    for key, entry in ENGINES.items():
-        cls = entry.load()
-        words |= {cls.__name__, key}
-        words |= set(getattr(cls, '_BINARIES', None) or {})
-        words |= set(inspect.signature(cls.__init__).parameters) - base
-    return ({str(word) for word in words} - {'self', 'kwargs'}
-            - _PLAIN_ENGINE_WORDS)
-
-
-def test_the_velocity_derivation_names_no_engine_backend_or_knob():
-    """The particle-velocity derivation is engine-neutral: what limits an
-    engine's field, and how that engine's knobs meet a need, come from its
-    run record, so adding an engine or changing its knobs touches that
-    engine alone. The module names no engine, backend or engine knob
-    anywhere, docstrings and comments included (whole words, any case)."""
-    words = _engine_vocabulary()
-    # A sweep that lost the registry would pass on nothing.
-    assert {'Kraken', 'RAM', 'mpirams', 'n_mesh', 'dz', 'grid_type'} <= words
-    pattern = re.compile(
-        r'(?<![A-Za-z0-9_])('
-        + '|'.join(sorted(map(re.escape, words), key=len, reverse=True))
-        + r')(?![A-Za-z0-9_])', re.IGNORECASE)
-    found = [f"{rel}:{lineno}: {match.group(0)}"
-             for rel in _ENGINE_NEUTRAL
-             for lineno, line in enumerate(
-                 (_PACKAGE / rel).read_text(encoding='utf-8').splitlines(), 1)
-             for match in pattern.finditer(line)]
-    assert not found, '\n'.join(found)

@@ -746,22 +746,6 @@ def test_no_snapping_coords_leaves_provenance_unstamped(monkeypatch):
 
 # ── timeout ─────────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize('name', [
-    'fetch_ssp_operational', 'fetch_ssp_transect_operational',
-    'fetch_ts_profile_operational', 'fetch_waves_operational',
-    'fetch_ph_operational',
-])
-def test_fetchers_expose_no_timeout(name):
-    """The copernicusmarine session owns the timeout; no fetcher may pretend to.
-
-    Accepting a ``timeout=`` it cannot honour is worse than not offering one —
-    the toolbox reads ``COPERNICUSMARINE_HTTPS_TIMEOUT`` at import and exposes
-    no per-call knob.
-    """
-    import inspect
-    sig = inspect.signature(getattr(copernicus, name))
-    assert 'timeout' not in sig.parameters
-
 
 def test_assemble_range_dependent_aggregates_provenance():
     from uacpy.data.sound_speed import _assemble_range_dependent

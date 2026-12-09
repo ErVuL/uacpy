@@ -7,11 +7,14 @@ decides the physics — trapping, convergence zones, downward refraction.
 
 A zero-gradient mixed layer ducts nothing: trapping needs dc/dz > 0, and a duct
 of thickness H cuts off below c / (8.51e-3·H^1.5) anyway (Etter §3.7.3) — 505 Hz
-for the 50 m layer in scenario C, five times its 100 Hz.
+for the 50 m layer in scenario C, five times its 100 Hz. The profile's own
+diagnostics read such features off it: the Munk channel axis, critical depth
+and convergence-zone range, and no duct cutoff for scenario C's flat layer.
 
-Uses: SoundSpeedProfile.from_munk / from_pairs · a float ssp for isovelocity ·
-elastic bottom via shear_speed · Kraken.compute_modes().n_modes / .k ·
-env.plot · compare_models · plot.compare · metrics.field_statistics
+Uses: SoundSpeedProfile.from_munk / from_pairs / diagnostics(...).plot · a
+float ssp for isovelocity · elastic bottom via shear_speed ·
+Kraken.compute_modes().n_modes / .k · env.plot · compare_models · plot.compare
+· metrics.field_statistics
 """
 
 import os
@@ -56,6 +59,21 @@ coastal_env = uacpy.Environment(
     bottom=uacpy.BoundaryProperties(sound_speed=1600, density=1.7,
                                     attenuation=0.5),
 )
+
+# What each profile does to sound, read off the profile: channel axis, sonic
+# layer, duct cutoff, critical depth, depth excess, convergence-zone range
+# (a feature the water lacks is left out of the line). Both seafloors are
+# flat, so env.depth is the seafloor under the profile; under a sloping one,
+# pass env.bathymetry.eval(range=r) at the range r of the profile read
+munk_diagnostics = munk_env.ssp.diagnostics(seafloor_depth=munk_env.depth)
+print(f"  Munk: {munk_diagnostics}")
+print(f"  Coastal: "
+      f"{coastal_env.ssp.diagnostics(seafloor_depth=coastal_env.depth)}")
+fig, ax = munk_env.ssp.plot()
+munk_diagnostics.plot(ax=ax)
+fig.savefig(OUT / 'example_02a_munk_ssp_diagnostics.png', dpi=150,
+            bbox_inches='tight')
+plt.close(fig)
 
 # Elastic vs fluid vs rigid seabed, on the modes: trapped count and modal loss
 pekeris_source = uacpy.Source(depths=50.0, frequencies=50.0)

@@ -155,34 +155,38 @@ def _save_format(path: Path, who: str) -> str:
 
 
 class PhaseReference(str, Enum):
-    """Phase convention of a complex transfer function ``H(f)`` or of a
-    reflection coefficient ``R(θ)``'s phase.
+    """Phase convention of a transfer function ``H(f)`` or a reflection coefficient; a member equals its value.
 
-    Every uacpy wrapper normalises its native phase convention before
-    storing data on a broadband :class:`Field`; downstream consumers
-    (IFFT, time-series synthesis) only need to know whether the payload
-    is in the engineering travelling-wave form or whether it lives in
-    the time domain already. Inherits from ``str`` so
-    ``ref == 'travelling_wave'`` works directly.
+    Every wrapper normalises its native convention before storing ``H(f)``, so
+    the synthesis only asks which of the two forms it holds;
+    ``ref == 'travelling_wave'`` works.
 
-    Members
-    -------
+    Parameters
+    ----------
+    *values : str
+        A member's value string, ``'travelling_wave'`` or
+        ``'time_domain_native'``.
+
+    Attributes
+    ----------
     TRAVELLING_WAVE
-        ``H(f)`` carries the engineering propagator ``exp(-i k0 r)``;
-        ``2*Re[ifft(H)]`` lands the causal arrival at ``t = r/c0``.
-        Used by Bellhop, Scooter, OASES OAST/OASP, Kraken, and RAM
-        (mpiramS / Collins backends bake the carrier into the data). Also
-        the sign of :class:`~uacpy.core.results.ReflectionCoefficient`'s
-        ``phi`` (Bounce, OASR): positive below the critical angle on a
-        lossy fluid half-space.
+        ``H(f)`` carries ``exp(-i k0 r)``, so ``2*Re[ifft(H)]`` arrives at
+        ``t = r/c0``: Bellhop, Scooter, OAST, OASP, Kraken, RAM; and the sign of
+        a reflection coefficient's phase (Bounce, OASR).
     TIME_DOMAIN_NATIVE
-        The payload is ``p(t)``, or is the transform of one, so there is
-        no travelling-wave carrier left to interpret. Two producers tag
-        it: SPARC, whose ``H(f)`` is the FFT of an already-time-domain
-        trace — consumers wanting a time series should read the
-        ``RunMode.TIME_SERIES`` :class:`Field` rather than IFFT it back —
-        and the synthesis helpers, which stamp it on every trace they
-        build whatever convention the source ``H(f)`` carried.
+        The payload is ``p(t)`` or its transform, no carrier left: SPARC's
+        ``H(f)`` and every trace the synthesis builds.
+
+    See Also
+    --------
+    uacpy.Field.impulse_response : The synthesis that reads it.
+    uacpy.ReflectionCoefficient : The table whose phase follows it.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> uacpy.PhaseReference('travelling_wave') == 'travelling_wave'
+    True
     """
     TRAVELLING_WAVE = 'travelling_wave'
     TIME_DOMAIN_NATIVE = 'time_domain_native'
@@ -466,9 +470,9 @@ def coordinate_axis(name: str, values) -> str:
     return axis(values, plural(word), coordinate_unit(name), singular=word)
 
 
-#: A value matches an axis entry within this fraction of the axis span, the
-#: value or 1, whichever is largest (:func:`axis_match_tolerance`).
-_AXIS_MATCH_RTOL = 1e-6
+#: The axes a position is made of: what a TL metric compares over and what
+#: a vector's medium is recorded over.
+_POSITION_AXES = ('depth', 'range')
 
 
 def saved_model_source(value):
@@ -582,162 +586,88 @@ def joint_environment_identity(results) -> Dict[str, Any]:
     return joint
 
 
-def axis_match_tolerance(axis_values, value):
-    """How far ``value`` may sit from a point of ``axis_values`` and still
-    be that point: a coordinate written to an engine's deck and read back
-    from its output file carries the deck's rounding.
-
-    A float for a scalar ``value``; for an array of values, the array of
-    their tolerances, the axis span taken once."""
-    axis_values = np.asarray(axis_values, dtype=float).ravel()
-    tol = _AXIS_MATCH_RTOL * np.maximum(
-        max(float(np.ptp(axis_values)), 1.0),
-        np.abs(np.asarray(value, dtype=float)))
-    return float(tol) if tol.ndim == 0 else tol
-
-
 class Result(DeepCopyMixin, Exportable):
-    """Common base for every model output.
+    """Base class of every result: what produced it, for which source and where.
 
-    Carries identification (``model``, ``backend``), the source context
-    (``source_depths``, ``frequencies``), and a free-form ``metadata``
-    dict for model-specific extras. Subclasses add the shape-specific
-    payload and methods.
-
-    A result carries **no carriers**: never an
-    :class:`~uacpy.core.environment.Environment`,
-    :class:`~uacpy.core.source.Source` or
-    :class:`~uacpy.core.receiver.Receiver`, and none may be added. Only the
-    scalar/array identification above crosses over, with where, when and
-    from which data the environment the run read was (its ``location``,
-    ``transect``, ``date`` and ``data_sources``), so a result stays a
-    self-contained record of what the model returned and the geometry keeps
-    a single source of truth — the carrier the caller still holds.
-    Everything that needs the geometry takes it explicitly, plotters
-    included (``plot_result(result, env=…)``).
+    A result holds no carrier (Environment, Source, Receiver), and none may be
+    added: only the run's identity and the site, date and data of the
+    environment it read. What needs the geometry takes it explicitly.
 
     Parameters
     ----------
-    model : str
-        Name of the wrapper class that produced this result (e.g. ``'RAM'``,
-        ``'Bellhop'``, ``'Kraken'``).
+    model : str, optional
+        Name of the wrapper class that produced it (``'RAM'``, ``'Kraken'``).
+        Default is ``''``.
     backend : str, optional
-        The engine that actually ran, as the wrapper resolved it (e.g.
-        ``'mpirams'``, ``'kraken'``, ``'krakenc'``, ``'cuda'``). Defaults to
-        ``model.lower()`` when the wrapper is not a dispatcher.
-
-        It is the *resolved* engine, which need not be the one a
-        ``backend=`` argument asked for, and the relation differs per
-        dispatcher: ``RAM(backend=…)`` and ``Kraken(backend=…)`` round-trip
-        (Kraken's is the modes binary, whichever route sums the modes);
-        ``Bellhop`` stamps the engine family
-        it resolved (``'fortran'``, ``'cxx'``, ``'cuda'``, ``'custom'``),
-        which ``backend=None`` picks among the installed binaries. Read this field, not the constructor
-        argument, to know what produced the numbers.
-    source_depths : array-like, optional
-        Source depths used in the run (m). Stored as a 1-D ndarray.
-    frequencies : array-like, optional
-        Frequency vector in Hz, always stored as 1-D ndarray; length-1 for
-        narrowband. ``result.f0`` is the first of them as a scalar — for
-        narrowband, the only one.
+        The engine that ran, as the wrapper resolved it (``'mpirams'``,
+        ``'krakenc'``, ``'cxx'``). Default is None: ``model.lower()``.
+    source_depths : array_like, optional
+        Source depths of the run (m), stored 1-D. Default is None: empty.
+    frequencies : float or array_like, optional
+        Frequencies (Hz), stored 1-D, length 1 for narrowband. Default is None:
+        none.
     phase_reference : PhaseReference or str, optional
-        The phase convention of complex data (:class:`PhaseReference`); an
-        unknown value is refused. ``None`` for a result with no phase to
-        reference (TL in dB, rays, arrivals).
+        The phase convention of complex data; None where no phase is
+        referenced (TL in dB, rays, arrivals). Default is None.
     model_source : ModelProvenance or tuple of ModelProvenance, optional
-        Authorship, licence and citation of the engine that ran
-        (:class:`~uacpy.models.provenance.ModelProvenance`), stamped by the
-        model: a record, or a tuple of records for a result derived from
-        several models (:func:`~uacpy.metrics.tl_difference` of two runs),
-        each credited. ``None`` when the engine declares none. A NetCDF
-        file records the id(s) (:attr:`model_source_id`); :meth:`to_dict`
-        keeps the record or the tuple itself.
+        Authorship, licence and citation of the engine, a tuple for a result
+        of several models. Default is None.
     model_source_id : str or tuple of str, optional
-        The engine id(s) of a result whose record is not attached — what
-        :meth:`from_netcdf` reads back, since the record does not travel
-        through a file. The ids are the catalogue's
-        (``uacpy.models.provenance.MODEL_PROVENANCE``: ``'acoustics_toolbox'``,
-        ``'collins_ram'``, …), by which a figure credits the engine; an id the
-        catalogue does not hold is kept and credited by itself. Refused when
-        it contradicts ``model_source``, whose id(s) :attr:`model_source_id`
-        reads instead.
+        Engine id(s) of a result whose record is not attached (read from a
+        file); an id the catalogue lacks is kept. Default is None.
     run_mode : RunMode or str, optional
-        The :class:`~uacpy.core.run_settings.RunMode` of the model run this
-        result came from, stamped by ``PropagationModel.run`` on every result
-        it returns and carried onto every result derived from it. It says what
-        the numbers are regardless of storage: an OAST ``COHERENT_TL`` field
-        stores real dB and is still a coherent field. ``RunMode`` members are
-        ``str``, so a value read back from a file as ``'coherent_tl'``
-        compares equal to ``RunMode.COHERENT_TL``. ``None`` for a result not
-        produced by a model run.
+        The :class:`~uacpy.RunMode` of the run, stamped by ``run`` and carried
+        onto derived results. Default is None: not a model run.
     source_level_dB : float, optional
-        The drive level of the ``Source`` that produced this result, in dB re
-        1 µPa² m² (``Source.source_level_dB``), so
-        :meth:`Field.at_source_level` needs no argument. ``None`` when the
-        source stated none.
+        The ``Source`` drive level (dB re 1 µPa² m²), so
+        ``Field.at_source_level`` needs no argument. Default is None.
     source_weights : ndarray, optional
-        The ``Source`` weights of a multi-depth run, one per source depth,
-        recorded on its result so :meth:`Field.superpose` applies them by
-        default. ``None`` on a result no weighted multi-depth run
-        produced.
+        The ``Source`` weights of a multi-depth run, one per depth, which
+        ``Field.superpose`` applies. Default is None.
     metadata : dict, optional
-        Model-specific extras no setting states: reader outputs (OAST's
-        ``oast_grid_shape``) and the output-file paths
-        a pinned ``work_dir`` keeps; the settings a run resolved (RAM's
-        grid, Kraken's phase-speed window) are in :attr:`run_settings`. It
-        never carries an identity field: a ``metadata`` holding
-        ``source_level_dB`` or ``source_weights`` is refused.
+        Engine extras no setting states (OAST's ``oast_grid_shape``, the files
+        a pinned ``work_dir`` keeps); never an identity field. Default is None.
     run_settings : RunSettings, optional
-        The settings the run that produced this result actually used
-        (:class:`uacpy.core.run_settings.RunSettings`), stamped by
-        ``PropagationModel.run`` and carried onto every result derived from
-        it; read it back as the read-only :attr:`run_settings`. ``None`` for
-        a result not produced by a model run.
+        The settings the run used (:class:`~uacpy.models.RunSettings`), stamped
+        by ``run``. Default is None: not a model run.
     location : (float, float), optional
-        Representative site as ``(lat, lon)`` in WGS84 decimal degrees: the
-        ``location`` of the :class:`~uacpy.core.environment.Environment`
-        the run read. Default ``None``; falls back to the great-circle
-        midpoint of the ``transect`` when only a transect is given. Stored
-        as given: the longitude in either sign convention within one full
-        wrap (``|lon| <= 360``); a lookup wraps it
-        (:func:`uacpy.core.geo.normalize_lon`).
+        ``(lat, lon)`` of the environment, WGS84 degrees, ``|lon| <= 360``.
+        Default is None: the great-circle midpoint of ``transect``.
     transect : ((float, float), (float, float)), optional
-        Great-circle path as ``((lat, lon) start, (lat, lon) end)`` in WGS84
-        decimal degrees, for a range-dependent environment fetched along a
-        track: the environment's ``transect``, stored as given. Default
-        ``None``.
+        The environment's great-circle path, ``(lat, lon)`` start and end, WGS84
+        degrees. Default is None.
     date : str, datetime.date, datetime.datetime or numpy.datetime64, optional
-        The time the environment represents, stored as its UTC calendar
-        date (:func:`uacpy.core.geo.parse_date`): no data source reads a
-        finer time. Default ``None``.
+        The time the environment represents, stored as its UTC date. Default
+        is None.
     data_sources : tuple of DataProvenance, optional
-        Provenance of the data the environment holds: its ``data_sources``,
-        which a figure of this result credits. Default ``()``.
-
-        ``PropagationModel.run`` stamps these four from the environment it
-        is given, on every result it returns (each slab of a
-        :class:`ResultStack`, each component); a result derived from one
-        result keeps them, and one built from several (``stack_fields``,
-        ``tl_difference``, a :class:`ResultStack`) holds each of
-        ``location``, ``transect`` and ``date`` when all of them hold the
-        same, else ``None`` (the ``location`` else the midpoint of the
-        transect they share), and every one of their ``data_sources``
-        records, each once; ``replace(transect=…)`` moves a location derived
-        from the transect with it, as on an Environment. A result built by hand or by an engine-output
-        reader holds ``None`` / ``()`` unless given them. Read back as the
-        read-only attributes of the same names.
+        Provenance of the environment's data, which a figure credits. Default
+        is ().
     components : mapping, optional
-        The results this one was built from that are results in their own
-        right, by name (:data:`COMPONENT_NAMES`): ``'arrivals'``, the
-        :class:`Arrivals` a broadband or time-series field was synthesised
-        from; ``'bounce'``, the :class:`ReflectionCoefficient` table a
-        routed seabed used; ``'depth_average'``, the depth-averaged TL an
-        OAST run computes under option ``'A'``; ``'mean_field'``, the OASES
-        mean field a reverberation run scattered; ``'native'``, the field on
-        the engine's own grid when the result is resampled onto the
-        receiver's (OAST's FFT range grid). Read back as the read-only
-        :attr:`components`; a derived result does not inherit them, except
-        through :meth:`Field.replace` on the same quantity.
+        The results this one was built from, by name: ``'arrivals'``,
+        ``'bounce'``, ``'depth_average'``, ``'mean_field'``, ``'native'``.
+        Default is None.
+
+    Raises
+    ------
+    ConfigurationError
+        ``metadata.restates_field`` (an identity field in ``metadata``),
+        ``transect.not_a_pair``, ``transect.antipodal_endpoints``; without a
+        code, an unknown ``phase_reference``, ``run_mode`` or component name,
+        a component that is not a Result, a ``model_source_id`` that is not an
+        id or contradicts ``model_source``, a coordinate out of range, a date
+        that does not parse.
+
+    See Also
+    --------
+    uacpy.Field : The gridded result most runs return.
+    uacpy.load : The result a file holds.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> result = uacpy.Result(model='Kraken', frequencies=[100.0, 200.0])
+    >>> result.backend, result.f0, result.components
+    ('kraken', 100.0, mappingproxy({}))
     """
 
     #: The source's identity fields a result carries as attributes.
@@ -777,7 +707,8 @@ class Result(DeepCopyMixin, Exportable):
                 f"{type(self).__name__}: metadata carries {carried}, which "
                 f"are attributes of the result, not metadata.",
                 remediation="Pass them as keywords: "
-                            + ", ".join(f"{t}=..." for t in carried) + ".")
+                            + ", ".join(f"{t}=..." for t in carried) + ".",
+                code='metadata.restates_field', parameter='metadata')
         self.model = model
         # Membership-checked for the reason phase_reference is below: a typo
         # ('cohernt_tl') compares unequal to every mode downstream, so each
@@ -865,13 +796,11 @@ class Result(DeepCopyMixin, Exportable):
 
     @property
     def model_source_id(self):
-        """The id of the engine behind this result — ``model_source.id``
-        when the record is attached, else the id read from a file (the
-        record does not travel through one) — or a tuple of ids for a result
-        derived from several models (:func:`~uacpy.metrics.tl_difference`
-        of two runs); ``None`` when the result names no engine. Read-only:
-        :meth:`to_netcdf` writes it, :meth:`from_netcdf` reads it back, and
-        a figure credits the engine by it."""
+        """The engine id behind this result, a tuple of ids for several, or None.
+
+        ``model_source.id`` when the record is attached, else the id read from a
+        file; :meth:`to_netcdf` writes it and a figure credits the engine by it.
+        """
         source = getattr(self, 'model_source', None)
         if source is not None:
             return source_ids(source)
@@ -883,17 +812,20 @@ class Result(DeepCopyMixin, Exportable):
 
     @property
     def components(self) -> Mapping[str, 'Result']:
-        """The results this one was built from, by name (see the
-        ``components`` parameter), as a read-only mapping; empty when there
-        are none. The values are the component objects themselves."""
+        """The results this one was built from, by name, as a read-only mapping.
+
+        Empty when there are none; the values are the component objects
+        themselves.
+        """
         return MappingProxyType(getattr(self, '_components', {}))
 
     @property
     def run_settings(self):
-        """The :class:`~uacpy.core.run_settings.RunSettings` the producing
-        run used — what ``model.run_settings(...)`` returns for the same
-        call — or ``None`` for a result no model run produced. Read-only:
-        the record is what the run did, not a knob."""
+        """The :class:`~uacpy.models.RunSettings` the producing run used, or None.
+
+        What ``model.run_settings(...)`` returns for the same call; read-only: a
+        record of the run, not a knob.
+        """
         return self._run_settings
 
     def _record_environment(self, location, transect, date,
@@ -912,31 +844,28 @@ class Result(DeepCopyMixin, Exportable):
 
     @property
     def location(self) -> Optional[Tuple[float, float]]:
-        """The ``(lat, lon)`` site, WGS84 decimal degrees, of the
-        environment the run read, or ``None`` (the ``location``
-        parameter). Read-only, as every field of what the run read."""
+        """The ``(lat, lon)`` site of the environment the run read, WGS84 degrees, or None.
+        """
         return self._location
 
     @property
     def transect(self):
-        """The ``((lat, lon) start, (lat, lon) end)`` great-circle path,
-        WGS84 decimal degrees, of the environment the run read, or ``None``
-        (the ``transect`` parameter). Read-only."""
+        """The ``((lat, lon), (lat, lon))`` path of the environment the run read, WGS84 degrees, or None.
+        """
         return self._transect
 
     @property
     def date(self):
-        """The UTC calendar date (:class:`datetime.date`) the environment
-        the run read represents, or ``None`` (the ``date`` parameter).
-        Read-only."""
+        """The UTC calendar date (``datetime.date``) the environment represents, or None.
+        """
         return self._date
 
     @property
     def data_sources(self) -> tuple:
-        """The :class:`~uacpy.core.provenance.DataProvenance` records of
-        the environment the run read, ``()`` when it holds none (the
-        ``data_sources`` parameter); a figure of this result credits them.
-        Read-only."""
+        """The data provenance records of the environment the run read, ``()`` for none.
+
+        A figure of this result credits them.
+        """
         return self._data_sources
 
     # Convenience ------------------------------------------------------------
@@ -947,22 +876,26 @@ class Result(DeepCopyMixin, Exportable):
 
     @property
     def f0(self) -> Optional[float]:
-        """First frequency in Hz — the only one for a narrowband result, the
-        first sample of a band otherwise, never its centre — or ``None`` when
-        the result carries no frequencies."""
+        """The first frequency (Hz), or None without frequencies.
+
+        The only one of a narrowband result; the first sample of a band, never its
+        centre.
+        """
         if self.frequencies is None or len(self.frequencies) == 0:
             return None
         return float(self.frequencies[0])
 
     def id_kwargs(self) -> dict:
-        """The identification fields as a kwargs dict, for cloning them onto a
-        result derived from this one.
+        """Return the identity fields as constructor keywords, for a result derived from this one.
 
-        The single home for the identity surface every ``Result`` carries, so
-        adding a field to :meth:`__init__` reaches every derived-result spawn
-        path at once. Public so downstream toolkits (e.g. :mod:`uacpy.sonar`)
-        can carry provenance without hand-copying. Override a single entry with
-        ``dict(self.id_kwargs(), frequencies=…)``."""
+        The one home of the identity every result carries; override an entry with
+        ``dict(self.id_kwargs(), frequencies=...)``.
+
+        Returns
+        -------
+        dict
+            Every constructor keyword of :class:`~uacpy.Result` but ``components``.
+        """
         return dict(
             model=self.model,
             backend=self.backend,
@@ -1025,39 +958,16 @@ class Result(DeepCopyMixin, Exportable):
         return out
 
     def save(self, path) -> Path:
-        """Write this result to one file at ``path``, which
-        :func:`uacpy.load` reads back as a result of this class.
+        """Write this result to one file, which :func:`uacpy.load` reads back as this class.
 
-        The suffix of ``path`` names the format:
-
-        ``.npz``
-            A NumPy archive of what :meth:`to_dict` holds: each array a
-            member of the archive, with its dtype and shape, and
-            everything else (the identity, the metadata, the run settings,
-            the components) one JSON record. It needs no optional package
-            and holds no pickle. What it holds reads back as the same type
-            with the same dtype and value — a numpy scalar, a tuple, a
-            date, a carrier kept in ``metadata`` — and a value it could
-            not give back so is refused here, naming where it sits: a
-            dict key that is not text, a masked array, an array of Python
-            objects, an object of your own. The one substitution is the
-            engine's catalogue record (:attr:`model_source`), which is not
-            data: the file keeps its id, as a NetCDF file does.
-        ``.nc``
-            NetCDF, as :meth:`to_netcdf` writes it: the labelled file other
-            tools open. Needs ``pip install 'uacpy[xarray]'``. Its
-            attributes hold less than an archive does: a ``metadata``
-            entry no attribute holds (a nested dict, an array of more than
-            one dimension) is left out with a warning.
+        The suffix names the format: ``.npz``, a NumPy archive needing no optional
+        package and holding no pickle, or ``.nc``, NetCDF as :meth:`to_netcdf`
+        writes it (``pip install 'uacpy[xarray]'``).
 
         Parameters
         ----------
         path : str or path-like
-            The file to write (replaced if it exists), ending in ``.npz``
-            or ``.nc``. An archive replaces the file there once it is
-            wholly written, keeping that file's permissions, and is
-            written to the target of a symbolic link; in a directory that
-            takes no new file, a writable file is written in place.
+            The file, ending in ``.npz`` or ``.nc``; replaced if it exists.
 
         Returns
         -------
@@ -1067,21 +977,18 @@ class Result(DeepCopyMixin, Exportable):
         Raises
         ------
         ConfigurationError
-            Another suffix; a value an ``.npz`` file cannot give back as
-            it is, in which case nothing is written and a file already at
-            ``path`` is left as it was; an ``.npz`` path that names a
-            write-protected file, or one in a directory that does not
-            exist or takes no new file; a result, a component or a slab of a
-            class defined outside uacpy, which no file can name; ``.nc``
-            without the ``xarray`` extra.
+            Another suffix; a value an ``.npz`` cannot give back as it is (a dict
+            key that is not text, a masked array, an object array, an object of
+            your own), nothing written; an ``.npz`` path naming a write-protected
+            file, or in a directory that is missing or takes no new file; a result,
+            component or slab of a class defined outside uacpy; ``.nc`` without
+            the ``xarray`` extra.
 
-        Examples
-        --------
-        The file is written beside the script, so the lines are shown
-        and not run here::
-
-            result.save('tl_200Hz.npz')
-            result = uacpy.load('tl_200Hz.npz')
+        Warns
+        -----
+        FallbackWarning
+            ``.nc``: a ``metadata`` entry no attribute holds (a nested dict, an
+            array of more than one dimension), left out.
         """
         who = f"{type(self).__name__}.save"
         path = Path(path)
@@ -1244,47 +1151,27 @@ class Result(DeepCopyMixin, Exportable):
         return attrs
 
     def to_netcdf(self, path, *, global_attrs=None, **kwargs) -> None:
-        """Write this result to a NetCDF file at ``path``: its
-        :meth:`to_xarray` at the file's root, and each of its
-        :attr:`components` (with their own) in the group
-        ``components/<name>`` below it. Each part records its class
-        (``uacpy_class``) and its components' names
-        (``uacpy_components``), so :meth:`from_netcdf` rebuilds the whole
-        result. Each part holds its complex values as real and imaginary
-        parts on a trailing ``_pfnc_complex`` dimension and its boolean
-        attributes as ``int8`` — what every backend stores and any netCDF
-        reader opens — and its coordinate variables with no
-        ``_FillValue``. The file's global
-        attributes also state the result's site and date as ACDD 1.3
-        discovery attributes (external: Attribute Convention for Data
-        Discovery 1.3), for any NetCDF reader: ``geospatial_lat_min`` /
-        ``_max`` and ``geospatial_lon_min`` / ``_max`` with their units, from
-        :attr:`location` and the :attr:`transect`'s end points (a stack's:
-        every slab's), and
-        ``time_coverage_start``, the ISO :attr:`date`, each only when the
-        value is set, with ``Conventions='ACDD-1.3'``;
-        :meth:`from_netcdf` reads the result's own attributes, not them.
-        The user's global attributes — ``metadata['global_attrs']`` (what
-        :meth:`from_netcdf` read from a file's root), updated by the
-        ``global_attrs`` given here — are written at the root beside them.
+        """Write this result and its components to a NetCDF file.
+
+        The result at the root and each component in group ``components/<name>``,
+        each naming its class, so :meth:`from_netcdf` rebuilds the whole; the root
+        also states the site and date as ACDD 1.3 attributes.
 
         Parameters
         ----------
         path : str or path-like
-            The file to write (replaced if it exists).
+            The file to write, replaced if it exists.
         global_attrs : dict, optional
-            Global attributes of the file, ``{'title': 'Site A TL, 200 Hz',
-            'institution': 'My lab'}``: text, numbers, or lists of numbers or
-            of text (a catalogue's string-array attribute).
-            A ``Conventions`` among them is the file's list, ``'ACDD-1.3'``
-            appended when the file states the site or date. Refused: an
-            ACDD attribute uacpy writes from :attr:`location`,
-            :attr:`transect` and :attr:`date`, a ``uacpy_`` name, and a
-            name the root already holds from the result's own record (a
-            result exported as a Dataset writes its metadata there).
+            Global attributes, text, numbers or lists of either, updating
+            ``metadata['global_attrs']``. Default is None.
         **kwargs
-            Passed to xarray's ``to_netcdf`` (an ``engine=``, for one).
+            Passed to xarray's ``to_netcdf`` (an ``engine=``, say).
 
+        Raises
+        ------
+        ConfigurationError
+            ``global_attrs`` naming an ACDD attribute uacpy writes, a ``uacpy_``
+            name or one the root already holds; xarray not installed.
         """
         who = f"{type(self).__name__}.to_netcdf"
         held = (self.metadata or {}).get(GLOBAL_ATTRS_KEY)
@@ -1324,52 +1211,32 @@ class Result(DeepCopyMixin, Exportable):
 
     @classmethod
     def from_netcdf(cls, path, **kwargs) -> 'Result':
-        """The result :meth:`to_netcdf` wrote to ``path``, its components
-        read back from their groups, and the file's global attributes other
-        than the ones uacpy writes itself (the ACDD site and date, the
-        ``'ACDD-1.3'`` of ``Conventions``) in ``metadata['global_attrs']``:
-        those ``to_netcdf(global_attrs=)`` wrote, and, on a Field's file,
-        any a catalogue added to the root afterwards. ``to_netcdf`` writes
-        them again.
+        """Read the result :meth:`to_netcdf` wrote, its components with it.
 
-        The class each part names (``uacpy_class``) rebuilds it, and must be
-        this class (or a subclass) for the root and a :class:`Result` for a
-        component. The complex values the file stored as real and
-        imaginary parts are joined back, and the booleans it stored as
-        ``int8`` come back booleans through each class's ``from_xarray``. A file written by
-        :meth:`to_xarray` and xarray alone, which names no class, is read by
-        this class's :meth:`from_xarray`; one whose one variable is an array
-        (``Field.to_xarray().to_netcdf(path)``) is read as the
-        :class:`Field` it holds by ``Result`` and ``Field``, unless the array
-        carries neither a ``kind`` nor a ``units`` attribute: nothing then
-        says what its numbers are, and the file is refused, naming
-        ``Field.from_xarray`` with those attributes set. uacpy reads the
-        files this version writes, and no other format.
+        The file's global attributes, but those uacpy writes, land in
+        ``metadata['global_attrs']``. A file naming no class is read by this
+        class's ``from_xarray``, one array as the Field it holds.
 
         Parameters
         ----------
         path : str or path-like
             The file to read.
         **kwargs
-            Passed to ``xarray.open_dataset``. Without an ``engine``, the
-            one that also reads a file holding complex values natively
-            (h5netcdf, else netCDF4 1.7.1 or later with
-            ``auto_complex=True``).
+            Passed to ``xarray.open_dataset``; without an ``engine``, one reading
+            complex values (h5netcdf, else netCDF4 1.7.1 or later).
 
         Returns
         -------
         Result
-            The result, of the class the file names, with its components.
+            Of the class the file names, this class or a subclass, with its
+            components.
 
         Raises
         ------
         ConfigurationError
-            A root of another class, a class path outside uacpy, one array
-            naming no class with neither a ``kind`` nor a ``units``
-            attribute, or a variable that comes back as netCDF4's
-            ``(r, i)`` compound
-            record because no backend that reads complex values is
-            installed.
+            A root of another class, a class path outside uacpy, one array with
+            neither a ``kind`` nor a ``units`` attribute, a variable read back as
+            netCDF4's ``(r, i)`` compound record (no complex-reading backend).
         """
         from uacpy.core._export import complex_netcdf_backend, require_extra
         xarray = require_extra('xarray', f'{cls.__name__}.from_netcdf')
@@ -1511,17 +1378,21 @@ class Result(DeepCopyMixin, Exportable):
         return {tag: getattr(self, tag) for tag in self._SOURCE_IDENTITY}
 
     def to_dataframe(self):
-        """The table of :meth:`Exportable.to_dataframe
-        <uacpy.core._export.Exportable.to_dataframe>`, its ``df.attrs``
-        holding, beside ``'units'``, each of :attr:`location`,
-        :attr:`transect`, :attr:`date` and :attr:`data_sources` that is set,
-        under its name and as the result holds it.
+        """Return this result's table as a pandas DataFrame, its site and date in ``df.attrs``.
+
+        The table of ``Exportable.to_dataframe``; ``df.attrs`` holds ``'units'``
+        and each of :attr:`location`, :attr:`transect`, :attr:`date` and
+        :attr:`data_sources` that is set, under its name.
+
+        Returns
+        -------
+        pandas.DataFrame
+            One row per record.
 
         Raises
         ------
         ConfigurationError
-            A result whose data are gridded rather than tabular (a
-            :class:`Field`: its labelled form is ``to_xarray``).
+            A gridded result (a Field, whose labelled form is ``to_xarray``).
         """
         frame = super().to_dataframe()
         frame.attrs.update({name: value for name, value
@@ -1655,38 +1526,33 @@ class Result(DeepCopyMixin, Exportable):
                 f"Drop env=.")
 
     def plot(self, **kwargs):
-        """Plot this result via :func:`uacpy.plot.plot_result`; returns
-        ``(fig, ax)``.
+        """Draw this result with :func:`uacpy.plot.plot_result`, dispatching on its type.
 
-        Dispatches on result type; concrete subclasses may override. ``kwargs``
-        are forwarded to the selected plotter: the keywords each result type
-        takes (``value='loss'`` on a :class:`ReflectionCoefficient`,
-        ``value='dB'`` on :class:`Arrivals` …) are listed per type in the
-        plotting guide (``docs/guide/plotting.md``, section 1 "Results"). A
-        refusal names this call (e.g. ``ReflectionCoefficient.plot``), the
-        one the user made.
+        Parameters
+        ----------
+        **kwargs
+            The keywords of the type's plotter (``value='loss'`` on a
+            ReflectionCoefficient, ``value='dB'`` on Arrivals), as the plotting
+            guide lists them; a refusal names this call.
+
+        Returns
+        -------
+        fig : matplotlib.figure.Figure
+            The figure.
+        ax : matplotlib.axes.Axes
+            Its axes.
         """
         return plotter('_draw_result')(
             f"{type(self).__name__}.plot", self, **kwargs)
 
     def list_metadata(self) -> Dict[str, Dict[str, Any]]:
-        """Describe every key currently in ``self.metadata``.
+        """Describe every key of ``metadata``: its type, the type uacpy documents and what it is.
 
-        For each key, return the runtime value type, the documented
-        expected type (if uacpy knows about it), and a one-line
-        description. ``Bounce``'s ``'brc_file'`` lookup (a pinned
-        ``work_dir`` keeps the file), for example::
-
-            ref = Bounce(work_dir=tmp).run(env, src, rcv)
-            ref.list_metadata()['brc_file']
-            # {'value_type': 'str',
-            #  'documented_type': 'str',
-            #  'description': '.brc bottom-reflection-coefficient file '
-            #                 'written by Bounce.'}
-
-        Undocumented keys still appear (with ``documented_type=None``
-        and ``description=None``) so callers can see everything the
-        wrapper attached.
+        Returns
+        -------
+        dict
+            Key to ``{'value_type', 'documented_type', 'description'}``, the last
+            two None for a key uacpy does not document.
         """
         out: Dict[str, Dict[str, Any]] = {}
         for key, value in self.metadata.items():
@@ -1713,16 +1579,11 @@ class Result(DeepCopyMixin, Exportable):
 
 
 def load(path) -> Result:
-    """The result :meth:`Result.save` wrote to ``path``, of the class that
-    saved it (a :class:`Field`, an ``Arrivals``, a ``ResultStack`` ...),
-    its components included.
+    """Read the result :meth:`Result.save` wrote, of the class that saved it.
 
-    The suffix names the format, as it did for ``save``: an ``.npz`` archive
-    is read with no optional package and without unpickling anything, and
-    an ``.nc`` file by :meth:`Result.from_netcdf` (``pip install
-    'uacpy[xarray]'``). Either way the file names the class to rebuild, and
-    only a result class of uacpy is accepted: no module is imported, and no
-    code run, on the file's word.
+    ``.npz`` is read with no optional package and without unpickling, ``.nc``
+    by :meth:`Result.from_netcdf`; only a uacpy result class is rebuilt, and
+    no module is imported on the file's word.
 
     Parameters
     ----------
@@ -1732,29 +1593,37 @@ def load(path) -> Result:
     Returns
     -------
     Result
-        The result, equal to the one saved. Its engine is named by
-        :attr:`Result.model_source_id`; the engine's catalogue record
-        (``model_source``) does not travel through a file.
+        Equal to the one saved, components included; its engine is named by
+        ``model_source_id``, the engine's record does not travel.
 
     Raises
     ------
     ConfigurationError
-        Another suffix; a file naming a class that is not a uacpy result;
-        ``.nc`` without the ``xarray`` extra.
+        Another suffix; a class that is not a uacpy result; ``.nc`` without
+        the ``xarray`` extra.
     MissingFileError
-        ``path`` names no file.
+        No file at ``path``.
     FileFormatError
-        An ``.npz`` file that is not an archive ``save`` wrote (one
-        ``np.savez(path, **x.to_dict())`` wrote is read by its class's
-        ``from_dict``), or one that is damaged or holds a pickle.
+        An ``.npz`` that ``save`` did not write (``np.savez`` of ``to_dict`` is
+        read by the class's ``from_dict``), a damaged one, or one holding a
+        pickle.
+
+    See Also
+    --------
+    uacpy.Result.save : The file this reads.
 
     Examples
     --------
-    The file is the one ``save`` left beside the script, so the lines are
-    shown and not run here::
-
-        result.save('tl_200Hz.npz')
-        result = uacpy.load('tl_200Hz.npz')
+    >>> import os
+    >>> import tempfile
+    >>> import numpy as np
+    >>> import uacpy
+    >>> field = uacpy.Field(data=np.array([[40.0, 46.0]]),
+    ...                     coords={'depth': [10.0], 'range': [100.0, 200.0]})
+    >>> with tempfile.TemporaryDirectory() as folder:
+    ...     back = uacpy.load(field.save(os.path.join(folder, 'tl.npz')))
+    >>> type(back).__name__, back.data.tolist()
+    ('Field', [[40.0, 46.0]])
     """
     who = 'uacpy.load'
     path = Path(path)

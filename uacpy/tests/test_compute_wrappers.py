@@ -78,18 +78,6 @@ class TestComputeAPI:
                               match=r'is not applied in the MODES mode'):
                 call(Kraken(verbose=False))
 
-    @pytest.mark.requires_binary
-    def test_compute_modes_rejects_receiver_arg(self):
-        # A mode solve has no receiver grid, so ``compute_modes`` takes the
-        # environment and the source only: a Receiver passed after them is
-        # refused at the call, before anything runs.
-        import uacpy
-        env = uacpy.Environment(bathymetry=300.0, ssp=1500.0)
-        src = uacpy.Source(depths=50.0, frequencies=120.0)
-        rcv = uacpy.Receiver(depths=[100.0], ranges=[2000.0])
-        with pytest.raises(TypeError, match="positional argument"):
-            uacpy.Kraken().compute_modes(env, src, rcv)
-
 
 class TestPlottingAPI:
     """Tests for result.plot() and plotting functions."""

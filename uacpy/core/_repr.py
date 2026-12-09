@@ -29,7 +29,7 @@ SHOWN_VALUES = 4
 
 #: The unit a field name's suffix states, for a record that declares none:
 #: the non-SI suffixes a public name carries (an SI unit goes unsaid,
-#: DOCUMENTATION §15, so no other suffix names one).
+#: guide/conventions.md §1, so no other suffix names one).
 _SUFFIX_UNITS = (('_dB', 'dB'), ('_km', 'km'), ('_deg', '°'),
                  ('_dbar', 'dbar'), ('_kn', 'kn'))
 

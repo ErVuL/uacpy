@@ -114,7 +114,7 @@ _MAX_RAY_STEPS = {'cuda': 100_000, 'cxx': 100_000, 'fortran': 1_000_000}
 #: other factors (``doc/bellhop.htm``, STEP) and names no value, so this is
 #: uacpy guidance, measured: 50 m of water over sand, 125 Hz, receivers to
 #: 150 km (``r_box`` 180 km) — the depth/50 step of 1 m (180 000 steps)
-#: cut every ray on bellhopcuda and read the 600 dB no-energy marker from
+#: cut every ray on bellhopcuda and read no energy (a loss of +inf) from
 #: 100 km on, while the derived 3.6 m (2 × 180 km over bellhopcuda's
 #: 100 000 steps) reads the Fortran build's 75.7 / 80.5 / 81.8 / 83.4 dB at
 #: 50 / 100 / 120 / 150 km.
@@ -147,17 +147,20 @@ def carrier_frequency(source, mode, *,
     """``(fc, origin)``: the one frequency (Hz) the rays are traced at and
     where it came from. On BROADBAND / TIME_SERIES it is ``carrier``, the
     ``Bellhop(carrier_frequency=…)`` knob, when set; else a Source listing
-    a band is traced at the band centre (``frequencies[0]`` would map a
-    [50, 350] band to fc = 50, the footgun
-    ``ram._band.resolve_broadband_grid`` avoids too), and a one-frequency
-    Source at its frequency. A single-frequency mode traces the source
-    frequency whatever ``carrier`` says."""
+    a band is traced at the band centre (the band's lowest frequency
+    would map a [50, 350] band to fc = 50, the footgun
+    ``ram._band.resolve_broadband_grid`` avoids too; on TIME_SERIES the
+    band the source waveform implies, which stage 3 put on the Source),
+    and a one-frequency Source at its frequency. A single-frequency mode
+    traces the source frequency whatever ``carrier`` says."""
     freqs = np.atleast_1d(np.asarray(source.frequencies, dtype=float))
     if mode in BAND_MODES and carrier is not None:
         return float(carrier), 'Bellhop(carrier_frequency=…)'
     if mode in BAND_MODES and freqs.size > 1:
         return (float(0.5 * (freqs.min() + freqs.max())),
-                "the centre of the Source's frequencies")
+                "the centre of the band the source waveform implies"
+                if mode == RunMode.TIME_SERIES
+                else "the centre of the Source's frequencies")
     return float(freqs[0]), 'the source frequency'
 
 

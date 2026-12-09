@@ -687,19 +687,6 @@ def test_smoothed_pseudo_wvd_matches_per_lag_reference():
     np.testing.assert_allclose(W.distribution, W_ref, atol=1e-12)
 
 
-def test_cwt_takes_its_options_by_keyword():
-    """As spectrogram / stft / wigner_ville: everything after the rate is a
-    keyword, so ``cwt(x, fs, freqs)`` is refused, not read as frequencies."""
-    import inspect
-    params = inspect.signature(cwt).parameters
-    assert [n for n, p in params.items()
-            if p.kind is p.POSITIONAL_OR_KEYWORD] == ['data', 'sample_rate']
-    x = np.random.default_rng(0).standard_normal(256)
-    with pytest.raises(TypeError, match='positional argument'):
-        cwt(x, FS, np.array([50.0, 100.0]))
-    assert cwt(x, FS, frequencies=np.array([50.0, 100.0])).frequencies.size == 2
-
-
 def test_cwt_rejects_complex_input():
     xc = np.exp(2j * np.pi * 0.1 * np.arange(512))
     with pytest.raises(ConfigurationError, match="complex"):
@@ -851,19 +838,6 @@ class TestWignerSmoothingWindowConstruction:
         assert w.size == 1 and half == 0
         with pytest.raises(ConfigurationError, match=">= 1"):
             _smoothing_window(0, "time")
-
-    @pytest.mark.parametrize("n", [6, 8])
-    def test_an_even_array_is_refused_not_rewritten(self, n):
-        import scipy.signal as _sig
-        from uacpy.acoustic_signal.timefreq import _smoothing_window
-        even = _sig.get_window("hann", n, fftbins=False)
-        with pytest.raises(ConfigurationError,
-                           match=rf"time is {n} samples long, an even "
-                                 rf"length") as caught:
-            _smoothing_window(even, "time")
-        assert "np.delete(w, w.size // 2)" in str(caught.value)
-        w, half = _smoothing_window(np.delete(even, n // 2), "time")
-        assert w.size == n - 1 and half == n // 2 - 1
 
     def test_two_dimensional_array_raises(self):
         from uacpy.acoustic_signal.timefreq import _smoothing_window

@@ -105,8 +105,7 @@ def test_an_assignment_warns_on_the_assigning_line():
 
 def test_receiver_default_ranges_warning_names_the_callers_file():
     """``Receiver(depths=…)`` with no ``ranges`` is a documented, supported
-    path (docs/guide/source-receiver.md §"``Receiver`` without ``ranges``
-    warns"), so its warning is raised on every such call and must land on the
+    path, so its warning is raised on every such call and must land on the
     caller, not on the ``<string>`` frame of the generated ``__init__``."""
     with recorded_warnings() as record:
         Receiver(depths=[10.0])

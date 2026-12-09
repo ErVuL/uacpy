@@ -23,19 +23,21 @@ class SparcSettings(EngineSettings):
         Where ``pulse_type`` came from.
     deck_frequency : float
         The deck's header frequency (Hz), ``SPARC(carrier_frequency=…)``
-        when set, else the centre of the Source's frequencies
+        when set, else the centre of the Source's frequencies, or of the
+        pulse band beside a Source without frequencies
         (:func:`~uacpy.models.sparc._pulse.deck_frequency`): the
         frequency the seabed and volume attenuation are converted at
         (``sparc.f90:96-97``) and the frequency ``F`` a canned pulse is
         built on (``sparc.f90:525``, ``tslib/cans.f90``).
     deck_frequency_origin : str
         Where ``deck_frequency`` came from: the knob, the centre of the
-        Source's frequencies, or the source frequency.
+        Source's frequencies, the source frequency, or the centre of the
+        pulse band.
     freq_min, freq_max : float
         The pulse band (Hz) the deck carries: ``sparc.f90:111-116`` spans
         the wavenumbers ``[2π freq_min / c_high, 2π freq_max / c_low]`` from it.
     freq_min_origin, freq_max_origin : str
-        Where each band edge came from: the constructor, the Source's frequencies,
+        Where each band edge came from: the Source's frequencies,
         the base rule's band of the marched waveform padded to the ``time_max``
         record (its -40 dB support, its lowest bin above DC, or the cost
         limit of a hard-edged pulse), or a canned pulse's spectral support
@@ -53,9 +55,9 @@ class SparcSettings(EngineSettings):
         (:func:`~uacpy.models.sparc._plan.profile_speed_bounds`); ``None``
         when ``run(output_duration=)`` set ``time_max``.
     n_time_samples : int
-        The output time samples over ``[0, time_max]``: the constructor's,
-        or the least count with more than eight per period at ``freq_max``
-        (Jensen et al., Sect. 8.2.1.3).
+        The output time samples over ``[0, time_max]``: the least count with
+        more than eight per period at ``freq_max`` (Jensen et al., Sect.
+        8.2.1.3).
     rmax : float
         The deck's ``RMax`` (m); it sets the wavenumber step: the farthest
         receiver range times a pinned ``rmax_factor``, else that range plus

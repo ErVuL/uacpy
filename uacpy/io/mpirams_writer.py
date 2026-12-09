@@ -49,105 +49,90 @@ def write_mpirams_inpe(
     c0: float,
     water_attn_filename: str = '',
 ):
-    """
-    Write mpiramS input configuration file (in.pe).
-
-    Uses list-directed (free-format) reads matching the modified peramx.f90.
+    """Write the mpiramS input deck ``in.pe``.
 
     Parameters
     ----------
     filepath : str or Path
-        Output file path
+        Output path.
     fc : float
-        Center frequency (Hz)
+        Centre frequency, Hz.
     q_factor : float
-        Q value (bandwidth = fc/Q). Use large Q (e.g. 1e6) for narrowband/TL mode.
+        Quality factor, bandwidth ``fc/Q``; 1e6 for narrowband.
     record_duration : float
-        Time window width (s)
+        Time window width, s.
     zs : float
-        Source depth (m), the deck's ``zsrc(1)`` (``peramx.f90:77``).
+        Source depth, m.
     dz : float
-        Depth accuracy parameter (m).
+        Depth step, m.
     dr : float
-        Range accuracy parameter (m).
+        Range step, m.
     n_pade : int
-        Number of Padé coefficients. :class:`~uacpy.models.RAM` runs 8
-        when unset, the value of Collins's sample ``ram.in``
-        (``third_party/mpiramS/doc/RAM.ORIG/ram.in``, ``c0 np ns rs`` =
-        ``1600.0 8 1 0.0``, beside ``dz`` 2 m and ``dr`` 500 m).
+        Number of Padé coefficients.
     n_stability : int
-        Number of stability constraints (1 in Collins's sample ``ram.in``;
-        mpiramS turns them off once the range left is shorter than the
-        stability range, ``ram.f90:250-252``).
+        Number of stability constraints.
     stability_range : float
-        Stability range (m)
+        Stability range, m.
     depth_decimation : int
-        Output depth decimation factor
+        Output depth decimation.
     ssp_filename : str
-        Sound speed profile filename
+        Sound-speed profile file name.
     earth_curvature : bool
-        Apply the flat-earth transform (peramx.f90:86, :268, :329, :444); written 0/1.
+        Apply the flat-earth transform; written 0/1.
     horizontal_interpolation : bool
-        Interpolate the profiles linearly in range (peramx.f90:87, :251); written 0/1.
+        Interpolate the profiles linearly in range; written 0/1.
     bathymetry_from_file : bool
-        Read the bathymetry from ``bth_filename``; False uses a flat bottom 400 m above the deepest SSP depth (peramx.f90:88, :301-312); written 0/1.
+        Read the bathymetry from ``bth_filename``; False: flat, 400 m above the deepest SSP depth.
     bth_filename : str
-        Bathymetry filename (used only if bathymetry_from_file=1)
+        Bathymetry file name, read when ``bathymetry_from_file``.
     sedlayer : float, optional
-        Sediment layer thickness (m). Default: 300.0, upstream mpiramS's
-        hardcoded ``sedlayer`` (third_party/MODIFICATIONS.md,
-        "Configurable sediment properties").
+        Sediment layer thickness, m. Default is 300.0.
     n_sediment_points : int, optional
-        Number of sediment depth control points. Default: 50 (uacpy
-        guidance; upstream hardcoded 4). Must be at
-        least 4: ``profl`` lays the points out as [surface, seafloor,
-        n_sediment_points-3 interior, domain floor] (``mpiramS/src/ram.f90:334-342``).
+        Sediment depth control points, at least 4. Default is 50.
     cs : ndarray, optional
-        Sediment sound speed perturbation relative to water, shape (n_sediment_points,).
-        ``None`` writes upstream mpiramS's hardcoded bottom, spread over
-        the points: 0 m/s at the surface and seafloor points, +200 m/s
-        below (``MODIFICATIONS.md``, "Configurable sediment properties").
+        Sediment sound-speed offset from water, m/s, ``(n_sediment_points,)``.
+        Default is None: 0 at the surface and seafloor points, +200 below.
     rho : ndarray, optional
-        Sediment density relative to the water column (dimensionless),
-        shape (n_sediment_points,). ``None`` writes upstream's 1.2 at
-        every point.
+        Sediment density relative to water, ``(n_sediment_points,)``. Default is None: 1.2.
     attn : ndarray, optional
-        Sediment attenuation in dB/wavelength, shape (n_sediment_points,). Enters the
-        sediment wavenumber as ``k = (omega/c)(1 + i*eta*attn)`` with
-        ``eta = 1/(40*pi*log10(e))`` — the dB/wavelength-to-nepers factor
-        (``mpiramS/src/ram.f90:289``, ``:361``). ``None`` writes upstream's
-        0.5 dB/wavelength, 5 on the domain-floor point (uacpy's RAM model
-        always passes the three from ``env.bottom``).
+        Sediment attenuation, dB/λ, ``(n_sediment_points,)``. Default is None:
+        0.5, and 5 on the domain-floor point.
     range_dependent_sediment : bool, optional
-        Read the sediment from ``sed_filename`` instead of the three rows (peramx.f90:105-107); written 0/1.
+        Read the sediment from ``sed_filename``; written 0/1. Default is False.
     sed_filename : str, optional
-        Sediment profile filename (used when range_dependent_sediment=1).
-    c0 : float, keyword-only
-        PE reference sound speed (m/s). The Fortran binary requires a
-        positive value (e.g. Lytaev Eq. (15) optimum) and stops with
-        an error otherwise.
-    water_attn_filename : str, keyword-only, optional
-        Name of a water-column attenuation table written by
-        :func:`write_water_attenuation_file`. When given it is the deck's
-        last line, after the sediment block; the uacpy-patched binary
-        reads it and applies the table to the water wavenumber
-        (``read_wattn`` in ``peramx.f90``, ``wksqw`` in ``ram.f90``).
-        Empty (default) ends the deck with the sediment block, which the
-        binary reads as a lossless water column.
+        Sediment profile file name, read when ``range_dependent_sediment``. Default is ``''``.
+    c0 : float
+        PE reference sound speed, m/s, positive.
+    water_attn_filename : str, optional
+        A :func:`~uacpy.io.write_water_attenuation_file` table; empty for
+        lossless water. Default is ``''``.
 
-    Notes
-    -----
-    ``in.pe`` is positional: ``mpiramS/src/peramx.f90:74-105`` consumes one
-    record per line in exactly the order written here — a dummy line (``:74``),
-    then ``fc Q``, ``record_duration``, ``zs``, ``dz``, ``dr``, ``np_pade nss``,
-    ``stability_range``, ``depth_decimation``, ``c0``, ``ssp_filename``, ``earth_curvature``, ``horizontal_interpolation``,
-    ``bathymetry_from_file``, ``bth_filename``, the output-ranges filename (``:91``),
-    ``sedlayer``, ``n_sediment_points``, ``range_dependent_sediment`` (``:105``). ``range_dependent_sediment = 1`` is followed by
-    the sediment filename (``:109``); otherwise by three ``n_sediment_points``-value
-    records — ``cs``, ``rho``, ``attn`` (``:151-153``).
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``n_sediment_points`` below 4, or a ``cs``, ``rho`` or
+        ``attn`` row of another length.
 
-    That order comes from uacpy's own I/O rewrite of ``peramx.f90`` (see the
-    module docstring): authority on the file format, none on the physics.
+    See Also
+    --------
+    uacpy.io.write_mpirams_ssp : The profile file.
+    uacpy.RAM : The model that writes the deck set.
+
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> from uacpy.io import write_mpirams_inpe
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'in.pe')
+    ...     write_mpirams_inpe(path, fc=100.0, q_factor=1e6, record_duration=1.0,
+    ...                        zs=50.0, dz=1.0, dr=10.0, n_pade=8, n_stability=1,
+    ...                        stability_range=0.0, depth_decimation=1,
+    ...                        ssp_filename='ssp.dat', earth_curvature=False,
+    ...                        horizontal_interpolation=False,
+    ...                        bathymetry_from_file=True, bth_filename='bth.dat',
+    ...                        c0=1500.0)
+    ...     print(open(path).read().splitlines()[10])
+    ssp.dat
     """
     # profl lays the sediment control points out as [surface, seafloor,
     # n_sediment_points-3 interior, domain floor] (mpiramS/src/ram.f90:334-342): fewer
@@ -254,37 +239,44 @@ def write_water_attenuation_file(
     frequencies: np.ndarray,
     attenuation: np.ndarray,
 ) -> None:
-    """Write the water-column attenuation table mpiramS reads.
+    """Write the water-column attenuation table uacpy's mpiramS build reads.
 
-    Layout (``read_wattn`` in ``peramx.f90``, list-directed): a ``nzaw nfaw``
-    header, one row of the ``nfaw`` bin frequencies (Hz), then one row per
-    depth — the depth (m) followed by its ``nfaw`` attenuations in
-    dB/wavelength. The binary looks the marched bin up in the frequency row
-    and stops if no entry sits within ``1e-7 × f`` of it (a relative test,
-    ``ram.f90:504``), so ``frequencies`` must be
-    the sweep :func:`~uacpy.models.ram._band.broadband_frequencies` reproduces.
-    Between depths the binary interpolates linearly and holds the end values
-    beyond the table (``wksqw`` in ``ram.f90``).
+    A ``nz nf`` header, the frequency row (Hz), then per depth the depth (m)
+    and its attenuations, dB/λ.
 
     Parameters
     ----------
     filepath : str or Path
-        Output file path.
-    depths : ndarray, shape (nz,)
-        Increasing depths (m), in the frame the deck's other depths use.
-    frequencies : ndarray, shape (nf,)
-        The bin frequencies (Hz).
-    attenuation : ndarray, shape (nz, nf)
-        ``alpha(z, f)`` in dB per wavelength: one row per depth, one column
-        per frequency. A ``(nz,)`` vector is accepted when ``nf == 1``.
-        Any other shape — the transpose ``(nf, nz)`` included — raises
-        rather than being reshaped.
+        Output path.
+    depths : ndarray
+        Strictly increasing depths, m, ``(nz,)``, in the frame of the deck's other depths.
+    frequencies : ndarray
+        The bin frequencies, Hz, ``(nf,)``: the binary stops unless one matches the marched bin.
+    attenuation : ndarray
+        Attenuation, dB/λ, ``(nz, nf)``; a ``(nz,)`` vector when ``nf == 1``.
 
     Raises
     ------
     ConfigurationError
-        An empty table, a table whose shape is not ``(nz, nf)``, depths
-        that do not increase strictly, or a negative / non-finite value.
+        Without a code: an empty table, a shape other than ``(nz, nf)`` (the
+        transpose included), depths not strictly increasing, a negative or
+        non-finite value.
+
+    See Also
+    --------
+    uacpy.io.write_mpirams_inpe : Names the table on its last line.
+
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> import numpy as np
+    >>> from uacpy.io import write_water_attenuation_file
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'wattn.dat')
+    ...     write_water_attenuation_file(path, [0.0, 100.0], [100.0],
+    ...                                  np.array([[0.001], [0.002]]))
+    ...     print(open(path).readline().split())
+    ['2', '1']
     """
     z = np.atleast_1d(np.asarray(depths, dtype=float))
     f = np.atleast_1d(np.asarray(frequencies, dtype=float))
@@ -325,35 +317,49 @@ def write_mpirams_sediment(
     attn_profiles: np.ndarray,
     n_sediment_points: Optional[int] = None,
 ):
-    """
-    Write range-dependent sediment profile file for mpiramS.
+    """Write an mpiramS range-dependent sediment file: per profile a ``-1 range_km`` header and three rows.
 
-    Same format as SSP: each profile starts with ``-1 range_km``,
-    followed by 3 lines of n_sediment_points values each (cs, rho, attn). The negative
-    first column is the profile-header sentinel ``peramx.f90:129-130``
-    counts on; ``:140`` multiplies the second column by 1000 to get metres.
+    The rows are ``cs``, ``rho`` and ``attn``, ``n_sediment_points`` values
+    each, as :func:`~uacpy.io.write_mpirams_inpe` describes them.
 
     Parameters
     ----------
     filepath : str or Path
-        Output file path
+        Output path.
     ranges : ndarray
-        Range points in metres, shape (N,). Converted to the km the
-        ``.sed`` format expects at this boundary.
+        Profile ranges, m, ``(N,)``, written in km.
     cs_profiles : ndarray
-        Sound speed perturbation profiles, shape (n_sediment_points, N).
+        Sound-speed offsets from the water, m/s, ``(n_sediment_points, N)``.
     rho_profiles : ndarray
-        Density profiles, shape (n_sediment_points, N).
+        Densities relative to the water, ``(n_sediment_points, N)``.
     attn_profiles : ndarray
-        Attenuation profiles, shape (n_sediment_points, N).
+        Attenuations, dB/λ, ``(n_sediment_points, N)``.
     n_sediment_points : int, optional
-        The ``n_sediment_points`` written into the ``.inpe`` deck by :func:`write_mpirams_inpe`.
-        When given, every profile row is checked against it: ``peramx.f90:
-        141-143`` reads each row as ``read (nunit,*) (cs(jj,1), jj=1,nzs)``, a
-        list-directed read of exactly ``n_sediment_points`` values, so a longer row is
-        truncated with no diagnostic. Omitting it trusts the caller to keep
-        the two decks consistent, which is what
-        ``models/ram/_mpirams.py`` does by building both from one plan.
+        The deck's count, checked against every row (the binary truncates a
+        longer one). Default is None: not checked.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: a row of another length than ``n_sediment_points``, a
+        profile starting with a negative value (read as a header).
+
+    See Also
+    --------
+    uacpy.io.write_mpirams_inpe : The deck that names this file.
+
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> import numpy as np
+    >>> from uacpy.io import write_mpirams_sediment
+    >>> ones = np.ones((4, 2))
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'sed.dat')
+    ...     write_mpirams_sediment(path, [0.0, 5000.0], 100.0 * ones,
+    ...                            1.5 * ones, 0.5 * ones, n_sediment_points=4)
+    ...     print(len(open(path).read().splitlines()))
+    8
     """
     ranges_km = m_to_km(ranges)
     n_profiles = len(ranges_km)
@@ -404,37 +410,39 @@ def write_mpirams_ssp(
     sound_speed: np.ndarray,
     ranges: Optional[np.ndarray] = None,
 ):
-    """
-    Write sound speed profile file for mpiramS.
-
-    Format: Each profile starts with a header line ``-1 range_km``,
-    followed by ``depth speed`` pairs. The negative first column is the
-    profile-header sentinel ``peramx.f90:228-232`` counts on, and it takes
-    the depth count from the first profile alone — hence all profiles must
-    have the same number of depth points. ``:240`` multiplies the second
-    column by 1000 to get metres.
+    """Write an mpiramS sound-speed file: per profile a ``-1 range_km`` header, then ``depth speed`` rows.
 
     Parameters
     ----------
     filepath : str or Path
-        Output file path
+        Output path.
     depths : ndarray
-        Depth points (m), shape (nz,). Must be non-negative — see below.
+        Depths, m, ``(n_depths,)``, non-negative (a negative one reads as a profile header).
     sound_speed : ndarray
-        Sound speed values. Either 1D (nz,) for range-independent,
-        or 2D (nz, n_profiles) for range-dependent.
+        Sound speed, m/s: ``(n_depths,)``, or ``(n_depths, n_profiles)`` for a range-dependent profile.
     ranges : ndarray, optional
-        Range of each profile in metres, converted to the km of the
-        mpiramS profile file's ``-1 range_km`` records (not the
-        Acoustics-Toolbox ``.ssp``). Required if ``sound_speed`` is 2D, and
-        must hold one range per profile. If None and ``sound_speed`` is 1D,
-        writes a single profile at 0.
+        Each profile's range, m, written in km; required for a 2-D
+        ``sound_speed``. Default is None: one profile at range 0.
 
     Raises
     ------
     ConfigurationError
-        ``sound_speed`` does not hold one row per depth, the profile count and
-        ``ranges`` disagree, or a depth is negative.
+        Without a code: ``sound_speed`` not one row per depth, a 2-D one without
+        ``ranges`` or with another count of them, a negative depth.
+
+    See Also
+    --------
+    uacpy.io.write_mpirams_inpe : The deck that names this file.
+
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> from uacpy.io import write_mpirams_ssp
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'ssp.dat')
+    ...     write_mpirams_ssp(path, [0.0, 100.0], [1500.0, 1490.0])
+    ...     print(len(open(path).read().splitlines()))
+    3
     """
     depths = np.asarray(depths)
     sound_speed = np.asarray(sound_speed)
@@ -496,21 +504,35 @@ def write_mpirams_bathymetry(
     ranges: np.ndarray,
     depths: np.ndarray,
 ):
-    """
-    Write bathymetry file for mpiramS.
-
-    Format: ``range(m) depth(m)`` pairs, one per line. Metres, not the km
-    the ``.ssp`` / ``.sed`` range headers use — ``peramx.f90:323`` reads
-    this file with no scaling and marches ``rb`` against ``r`` in metres.
+    """Write an mpiramS bathymetry file, ``range depth`` rows in metres.
 
     Parameters
     ----------
     filepath : str or Path
-        Output file path
+        Output path.
     ranges : ndarray
-        Bathymetry range points (m)
+        Bathymetry ranges, m.
     depths : ndarray
-        Water depth at each range point (m)
+        Water depth at each range, m.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``ranges`` and ``depths`` of different lengths.
+
+    See Also
+    --------
+    uacpy.io.write_mpirams_inpe : The deck that names this file.
+
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> from uacpy.io import write_mpirams_bathymetry
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'bth.dat')
+    ...     write_mpirams_bathymetry(path, [0.0, 5000.0], [100.0, 120.0])
+    ...     print(len(open(path).read().splitlines()))
+    2
     """
     ranges = np.asarray(ranges)
     depths = np.asarray(depths)
@@ -529,19 +551,28 @@ def write_mpirams_ranges(
     filepath: Union[str, Path],
     ranges: np.ndarray,
 ):
-    """
-    Write output ranges file for mpiramS.
-
-    One range per line, in metres (``peramx.f90:168-170`` reads them
-    unscaled). There is no count header: ``:160-164`` reads to EOF to size
-    the array first, then rewinds and fills it.
+    """Write the mpiramS output-ranges file, one range per line in metres, no count header.
 
     Parameters
     ----------
     filepath : str or Path
-        Output file path
+        Output path.
     ranges : ndarray
-        Output ranges (m)
+        Output ranges, m.
+
+    See Also
+    --------
+    uacpy.io.write_mpirams_inpe : The deck the binary reads beside it.
+
+    Examples
+    --------
+    >>> import os, tempfile
+    >>> from uacpy.io import write_mpirams_ranges
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     path = os.path.join(d, 'ranges.dat')
+    ...     write_mpirams_ranges(path, [1000.0, 2000.0, 3000.0])
+    ...     print(len(open(path).read().splitlines()))
+    3
     """
     ranges = np.asarray(ranges)
     with open(filepath, 'w') as f:

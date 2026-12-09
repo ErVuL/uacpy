@@ -26,61 +26,50 @@ from uacpy.core._finite_difference import warn_if_storage_under_resolves
 # ──────────────────────────────────────────────────────────────────────
 
 def modal_group_speeds(frequencies, *, k_horizontal):
-    """Group velocity ``v_g = d(omega)/d(k_r)`` per mode from the dispersion.
+    """Group speed ``v_g = d(omega)/d(Re k_r)`` of each mode, m/s, from its dispersion curve.
+
+    A centred difference over ``frequencies``; ``Im k_r`` sets decay, not
+    travel time.
 
     Parameters
     ----------
     frequencies : 1-D array
-        Frequencies (Hz), strictly increasing.
+        Frequencies, Hz, strictly increasing, at least two.
     k_horizontal : array
-        Horizontal wavenumber (rad/m). Shape ``(n_freq,)`` for one mode or
-        ``(n_freq, n_modes)`` for several. May be complex (KRAKENC's lossy
-        modes): the group velocity is then ``d(omega)/d(Re k_r)`` — for
-        weakly attenuated modes the propagation speed follows the real part
-        of the wavenumber, while ``Im(k_r)`` is the modal attenuation and
-        controls amplitude decay, not travel time (Jensen et al., *COA*,
-        Sects. 2.4.5 and 5.9.2).
+        Horizontal wavenumbers, rad/m, ``(n_freq,)`` or ``(n_freq, n_modes)``,
+        real or complex; each mode rising strictly with frequency.
 
     Returns
     -------
     ndarray
-        Group velocity (m/s), same shape as ``k_horizontal``.
-
-    Notes
-    -----
-    **A finer frequency grid is not always a better derivative.** The centred
-    difference's truncation error falls as the frequency step squared, but a
-    ``k_horizontal`` read from a model file arrives quantized — KRAKEN's
-    ``.mod`` record is ``COMPLEX*8`` — and the difference then carries about
-    one storage step of noise however fine the grid is, contributing
-    ``spacing(k_r)/|Δk_r|`` relative. On an exact-root ideal-waveguide control,
-    refining a 40-point 30-70 Hz sweep to 400 points leaves the float64 answer
-    9x more accurate and the float32 one 9x worse.
-
-    A grid whose storage floor exceeds 1e-5 is warned about. Because this
-    function is handed the *whole* sweep, the warning carries a measured
-    remedy rather than a prescribed one: decimating the grid raises the
-    truncation error as the square of the decimation and lowers the floor in
-    proportion to it, so the widest spacing whose answer still agrees with its
-    doubly-decimated self to within the floor is found by walking, and the
-    recommendation is one doubling back from there. Over 30 firings on five
-    ideal waveguides that step was never worse than the grid in hand and 3.3x
-    better at the median; where the walk cannot widen, the message says so and
-    gives the test for whether refining would help instead.
+        Group speed, m/s, ``k_horizontal``'s shape.
 
     Raises
     ------
     ConfigurationError
-        ``frequencies`` is not 1-D strictly increasing or has fewer than two
-        samples; ``k_horizontal``'s leading axis does not match it; or a mode
-        column of ``k_horizontal`` does not rise strictly with frequency —
-        flat, falling throughout, or doubling back, each named separately.
-        One mode's ``k_r`` rises strictly, because ``v_g`` is the
-        energy-transport speed and ``d(k_r)/d(omega) = 1/v_g`` is positive
-        everywhere; a flat step divides by zero and a falling one returns a
-        negative speed. Note that ``v_g`` itself is *not* monotonic — it dips
-        through the Airy minimum (Jensen et al., *COA*, Fig. 2.28b) — while
-        ``k_r`` still climbs.
+        Without a code: ``frequencies`` not 1-D strictly increasing or fewer
+        than two, ``k_horizontal`` not one row per frequency, a mode flat,
+        falling or doubling back in frequency.
+
+    Warns
+    -----
+    NumericsWarning
+        A storage floor (quantised ``k_r``) above 1e-5 relative, with the
+        grid step that would do better.
+
+    See Also
+    --------
+    warp_signal : Separates the modes of a received trace.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> f = np.linspace(30.0, 70.0, 41)
+    >>> kr = np.sqrt((2 * np.pi * f / 1500.0) ** 2 - (np.pi / 100.0) ** 2)
+    >>> vg = sig.modal_group_speeds(f, k_horizontal=kr)
+    >>> bool(np.allclose(vg, 1500.0 * np.sqrt(1 - (7.5 / f) ** 2), rtol=2e-3))
+    True
     """
     f = np.asarray(frequencies, dtype=float)
     # Complex wavenumbers carry the modal attenuation in the imaginary part;
@@ -260,16 +249,38 @@ def _prescribed_warped_length(n: int, sample_rate: float, t_r: float) -> int:
 
 
 class Warped(ResultTuple, namedtuple("Warped", "times data")):
-    """A trace :func:`warp_signal` warped: ``times``, the warped time axis
-    (s), and ``data``, the Jacobian-weighted resampled trace on it.
+    """A trace :func:`warp_signal` warped: ``(times, data)`` with the settings that made it.
 
-    The tuple unpacks axis-first, ``times, data = warp_signal(...)``, as the
-    package's other time series do. What the warp was made with rides on
-    attributes, which :func:`unwarp_signal` reads back so the result goes
-    back whole: ``sample_rate`` (Hz) of the original record, ``range`` and
-    ``sound_speed`` (the trial ``t_r = range/sound_speed``) and
-    ``method``. A trace filtered in the warped domain keeps them
-    through ``warped._replace(data=filtered)``.
+    Unpacks axis first; :func:`unwarp_signal` reads the attributes back, and
+    ``warped._replace(data=filtered)`` keeps them.
+
+    Parameters
+    ----------
+    times : ndarray
+        The warped time axis, s.
+    data : ndarray
+        The Jacobian-weighted trace on it.
+    sample_rate : float
+        Rate of the original record, Hz.
+    range : float
+        Trial range, m.
+    sound_speed : float
+        Trial sound speed, m/s.
+    method : {'sinc', 'linear'}, optional
+        The interpolation. Default is ``'sinc'``.
+
+    See Also
+    --------
+    warp_signal : Builds it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> x = np.hanning(512) * np.sin(2 * np.pi * 40 * np.arange(512) / 1000.0)
+    >>> times, data = sig.warp_signal(x, 1000.0, 10000.0, method='linear')
+    >>> times.size == data.size
+    True
     """
 
     _attrs = ("sample_rate", "range", "sound_speed", "method")
@@ -293,124 +304,54 @@ def warp_signal(data, sample_rate: float, range: float,
                 sound_speed: float = DEFAULT_SOUND_SPEED, *,
                 oversample: Optional[float] = None,
                 method: str = 'sinc'):
-    """Warp an impulsive shallow-water arrival to linearise ideal-waveguide dispersion.
+    """Warp an impulsive shallow-water arrival so each ideal-waveguide mode becomes one warped frequency.
 
-    Maps original (reduced) time ``t`` to warped time ``t_w = sqrt(t^2 - t_r^2)``
-    with ``t_r = range/sound_speed``, so each ideal-waveguide mode collapses
-    to a single
-    warped frequency. ``data`` is assumed to start at the direct-wave arrival
-    ``t_r``.
-
-    The transform was introduced by Le Touzé et al. (2009); the form and the
-    numerical recipe implemented here are Bonnel, Thode, Wright & Chapman
-    (2020), *JASA* **147**(3) 1897-1926, p. 1907 — the resampling
-    ``h(t) = sqrt(t^2 + t_r^2)`` of Eq. (10), whose inverse
-    ``h^-1(t) = sqrt(t^2 - t_r^2)`` (Eq. 11) is the warped axis returned here,
-    applied with the ``sqrt(|h'(t)|)`` weight of Eq. (7) that "ensures energy
-    conservation" — written discretely as ``sqrt(t_w/h(t_w))`` in Eq. (15),
-    which is the form below.
-
-    The operator is derived there for the ideal isovelocity waveguide. On a
-    real profile the warped modes are, in that paper's words, "not the
-    theoretically predicted pure tones ... but instead are tilted and slightly
-    curved" — still separable, but no longer single warped frequencies.
+    Maps time ``t`` to ``t_w = sqrt(t**2 - t_r**2)``, ``t_r = range/sound_speed``,
+    Jacobian-weighted to conserve energy; ``data`` starts at ``t_r``.
 
     Parameters
     ----------
     data : array_like
-        The record, 1-D and real, starting at the direct arrival ``t_r``
-        (see Notes).
+        The record, real 1-D, starting at the direct arrival.
     sample_rate : float
-        Sample rate (Hz).
-    range, sound_speed : float
-        **Trial** parameters, not measurements. They enter only through
-        ``t_r = range/sound_speed``, and warping is "only weakly sensitive to the
-        choice of ``t_r``": the paper states that "it is not required to know
-        the range nor the water sound speed to apply warping", and warps every
-        data in the tutorial — experimental ones included — at r = 10 km,
-        c = 1500 m/s while the true ranges are 5-15 km. Warp followed by
-        inverse warp cancels ``t_r`` exactly, so a downstream localisation is
-        independent of the value used. What the result *is* sensitive to is
-        the **time origin** of ``data``: see Notes.
+        Sample rate, Hz.
+    range : float
+        Trial range, m; enters only through ``t_r``.
+    sound_speed : float, optional
+        Trial sound speed, m/s. Default is 1500.0.
     oversample : float, optional
-        Length of the warped axis as a multiple of the input length;
-        fractional factors are honoured (the length is rounded), and a factor
-        below 1 is refused rather than clamped.
-
-        ``None`` (the default) takes the prescription of Eqs. (13)-(14)
-        instead: a warped rate ``f_s^h = 2/dt_N`` with
-        ``dt_N = (1/f_s)·t_max/h^-1(t_max)``, and
-        ``K = ceil(h^-1(t_max)·f_s^h)`` samples. In this function's terms that
-        is a factor ``2·(1 + t_r/t_max)``, always in (2, 4), and the factor 2
-        in it is the paper's own margin over its Nyquist bound Eq. (C8),
-        ``f_s^h > [h^-1(t_max)/t_max]·f_s``.
-
-        That bound is why a fixed factor of 1 is not merely a coarse choice:
-        the map is expansive (``dt_w/dt = t/t_w > 1``), so ``oversample=1``
-        puts the warped grid **below** Eq. (C8) by exactly ``(1 + t_r/t_max)``
-        for every range and rate, and the round trip ``warp -> unwarp`` loses
-        the top of the band. Measured on this implementation with
-        ``method='linear'``, relative round-trip error on white noise
-        (broadband to Nyquist, so it loses the most) over sample rates
-        2-10 kHz and ranges 0.1-20 km: **46.5-60.5 % at ``oversample=1``,
-        15.6-20.6 % at the prescription**, 5.8-7.9 % at a fixed 8. On the
-        band-limited transient the warp exists for — the 40 + 120 Hz
-        Hann-windowed pair at 10 kHz over 500 m used by
-        ``tests/test_modal_warping.py`` — 0.067 %, 0.019 % and 0.0079 %. At a
-        fixed factor the linear error roughly halves with each doubling.
+        Warped length as a multiple of the input length, at least 1. Default
+        is None: ``2*(1 + t_r/t_max)``, in (2, 4).
     method : {'sinc', 'linear'}, optional
-        How ``data`` is read at the off-grid times the warp asks for.
-        ``'sinc'`` (the default) is the Whittaker-Shannon interpolation of
-        Eq. (C12), ``y(t) = sum_n y[n] sinc(t f_s - n)``, which the paper
-        advises (App. C): linear interpolation "sometimes creates high
-        frequency artifacts in the warped signal. Therefore, we advise using
-        the Whittaker-Shannon interpolation". ``'linear'`` is
-        :func:`numpy.interp`, the fast option. :func:`unwarp_signal` reads
-        the choice off the result, so both directions use it.
-
-        Paired with the default grid, ``'sinc'`` makes the round trip
-        essentially exact — 0.0036-0.0067 % on the white-noise grid above,
-        and numerically exact on the band-limited transient — where
-        ``'linear'`` loses 15.6-20.6 % and 0.019 %. It costs an O(N·K) dense
-        kernel, quadratic in record length: of order 1500-1700x
-        :func:`numpy.interp`'s cost, measured at 380-430 ms against 0.24-0.26
-        ms for ``n=2048``, ``K=7227`` over two runs, and 3.1 s at
-        ``n=8192``; pass ``'linear'`` when that time matters more than the
-        error. It is an improvement **only** on a grid that satisfies
-        Eq. (C8): at ``oversample=1`` it makes the white-noise round trip
-        *worse* — 65 % against linear's 58 % at 10 kHz over 1 km — because an
-        exact reconstruction faithfully reproduces the aliased content that
-        linear interpolation smooths away.
+        Reading ``data`` off-grid: Whittaker-Shannon (exact, ``O(N*K)``) or
+        ``numpy.interp``. Default is ``'sinc'``.
 
     Returns
     -------
     Warped
-        ``(times, data)``: the warped time axis (s), spanning
-        ``[0, sqrt(t_end**2 - t_r**2)]`` — ``n * oversample`` samples, or the
-        ``K`` of Eq. (14) when ``oversample`` is ``None`` — and the data
-        resampled onto it, Jacobian-weighted so the warp is
-        energy-preserving; with the forward call's ``sample_rate``,
-        ``range``, ``sound_speed`` and ``method`` as attributes, for
-        :func:`unwarp_signal`.
+        ``(times, data)`` over ``[0, sqrt(t_end**2 - t_r**2)]``, with the
+        settings :func:`unwarp_signal` reads.
 
-    Notes
-    -----
-    **The time origin is the sensitive parameter.** The paper's guidance, and
-    the most useful thing it has to say to a caller here: pick an origin as
-    close to ``r/c_w`` as possible by an iterative process — read the arrival
-    time of the highest frequencies off the original spectrogram (they
-    disperse least, so they arrive nearest ``t_r``), warp, inspect the warped
-    spectrogram, iterate. The failure is asymmetric. Too early and "the modes
-    are definitely not horizontal tones, but span a wider bandwidth across the
-    warped spectrum", overlapping and interfering. Too late and "the modes
-    become virtually horizontal" and separate *better* — "however, this
-    improved separation comes at a price: mode 1 has vanished". In a real
-    waveguide energy also arrives *before* ``r/c_w``, through the seabed, and
-    ``c_w`` is not uniquely defined unless the water column is isovelocity.
+    Raises
+    ------
+    ConfigurationError
+        ``signal.complex``, ``signal.wrong_dimension``, ``signal.not_an_array``, ``signal.empty``, ``signal.not_finite`` (``data``),
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: ``oversample`` below 1 or not a number, an
+        unknown method.
 
-    The round trip is ``unwarp_signal(warp_signal(x, fs, r))``: the
-    :class:`Warped` result goes back whole, so its two equal-length arrays
-    cannot be passed in the wrong order.
+    See Also
+    --------
+    unwarp_signal : The inverse.
+    Warped : The result.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> x = np.hanning(512) * np.sin(2 * np.pi * 40 * np.arange(512) / 1000.0)
+    >>> w = sig.warp_signal(x, 1000.0, 10000.0)
+    >>> w.times.size, w.method
+    (1972, 'sinc')
     """
     x = require_real_signal(
         data, "warp_signal", shape_hint=" (n_samples,)",
@@ -468,26 +409,42 @@ def warp_signal(data, sample_rate: float, range: float,
 
 
 def unwarp_signal(warped):
-    """Inverse of :func:`warp_signal`; returns ``(t, signal)`` on the original grid.
+    """Inverse of :func:`warp_signal`: ``(t, signal)`` on the original grid.
 
-    ``warped`` is the :class:`Warped` result :func:`warp_signal` returned —
-    or that result with its data changed, ``warped._replace(data=filtered)``
-    — so ``unwarp_signal(warp_signal(x, fs, r))`` round-trips, with the
-    forward call's sample rate, trial range and sound speed, and
-    interpolation read off it.
-
-    Bonnel et al. (2020) Eq. (16), ``y_u[n] = sqrt(t_n/h^-1(t_n)) y_w[h^-1(t_n)]``,
-    with the output rate and sample count "already known: they are the same as
-    for the original signal" — which is what the grid below reconstructs from
-    the warped axis' own extent.
-
-    The interpolation is the forward call's, so ``'sinc'`` (Eq. C12) is
-    used in both directions, where it buys its accuracy.
+    Reads the forward call's sample rate, trial range, sound speed and
+    interpolation off ``warped``.
 
     Parameters
     ----------
     warped : Warped
-        What :func:`warp_signal` returned.
+        What :func:`warp_signal` returned, its ``data`` possibly replaced
+        (``warped._replace(data=filtered)``).
+
+    Returns
+    -------
+    t : ndarray
+        The original time axis, s.
+    signal : ndarray
+        The unwarped trace.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_positive``, ``value.not_finite``, ``value.not_a_number``; without a code: not a ``Warped``, times and data not 1-D of
+        one length (at least 2), an unknown method.
+
+    See Also
+    --------
+    warp_signal : The forward transform.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> x = np.hanning(512) * np.sin(2 * np.pi * 40 * np.arange(512) / 1000.0)
+    >>> t, back = sig.unwarp_signal(sig.warp_signal(x, 1000.0, 10000.0))
+    >>> bool(np.allclose(back, x, atol=1e-6))
+    True
     """
     if not isinstance(warped, Warped):
         raise ConfigurationError(

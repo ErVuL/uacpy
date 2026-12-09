@@ -18,17 +18,14 @@ of them is a bug:
   gate below fails on it.
 * **Float arithmetic that is not associative.** Backend choice, GPU reduction
   order and BLAS thread count all move the last bits. Nothing can be gated into
-  agreement, so what is gated is that the pages *say so*.
+  agreement, so the pages say so.
 
 The prose gates read normalised text (whitespace collapsed) so re-wrapping a
 paragraph cannot fire them; they check that a measured statement is present and
 that a measured-false one is absent, not how either is worded.
 
-The page gates that belong to a *specific* document — what the Bellhop page
-says about backends, what the arrays page says about BLAS threads — live in
-``test_documentation.py`` beside the rest of that tree's gates. What is here is
-the seed story itself: the source scan, the comms docstrings, and the pages
-that introduce the link call.
+What is here is the seed story itself: the source scan, the comms docstrings,
+and the pages that introduce the link call.
 """
 
 from __future__ import annotations
@@ -413,10 +410,11 @@ def test_the_comms_pages_seed_the_link_call_they_introduce() -> None:
     exists to show.
     """
     problems = []
-    for path in (REPO_ROOT / "DOCUMENTATION.md",
+    for path in (DOCS_DIR / "reference" / "comms" / "link.md",
                  DOCS_DIR / "guide" / "comms.md"):
         text = _normalised(path)
-        first = re.search(r"simulate_link\([^)]*\)", text)
+        # One level of nested parentheses: ``equalizer=comms.DFE(...)``.
+        first = re.search(r"simulate_link\((?:[^()]|\([^()]*\))*\)", text)
         assert first is not None, f"{path.name}: no simulate_link call to check"
         if "rng=" not in first.group(0):
             problems.append(f"{path.name}: {first.group(0)}")

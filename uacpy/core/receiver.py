@@ -43,66 +43,55 @@ _RANGES_NOT_GIVEN: Any = None
     ranges=Optional[Union[float, List[float], np.ndarray]],
 ))
 class Receiver(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
-    """
-    Acoustic receiver definition
+    """Receiver positions: every depth at every range.
 
-    Represents one or more receivers (hydrophones) at specified depths and
-    ranges. The model evaluates the field on the full depth x range
-    cartesian grid.
+    An engine computes the field on the grid of the two axes; :meth:`grid`
+    gives the position of each sample.
 
     Parameters
     ----------
-    depths : float or array-like
-        Receiver depth(s) in meters. Positive down from surface. More than
-        one must be strictly increasing, with a minimum step of
-        ``DECK_DEPTH_RESOLUTION`` (the resolution the decks write).
-    ranges : float or array-like, optional
-        Receiver range(s) in meters. Default is single point at 0m. More
-        than one must be strictly increasing, with a minimum step of
-        ``DECK_RANGE_RESOLUTION``.
+    depths : float or array_like
+        Receiver depths, m, positive down from the surface, strictly
+        increasing by more than ``DECK_DEPTH_RESOLUTION``, 1 µm.
+    ranges : float or array_like, optional
+        Receiver ranges from the source, m, strictly increasing by more than
+        ``DECK_RANGE_RESOLUTION``, 1 mm. Default is None: one range, 0 m, the
+        source's own, where a field is singular.
 
     Attributes
     ----------
-    depths : ndarray
-        Receiver depths
-    ranges : ndarray
-        Receiver ranges
-    n_depths : int
-        Number of depth points
-    n_ranges : int
-        Number of range points
+    depths, ranges : ndarray
+        The axes as float64 arrays.
 
-    Notes
+    Raises
+    ------
+    ConfigurationError
+        ``value.not_a_number``, ``value.complex``, ``value.not_finite``,
+        ``value.negative``, ``axis.not_increasing``,
+        ``axis.step_too_small``; without a code: an empty axis, a 2-D axis
+        such as a meshgrid.
+
+    Warns
     -----
-    Paired samples — depths and ranges paired point-by-point, e.g. a
-    glider track or tilted array — come from a grid run: every model
-    returns the full depth×range cross-product, except Bellhop's
-    ``grid_type='I'``, which pairs the i-th depth with the i-th range after
-    sorting both (shallow-near to deep-far only). Run a grid over the
-    track's distinct depths and ranges and index the pairs, which works
-    for any track (a glider's yo-yo included)::
+    FallbackWarning
+        ``ranges`` not given.
 
-        zu, iz = np.unique(track_depths, return_inverse=True)
-        ru, ir = np.unique(track_ranges, return_inverse=True)
-        tl = model.run(env, src, Receiver(depths=zu, ranges=ru)).dB
-        paired = tl[iz, ir]      # one value per track point
+    See Also
+    --------
+    Source : The sources a run pairs with the grid.
+    uacpy.Field : A run's result, on this grid's depth and range axes.
 
     Examples
     --------
-    Single receiver at 50m depth, 1km range:
-
-    >>> rx = Receiver(depths=50, ranges=1000)
-
-    Vertical line array:
-
-    >>> rx = Receiver(depths=np.linspace(10, 90, 9), ranges=5000)
-
-    Grid of receivers:
-
-    >>> rx = Receiver(
-    ...     depths=np.linspace(0, 100, 51),
-    ...     ranges=np.linspace(0, 10000, 201)
-    ... )
+    >>> import numpy as np
+    >>> import uacpy
+    >>> receiver = uacpy.Receiver(depths=np.linspace(5, 95, 10),
+    ...                           ranges=np.linspace(1000, 5000, 5))
+    >>> print(receiver.n_depths, receiver.n_ranges)
+    10 5
+    >>> depth, rng = receiver.grid()
+    >>> print(depth.shape, float(depth[9, 4]), float(rng[9, 4]))
+    (10, 5) 95.0 5000.0
     """
 
     depths: np.ndarray
@@ -189,142 +178,85 @@ class Receiver(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 
     @property
     def n_depths(self) -> int:
-        """Number of depth entries."""
+        """Number of receiver depths.
+        """
         return len(self.depths)
 
     @property
     def n_ranges(self) -> int:
-        """Number of range entries."""
+        """Number of receiver ranges.
+        """
         return len(self.ranges)
 
     @property
     def depth_min(self) -> float:
-        """Minimum receiver depth."""
+        """Shallowest receiver depth, m.
+        """
         return float(np.min(self.depths))
 
     @property
     def depth_max(self) -> float:
-        """Maximum receiver depth."""
+        """Deepest receiver depth, m.
+        """
         return float(np.max(self.depths))
 
     @property
     def range_min(self) -> float:
-        """Minimum receiver range."""
+        """Nearest receiver range, m.
+        """
         return float(np.min(self.ranges))
 
     @property
     def range_max(self) -> float:
-        """Maximum receiver range."""
+        """Farthest receiver range, m.
+        """
         return float(np.max(self.ranges))
 
     def grid(self):
-        """``(Z, R)``: the depth and range (m) of every receiver of the
-        grid, each of shape ``(n_depths, n_ranges)`` — the depth-first
-        layout of a ``(depth, range)`` Field, so ``Z[i, j]`` and
-        ``R[i, j]`` are where ``field.data[i, j]`` was computed."""
+        """Depth and range, m, of every sample of the grid.
+
+        Returns
+        -------
+        Z : ndarray
+            Depth of each sample, shape ``(n_depths, n_ranges)``.
+        R : ndarray
+            Range of each sample, same shape: a field's ``data[i, j]`` was
+            computed at ``(Z[i, j], R[i, j])``.
+        """
         return np.meshgrid(self.depths, self.ranges, indexing='ij')
 
     def with_gradient_stencil(self, *, depth_spacing,
                               range_spacing) -> 'Receiver':
-        """A new Receiver that surrounds each of this receiver's positions
-        with a five-point finite-difference stencil, one axis at a time.
+        """A new Receiver adding a five-point stencil around each position, per axis.
 
-        Each axis becomes the sorted union of
-        ``{x - 2h, x - h, x, x + h, x + 2h}`` over its positions ``x``, with
-        ``h`` that axis's spacing. A run on the result gives a derivation of
-        particle velocity from the modelled pressure (Euler's equation) the
-        samples a centred difference needs at each sensor, and the two on one
-        side a second-order one-sided difference needs at the sea surface,
-        at the seafloor or a layer interface, and near the source axis. No
-        environment is needed: the stencil does not have to know where the
-        boundaries are. The positions themselves stay on the axes exactly,
-        so the derivation collapses the run back to this receiver by value.
-        Stencilling both axes costs 25 cells per sensor cell (5 × 5), far
-        fewer than a λ/20 grid over the same span.
+        A stencilled axis is the sorted union of ``x - 2h`` to ``x + 2h`` in steps
+        of ``h`` over its positions ``x``, which stay on it exactly: the samples a
+        particle-velocity derivation by finite differences needs.
 
         Parameters
         ----------
         depth_spacing : float or None
-            Stencil step in depth (m). ``None`` keeps the depth axis as
-            given.
+            Stencil step in depth, m, above ``DECK_DEPTH_RESOLUTION`` (1 µm);
+            None keeps the depth axis as given.
         range_spacing : float or None
-            Stencil step in range (m). ``None`` keeps the range axis as
-            given: the form OASP needs (see Notes).
+            Stencil step in range, m, above ``DECK_RANGE_RESOLUTION`` (1 mm);
+            None keeps the range axis as given, the form OASP needs.
 
         Returns
         -------
         Receiver
-            A new receiver; this one is unchanged.
+            The stencilled receiver, which adds no depth above the surface and no
+            range within 1 mm of the source; this one is unchanged.
 
         Raises
         ------
         ConfigurationError
-            ``value.not_a_number`` for a spacing that is not one real
-            number (a bool, text, a sequence); ``value.not_positive`` or
-            ``value.not_finite`` for one that is not positive or not
-            finite; ``stencil.below_resolution`` for a spacing not above
-            the resolution the solver decks write that axis at
-            (``DECK_DEPTH_RESOLUTION``, 1 µm, in depth;
-            ``DECK_RANGE_RESOLUTION``, 1 mm, in range);
-            ``stencil.overlap`` for two positions on an axis closer than
-            ``4h``, whose stencils would overlap, or farther apart than
-            ``4h`` by no more than that resolution, whose outer points the
-            decks could not tell apart. Each names its argument
-            (``parameter``). The result is built by the constructor, whose
-            ``axis.step_too_small`` can still refuse what these tests let
-            through by rounding: a spacing within rounding of the
-            resolution, or two positions whose gap lies within a few ulps
-            of ``4h`` or of ``4h`` plus the resolution.
-
-        Notes
-        -----
-        **Choosing h.** About λ/50, with λ at the highest frequency and the
-        slowest sound speed of the run. The centred difference's own error
-        is then about 0.02 dB and the one-sided one's about 0.05 dB, well
-        under the 0.5 dB the derivation holds the velocity to (against the
-        local velocity scale, about ``|p|/(ρc)``), which leaves that margin
-        to the engine's own interpolation.
-
-        **Boundaries.** Points at negative depth (above the sea surface)
-        are not added, nor points at range ≤ 0 (at or before the source
-        axis, where the field is singular) or within the 1 mm range
-        resolution of it, which the decks print as 0. The positions
-        themselves are kept as given, a depth or range of 0 included. Two
-        positions exactly ``4h`` apart share their outer point.
-
-        **Engine limits.** They are not checked here: the engine refuses
-        them or the derivation warns about them.
-
-        - RAM: the mpiramS backend, the one to use for a velocity, marches
-          to each requested range but refuses ranges closer than 0.1 m
-          (``MPIRAMS_RANGE_TOL``), so its ``range_spacing`` must be at
-          least 0.1 m. The three Collins backends (``ramgeo``, ``rams``,
-          ``ramsurf``) write the field every ``dr × ndr`` in range and
-          resample it onto the receiver ranges with its modulus and phase
-          apart: a range stencil on the ranges they wrote is exact, any
-          other is flagged with no figure. Their stride puts every receiver
-          on a written range when all the receiver ranges are whole
-          multiples of ``dr``, so ``RAM(dr=h)`` with the sensor ranges on
-          multiples of ``h`` aligns the stencil, while the farthest receiver
-          is within 20 000 spacings. In depth every backend interpolates
-          the complex field between the depths it keeps (``dz`` ×
-          ``depth_decimation``).
-        - OASP: its deck takes only a uniform range axis. Pass
-          ``range_spacing=None`` and give this receiver a dense uniform
-          range axis; the depths can still be stencilled.
-        - Kraken and Scooter: the depth derivative is limited by the
-          finite-difference mesh (``n_mesh``), whose solution is linearly
-          interpolated to the receiver depths, not by this spacing.
-        - Bellhop ``BROADBAND``: the arrival delays are stored in single
-          precision, which sets a minimum spacing (about 1.6 cm at 15 km).
-
-        Examples
-        --------
-        >>> sensors = Receiver(depths=[40, 50, 60], ranges=[3000])
-        >>> grid = sensors.with_gradient_stencil(depth_spacing=0.03,
-        ...                                      range_spacing=0.03)
-        >>> grid.n_depths, grid.n_ranges
-        (15, 5)
+            ``value.not_a_number``, ``value.not_positive``, ``value.not_finite``;
+            ``stencil.below_resolution``, a spacing not above its resolution;
+            ``stencil.overlap``, two positions closer than ``4h``, or farther by
+            no more than the resolution; each names its argument in
+            ``parameter``. The constructor's ``axis.step_too_small`` for a
+            spacing or a gap within rounding of those limits.
         """
         return Receiver(
             # The surface is a depth the field has. Range 0 is the source

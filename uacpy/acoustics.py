@@ -3,7 +3,7 @@
 
 ``from uacpy.acoustics import spl`` works as well as ``uacpy.acoustics.spl``.
 The subjects (seawater, boundaries, bubbles, levels, weighting, wavenumber,
-modal, velocity, arrays, ray_geometry, attenuation) are described in
+modal, velocity, arrays, ray_geometry, ducts, attenuation) are described in
 :mod:`uacpy.core.acoustics`; the absorption
 formulas on plain arrays (``absorption_thorp``,
 ``absorption_francois_garrison``, ...) are among them. The absorption laws

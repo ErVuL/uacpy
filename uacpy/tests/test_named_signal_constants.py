@@ -6,9 +6,8 @@ import numpy as np
 
 from uacpy.acoustic_signal import _synthesis, generate, spectrum_at
 from uacpy.comms import equalize, sync, transceiver
-from uacpy.core import _fourier
+from uacpy.core import _fourier, _grid
 from uacpy.core._validate import UNIFORM_STEP_RTOL
-from uacpy.core.results import _base as results_base
 
 
 def test_the_constants_hold_their_values():
@@ -22,7 +21,7 @@ def test_the_constants_hold_their_values():
     assert _synthesis._BLOCK_ELEMENTS is _fourier._BLOCK_ELEMENTS
     assert _synthesis._ASSUMED_PATH_SPEED_SPREAD == 0.05
     assert UNIFORM_STEP_RTOL == 1e-6
-    assert results_base._AXIS_MATCH_RTOL == 1e-6
+    assert _grid._AXIS_MATCH_RTOL == 1e-6
 
 
 def test_the_schmidl_cox_threshold_is_one_named_default():

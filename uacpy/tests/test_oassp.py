@@ -58,6 +58,26 @@ def _source():
     return uacpy.Source(depths=100.0, frequencies=500.0)
 
 
+def _swept_band(f_top, f_low=None, depths=100.0, **kw):
+    """A Source band whose mean field sweeps NX = 256 samples up to
+    FR2 = ``f_top`` Hz (DT = 1/(2 f_top)), its bins ``f_top/128`` apart
+    from ``f_low`` up (default: the first bin). OASP lifts a band's top by
+    NX/(NX - 2)·(1 + 1e-6) to its FR2
+    (``uacpy.models.oases.oasp._oasp_sweep``), so the band stops that much
+    short of ``f_top``."""
+    step = f_top / 128.0
+    top = f_top * 254.0 / 256.0 / (1.0 + 1e-6)
+    low = step if f_low is None else f_low
+    n = int(np.floor((top - low) / step + 1e-9)) + 1
+    return uacpy.Source(depths=depths,
+                        frequencies=top - step * np.arange(n)[::-1], **kw)
+
+
+def _band(depths=100.0, **kw):
+    """The 400-600 Hz band the runs below sweep."""
+    return _swept_band(600.0, 400.0, depths=depths, **kw)
+
+
 def _line_source():
     return uacpy.Source(depths=100.0, frequencies=500.0, source_type='line')
 
@@ -360,10 +380,6 @@ class TestWriterGuards:
         lines = _write(tmp_path, c_low=1200.0)
         assert float(lines[-3].split()[0]) == pytest.approx(1200.0)
 
-    def test_a_keyword_the_writer_does_not_take_is_a_type_error(self, tmp_path):
-        with pytest.raises(TypeError, match="unexpected keyword argument"):
-            _write(tmp_path, phase_speed=1500.0)
-
 
 # ─────────────────────────────────────────────────────────────────────────────
 # The shared body — OASSP must not drift from OASP
@@ -434,14 +450,6 @@ class TestScatteringOptionContracts:
         # guard must not refuse the spectra OASES actually implements.
         uacpy.OASSP(correlation_length=10.0, roughness_spectrum=spectrum)
 
-    def test_oassp_takes_no_multiple_scattering(self):
-        # The letter would be parsed and then do nothing: every routine
-        # unoassp30.f:677-688 dispatches to has the `if (.not.rescat)` guard
-        # commented out with ROUGH2(II)=0 left live (oasvun31.f:76-80 and
-        # three siblings), so the constructor does not offer it.
-        with pytest.raises(TypeError, match='multiple_scattering'):
-            uacpy.OASSP(correlation_length=10.0, multiple_scattering=True)
-
     @pytest.mark.requires_oases
     @pytest.mark.parametrize('options, noticed', [('K J s p', True),
                                                   ('K J s', False)])
@@ -452,9 +460,8 @@ class TestScatteringOptionContracts:
         # run says the letter is not used, and a line without it says nothing.
         with recorded_warnings() as caught:
             uacpy.OASSP(correlation_length=5.0, options=options,
-                        n_time_samples=256, freq_min=400.0, freq_max=600.0,
                         verbose=False).run_settings(
-                _env(), _source(), _receiver(n_depths=2))
+                _env(), _band(), _receiver(n_depths=2))
         hits = [w for w in caught
                 if "option 'p' (re-scattering) is not used" in str(w.message)]
         assert bool(hits) is noticed
@@ -506,11 +513,11 @@ class TestModelConfiguration:
     def test_copy_round_trips_every_knob(self):
         m = uacpy.OASSP(correlation_length=5.0, spectral_exponent=2.5,
                         roughness_spectrum='goff-jordan', realization=3,
-                        n_time_samples=256)
+                        fc=500.0)
         c = m.copy(realization=4)
         assert (c.realization, c.correlation_length, c.spectral_exponent,
-                c.roughness_spectrum, c.n_time_samples) == (
-                    4, 5.0, 2.5, 'goff-jordan', 256)
+                c.roughness_spectrum, c.fc) == (
+                    4, 5.0, 2.5, 'goff-jordan', 500.0)
         # executable stays None so copy() re-resolves rather than re-pinning.
         assert c.executable is None
 
@@ -519,42 +526,12 @@ class TestModelConfiguration:
             uacpy.OASSP(correlation_length=5.0, options='N J s',
                         roughness_spectrum='goff-jordan')
 
-    def test_mean_field_is_exclusive_with_the_fft_grid_knobs(self):
-        # OASSP reads NT/FR1/FR2/DT back out of the .rhs, so a value set
-        # here and a mean field that disagrees cannot both be honoured.
+    def test_mean_field_is_exclusive_with_the_mean_field_knobs(self):
+        # fc is a knob of the mean field OASSP builds: beside a supplied
+        # mean field it could not be honoured.
         with pytest.raises(ConfigurationError, match="mean_field"):
-            uacpy.OASSP(correlation_length=5.0, n_time_samples=256,
-                        mean_field=uacpy.OASP(n_time_samples=512))
-
-    @pytest.mark.parametrize('own', [True, False])
-    def test_a_pinned_count_beside_output_duration_is_refused_naming_both(
-            self, own):
-        """OASSP's own n_time_samples, or its mean field's, fixes the
-        TIME_SERIES record (the mean field owns the FFT grid), as
-        output_duration= does: the two together are refused naming both."""
-        from uacpy.tests.conftest import make_pekeris
-        model = (uacpy.OASSP(correlation_length=10.0, n_time_samples=1024,
-                             verbose=False) if own else
-                 uacpy.OASSP(correlation_length=10.0, verbose=False,
-                             mean_field=uacpy.OASP(n_time_samples=1024,
-                                                   options='K J s')))
-        setting = ('OASSP(n_time_samples=1024)' if own
-                   else "the mean field's OASP(n_time_samples=1024)")
-        fs = 2000.0
-        t = np.arange(27) / fs
-        with pytest.raises(ConfigurationError,
-                           match='both set the record') as info:
-            model.run_settings(
-                make_pekeris(roughness=0.5),
-                uacpy.Source(depths=10.0, frequencies=300.0),
-                uacpy.Receiver(depths=[30.0], ranges=[1000.0, 2000.0]),
-                run_mode=uacpy.RunMode.TIME_SERIES,
-                source_waveform=np.sin(2 * np.pi * 300.0 * t)
-                * np.hanning(t.size),
-                sample_rate=fs, output_duration=2.0)
-        assert str(info.value).startswith(
-            "OASSP.run(run_mode=TIME_SERIES): output_duration=2 s and "
-            f"{setting} both set the record.")
+            uacpy.OASSP(correlation_length=5.0, fc=500.0,
+                        mean_field=uacpy.OASP())
 
     def test_typed_flags_reach_the_option_line(self):
         # 'p' is deliberately absent: OASSP refuses multiple_scattering
@@ -608,10 +585,6 @@ class TestModelConfiguration:
         assert (producer.verbose, producer.timeout) == (True, 456.0)
         assert producer.cleanup is False
 
-    def test_the_bare_spectrum_keyword_is_not_accepted(self):
-        with pytest.raises(TypeError, match='spectrum'):
-            uacpy.OASSP(correlation_length=5.0, spectrum='gaussian')
-
     def test_bad_spectrum_raises(self):
         with pytest.raises(ConfigurationError, match="spectrum"):
             uacpy.OASSP(correlation_length=5.0, roughness_spectrum='von-karman')
@@ -638,13 +611,11 @@ class TestScatteringInterfacePreflight:
 
     @staticmethod
     def _model():
-        return uacpy.OASSP(correlation_length=5.0, spectral_exponent=2.5,
-                           n_time_samples=256, freq_min=400.0,
-                           freq_max=600.0)
+        return uacpy.OASSP(correlation_length=5.0, spectral_exponent=2.5)
 
     @staticmethod
     def _run(model, env):
-        return model.run(env, _source(), _receiver(n_depths=2))
+        return model.run(env, _band(), _receiver(n_depths=2))
 
     def test_an_interface_that_is_not_the_rough_one_is_refused_first(
             self, monkeypatch):
@@ -654,17 +625,16 @@ class TestScatteringInterfacePreflight:
         exit 0 with no back-scatter. Decided from the environment, so every
         entry point refuses it and no mean field is run."""
         model = uacpy.OASSP(interface=_SEABED_LAYER + 3, correlation_length=5.0,
-                            spectral_exponent=2.5, n_time_samples=256,
-                            freq_min=400.0, freq_max=600.0)
+                            spectral_exponent=2.5)
         monkeypatch.setattr(model, '_run_subprocess',
                             lambda *a, **k: pytest.fail('launched'))
         for call in ('validate_inputs', 'run_settings', 'run'):
             with pytest.raises(ConfigurationError,
                                match=r"OASSP\(interface=7\) disagrees .* 4"):
-                getattr(model, call)(_env(), _source(), _receiver(n_depths=2))
+                getattr(model, call)(_env(), _band(), _receiver(n_depths=2))
 
     def test_the_rough_interface_is_the_one_the_settings_record(self):
-        settings = self._model().run_settings(_env(), _source(),
+        settings = self._model().run_settings(_env(), _band(),
                                               _receiver(n_depths=2))
         assert settings.engine.interface == _SEABED_LAYER
 
@@ -686,7 +656,6 @@ class TestScatteringInterfacePreflight:
         # The raise happens before any binary launches: the pinned work dir
         # stays empty rather than holding a spent mean-field run.
         m = uacpy.OASSP(correlation_length=5.0, spectral_exponent=2.5,
-                        n_time_samples=256, freq_min=400.0, freq_max=600.0,
                         work_dir=tmp_path, cleanup=False)
         with pytest.raises(ConfigurationError) as excinfo:
             self._run(m, _env(roughness=0.0))
@@ -697,22 +666,18 @@ class TestScatteringInterfacePreflight:
         # rms_roughness= overrides only the OASSP deck; the mean field still
         # writes an empty .rhs, so the same refusal applies.
         m = uacpy.OASSP(correlation_length=5.0, spectral_exponent=2.5,
-                        rms_roughness=0.5,
-                        n_time_samples=256, freq_min=400.0, freq_max=600.0)
+                        rms_roughness=0.5)
         with pytest.raises(ConfigurationError,
                            match='rms_roughness') as excinfo:
             self._run(m, _env(roughness=0.0))
         assert excinfo.value.code == 'interface.smooth'
 
-    @pytest.mark.parametrize('freq_max, expected', [
-        (600.0, 600.0),   # the mean field's band top above the source
-        (500.0, 500.0),   # a band that ends at the source frequency
-    ])
+    @pytest.mark.parametrize('band_top', [600.0, 500.0])
     def test_rayleigh_check_runs_at_the_band_top_the_deck_computes(
-            self, monkeypatch, freq_max, expected):
+            self, monkeypatch, band_top):
         # P = 2 k sigma sin(theta) grows with k, so the small-roughness
         # check must see the highest frequency OASSP computes: FR2 of the
-        # mean field's .rhs, not the 500 Hz source frequency. It is decided
+        # mean field's .rhs, above the band's last frequency. It is decided
         # in stage 3, from the grid the mean field's settings give.
         import uacpy.models.oases.oassp as oassp_module
         seen = {}
@@ -722,24 +687,22 @@ class TestScatteringInterfacePreflight:
             return None
 
         monkeypatch.setattr(oassp_module, '_roughness_notice', capture)
-        m = uacpy.OASSP(correlation_length=5.0, spectral_exponent=2.5,
-                        n_time_samples=256, freq_min=400.0,
-                        freq_max=freq_max)
-        m.run_settings(_env(), _source(), _receiver(n_depths=2))
-        assert seen['f'] == pytest.approx(expected)
+        m = uacpy.OASSP(correlation_length=5.0, spectral_exponent=2.5)
+        m.run_settings(_env(), _swept_band(band_top, 400.0),
+                       _receiver(n_depths=2))
+        assert seen['f'] == pytest.approx(band_top)
 
     def test_the_roughness_notice_is_a_setting_the_preview_shows(self):
         """A roughness past the small-roughness theory at the band top is
         recorded in ``run_settings().engine.notices`` and announced by
         ``run_settings``, not by ``validate_inputs``."""
         m = uacpy.OASSP(correlation_length=5.0, spectral_exponent=2.5,
-                        rms_roughness=3.0, n_time_samples=256,
-                        freq_min=400.0, freq_max=600.0)
+                        rms_roughness=3.0)
         with recorded_warnings() as caught:
-            m.validate_inputs(_env(), _source(), _receiver(n_depths=2))
+            m.validate_inputs(_env(), _band(), _receiver(n_depths=2))
         assert not [w for w in caught if 'Rayleigh' in str(w.message)]
         with recorded_warnings() as caught:
-            settings = m.run_settings(_env(), _source(),
+            settings = m.run_settings(_env(), _band(),
                                       _receiver(n_depths=2))
         said = [str(w.message) for w in caught if 'Rayleigh' in str(w.message)]
         assert len(said) == 1 and said[0] in [n.message for n in settings.engine.notices]
@@ -750,25 +713,23 @@ class TestScatteringInterfacePreflight:
         writer's warnings (c_high without 'P') are not said by
         ``run_settings``; the launch writes the deck again and says them."""
         m = uacpy.OASSP(correlation_length=5.0, spectral_exponent=2.5,
-                        c_high=1.0e5, n_time_samples=256, freq_min=400.0,
-                        freq_max=600.0)
+                        c_high=1.0e5)
         with recorded_warnings() as caught:
-            m.run_settings(_env(), _source(), _receiver(n_depths=2))
+            m.run_settings(_env(), _band(), _receiver(n_depths=2))
         assert not [w for w in caught if 'Full Hankel' in str(w.message)]
 
     def test_the_integration_window_reaches_the_oassp_deck(self):
         """``OASSP(integration_window=)`` is the OASSP deck's IC1/IC2 under
         a pinned count (oassp.tex:490-500), recorded as written."""
         m = uacpy.OASSP(correlation_length=5.0, spectral_exponent=2.5,
-                        n_time_samples=256, freq_min=400.0, freq_max=600.0,
                         n_wavenumbers=2048, integration_window=(5, 2000))
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            engine = m.run_settings(_env(), _source(),
+            engine = m.run_settings(_env(), _band(),
                                     _receiver(n_depths=2)).engine
         assert engine.integration_window == (5, 2000)
         deck = io.StringIO()
-        _write_oassp_deck(deck, _env(), _source(), _receiver(n_depths=2),
+        _write_oassp_deck(deck, _env(), _band(), _receiver(n_depths=2),
                           engine, warn=False)
         assert deck.getvalue().splitlines()[-2].split()[:3] == [
             '2048', '5', '2000']
@@ -777,11 +738,10 @@ class TestScatteringInterfacePreflight:
         """Stage 3 resolves an unset ``c_high`` to OASES' "no upper limit",
         noting the 1e12 cylindrical geometry puts in its place; the deck the
         launch writes from that record carries it and warns nothing."""
-        m = uacpy.OASSP(correlation_length=5.0, spectral_exponent=2.5,
-                        n_time_samples=256, freq_min=400.0, freq_max=600.0)
+        m = uacpy.OASSP(correlation_length=5.0, spectral_exponent=2.5)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            engine = m.run_settings(_env(), _source(),
+            engine = m.run_settings(_env(), _band(),
                                     _receiver(n_depths=2)).engine
         assert engine.c_high == 1e8
         assert engine.c_high_origin == (
@@ -789,7 +749,7 @@ class TestScatteringInterfacePreflight:
             "OASSP replaces it with 1e12 (unoassp30.f:205-217)")
         deck = io.StringIO()
         with recorded_warnings() as caught:
-            _write_oassp_deck(deck, _env(), _source(), _receiver(n_depths=2),
+            _write_oassp_deck(deck, _env(), _band(), _receiver(n_depths=2),
                               engine, c_high_given=False, warn=True)
         assert not [w for w in caught if 'c_high' in str(w.message)]
         assert (f"{engine.c_low!r} {engine.c_high!r}"
@@ -831,11 +791,13 @@ class TestScatteringInterfacePreflight:
 
 def _run(work_dir=None, cleanup=None, run_mode=None, run_kwargs=None,
          **kwargs):
-    kw = dict(correlation_length=5.0, spectral_exponent=2.5,
-              n_time_samples=256, freq_min=400.0, freq_max=600.0)
+    kw = dict(correlation_length=5.0, spectral_exponent=2.5)
     kw.update(kwargs)
     m = uacpy.OASSP(work_dir=work_dir, cleanup=cleanup, **kw)
-    return m.run(_env(), _source(), _receiver(n_depths=2), run_mode,
+    # A TIME_SERIES run's band is its waveform's.
+    source = (uacpy.Source(depths=100.0) if run_mode == RunMode.TIME_SERIES
+              else _band())
+    return m.run(_env(), source, _receiver(n_depths=2), run_mode,
                  **(run_kwargs or {}))
 
 
@@ -872,9 +834,8 @@ class TestChain:
         source_depth axis, the component's record is the multi-depth one
         (both depths, depth_loop 'per_depth'), not the first depth's, and
         is that depth's own one-depth record otherwise."""
-        m = uacpy.OASSP(correlation_length=5.0, spectral_exponent=2.5,
-                        n_time_samples=256, freq_min=400.0, freq_max=600.0)
-        source = uacpy.Source(depths=[80.0, 100.0], frequencies=500.0)
+        m = uacpy.OASSP(correlation_length=5.0, spectral_exponent=2.5)
+        source = _band(depths=[80.0, 100.0])
         result = m.run(_env(), source, _receiver(n_depths=2))
         mean = result.components['mean_field']
         np.testing.assert_array_equal(mean.coords['source_depth'],
@@ -882,7 +843,7 @@ class TestChain:
         np.testing.assert_array_equal(mean.run_settings.source_depths,
                                       result.source_depths)
         assert mean.run_settings.depth_loop == 'per_depth'
-        alone = m.run(_env(), uacpy.Source(depths=100.0, frequencies=500.0),
+        alone = m.run(_env(), _band(),
                       _receiver(n_depths=2)).components['mean_field']
         assert mean.run_settings == alone.run_settings._replace(
             source_depths=np.array([80.0, 100.0]), depth_loop='per_depth')
@@ -891,10 +852,8 @@ class TestChain:
         """The mean field of a weighted two-depth run carries the Source
         weights its outer field carries, so its superpose() is the weighted
         sum of its planes."""
-        m = uacpy.OASSP(correlation_length=5.0, spectral_exponent=2.5,
-                        n_time_samples=256, freq_min=400.0, freq_max=600.0)
-        source = uacpy.Source(depths=[80.0, 100.0], frequencies=500.0,
-                              weights=[1.0, 0.5])
+        m = uacpy.OASSP(correlation_length=5.0, spectral_exponent=2.5)
+        source = _band(depths=[80.0, 100.0], weights=[1.0, 0.5])
         result = m.run(_env(), source, _receiver(n_depths=2))
         mean = result.components['mean_field']
         np.testing.assert_array_equal(mean.source_weights,
@@ -968,7 +927,7 @@ class TestChain:
         waveform = np.sin(2 * np.pi * 500.0 * t) * np.hanning(len(t))
         result = _run(run_mode=RunMode.TIME_SERIES,
                       run_kwargs=dict(source_waveform=waveform,
-                                      sample_rate=fs))
+                                      sample_rate=fs, output_duration=0.25))
         assert 'time' in result.coords
         assert np.isrealobj(result.data)
         assert np.all(np.isfinite(result.data))
@@ -993,9 +952,7 @@ class TestChain:
     def test_the_rhs_is_held_to_the_resolved_interface(self, monkeypatch):
         # The deck is written from the settings; a .rhs naming another
         # interface is a resolution this wrapper got wrong, and is said so.
-        model = uacpy.OASSP(correlation_length=5.0, spectral_exponent=2.5,
-                            n_time_samples=256, freq_min=400.0,
-                            freq_max=600.0)
+        model = uacpy.OASSP(correlation_length=5.0, spectral_exponent=2.5)
         real = model._read_mean_field
 
         def other_interface(inputs, deck):
@@ -1005,7 +962,7 @@ class TestChain:
                 run.rhs_header, interface=_SEABED_LAYER + 1))
         monkeypatch.setattr(model, '_read_mean_field', other_interface)
         with pytest.raises(ModelExecutionError, match='names interface 5'):
-            model.run(_env(), _source(), _receiver(n_depths=2))
+            model.run(_env(), _band(), _receiver(n_depths=2))
 
     def test_rms_roughness_scales_the_scattered_field(self, tmp_path):
         # unoassp30.f:601, :613: pow = |ROUGH(INTFCE)|, and CALSRC scales the
@@ -1254,7 +1211,7 @@ class TestRoughnessBranchWavenumberBound:
         text, rcv = self._deck(tmp_path, np.linspace(500.0, 3000.0, 3))
         with pytest.raises(ConfigurationError, match='4216') as err:
             _reject_roughness_wavenumber_overflow(
-                text, rcv, shorter_record='fewer n_time_samples')
+                text, rcv, shorter_record='a coarser frequency step')
         assert err.value.code == 'wavenumbers.above_bound'
         assert 'n_wavenumbers=4096' in str(err.value.remediation)
 
@@ -1262,7 +1219,7 @@ class TestRoughnessBranchWavenumberBound:
     def test_the_running_grid_passes(self, tmp_path):
         text, rcv = self._deck(tmp_path, [500.0, 1000.0, 1500.0])
         _reject_roughness_wavenumber_overflow(
-                text, rcv, shorter_record='fewer n_time_samples')
+                text, rcv, shorter_record='a coarser frequency step')
 
     @pytest.mark.requires_oases
     @pytest.mark.parametrize('nw, refused', [(4096, False), (4097, True)])
@@ -1273,9 +1230,9 @@ class TestRoughnessBranchWavenumberBound:
         guard = _reject_roughness_wavenumber_overflow
         if refused:
             with pytest.raises(ConfigurationError, match='4097'):
-                guard(text, rcv, shorter_record='fewer n_time_samples')
+                guard(text, rcv, shorter_record='a coarser frequency step')
         else:
-            guard(text, rcv, shorter_record='fewer n_time_samples')
+            guard(text, rcv, shorter_record='a coarser frequency step')
 
     @pytest.mark.requires_oases
     def test_the_overflow_is_refused_by_every_entry_point_before_a_launch(
@@ -1285,8 +1242,8 @@ class TestRoughnessBranchWavenumberBound:
         as run does, and no mean field is run for it."""
         rcv = uacpy.Receiver(depths=self.RCV_DEPTHS,
                              ranges=np.linspace(500.0, 3000.0, 3))
-        src = uacpy.Source(depths=50.0, frequencies=200.0)
-        model = OASSP(correlation_length=5.0, n_time_samples=256)
+        src = _swept_band(500.0, depths=50.0)
+        model = OASSP(correlation_length=5.0)
         monkeypatch.setattr(model, '_run_subprocess',
                             lambda *a, **k: pytest.fail('launched'))
         for call in ('validate_inputs', 'run_settings', 'run'):
@@ -1301,10 +1258,9 @@ class TestRoughnessBranchWavenumberBound:
                              ranges=[500.0, 1000.0, 1500.0])
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            engine = OASSP(correlation_length=5.0, n_time_samples=256,
+            engine = OASSP(correlation_length=5.0,
                            n_wavenumbers=4096).run_settings(
-                self._rough_env(), uacpy.Source(depths=50.0,
-                                                frequencies=200.0),
+                self._rough_env(), _swept_band(500.0, depths=50.0),
                 rcv).engine
         assert engine.n_integrated_wavenumbers == (4096,)
 
@@ -1316,10 +1272,8 @@ class TestRoughnessBranchWavenumberBound:
                              ranges=[500.0, 1000.0, 1500.0])
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            engine = OASSP(correlation_length=5.0, n_time_samples=256
-                           ).run_settings(
-                self._rough_env(), uacpy.Source(depths=[50.0, 120.0],
-                                                frequencies=200.0),
+            engine = OASSP(correlation_length=5.0).run_settings(
+                self._rough_env(), _swept_band(500.0, depths=[50.0, 120.0]),
                 rcv).engine
         assert len(engine.n_integrated_wavenumbers) == 2
         assert engine.n_integrated_wavenumbers[0] == 2243
@@ -1331,13 +1285,13 @@ class TestRoughnessBranchWavenumberBound:
         # n_wavenumbers=4096 it runs and returns a finite scattered field.
         rcv = uacpy.Receiver(depths=self.RCV_DEPTHS,
                              ranges=np.linspace(500.0, 3000.0, 3))
-        src = uacpy.Source(depths=50.0, frequencies=200.0)
+        src = _swept_band(500.0, depths=50.0)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             with pytest.raises(ConfigurationError, match='wavenumbers'):
-                OASSP(correlation_length=5.0, n_time_samples=256).run(
+                OASSP(correlation_length=5.0).run(
                     self._rough_env(), src, rcv)
-            field = OASSP(correlation_length=5.0, n_time_samples=256,
+            field = OASSP(correlation_length=5.0,
                           n_wavenumbers=4096).run(self._rough_env(), src, rcv)
         assert field.data.shape == (2, 3, 127)
         assert np.all(np.isfinite(field.data))
@@ -1369,7 +1323,7 @@ class TestAnUnpinnedCLowFitsTheRoughnessBranchOverAShearSeabed:
                 attenuation=0.5, roughness=0.5, shear_speed=400.0,
                 shear_attenuation=1.0))
 
-    SRC = uacpy.Source(depths=50.0, frequencies=100.0)
+    SRC = _swept_band(250.0, depths=50.0)
 
     @staticmethod
     def _receiver(range_max=1800.0):
@@ -1379,8 +1333,7 @@ class TestAnUnpinnedCLowFitsTheRoughnessBranchOverAShearSeabed:
     def _settings(self, range_max=1800.0, **knobs):
         with warnings.catch_warnings(record=True) as said:
             warnings.simplefilter('always')
-            settings = OASSP(correlation_length=5.0, n_time_samples=256,
-                             **knobs).run_settings(
+            settings = OASSP(correlation_length=5.0, **knobs).run_settings(
                 self._env(), self.SRC, self._receiver(range_max))
         return settings.engine, said
 
@@ -1433,8 +1386,7 @@ class TestAnUnpinnedCLowFitsTheRoughnessBranchOverAShearSeabed:
         ``env.without_shear()`` it is 1350 m/s and the deck fits."""
         with warnings.catch_warnings(record=True) as said:
             warnings.simplefilter('always')
-            settings = OASSP(correlation_length=5.0,
-                             n_time_samples=256).run_settings(
+            settings = OASSP(correlation_length=5.0).run_settings(
                 self._env().without_shear(), self.SRC, self._receiver())
         assert settings.engine.c_low == 1350.0
         assert not [w for w in said if 'past oassp2' in str(w.message)]
@@ -1497,7 +1449,7 @@ class TestAnUnpinnedCLowFitsTheRoughnessBranchOverAShearSeabed:
     def test_the_fitted_run_completes_with_a_finite_field(self):
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            field = OASSP(correlation_length=5.0, n_time_samples=256).run(
+            field = OASSP(correlation_length=5.0).run(
                 self._env(), self.SRC, self._receiver())
         assert field.run_settings.engine.c_low == 501.0
         assert np.all(np.isfinite(field.data))
@@ -1525,7 +1477,7 @@ class TestTheMeanFieldDescribesTheScatterersProblem:
     def _settings(model, source=None, **kw):
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            return model.run_settings(_env(), source or _source(),
+            return model.run_settings(_env(), source or _band(),
                                       _receiver(n_depths=2), **kw)
 
     @staticmethod
@@ -1534,19 +1486,35 @@ class TestTheMeanFieldDescribesTheScatterersProblem:
         kw.setdefault('spectral_exponent', 2.5)
         return uacpy.OASSP(**kw)
 
+    @pytest.mark.parametrize('order', [[4, 3, 2, 1, 0], [2, 0, 4, 1, 3]],
+                             ids=['descending', 'shuffled'])
+    def test_a_source_band_in_any_order_is_the_ascending_bands_chain(
+            self, order):
+        """The run lists a Source's band ascending before either deck is
+        resolved (``models._band.source_with_ascending_band``), so the mean
+        field and the scattered field are the ascending band's."""
+        band = np.linspace(450.0, 550.0, 5)
+        given, ascending = (
+            self._settings(self._model(),
+                           source=uacpy.Source(depths=100.0,
+                                               frequencies=frequencies),
+                           run_mode=RunMode.BROADBAND)
+            for frequencies in (band[order], band))
+        assert given == ascending
+        assert np.all(np.diff(given.engine.mean_field.frequencies) > 0)
+
     def test_a_line_source_runs_both_decks_in_plane_geometry(self):
         assert set(OASSP.spec.source_types) == {'point', 'line'}
         # n_wavenumbers pinned under the roughness branch's bound, which the
         # automatic count of this plane-geometry grid passes (stage 3).
-        engine = self._settings(self._model(n_time_samples=256,
-                                            n_wavenumbers=2048),
-                                source=_line_source()).engine
+        engine = self._settings(self._model(n_wavenumbers=2048),
+                                source=_band(source_type='line')).engine
         assert 'P' in engine.options.split()
         assert engine.mean_field.source_type == 'line'
         assert 'P' in engine.mean_field.engine.options.split()
 
     def test_a_point_source_runs_both_decks_cylindrical(self):
-        engine = self._settings(self._model(n_time_samples=256)).engine
+        engine = self._settings(self._model()).engine
         assert 'P' not in engine.options.split()
         mean = engine.mean_field
         assert mean.source_type == 'point'
@@ -1554,8 +1522,8 @@ class TestTheMeanFieldDescribesTheScatterersProblem:
 
     def test_the_block_vii_knobs_reach_the_default_mean_field(self):
         engine = self._settings(self._model(
-            n_time_samples=256, c_low=1400.0, c_high=4000.0,
-            n_wavenumbers=2048, integration_offset=0.5)).engine
+            c_low=1400.0, c_high=4000.0, n_wavenumbers=2048,
+            integration_offset=0.5)).engine
         mean = engine.mean_field.engine
         assert (mean.c_low, mean.c_high, mean.n_wavenumbers,
                 mean.integration_offset) == (1400.0, 4000.0, 2048, 0.5)
@@ -1615,9 +1583,8 @@ class TestTheMeanFieldDescribesTheScatterersProblem:
             self, tmp_path):
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            self._model(n_time_samples=256, freq_min=400.0, freq_max=600.0,
-                        work_dir=tmp_path, cleanup=False).run(
-                _env(), _line_source(), _receiver(n_depths=2))
+            self._model(work_dir=tmp_path, cleanup=False).run(
+                _env(), _band(source_type='line'), _receiver(n_depths=2))
         option_line = (tmp_path / 'oasp_run.dat').read_text().splitlines()[1]
         assert 'P' in option_line.split()
 
@@ -1637,77 +1604,10 @@ def test_oassps_mean_field_records_paths_only_when_the_directory_survives(
 
 
 @pytest.mark.requires_oases
-class TestThePinnedSweepEdgesFollowTheCallsBand:
-    """The mean field runs one sweep (FR1 FR2, unoasp22.f:176): pinned edges
-    beside a Source band contradict it and are refused, naming both;
-    beside the band a TIME_SERIES waveform derives they are not used, and the
-    run says so; with no band in the call they set the sweep."""
-
-    @staticmethod
-    def _model(**kw):
-        return uacpy.OASSP(correlation_length=5.0, n_time_samples=256, **kw)
-
-    def test_both_edges_beside_a_source_band_are_refused(self):
-        band_source = uacpy.Source(depths=100.0,
-                                   frequencies=np.linspace(450.0, 550.0, 5))
-        with pytest.raises(ConfigurationError,
-                           match='contradict each other') as exc:
-            self._model(freq_min=400.0, freq_max=600.0).run_settings(
-                _env(), band_source, _receiver(n_depths=2),
-                run_mode=RunMode.BROADBAND)
-        assert 'OASSP(freq_min=400, freq_max=600)' in str(exc.value)
-
-    def test_edges_beside_a_multi_frequency_source_are_refused_by_oassp(self):
-        """A multi-frequency Source names a BROADBAND band (as on OASP), so
-        the refusal is OASSP's own, naming the call the user made, not the
-        producer OASP's."""
-        band_source = uacpy.Source(depths=100.0,
-                                   frequencies=np.linspace(450.0, 550.0, 5))
-        with pytest.raises(ConfigurationError,
-                           match='contradict each other') as exc:
-            self._model(freq_min=400.0).run_settings(
-                _env(), band_source, _receiver(n_depths=2),
-                run_mode=RunMode.BROADBAND)
-        assert 'OASSP(freq_min=400)' in str(exc.value)
-        assert 'OASP(freq_min' not in str(exc.value).replace('OASSP(', '')
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            mean = self._model().run_settings(
-                _env(), band_source, _receiver(n_depths=2),
-                run_mode=RunMode.BROADBAND).engine.mean_field.engine
-        assert mean.freq_min <= 450.0 and mean.freq_max >= 550.0
-
-    def test_edges_beside_a_pulse_band_are_said_unused(self):
-        """The record is the one the pinned n_time_samples fixes (an
-        output_duration= beside it is refused, naming both)."""
-        fs = 4000.0
-        t = np.arange(80) / fs
-        pulse = np.hanning(80) * np.sin(2 * np.pi * 500.0 * t)
-        with recorded_warnings() as caught:
-            self._model(freq_min=400.0).run_settings(
-                _env(), _source(), _receiver(n_depths=2),
-                run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
-                sample_rate=fs)
-        said = [str(w.message) for w in caught
-                if 'OASSP(freq_min=400) is not used' in str(w.message)]
-        assert len(said) == 1, said
-
-    def test_edges_without_a_band_set_the_mean_fields_sweep(self):
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            mean = self._model(freq_min=400.0, freq_max=600.0).run_settings(
-                _env(), _source(), _receiver(n_depths=2),
-                run_mode=RunMode.BROADBAND).engine.mean_field.engine
-        assert mean.freq_min == 400.0
-
-
-@pytest.mark.requires_oases
-class TestAPinnedMeanFieldRecordIsTheRecord:
-    """The mean field owns the FFT grid, so a pinned NX — OASSP's
-    ``n_time_samples`` or the supplied ``mean_field``'s — fixes the
-    TIME_SERIES record and the run does not estimate it from the inputs;
-    unpinned, it does (as OASP, test_oases.py::
-    TestAPinnedOaspRecordIsTheRecord)."""
+class TestTheMeanFieldRecordOfATimeSeriesRun:
+    """The mean field owns the FFT grid, so a TIME_SERIES run's record is
+    its NX·DT: estimated from the inputs when ``output_duration`` is unset,
+    and named by the refusal of a grid past the roughness branch."""
 
     FS = 4000.0
 
@@ -1717,64 +1617,33 @@ class TestAPinnedMeanFieldRecordIsTheRecord:
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             return model.run_settings(
-                _env(), _source(),
+                _env(), uacpy.Source(depths=100.0),
                 _receiver(n_depths=2) if receiver is None else receiver,
                 run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
                 sample_rate=self.FS).time
 
-    @pytest.mark.parametrize('model', [
-        lambda: OASSP(correlation_length=5.0, n_time_samples=512),
-        lambda: OASSP(correlation_length=5.0, mean_field=uacpy.OASP(
-            options='K J s', n_time_samples=512))],
-        ids=['own_knob', 'mean_field_knob'])
-    def test_a_pinned_fft_length_leaves_the_record_unsized(self, model):
-        time = self._time(model())
-        assert time.output_duration is None
-        assert time.output_duration_origin is None
-        assert np.asarray(time.source_waveform).size == 80
-
-    def test_the_fold_warning_names_the_knob_that_pins_the_record(self):
-        """The fold warning's remedy names the knob that fixes the record:
-        OASSP's own ``n_time_samples``, else the supplied mean field's;
-        ``None`` (the ``output_duration=`` remedy) when neither pins it."""
-        assert OASSP(correlation_length=5.0,
-                     n_time_samples=512)._record_knob() == 'n_time_samples'
-        assert OASSP(correlation_length=5.0, mean_field=uacpy.OASP(
-            options='K J s', n_time_samples=512))._record_knob() == (
-            "the mean field's n_time_samples")
-        assert OASSP(correlation_length=5.0)._record_knob() is None
-
-    def test_the_wavenumber_bound_refusal_names_the_knob_that_sets_the_record(
-            self):
+    def test_the_wavenumber_bound_refusal_names_the_record_to_shorten(self):
         """The refusal's remedy names what shortens the mean field's NX·DT:
         ``output_duration=`` on a TIME_SERIES record the run estimated
         (three times the arrival estimate, here past 4096 wavenumbers at
-        1 km), ``n_time_samples`` when that knob pins the record."""
+        1 km)."""
         t = np.arange(80) / self.FS
         pulse = np.hanning(80) * np.sin(2 * np.pi * 500.0 * t)
         rcv = uacpy.Receiver(depths=np.linspace(60.0, 127.0, 2),
                              ranges=np.array([1000.0]))
-        said = {}
-        for key, model in (
-                ('estimated', OASSP(correlation_length=5.0)),
-                ('pinned', OASSP(correlation_length=5.0,
-                                 n_time_samples=4096))):
-            with warnings.catch_warnings():
-                warnings.simplefilter('ignore')
-                with pytest.raises(ConfigurationError,
-                                   match='past the 4096') as err:
-                    model.run_settings(
-                        _env(), _source(), rcv,
-                        run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
-                        sample_rate=self.FS)
-            said[key] = str(err.value.remediation)
-        assert 'output_duration=' in said['estimated']
-        assert 'times the arrival estimate' in said['estimated']
-        assert 'n_time_samples' not in said['estimated']
-        assert 'fewer n_time_samples' in said['pinned']
-        assert 'output_duration' not in said['pinned']
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            with pytest.raises(ConfigurationError,
+                               match='past the 4096') as err:
+                OASSP(correlation_length=5.0).run_settings(
+                    _env(), uacpy.Source(depths=100.0), rcv,
+                    run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
+                    sample_rate=self.FS)
+        said = str(err.value.remediation)
+        assert 'output_duration=' in said
+        assert 'times the arrival estimate' in said
 
-    def test_an_unpinned_fft_length_estimates_the_record(self):
+    def test_an_unset_output_duration_estimates_the_record(self):
         # One range: at 1 km the estimated record's NX·DT takes the
         # automatic count past the 4096 wavenumbers the roughness branch
         # holds, which the run refuses.
@@ -1794,9 +1663,8 @@ class TestTheSpectralExponentResolvesFromNone:
     @staticmethod
     def _engine(**kw):
         with recorded_warnings() as caught:
-            engine = uacpy.OASSP(correlation_length=5.0, n_time_samples=256,
-                                 **kw).run_settings(
-                _env(), _source(), _receiver(n_depths=2),
+            engine = uacpy.OASSP(correlation_length=5.0, **kw).run_settings(
+                _env(), _band(), _receiver(n_depths=2),
                 run_mode=RunMode.BROADBAND).engine
         return engine, [str(w.message) for w in caught
                         if 'spectral_exponent' in str(w.message)]

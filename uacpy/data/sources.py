@@ -106,25 +106,42 @@ def _resolve(obj, who='citations') -> List[DataProvenance]:
 
 
 def citations(obj=None) -> str:
-    """Render the required attribution / citation text.
+    """Render the attribution and citation text the sources require.
+
+    One block per source (name, licence, attribution, citation, what was
+    fetched when known), flagged where commercial use is not confirmed.
 
     Parameters
     ----------
-    obj : optional
-        ``None`` → the whole catalogue; an ``Environment`` / carrier → the
-        provenance it carries (``.data_sources``); a record a fetcher
-        returned (``TSProfile``, ``BathyGrid``, ``SeabedSample``, ...) → its
-        ``.provenance``; or a source id, :class:`DataSource`,
-        :class:`DataProvenance`, or an iterable of those.
+    obj : object, optional
+        An ``Environment`` or carrier (its ``.data_sources``), a record a
+        fetcher returned (its ``.provenance``), a source id, a
+        :class:`DataSource` or :class:`DataProvenance`, or an iterable of
+        them. Default is None: the whole catalogue.
 
     Returns
     -------
     str
-        One block per source (name, licence, attribution, citation, plus what
-        was fetched when known), with a flag where commercial use is not
-        confirmed. A source read at several points — the columns of a
-        transect — gets one block whose ``Fetched:`` line gives the number of
-        points, the span of their offsets and where the largest one is.
+        The text. A source read at several points (a transect's columns) gets
+        one block whose ``Fetched:`` line gives the count, the span of their
+        offsets and where the largest is.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: an unknown source id; a model, or an object carrying
+        no data sources.
+
+    See Also
+    --------
+    provenance_table : The same as a table.
+    DataSource : One catalogue entry.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> print(uacpy.data.citations('gebco').splitlines()[0])
+    GEBCO grid  [Public domain (attribution requested)]
     """
     by_source = {}
     for prov in _resolve(obj):
@@ -145,31 +162,45 @@ def citations(obj=None) -> str:
 
 
 def provenance_table(*objs):
-    """Every dataset and engine behind ``objs`` as a ``pandas.DataFrame``
-    (optional extra ``uacpy[xarray]``), one row each.
+    """Return every dataset and engine behind ``objs`` as a table.
+
+    A ``pandas.DataFrame``, one row each; needs the optional extra
+    ``uacpy[xarray]``. A transect has
+    one row per column read.
 
     Parameters
     ----------
-    *objs
-        Anything :func:`citations` takes — an ``Environment`` or carrier
-        (its ``.data_sources``), a record a fetcher returned (its
-        ``.provenance``), source ids, :class:`DataSource` or
-        :class:`DataProvenance` records — and results: a result adds a row
-        for the engine that produced it (its ``model_source``), one per
-        engine for a result derived from several models (a tuple). Pass the
-        environment and the result together for data and engine in one
-        table. No argument tabulates the whole data catalogue.
+    *objs : object
+        What :func:`citations` takes, and results: a result adds a row for
+        its engine (``model_source``), one per engine for a result of
+        several. No argument tabulates the data catalogue.
 
     Returns
     -------
     pandas.DataFrame
         Columns ``kind`` (``'data'`` or ``'engine'``), ``id``, ``name``,
-        ``license``, ``commercial_use``, ``citation``, then the fetch's
-        ``product``, ``data_date``, ``requested_date``, ``data_point``,
-        ``requested_point``, ``offset_km``, ``offset_days`` (requested minus
-        data date, ``None`` for a climatology period), ``point_kind``,
-        ``cell_size_deg``, ``from_neighbour_cell`` and ``range`` (``None``
-        for an engine). A transect has one row per column read.
+        ``license``, ``commercial_use``, ``citation``, ``product``,
+        ``data_date``, ``requested_date``, ``data_point``,
+        ``requested_point``, ``offset_km``, ``offset_days``, ``point_kind``,
+        ``cell_size_deg``, ``from_neighbour_cell`` and ``range`` (None for an
+        engine).
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: pandas not installed; what :func:`citations` refuses.
+
+    See Also
+    --------
+    citations : The same as text.
+    DataProvenance : One row's record.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> table = uacpy.data.provenance_table('gebco')  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['gebco'].name
+    'GEBCO grid'
     """
     pandas = require_extra('pandas', 'provenance_table')
     rows = []

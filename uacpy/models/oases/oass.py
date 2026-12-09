@@ -9,7 +9,8 @@ from typing import Dict, Optional, Union
 import numpy as np
 
 from uacpy.models.base import DEFAULT_RUN_TIMEOUT, _host_options
-from uacpy.models._knobs import boolean_knob, whole_count
+from uacpy.core._validate import whole_count
+from uacpy.models._knobs import boolean_knob
 from uacpy.models._spec import ModelSpec
 from uacpy.models._window import (
     c_low_floor_notice, check_pinned_window, refuse_inverted_window,
@@ -496,7 +497,8 @@ def _oass_settings(name: str, mean_settings, projection_notices, *,
     else:
         cmax, c_high_origin = c_high, f'{name}(c_high=…)'
     refuse_inverted_window(name, float(c_low), float(cmax),
-                           c_low=c_low_pinned, c_high=c_high)
+                           c_low=c_low_pinned, c_high=c_high,
+                           c_low_origin=origin, c_high_origin=c_high_origin)
     options = _geometry_options(options, source)
     interface = _oass_interface(env, interface)
     frequency = _require_single_frequency(source)
@@ -536,164 +538,134 @@ def _oass_settings(name: str, mean_settings, projection_notices, *,
 
 
 class OASS(_ScatteringPostProcessor):
-    """
-    OASS — OASES Scattering and Reverberation Module.
+    """Reverberation off one rough interface: the OASES program OASS.
 
-    Computes the spatial statistics of the field a rough interface scatters:
-    the reverberation LOSS against range and receiver depth
-    (``RunMode.REVERBERATION``, the default) or the reverberation covariance
-    across the receiver array (``RunMode.COVARIANCE``).
-
-    A loss, not a level: OASES writes ``-10·log10 E[|p_scat|²]``, so a larger
-    number is a *weaker* scattered field — the same direction as transmission
-    loss, and ``RL = SL -`` this. See :meth:`_reverberation_field` for the
-    derivation from the vendored source.
-
-    **Covariance unit.** The ``COVARIANCE`` matrix is ``E[p_i p_j*]`` of the
-    scattered pressure for a source of unit level — Pa² for a 1 Pa source
-    (a hydrophone records the normal stress ``σ_zz``, "negative of
-    pressure in water", "in Pa for source level 1 Pa", ``oass.tex:216-218``;
-    the sign cancels in every product) — times each
-    receiver's gain (Block VI, dB). It is the variance of a deterministic
-    source's scattered field, not a power spectral density: OASN's noise
-    covariance is a power spectral density in Pa²/Hz. It is
-    computed at zero range offset (``oass.tex:255-258``) for the array the
-    deck carries on the z axis (``X = Y = 0``), i.e. a vertical array at the
-    source's range: ``receiver.ranges`` place no receiver. They size the
-    mean field's run, whose wavenumber sampling the integral reuses (2 %
-    between a 0.2-2 km and a 0.5-0.9 km axis, 100 m Pekeris, 100 Hz). For a
-    receiver inside an elastic layer ``σ_zz`` is built from both the
-    compressional and the shear potentials (``oasaun31.f:1489-1491``) and is
-    not ``-p``: there the covariance is that of the normal stress.
-
-    OASS is a **post-processor**. It consumes the mean-field boundary
-    operators an OAST run writes with option ``'s'`` into a ``.rhs``
-    file, and under the reverberation options it re-derives its whole
-    wavenumber axis from them (``unoass21.f:197-216``). ``run()`` therefore
-    drives two binaries in one work dir: the mean-field model first, then
-    ``oass2``. The mean-field ``Result`` is kept as
-    ``components['mean_field']`` so the coherent field is not thrown
-    away.
+    ``run`` drives an OAST mean field under option ``'s'``, then ``oass2``, and
+    returns a real :class:`~uacpy.Field` of reverberation loss in dB
+    (``REVERBERATION``) or a :class:`~uacpy.Covariance` (``COVARIANCE``), the mean
+    field as ``components['mean_field']``.
 
     Parameters
     ----------
-    executable : Path, optional
-        Path to the ``oass2`` binary. Auto-detected if ``None``.
+    executable : str or Path, optional
+        The ``oass2`` binary, made absolute at construction. Default is None:
+        the installed one.
     correlation_length : float
-        ``CL`` (m), the roughness correlation length of the scattering
-        interface. **Required**: ``oass.tex:182-183`` — the rms roughness,
-        correlation length and spectral exponent "must be specified. These
-        are not adopted from OASR or OAST." A positive finite length:
-        zero, NaN and infinity are refused (``ConfigurationError``), a
-        negative one is OASES' volume-scattering switch
-        (``UnsupportedFeatureError``; :func:`~uacpy.io.oases_writer.
-        refuse_unusable_correlation_length`).
-    spectral_exponent : float
-        ``M``, the roughness power-spectrum exponent. Must exceed 1.5 or the
-        spectrum is not integrable. ``None`` (default) is 2.5, OASES' own
-        Goff-Jordan exponent (oaseun31.f:103-104;
-        :data:`~uacpy.core.engine_defaults.OASSP_SPECTRAL_EXPONENT`). The
-        default Gaussian spectrum does not read it (oaseun31.f:3689-3692): set
-        there, the run says it is not used.
-    roughness_spectrum : str
-        ``'gaussian'`` (default, OASES' own: "Uses a Goff-Jordan roughness
-        spectrum as opposed to the default gaussian spectrum",
-        oass.tex:136-137) or ``'goff-jordan'`` (option ``'g'``,
-        ``unoass21.f:674``).
+        Roughness correlation length ``CL`` of the scattering interface, m,
+        positive and finite; required. A negative one is volume scattering,
+        refused.
+    spectral_exponent : float, optional
+        Goff-Jordan exponent ``M``, above 1.5; the Gaussian spectrum does not
+        read it. Default is None: 2.5.
+    roughness_spectrum : {'gaussian', 'goff-jordan'}, optional
+        Roughness power spectrum; ``'goff-jordan'`` adds option ``'g'``.
+        Default is ``'gaussian'``.
     rms_roughness : float, optional
-        ``|RG|`` (m) at the scattering interface in the **OASS** deck.
-        ``None`` takes the environment's own roughness there. The mean-field
-        deck always uses the environment's value — ``oass.tex:184-186``
-        allows the two to differ.
+        RMS roughness at the scattering interface of the OASS deck, m; the mean
+        field keeps the environment's. Default is None: the environment's.
     interface : int, optional
-        ``INTFC``, the OASES deck-layer index of the scattering interface
-        (``unoass21.f:151``). ``None`` selects the seafloor, i.e. the first
-        bottom record of the deck.
-    multiple_scattering : bool
-        Option ``'p'`` (``rescat``): perturbed boundary operator, i.e. the
-        loss through re-scattering is included. ``oass.tex:163-166`` states
-        the bound in LEVEL terms — this option "yields lower bound for reverb
-        levels", the default single-scattering kernel an upper bound. The
-        Field stores the negated quantity, so on the numbers you get back the
-        direction reverses: ``'p'`` returns the larger (weaker-field) losses
-        and the default the smaller ones.
+        ``INTFC``, the deck layer index of the scattering interface, at least
+        1. Default is None: the seafloor.
+    multiple_scattering : bool, optional
+        Option ``'p'``: re-scattering included, the larger losses. Default is
+        False.
     mean_field : OAST, optional
-        The producer run. ``None`` builds ``OAST(options='K J T s')`` (the
-        bulk pressure, as every OAST run's default, and ``'s'``, which writes
-        the ``.rhs``); a supplied producer whose option line has no ``'s'``
-        is refused. A
-        supplied model keeps its own configuration, ``verbose`` and
-        ``timeout`` included; only ``work_dir``, ``cleanup`` and
-        ``use_tmpfs`` are redirected onto this run, whose directory holds
-        the ``.rhs`` oass2 reads. An ``OASR`` is refused: its ``.rhs``
-        stamps every record with interface index 2 and samples wavenumber
-        as ``cos(angle)``, neither of which the ``INTFC``-match /
-        uniform-``DLWVNO`` inference at ``unoass21.f:200-211`` can consume.
-    c_low, c_high : float, optional
-        ``CMIN``/``CMAX`` (m/s). ``c_low`` is **physically significant, not a
-        tuning knob**: it truncates the scattering integral. Measured on one
-        ``.rhs``, raising it from 1350 to 2000 m/s moved the answer by
-        30.15 dB while lowering it to 900 m/s changed nothing (1e-4 dB),
-        because ``REVINT``/``REVCOV`` bound their own reads of the mean
-        field's wavenumber buffer (``oassun26.f:744-748``, ``:958-962``).
-        ``None`` takes the mean field's own bound, and a value that differs
-        from it warns.
-        The window is held to c_ref, the larger of the slowest sound speed at
-        the source depths and the slowest at the receivers (each the
-        compressional speed of the medium holding the depth): a field run that
-        cuts or weakens a wavenumber propagating at a source and a receiver
-        gives a ``ValidityWarning`` naming the pair that sets it
-        (:func:`~uacpy.models._window.c_low_floor_notice`, which states the
-        rule and its physics). A pinned ``c_low`` stops the scattering integral
-        at ``WKMAX = 2πf/c_low`` (``unoass21.f:190-191``) and warns when it is
-        above c_ref; an inherited one is the mean field's, whose own run states
-        it. At or below c_ref the run is silent, the window approximately safe,
-        with a margin kept under it for a source and a receiver at nearly the
-        same depth (Jensen et al., *Computational Ocean Acoustics*, §4.5.2).
-    receiver_gains_dB : ndarray, optional
-        Per-element gain (dB), Block VI column 5. Scalar or one per element.
-        OASS applies it in its covariance routine alone (REVCOV,
-        ``oassun26.f:1056``, option ``'a'``, a COVARIANCE run); on a
-        REVERBERATION run it is not used, and the run says so.
+        The producer, its options carrying ``'s'`` and ``'T'``; it keeps its
+        knobs but ``work_dir``, ``cleanup``, ``use_tmpfs``. Default is None:
+        ``OAST(options='K J T s')``.
+    c_low : float, optional
+        ``CMIN``, m/s, the top of the scattering integral: raising it truncates
+        the integral. Default is None: the mean field's.
+    c_high : float, optional
+        ``CMAX``, m/s, above ``c_low``. Default is None: 1e8.
+    receiver_gains_dB : float or array_like, optional
+        Element gain, dB, one for all or one per element; read by
+        ``COVARIANCE`` runs only. Default is None.
     options : str, optional
-        Raw OASS option letters, written verbatim; ``None`` derives them from
-        ``run_mode`` plus ``roughness_spectrum`` / ``multiple_scattering``,
-        and ``'P'`` for a line Source. Combining a raw string with either
-        flag raises ``ConfigurationError`` — the string replaces the whole option
-        line, so a flag passed alongside it would be discarded.
-    use_tmpfs, verbose, work_dir, cleanup, timeout, collapse : optional
-        Standard plumbing (see :class:`PropagationModel`).
+        Raw option letters, written as given; exclusive with
+        ``roughness_spectrum`` and ``multiple_scattering``. Default is None:
+        from those and the run mode, ``'P'`` for a line Source.
+    use_tmpfs : bool, optional
+        Work in a RAM-backed directory; refused beside ``work_dir``. Default is
+        False.
+    verbose : bool or str, optional
+        Log level: ``True`` or ``'info'``, or ``'debug'``. Default is False:
+        warnings and errors only.
+    work_dir : str or Path, optional
+        Directory for the run's files. Default is None: a temporary one per
+        run.
+    cleanup : bool, optional
+        Delete the run's files when it returns. Default is None: only a
+        directory uacpy created.
+    timeout : float or None, optional
+        Wall-clock limit per launch, s; None for none. Default is 600.0.
+    collapse : dict, optional
+        Collapse method per feature the program does not read (range
+        dependence, altimetry), over the package defaults. Default is None.
+
+    Raises
+    ------
+    ConfigurationError
+        A knob out of range: ``value.not_a_number``, ``knob.not_finite``,
+        ``knob.not_positive``, ``knob.not_a_whole_count``, ``knob.not_boolean``,
+        ``c_low.not_below_c_high``, ``correlation_length.not_positive``,
+        ``spectral_exponent.not_integrable``, ``choice.unknown``
+        (``roughness_spectrum``), ``options.no_table_letter`` (``mean_field``);
+        at run, ``interface.smooth``, ``interface.not_in_deck``,
+        ``interface.out_of_range``, ``options.several_products``,
+        ``receiver.ranges_not_uniform``, ``receiver.too_few_ranges``,
+        ``source.multiple_depths``, ``wavenumbers.above_bound``, and the shared
+        deck refusals of :class:`OASES`. Without a code: no
+        ``correlation_length``; ``options`` beside a flag or without the run
+        mode's letter; a ``mean_field`` other than an OAST or without ``'s'``;
+        a Source of several frequencies.
+    UnsupportedFeatureError
+        ``correlation_length.volume_scattering``; at run, ``options.contours``,
+        ``options.unwritten_block``, ``feature.unsupported`` for a kernel
+        option (``'I'``, ``'S'``, ``'c'``).
+    ExecutableNotFoundError
+        ``executable.not_found``: the binary missing or not executable.
+    ModelExecutionError
+        The binary fails, writes no output or exceeds ``timeout``.
+
+    Warns
+    -----
+    FallbackWarning
+        A feature collapsed; ``spectral_exponent`` under the Gaussian spectrum;
+        ``receiver_gains_dB`` on a ``REVERBERATION`` run.
+    ValidityWarning
+        A ``c_low`` other than the mean field's; a pinned ``c_low`` above the
+        slowest speed at a source and at a receiver; a roughness past the
+        perturbation theory's validity.
+
+    See Also
+    --------
+    OASSP : One realization of the scattered field.
+    OAST : The mean field.
+    OASES : The knobs and refusals every program shares.
 
     Notes
     -----
-    **The Source decides the geometry.** ``Source(source_type='line')`` runs
-    the mean-field OAST and the OASS deck in plane geometry (option ``'P'``,
-    ``ICDR=1``, ``unoass21.f:654-656``), a point Source both cylindrical, so
-    the two decks always describe the same problem, as OASSP's do.
-
-    **There is no field-parameter option letter in OASS** and ``'R'`` means
-    *reverberant field*, not radial stress — see ``write_oass_input``'s
-    docstring for the manual/source disagreements the deck rides on.
-
-    One product per run: ``'a'`` on the same option line as ``'r'`` returns a
-    **silently zero** covariance, because ``REVINT`` zeroes ``ROUGH2`` for
-    every layer before ``REVCOV`` reads it (``oassun26.f:683-688`` vs
-    ``:899-904``). The run mode picks exactly one letter, and the writer
-    refuses any deck that asks for two.
-
-    ``RunMode.REVERBERATION`` returns a real dB :class:`Field` tagged
-    ``kind='reverberation'`` — ``-10·log10 E[|p_scat|²]``, **not**
-    transmission loss, so it does not compare against a TL field.
-
-    **Collapse defaults.** The package's (:data:`DEFAULT_COLLAPSE`: the
-    SSP by its track mean); the layer stack is kept.
+    The loss is ``-10 log10 E[|p_scat|^2]``: a larger number is a weaker field,
+    ``RL = SL -`` it, and it is no transmission loss. The covariance is
+    ``E[p_i p_j*]`` in Pa^2 for a 1 Pa source, times the gains, at zero range
+    offset: a vertical array at the source's range; ``receiver.ranges`` size the
+    mean field only.
 
     Examples
     --------
-    >>> from uacpy.models import OASS
-    >>> oass = OASS(correlation_length=10.0, rms_roughness=0.5)
-    >>> reverb = oass.run(env, source, receiver)
-    >>> cov = oass.compute_covariance(env, source, receiver)
+    >>> import numpy as np
+    >>> import uacpy
+    >>> env = uacpy.Environment(
+    ...     bathymetry=100.0, ssp=1500.0,
+    ...     bottom=uacpy.BoundaryProperties(sound_speed=1600.0, density=1.5,
+    ...                                     attenuation=0.5, roughness=0.5))
+    >>> receiver = uacpy.Receiver(depths=np.linspace(5, 95, 10),
+    ...                           ranges=np.linspace(1000, 5000, 5))
+    >>> source = uacpy.Source(depths=50.0, frequencies=100.0)
+    >>> oass = uacpy.OASS(correlation_length=10.0)
+    >>> oass.run_settings(env, source, receiver).engine.mean_field.engine.options
+    'K J T s'
     """
 
     # Declarative metadata (see PropagationModel / ModelSpec). OASS:
@@ -770,7 +742,7 @@ class OASS(_ScatteringPostProcessor):
         # OASS reads INTFCE as an INTEGER layer index (unoass21.f:151).
         if interface is not None:
             whole_count('OASS: interface', interface, 1)
-        self.interface = int(interface) if interface is not None else None
+        self.interface = interface
         self.multiple_scattering = boolean_knob('OASS: multiple_scattering',
                                                 multiple_scattering)
         self.mean_field = mean_field
@@ -1032,7 +1004,7 @@ class OASS(_ScatteringPostProcessor):
                                                extras)
         # The .rhs is named after the producer's stem, so it cannot go
         # through _attach_output_paths — but it follows the same rule:
-        # paths only when the work dir survives (DOCUMENTATION.md §8).
+        # paths only when the work dir survives (``Result.list_metadata``).
         if not self.cleanup:
             rhs = inputs.work_dir / f'{mean.stem}.045'
             if rhs.exists():

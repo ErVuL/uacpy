@@ -8,11 +8,11 @@ from typing import NamedTuple, Optional, Tuple
 import numpy as np
 
 from uacpy.core.exceptions import (
-    ConfigurationError, FallbackWarning, NumericsWarning,
+    ConfigurationError, NumericsWarning,
 )
 from uacpy.models._band import (
     _time_series_grid, _TIME_SERIES_THRESHOLD_DB, _TimeSeriesGrid,
-    pad_waveform_to_duration, time_series_band,
+    BROADBAND_THEN_SYNTHESIS, pad_waveform_to_duration, time_series_band,
 )
 from uacpy.core.run_settings import Notice
 
@@ -140,16 +140,22 @@ _BAND_FROM_WAVEFORM = (
 _BAND_FROM_FREQUENCIES = "the span of the Source's frequencies"
 
 
-def deck_frequency(source, *, carrier=None) -> Tuple[float, str]:
+def deck_frequency(source, *, carrier=None,
+                   band: Optional['_PulseBand'] = None) -> Tuple[float, str]:
     """``(frequency, origin)``: the one frequency (Hz) the SPARC deck
     carries and where it came from. It is ``carrier``, the
     ``SPARC(carrier_frequency=…)`` knob, when set; else the centre of the
     Source's frequencies, its one frequency or the midpoint of the band it
-    lists, as Bellhop traces a band at its centre. The deck converts the
-    seabed and volume attenuation at it (``sparc.f90:96-97``) and builds a
-    canned pulse on it (``sparc.f90:525``, ``tslib/cans.f90``)."""
+    lists, as Bellhop traces a band at its centre; else, for a Source
+    without frequencies, the midpoint of ``band``, the pulse band the
+    source waveform implies (:func:`resolve_pulse_band`). The deck converts
+    the seabed and volume attenuation at it (``sparc.f90:96-97``) and
+    builds a canned pulse on it (``sparc.f90:525``, ``tslib/cans.f90``)."""
     if carrier is not None:
         return float(carrier), 'SPARC(carrier_frequency=…)'
+    if source.frequencies is None:
+        return (float(0.5 * (band.freq_min + band.freq_max)),
+                "the centre of the pulse band the source waveform implies")
     freqs = np.atleast_1d(np.asarray(source.frequencies, dtype=float))
     if freqs.size == 1:
         return float(freqs[0]), 'the source frequency'
@@ -188,12 +194,12 @@ def resolve_pulse_type(source_waveform, *, pulse_type) -> Tuple[str, str]:
             "the canned wavelet (the run was handed no source_waveform)")
 
 
-def derived_band(deck: float, time, time_max: float, *,
+def derived_band(deck: Optional[float], time, time_max: float, *,
                  pulse_type,
                  deck_name: str = 'source.frequencies[0]'
                  ) -> Optional[_PulseBand]:
-    """The band SPARC derives when neither ``SPARC(freq_min=, freq_max=)`` nor
-    a Source listing several frequencies sets it: for a pulse read from STSFIL, the
+    """The band SPARC derives when no Source listing several frequencies
+    sets it: for a pulse read from STSFIL, the
     band the base rule (:func:`_time_series_grid`) derives from the
     waveform zero-padded to SPARC's own ``time_max`` record; for a canned
     pulse, ``[0, m·F]`` on the deck frequency ``F = deck``
@@ -222,84 +228,33 @@ def derived_band(deck: float, time, time_max: float, *,
     return _PulseBand(0.0, multiple * float(deck), origin, origin)
 
 
-def resolve_pulse_band(deck: float, frequencies, time, time_max: float, *,
-                       pinned_f_min, pinned_f_max, pulse_type,
-                       model_name,
+def resolve_pulse_band(deck: Optional[float], frequencies, time,
+                       time_max: float, *, pulse_type, model_name,
                        deck_name: str = 'source.frequencies[0]'
                        ) -> _PulseBand:
-    """The pulse band the deck carries, edge by edge, with each edge's
-    origin: the pinned ``freq_min`` / ``freq_max``; else the span of
-    ``frequencies``, the band a Source listing several frequencies names
-    (``None`` for a one-frequency Source); else the band
+    """The pulse band the deck carries, with each edge's origin: the span
+    of ``frequencies``, the band a Source listing several frequencies names
+    (``None`` for a Source listing one or none); else the band
     :func:`derived_band` derives with the ``time_max`` record (a canned
-    pulse's on the deck frequency ``deck``, named ``deck_name``).
+    pulse's on the deck frequency ``deck``, named ``deck_name``; a pulse
+    read from STSFIL does not read ``deck``).
 
     Refuses a waveform the base rule derives no band from (the
-    synthesising engines' refusal) and a resolved band with
-    ``freq_min >= freq_max``.
+    synthesising engines' refusal).
     """
-    derived = None
-    if pinned_f_min is None or pinned_f_max is None:
-        if frequencies is not None:
-            grid = np.atleast_1d(np.asarray(frequencies, dtype=float))
-            derived = _PulseBand(
-                float(grid.min()), float(grid.max()),
-                _BAND_FROM_FREQUENCIES, _BAND_FROM_FREQUENCIES)
-        else:
-            derived = derived_band(deck, time, time_max,
-                                   pulse_type=pulse_type,
-                                   deck_name=deck_name)
-            if derived is None:
-                # The base rule's own refusal, with its reason.
-                time_series_band(
-                    pad_waveform_to_duration(
-                        time.source_waveform, time.sample_rate, time_max),
-                    time.sample_rate, model_name=model_name)
-    if pinned_f_min is not None:
-        freq_min, freq_min_origin = float(pinned_f_min), 'SPARC(freq_min=…)'
-    else:
-        freq_min, freq_min_origin = derived.freq_min, derived.freq_min_origin
-    if pinned_f_max is not None:
-        freq_max, freq_max_origin = float(pinned_f_max), 'SPARC(freq_max=…)'
-    else:
-        freq_max, freq_max_origin = derived.freq_max, derived.freq_max_origin
-    if not freq_min < freq_max:
-        raise ConfigurationError(
-            f"SPARC pulse band requires freq_min < freq_max; got "
-            f"freq_min={freq_min:g} Hz ({freq_min_origin}), freq_max={freq_max:g} Hz "
-            f"({freq_max_origin}).",
-            remediation=(
-                "Pin both edges with SPARC(freq_min=..., freq_max=...), or pass "
-                "a Source listing frequencies that span a band."),
-        )
-    return _PulseBand(freq_min, freq_max, freq_min_origin, freq_max_origin,
-                      None if derived is None else derived.grid)
-
-
-def frequencies_span_notice(band: _PulseBand, frequencies, deck: float,
-                            deck_origin: str) -> Optional[Notice]:
-    """A notice when the Source's frequencies set an edge of the pulse
-    band, else ``None``. SPARC marches one pulse in time (doc/sparc.htm), so
-    the values set only the band edges they span, not a grid of solves, and
-    the result's frequency axis is the deck frequency ``deck``
-    (:func:`deck_frequency`, from ``deck_origin``), which the deck converts the
-    attenuation at and builds a canned pulse on, with the band as its
-    :attr:`~uacpy.core.results.Field.band`."""
-    if _BAND_FROM_FREQUENCIES not in (band.freq_min_origin,
-                                      band.freq_max_origin):
-        return None
-    grid = np.atleast_1d(np.asarray(frequencies, dtype=float))
-    return Notice(
-        "the Source's frequencies set the pulse band edges only",
-        f"SPARC marches one pulse in time (doc/sparc.htm), so the "
-        f"{grid.size} frequencies of the Source set only the pulse band: "
-        f"freq_min = {band.freq_min:g} Hz ({band.freq_min_origin}), "
-        f"freq_max = {band.freq_max:g} Hz ({band.freq_max_origin}). The "
-        f"result's frequency axis is the deck frequency "
-        f"{deck:g} Hz, {deck_origin}, which the deck "
-        f"converts the attenuation at and builds a canned pulse on, and the "
-        f"band is result.band.",
-        FallbackWarning)
+    if frequencies is not None:
+        grid = np.atleast_1d(np.asarray(frequencies, dtype=float))
+        return _PulseBand(float(grid.min()), float(grid.max()),
+                          _BAND_FROM_FREQUENCIES, _BAND_FROM_FREQUENCIES)
+    derived = derived_band(deck, time, time_max,
+                           pulse_type=pulse_type, deck_name=deck_name)
+    if derived is None:
+        # The base rule's own refusal, with its reason.
+        time_series_band(
+            pad_waveform_to_duration(
+                time.source_waveform, time.sample_rate, time_max),
+            time.sample_rate, model_name=model_name)
+    return derived
 
 
 def band_limit_notice(band: _PulseBand):
@@ -332,8 +287,9 @@ def band_limit_notice(band: _PulseBand):
         f"outside it. Marching the full support costs about "
         f"(freq_max ratio)^3 = {factor:.3g} times this run (Nk, the time "
         f"steps of each wavenumber and the mesh all grow with freq_max). "
-        f"SPARC(freq_min=..., freq_max=...) or a Source listing the band "
-        f"sets it.", NumericsWarning)
+        f"For the full support, run {BROADBAND_THEN_SYNTHESIS} on an engine "
+        f"that has BROADBAND (Scooter solves the same equations frequency "
+        f"by frequency).", NumericsWarning)
 
 
 def source_series_rows(pulse: str, waveform,
@@ -346,8 +302,7 @@ def source_series_rows(pulse: str, waveform,
     once per wavenumber (``tslib/sourceMod.f90:68``,
     ``tslib/bandpassc.f90``), which stops on any length that is not a
     power of two (``bandpassc.f90:24-25``), so the series is zero-padded
-    up to one (:func:`short_series_notice` states what a short one
-    resolves). The rows are bounded by :data:`_MAX_STS_POINTS` /
+    up to one. The rows are bounded by :data:`_MAX_STS_POINTS` /
     :data:`_MAX_STS_ROWS` over the ``n_depths`` source depths each row
     carries.
     """
@@ -371,46 +326,3 @@ def source_series_rows(pulse: str, waveform,
             ),
         )
     return n, n_write
-
-
-def short_series_notice(pulse: str, waveform, sample_rate,
-                        freq_min: float, freq_max: float) -> Optional[Notice]:
-    """A notice when the band-passed STSFIL series is shorter than
-    ``1/(freq_max - freq_min)``, else ``None``.
-
-    Unless ``pulse_type[3] == 'N'`` the binary band-passes the series
-    (zero-padded to a power of two, :func:`source_series_rows`) once per
-    wavenumber between the cuts ``sparc.f90:391-401`` sets for that
-    wavenumber — ``k·cLow/2π`` under ``'L'``/``'B'``, ``k·cHigh/2π`` under
-    ``'H'``/``'B'``, else 0 and ``10·fMax`` — and truncates each cut to an
-    integer FFT bin of width ``1/(Nt·Δt)`` (``bandpassc.f90:14-16``). The
-    wavenumber loop sweeps those cuts across the deck's pulse band
-    ``[freq_min, freq_max]``, so a shorter series gives every wavenumber's
-    cut the same one or two bins; the notice names the sample count that
-    keeps them apart.
-    """
-    if pulse[0] not in 'FB' or pulse[3] == 'N':
-        return None
-    n = int(np.asarray(waveform).size)
-    sample_rate = float(sample_rate)
-    n_write = 1 << max(1, int(np.ceil(np.log2(n))))
-    duration = n_write / sample_rate
-    needed = 1.0 / (freq_max - freq_min)
-    if duration >= needed * (1.0 - 1e-9):
-        return None
-    n_needed = int(np.ceil(needed * sample_rate))
-    return Notice(
-        f"STSFIL series {duration:.6g} s < 1/(freq_max - freq_min) "
-        f"= {needed:.6g} s",
-        f"SPARC: source_waveform spans {duration:.6g} s ({n_write} "
-        f"samples at {sample_rate:.6g} Hz, after zero-padding to a power "
-        f"of two for the band-pass), shorter than 1/(freq_max - freq_min) "
-        f"= {needed:.6g} s. The binary band-passes the series once per "
-        f"wavenumber between cuts it sweeps across the "
-        f"{freq_min:.6g}-{freq_max:.6g} Hz pulse band (sparc.f90:391-401) "
-        f"and truncates each cut to an FFT bin of width 1/duration "
-        f"(tslib/bandpassc.f90:14-16), so this record gives every "
-        f"wavenumber the same bins. np.pad(source_waveform, "
-        f"(0, {n_needed - n})) (at least {n_needed} samples) keeps the "
-        f"cuts apart; SPARC(pulse_type='{pulse[:3]}N') skips the band-pass.",
-        NumericsWarning)

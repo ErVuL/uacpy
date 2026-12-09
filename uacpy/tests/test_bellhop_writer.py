@@ -984,8 +984,9 @@ class TestARangeDependentProfileHoldsTheRange0Absorption:
 
 class TestInterpSspAutoPick:
     """``interp_ssp=None`` auto-picks quad for a range-dependent ``env.ssp``
-    and C-linear otherwise (bellhop.md §5 "SSP connection scheme:", and
-    bellhop.md §7 "Range-dependent SSP needs"), asserted on the
+    and C-linear otherwise (the ``Bellhop`` docstring, ``interp_ssp``, and
+    reference/models/bellhop.md §Gotchas "needs `interp_ssp='quad'`"),
+    asserted on the
     ``TopOpt(1)`` character the deck carries: 'Q' opens ``<root>.ssp``
     unconditionally (``ReadEnvironmentBell.f90:262-268``), 'C' is AT's
     C-linear connection. Deck-token test — no binary in the loop."""
@@ -1069,7 +1070,7 @@ class TestInterpSspAutoPick:
 class TestRayBoxDefaults:
     """``z_box``/``r_box`` left ``None`` reach the deck as 1.2x the max depth
     / receiver range
-    (DOCUMENTATION.md §18 "Max depth of the ray box",
+    (the ``Bellhop`` docstring, ``z_box`` and ``r_box``;
     ``write_bellhop_env_file``); the range column is written in km
     (``ReadEnvironmentBell.f90:154`` converts back). Deck-token test — no
     binary in the loop."""

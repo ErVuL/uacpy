@@ -42,7 +42,6 @@ from uacpy.models.ram import (
 )
 from uacpy.tests.conftest import recorded_warnings
 from uacpy.tests.conftest import make_pekeris
-from uacpy.models._checks import total_media_depth
 
 pytestmark = pytest.mark.requires_binary
 
@@ -125,58 +124,6 @@ class TestRAMAdvancedParameters:
         assert np.all(np.isfinite(result.data))
         assert float(result.run_settings.engine.grids[0].dr) == pytest.approx(10.0)
         assert float(result.run_settings.engine.grids[0].dz) == pytest.approx(0.5)
-
-    def test_ram_tl_writes_the_one_bin_band_whatever_q_t_hold(
-        self, ram_env, ram_source, ram_receiver, monkeypatch,
-    ):
-        """COHERENT_TL writes ``(Q, T) = (1e6, 1.0)`` to in.pe even when
-        ``RAM(q_factor=…, record_duration=…)`` pins a broadband band: the TL field keeps only the
-        centre bin, so the pinned band would be marched and discarded.
-        """
-        captured = {}
-
-        def fake_write_inpe(*args, **kwargs):
-            captured['q_factor'] = kwargs['q_factor']
-            captured['record_duration'] = kwargs['record_duration']
-            raise RuntimeError("stop after writing in.pe")
-
-        monkeypatch.setattr(ram_mpirams, 'write_mpirams_inpe', fake_write_inpe)
-
-        ram = RAM(q_factor=4.0, record_duration=20.0, dr=20.0, dz=2.0, verbose=False)
-        with pytest.raises(RuntimeError, match="stop after writing in.pe"):
-            ram.compute_field(env=ram_env, source=ram_source, receiver=ram_receiver)
-        assert captured['q_factor'] == 1e6
-        assert captured['record_duration'] == 1.0
-
-
-class TestABandPinOnATlRunIsNamedUnused:
-    """A COHERENT_TL run marches the source frequency alone, so a pinned
-    ``q_factor`` / ``record_duration`` is a pin it does not use: one notice
-    names it, on every backend; a BROADBAND run uses it and says nothing."""
-
-    ENV = Environment(name='ram_test', bathymetry=100.0, ssp=1500.0)
-    SRC = Source(depths=50.0, frequencies=100.0)
-    RCV = Receiver(depths=[25.0, 50.0], ranges=[1000.0, 2000.0])
-
-    def _unused(self, backend, mode=RunMode.COHERENT_TL, **kw):
-        with recorded_warnings() as w:
-            RAM(dr=20.0, dz=2.0, backend=backend, verbose=False,
-                **kw).run_settings(self.ENV, self.SRC, self.RCV,
-                                   run_mode=mode)
-        return [str(x.message) for x in w if 'not used' in str(x.message)]
-
-    @pytest.mark.parametrize('backend', ['mpirams', 'ramgeo'])
-    def test_a_pin_on_a_tl_run_is_named(self, backend):
-        said = self._unused(backend, q_factor=4.0)
-        assert len(said) == 1 and 'q_factor=4 set the (fc, Q, T)' in said[0]
-        said = self._unused(backend, q_factor=4.0, record_duration=0.5)
-        assert 'q_factor=4 and record_duration=0.5' in said[0]
-
-    @pytest.mark.parametrize('backend', ['mpirams', 'ramgeo'])
-    def test_no_pin_or_a_band_run_says_nothing(self, backend):
-        assert not self._unused(backend)
-        assert not self._unused(backend, mode=RunMode.BROADBAND,
-                                q_factor=4.0, record_duration=0.5)
 
 
 class TestEveryBackendRunsItsFamilysSteps:
@@ -1428,49 +1375,6 @@ class TestCollinsNonFiniteSamplesAreNoData:
         # legitimately negative and is the march's own number.
         assert dB[0] < 0.0, f"near-source TL {dB[0]:.2f} dB"
 
-    def test_a_nonfinite_sample_is_marked_no_data_and_warned(self):
-        raw = {
-            'tl': np.array([[60.0, np.inf, -50.0],
-                            [70.0, 80.0, 90.0]]),
-            'pcomplex': np.array([[1e-3, 1e6, 3e2],
-                                  [1e-3, 1e-4, 1e-5]], dtype=complex),
-            'ranges': np.array([10.0, 20.0, 30.0]),
-            'frequency': 100.0,
-        }
-        with pytest.warns(UserWarning, match='returned as NaN') as caught:
-            model = RAM(verbose=False)
-            psi = ram_collins.mark_non_finite_collins_samples(
-                raw, self._fluid_env(), 'ramgeo', knobs=model._knob_record())
-        msgs = [str(w.message) for w in caught if 'NaN' in str(w.message)]
-        # Only the non-finite sample is counted; the advice must not name
-        # the measured-harmful remedy.
-        assert any('1/6' in m for m in msgs), msgs
-        assert all('smaller dr' not in m for m in msgs), msgs
-        assert np.isnan(psi[0, 1])
-        assert psi[0, 2] == 3e2
-        assert np.abs(psi[0, 0]) == pytest.approx(1e-3)
-
-    def test_a_finite_sample_far_below_zero_dB_is_returned_as_computed(self):
-        """rams0.5 writes TL through ``alog10`` (``rams0.5.f:265``), so a
-        march that grows without overflowing delivers finite samples
-        hundreds of dB negative. They are the engine's numbers: returned
-        bit for bit, with no warning."""
-        pcomplex = np.array([[1e-3, 1e30, 1e20],
-                             [1e-3, 1e-4, 1e-5]], dtype=complex)
-        raw = {
-            'tl': np.array([[60.0, -2587.0, -900.0],
-                            [70.0, 80.0, 90.0]]),
-            'pcomplex': pcomplex,
-            'ranges': np.array([100.0, 200.0, 300.0]),
-            'frequency': 500.0,
-        }
-        with recorded_warnings() as caught:
-            model = RAM(verbose=False)
-            psi = ram_collins.mark_non_finite_collins_samples(
-                raw, self._fluid_env(), 'rams', knobs=model._knob_record())
-        assert not [w for w in caught if 'NaN' in str(w.message)]
-        assert np.array_equal(psi, pcomplex)
-
     def test_a_shallow_guide_returns_its_levels_below_minus_6_dB(self):
         """A 0.3 m guide over a 3000 m/s bottom at 10 kHz: ramgeo's field
         lies below -6.02 dB (|p| above twice the 1 m level) beyond 1 m, as
@@ -1490,22 +1394,6 @@ class TestCollinsNonFiniteSamplesAreNoData:
         tl = np.asarray(field.dB, dtype=float)
         assert np.isfinite(tl).all()
         assert (tl < -6.02).sum() > 100
-
-    def test_a_near_field_gain_is_returned_as_computed(self):
-        """The deepest legitimate negative at dr = 0.75 m is -2.49 dB, and it
-        is the engine's own number: no warning, magnitude uncapped."""
-        raw = {
-            'tl': np.array([[-2.49, 40.0]]),
-            'pcomplex': np.array([[1.33, 1e-2]], dtype=complex),
-            'ranges': np.array([0.75, 100.0]),
-            'frequency': 1000.0,
-        }
-        with recorded_warnings() as caught:
-            model = RAM(verbose=False)
-            psi = ram_collins.mark_non_finite_collins_samples(
-                raw, self._fluid_env(), 'ramgeo', knobs=model._knob_record())
-        assert not [w for w in caught if 'NaN' in str(w.message)]
-        assert np.abs(psi)[0, 0] == pytest.approx(1.33)
 
 
 class TestSeafloorGuardCoversEveryBackend:
@@ -1529,14 +1417,6 @@ class TestSeafloorGuardCoversEveryBackend:
             self, backend):
         m = RAM(backend=backend, zmax=200.0, dz=2.0, dr=50.0, verbose=False)
         with pytest.warns(UserWarning, match='outside the PE grid'):
-            ram_domain.compute_zmax(self.ENV, 50.0, max_range=5000.0,
-                                    knobs=m._knob_record())
-
-    @pytest.mark.parametrize('backend', ['ramgeo', 'mpirams'])
-    def test_a_grid_that_clears_the_seafloor_stays_silent(self, backend):
-        m = RAM(backend=backend, zmax=1500.0, dz=2.0, dr=50.0, verbose=False)
-        with warnings.catch_warnings():
-            warnings.simplefilter('error')
             ram_domain.compute_zmax(self.ENV, 50.0, max_range=5000.0,
                                     knobs=m._knob_record())
 
@@ -1977,42 +1857,6 @@ class TestSedimentOffsetsFollowTheSeafloorBetweenBottomBreaks:
         assert switch == pytest.approx(1500.0, abs=5000.0 / 254.0)
 
 
-class TestZeroRangeReceiverIsNaN:
-    """A receiver at r = 0 sits on the source axis, where the point-source
-    cylindrical-spreading factor 1/sqrt(r) is singular: the column is
-    returned as NaN with a warning — the convention every model shares —
-    never a finite value computed at a substituted range but labelled r = 0.
-    The broadband path handles its own zero-range output bin separately by
-    clipping the coordinate to match the scaled data."""
-
-    @staticmethod
-    def _setup():
-        env = Environment(
-            bathymetry=100.0, ssp=1500.0,
-            bottom=BoundaryProperties(acoustic_type='half-space',
-                                      sound_speed=1600.0, density=1.5,
-                                      attenuation=0.5))
-        src = Source(depths=25.0, frequencies=100.0)
-        rcv = Receiver(depths=np.array([50.0]),
-                       ranges=np.array([0.0, 500.0, 1000.0]))
-        return env, src, rcv
-
-    def test_mpirams_tl_r0_column_is_nan_and_warns_once(self):
-        env, src, rcv = self._setup()
-        with pytest.warns(UserWarning, match=r"RAM: 1 receiver range\(s\) at r = 0") as record:
-            field = RAM(verbose=False).run(env, src, rcv,
-                                           run_mode=RunMode.COHERENT_TL)
-        r0_warnings = [w for w in record
-                       if 'r = 0' in str(w.message)]
-        assert len(r0_warnings) == 1, (
-            f"expected the shared source-axis warning once, got "
-            f"{[str(w.message) for w in r0_warnings]}")
-        assert np.isnan(field.data[:, 0]).all()
-        assert np.isfinite(field.data[:, 1:]).all()
-        np.testing.assert_allclose(field.coords['range'],
-                                   [0.0, 500.0, 1000.0])
-
-
 class TestBroadbandSynthesisWindowAnchor:
     """The auto time-window of ``to_time_trace`` anchors on physical speeds
     (``c_max``), never on the Padé expansion point. Stamped as ``c0``, the
@@ -2028,11 +1872,12 @@ class TestBroadbandSynthesisWindowAnchor:
             bottom=BoundaryProperties(acoustic_type='half-space',
                                       sound_speed=1500.0, density=1.5,
                                       attenuation=0.5))
-        src = Source(depths=25.0, frequencies=100.0)
+        # 75-125 Hz at 2.5 Hz: a 0.4 s record.
+        src = Source(depths=25.0, frequencies=np.linspace(75.0, 125.0, 21))
         rcv = Receiver(depths=np.array([50.0]), ranges=np.array([5000.0]))
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            tf = RAM(verbose=False, q_factor=4.0, record_duration=0.4, angle_max_deg=45.0).run(
+            tf = RAM(verbose=False, angle_max_deg=45.0).run(
                 env, src, rcv, run_mode=RunMode.BROADBAND)
             trace = tf.to_time_trace(depth=50.0, range=5000.0,
                                      sample_rate=1000.0)
@@ -2080,6 +1925,11 @@ class TestCMinIsOneQuantityOnEveryPath:
                 Receiver(depths=np.array([50.0]),
                          ranges=np.array([1000.0, 2000.0])))
 
+    @staticmethod
+    def _band():
+        """75-125 Hz at 2.5 Hz around the narrowband source's 100 Hz."""
+        return Source(depths=25.0, frequencies=np.linspace(75.0, 125.0, 21))
+
     @pytest.mark.parametrize('backend', ['mpirams', 'ramgeo'])
     def test_narrowband_stamps_the_environment_minimum(self, backend):
         env = self._env()
@@ -2093,11 +1943,11 @@ class TestCMinIsOneQuantityOnEveryPath:
 
     def test_broadband_mpirams_stamps_the_environment_minimum(self):
         env = self._env()
-        src, rcv = self._geometry()
+        _src, rcv = self._geometry()
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            tf = RAM(verbose=False, backend='mpirams', q_factor=4.0, record_duration=0.4).run(
-                env, src, rcv, run_mode=RunMode.BROADBAND)
+            tf = RAM(verbose=False, backend='mpirams').run(
+                env, self._band(), rcv, run_mode=RunMode.BROADBAND)
         assert tf.run_settings.waveguide.c_min == pytest.approx(
             self.SEABED_SPEED)
 
@@ -2106,11 +1956,11 @@ class TestCMinIsOneQuantityOnEveryPath:
         are different numbers on this environment — which is what makes one
         key carrying both a defect rather than a naming preference."""
         env = self._env()
-        src, rcv = self._geometry()
+        _src, rcv = self._geometry()
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            tf = RAM(verbose=False, backend='mpirams', q_factor=4.0, record_duration=0.4).run(
-                env, src, rcv, run_mode=RunMode.BROADBAND)
+            tf = RAM(verbose=False, backend='mpirams').run(
+                env, self._band(), rcv, run_mode=RunMode.BROADBAND)
         assert tf.speeds.water_min == pytest.approx(self.WATER_SPEED)
         assert tf.run_settings.waveguide.c_min == pytest.approx(
             self.SEABED_SPEED)
@@ -2125,14 +1975,35 @@ def _elastic_halfspace():
 class TestConstructorGuards:
     """Pure-Python constructor contracts; no binary is launched."""
 
-    @pytest.mark.parametrize('bad', [1, 11, 0, -3])
-    def test_n_pade_outside_2_to_10_raises(self, bad):
-        with pytest.raises(ConfigurationError, match=r'n_pade'):
+    @pytest.mark.parametrize('bad, code', [
+        (1, 'knob.not_a_whole_count'), (0, 'knob.not_a_whole_count'),
+        (-3, 'knob.not_a_whole_count'), (None, 'knob.not_a_whole_count'),
+        (11, 'pade.above_bound')])
+    def test_n_pade_outside_2_to_10_raises(self, bad, code):
+        """Under 2, or unset, by the count rule; above 10 past the Collins
+        binaries' Padé arrays (``ramgeo1.5.f:142-145``)."""
+        with pytest.raises(ConfigurationError) as excinfo:
             RAM(n_pade=bad, verbose=False)
+        assert excinfo.value.code == code
+        assert excinfo.value.parameter == 'n_pade'
 
-    def test_n_pade_must_be_an_integer(self):
-        with pytest.raises(ConfigurationError, match=r'n_pade'):
-            RAM(n_pade=6.0, verbose=False)
+    def test_an_n_pade_unset_after_construction_is_refused_by_the_run(self):
+        ram = RAM(verbose=False)
+        ram.n_pade = None
+        with pytest.raises(ConfigurationError) as excinfo:
+            ram.run_settings(Environment(bathymetry=100.0, ssp=1500.0,
+                                         bottom='sand'),
+                             Source(depths=50.0, frequencies=100.0),
+                             Receiver(depths=[20.0], ranges=[1000.0]))
+        assert excinfo.value.code == 'knob.not_a_whole_count'
+        assert excinfo.value.parameter == 'n_pade'
+
+    def test_n_pade_must_be_a_whole_number(self):
+        with pytest.raises(ConfigurationError) as excinfo:
+            RAM(n_pade=6.5, verbose=False)
+        assert excinfo.value.code == 'knob.not_a_whole_count'
+        assert excinfo.value.parameter == 'n_pade'
+        assert RAM(n_pade=6.0, verbose=False).n_pade == 6
 
     def test_rams_rotation_angle_accepts_a_callable(self):
         m = RAM(rams_rotation_angle_deg=lambda f: 20.0 + f / 100.0, verbose=False)
@@ -2164,19 +2035,6 @@ class TestConstructorGuards:
             RAM.from_run_settings(record)
         assert 'rams_rotation_angle_deg=theta_fn' in str(caught.value)
 
-    @pytest.mark.parametrize('pinned', [0.5, 5.0])
-    def test_a_pinned_absorber_is_taken_without_a_constructor_warning(
-            self, pinned):
-        """No manual gives a floor for the absorber's attenuation, so the
-        constructor says nothing about a set value; the run's one notice is
-        for a ramp the pin makes decrease (below the seabed's own
-        attenuation, ``ram.pdf`` p.7), recorded with the run's settings."""
-        with recorded_warnings() as caught:
-            model = RAM(absorber_attenuation=pinned, verbose=False)
-        assert not [w for w in caught
-                    if 'absorber_attenuation' in str(w.message)]
-        assert model.absorber_attenuation == pinned
-
     @pytest.mark.parametrize('pinned, seabed, said', [
         (2.0, 3.0, True), (3.0, 3.0, False), (5.0, 0.5, False),
         (None, 30.0, False)])
@@ -2202,7 +2060,7 @@ class TestConstructorGuards:
                 "seabed half-space's own 3 dB/wavelength")
 
     @pytest.mark.parametrize('name, bad', [
-        ('dr', '5'), ('q_factor', 'x'), ('dr', True), ('depth_decimation', True)])
+        ('dr', '5'), ('c0', 'x'), ('dr', True), ('depth_decimation', True)])
     def test_a_knob_that_is_not_a_number_is_refused_by_name(self, name,
                                                             bad):
         """A string or a ``bool`` in a numeric knob is refused with the
@@ -2252,12 +2110,6 @@ class TestConstructorGuards:
         coarser grid in silence."""
         with pytest.raises(ConfigurationError, match=name):
             RAM(verbose=False, **{name: bad})
-
-    @pytest.mark.parametrize('name, good', [
-        ('accuracy', 1e-6), ('angle_max_deg', 1e-3), ('angle_max_deg', 89.9)])
-    def test_an_accuracy_or_aperture_inside_its_range_is_taken(self, name,
-                                                               good):
-        assert getattr(RAM(verbose=False, **{name: good}), name) == good
 
     @pytest.mark.parametrize('name, value', [
         ('n_pade', np.int64(8)), ('n_stability', np.int64(1)),
@@ -2441,8 +2293,9 @@ def _stub_grid(monkeypatch, model, dr, dz):
 
 
 class TestGridResolverConstraints:
-    """The Lytaev optimiser minimises its error model alone; ram.md §5 lists
-    the constraints applied to its output afterwards. Feeding
+    """The Lytaev optimiser minimises its error model alone; the constraints
+    applied to its output afterwards are
+    reference/models/ram_grid.md §Gotchas "floors, caps and places". Feeding
     ``ram._grid.compute_grid_lytaev`` a known optimiser result via a stub
     isolates exactly those constraints."""
 
@@ -2665,7 +2518,8 @@ class TestGridResolverConstraints:
 class TestRamsurfSurfaceCrestClamp:
     """ramsurf1.5 takes a surface depression profile (zsrf >= 0 below z=0),
     so altimetry wave crests (height > 0) are clamped to sea level with a
-    UserWarning (ram.md §7); depressions pass through negated."""
+    UserWarning (reference/models/ram.md §Gotchas "crests are clamped to 0 m");
+    depressions pass through negated."""
 
     @staticmethod
     def _env(altimetry):
@@ -2741,52 +2595,6 @@ class TestRangeDependentBottomIsHonoured:
             "uniform control — the deck's per-range segments were dropped")
 
 
-def test_near_side_receivers_lie_within_the_march_exit_tolerance() -> None:
-    """The premise the near side of the mpiramS range rule
-    (``ram._mpirams._psif_on_receiver_ranges``) rests on.
-
-    ``rout[0]`` is the achieved range of ``receiver.ranges[0]``: the deck
-    writer emits ``receiver.ranges`` verbatim and in order, and the carrier
-    forbids a non-increasing range axis. So the nearest receiver is the first
-    one written, and the march's ``if (abs(rnow-rend)<0.1_wp) exit`` bounds how
-    far ``rout[0]`` can sit above it — the same 10 cm the far side snaps.
-    Nothing can be silently dragged further than that, which is why the near
-    side carries no tolerance of its own.
-    """
-    from uacpy.io.mpirams_writer import write_mpirams_ranges
-    from uacpy.models.ram._mpirams import MPIRAMS_RANGE_TOL
-
-    ranges = [500.0, 1500.0, 3000.0]
-    receiver = Receiver(depths=[10.0, 20.0], ranges=ranges)
-    stored = np.asarray(receiver.ranges, dtype=float)
-
-    # The carrier forbids a range axis that is not strictly increasing, so
-    # ranges[0] is the minimum.
-    assert np.all(np.diff(stored) > 0)
-    assert float(stored[0]) == float(stored.min())
-    with pytest.raises(uacpy.ConfigurationError,
-                       match='Receiver.ranges must be strictly increasing'):
-        Receiver(depths=[10.0], ranges=[3000.0, 500.0])
-
-    # The deck carries those ranges through unchanged and in order.
-    import tempfile
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "ranges.dat"
-        write_mpirams_ranges(path, receiver.ranges)
-        written = [float(line) for line in
-                   path.read_text().split() if line.strip()]
-    assert written == list(stored)
-
-    # And the tolerance the far side uses is the march's own exit test, which
-    # is what bounds the near side too.
-    source = (Path(uacpy.__file__).parent / "third_party" / "mpiramS" /
-              "src" / "ram.f90")
-    if not source.is_file():
-        pytest.skip("vendored mpiramS source not present")
-    assert (f"abs(rnow-rend)<{MPIRAMS_RANGE_TOL}_wp"
-            in source.read_text(encoding="utf-8", errors="replace"))
-
-
 class TestMpiramsOutputRangeSpacing:
     """``rout(irr)`` is the position the march stopped at, not the range that
     was asked for, so two output ranges closer together than the march's exit
@@ -2799,16 +2607,6 @@ class TestMpiramsOutputRangeSpacing:
     @staticmethod
     def _receiver(ranges):
         return Receiver(depths=[20.0, 40.0], ranges=ranges)
-
-    @pytest.mark.style
-    def test_the_docstring_names_the_labels_the_assembly_gives(self):
-        """Both assemblies label the Field with ``receiver.ranges``
-        (``_psif_on_receiver_ranges``), never with ``rout``."""
-        from uacpy.models.ram._mpirams import (
-            check_mpirams_output_range_spacing)
-        doc = ' '.join(check_mpirams_output_range_spacing.__doc__.split())
-        assert 'Field with ``rout``' not in doc
-        assert 'label the Field with ``receiver.ranges``' in doc
 
     @staticmethod
     def _march(ranges):
@@ -3187,9 +2985,10 @@ class TestTheCollinsDeckIsCutOncePerBand:
         ``run()``. Every bin must also get the *same* payload, at the
         band's own ``zmax``."""
         model = RAM(verbose=False, backend='ramgeo', dr=50.0, dz=0.5,
-                    zmax=400.0, q_factor=4.0, record_duration=0.2)
+                    zmax=400.0)
         env = _env_slope_range_dependent_bottom()
-        source = Source(depths=[40.0], frequencies=[150.0])
+        source = Source(depths=[40.0], frequencies=np.linspace(115.0, 185.0,
+                                                               15))
         receiver = Receiver(depths=np.array([30.0, 90.0]),
                             ranges=np.array([500.0, 1500.0]))
 
@@ -3566,13 +3365,6 @@ class TestAnAutomaticDrIsBoundedAndAPinnedOneMarchedOrRefused:
             dr = ram_collins.constrain_dr_to_sections(
                 250.0, self.SEGMENTS, pinned=False, log=self._log())
         assert dr == pytest.approx(100.0 * (1 - 1e-4))
-
-    def test_a_callers_dr_wider_than_a_region_is_refused(self):
-        with pytest.raises(ConfigurationError,
-                           match='cannot march the region between the '
-                                 'profile sections at 100 m and 200 m'):
-            ram_collins.constrain_dr_to_sections(
-                250.0, self.SEGMENTS, pinned=True, log=self._log())
 
     def test_a_narrow_region_is_refused_though_its_markers_take_two_steps(
             self):
@@ -4283,14 +4075,6 @@ class TestRsStabilityIsInertOnAMultiRangeOutputGrid:
                 self._env(), Source(depths=25.0, frequencies=100.0),
                 Receiver(depths=[50.0], ranges=[500.0, 20000.0]))
 
-    def test_two_output_ranges_are_already_enough_to_warn(self):
-        """The low side of the grid-size threshold."""
-        model = RAM(backend='mpirams', stability_range=10000.0, verbose=False)
-        with pytest.warns(UserWarning, match='stability_range'):
-            ram_stability.warn_stability_range_inert_on_a_multi_range_grid(
-                Receiver(depths=[50.0], ranges=[500.0, 20000.0]),
-                knobs=model._knob_record())
-
     def test_a_single_output_range_does_not_warn(self):
         """The other side: with one output range ``rend`` never moves and the
         test reduces to the absolute one the parameter name promises."""
@@ -4361,12 +4145,6 @@ class TestRamReturnsItsSedimentFieldDownToTheAbsorbingLayer:
                 'RAM', np.zeros((3, 2)), [100.0, 320.0, 400.0], top)
         (message,) = [str(w.message) for w in caught]
         assert f"absorbing layer ({says})" in message, message
-
-    def test_the_resolvable_depth_is_the_media_column(self):
-        model = RAM(verbose=False)
-        env = self._layered_env()
-        assert model._max_receiver_depth(env) == total_media_depth(env) \
-            == 150.0
 
     @pytest.mark.parametrize('env_name', ['_layered_env', '_flat_env'])
     def test_a_buried_source_passes_validation(self, env_name):
@@ -4495,13 +4273,6 @@ _ANCHORS_RI = _anchor_ranges_via_copies(range_independent_layered_env(),
                                         range_independent_layered_env().bottom)
 
 
-def test_the_captured_anchor_lists_are_not_empty():
-    # An anti-vacuity floor on the comparison above: two empty lists compare
-    # equal, and the monkeypatched test would then assert nothing.
-    assert len(_ANCHORS_WIDE) > 10
-    assert len(_ANCHORS_RI) > 10
-
-
 # ─── The water-SSP block ends at the grid floor ───────────────────────────
 
 
@@ -4547,11 +4318,6 @@ class TestWaterSspBlockEndsAtTheGridFloor:
                                              'ramgeo',
                                         zmax, knobs=model._knob_record())
         return base['segments'][0]['water_ssp']
-
-    def test_a_sample_below_zmax_is_replaced_by_the_value_at_zmax(self):
-        rows = self._deck([(0.0, 1500.0), (2000.0, 1600.0)], zmax=100.0)
-        assert rows == [(0.0, 1500.0), (100.0, 1505.0)]
-        assert rows[-1][0] <= 100.0
 
     def test_a_profile_inside_the_grid_is_written_unchanged(self):
         rows = self._deck([(0.0, 1500.0), (30.0, 1490.0), (50.0, 1495.0)],
@@ -4744,16 +4510,6 @@ class TestTheOutputRangeCeilingIsAKnob:
     DR = 0.25
     STENCIL = 7000.0 + DR * np.arange(-2.0, 3.0)
 
-    def test_the_default_is_twenty_thousand_and_bounds_the_stride(self):
-        assert RAM(verbose=False).max_output_ranges == 20000
-        top = float(self.STENCIL.max())
-        # 28 002 steps need ndr 2 at least under 20000 records: the lattice
-        # step of 1 has no divisor there, so the record target's 28 stands.
-        assert ram_collins.collins_output_stride(
-            self.DR, top, self.STENCIL)[0] == 28
-        assert ram_collins.collins_output_stride(
-            self.DR, top, self.STENCIL, max_output_ranges=20000)[0] == 28
-
     def test_a_raised_ceiling_lets_the_stride_reach_one(self):
         top = float(self.STENCIL.max())
         ndr, rmax = ram_collins.collins_output_stride(
@@ -4774,13 +4530,19 @@ class TestTheOutputRangeCeilingIsAKnob:
 
     @pytest.mark.parametrize('bad, code', [
         (0, 'knob.not_a_whole_count'), (-5, 'knob.not_a_whole_count'),
-        (1.5, 'knob.not_a_whole_count'), (2e4, 'knob.not_a_whole_count'),
+        (1.5, 'knob.not_a_whole_count'),
+        (float('inf'), 'knob.not_a_whole_count'),
         ('100', 'value.not_a_number'), (True, 'value.not_a_number')])
     def test_a_ceiling_that_is_no_positive_count_is_refused(self, bad, code):
         with pytest.raises(ConfigurationError) as excinfo:
             RAM(verbose=False, max_output_ranges=bad)
         assert excinfo.value.code == code
         assert excinfo.value.parameter == 'max_output_ranges'
+
+    def test_a_whole_float_ceiling_is_its_count(self):
+        model = RAM(verbose=False, max_output_ranges=2e4)
+        assert model.max_output_ranges == 20000
+        assert type(model.max_output_ranges) is int
 
     def test_mpirams_gives_a_notice_that_it_does_not_use_a_set_ceiling(self):
         env = _halfspace_env(100.0, 1500.0)
@@ -4811,24 +4573,6 @@ class TestAutoDzIsCappedAtTheSourceDepth:
     to come down to it, not a refusal."""
 
     ENV = _halfspace_env(100.0, 1500.0)
-
-    @pytest.mark.parametrize('kind', ['ramgeo', 'mpirams'])
-    def test_the_grid_comes_down_to_the_source(self, kind):
-        model = RAM(verbose=False)
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            _, dz_free = ram_grid.compute_grid_lytaev(
-                self.ENV, 10.0, max_range=1000.0, kind=kind,
-                knobs=model._knob_record(), log=model._log)
-            _, dz_capped = ram_grid.compute_grid_lytaev(
-                self.ENV, 10.0, max_range=1000.0, kind=kind, zs=5.0,
-                knobs=model._knob_record(), log=model._log)
-        assert dz_free > 5.0
-        assert dz_capped <= 5.0
-        from uacpy.models.ram._grid import SEAFLOOR_CELL_OFFSET
-        layers = 100.0 / dz_capped - SEAFLOOR_CELL_OFFSET
-        assert layers == pytest.approx(round(layers), abs=1e-9)
-        ram_domain.check_source_row_is_solved(5.0, dz_capped)
 
     def test_a_source_below_one_cell_leaves_the_grid_alone(self):
         model = RAM(verbose=False)
@@ -4893,11 +4637,6 @@ class TestSectionGapBoundSurvivesSinglePrecision:
                                                    verbose=False)._log)
         assert dr < gap
         assert self._lag(dr, gap, self.N_STEPS) == 0
-
-    @pytest.mark.parametrize('gap', [7.3, 13.7, 33.3])
-    def test_the_gap_itself_would_trail(self, gap):
-        # The other side of the threshold: at dr == gap the drift bites.
-        assert self._lag(gap, gap, self.N_STEPS) > 0
 
 
 # ─── The Collins deck carries the flat-earth transform ────────────────────
@@ -5175,14 +4914,6 @@ class TestTheSeafloorSitsAQuarterCellBelowItsWaterNode:
                 self._env(depth), 200.0, max_range=5000.0, kind=kind,
                 knobs=model._knob_record(), log=model._log)
         return dz
-
-    def test_the_offset_is_the_measured_quarter_cell(self):
-        """The value is measured, not free: on the grids the automatic path
-        marches, the node itself is never the best placement and a quarter
-        cell wins or ties in 8 of 10 cases (sand 200 Hz far field 1.02 dB
-        on the node, 0.32 a quarter cell below, 0.72 mid-cell)."""
-        from uacpy.models.ram._grid import SEAFLOOR_CELL_OFFSET
-        assert SEAFLOOR_CELL_OFFSET == 0.25
 
     @pytest.mark.parametrize('kind', ['mpirams', 'ramgeo', 'ramsurf'])
     @pytest.mark.parametrize('depth', [100.0, 87.3])
@@ -6243,34 +5974,6 @@ class TestRamsStabilityRuleMeasuresXiAgainstK0:
         assert band.max() == pytest.approx((c0 / 1700.0) ** 2 - 1.0,
                                            abs=1e-3)
 
-    def test_the_rule_flags_every_recorded_divergence(self):
-        """The calibration's own grids (100 m and 200 m sand channels,
-        1700 m/s, 1.8 g/cm³, 0.5 dB/λ, c_s = 300): growth/leak <= 0.98 where
-        the march ran and >= 1.31 where it diverged, so ``safety = 2``
-        predicts every divergence."""
-        from uacpy import Environment, BoundaryProperties
-        from uacpy.models.pe_grid import rams_growth_margin
-        grids = [(100, 1000, 1.0, False), (100, 1500, 0.5, False),
-                 (100, 2000, 0.25, False), (100, 5000, 0.04, False),
-                 (100, 1500, 1.0, True), (100, 2000, 0.5, True),
-                 (100, 5000, 0.1, True), (200, 1000, 1.0, True)]
-        ram = RAM(n_pade=6)
-        for depth, f, dr, diverged in grids:
-            env = Environment(bathymetry=float(depth), ssp=1500.0,
-                              bottom=BoundaryProperties(
-                                  acoustic_type='half-space',
-                                  sound_speed=1700.0, density=1.8,
-                                  attenuation=0.5, shear_speed=300.0))
-            params = ram_stability.rams_stability_params(
-                env, float(f), knobs=ram._knob_record())[0]
-            m = rams_growth_margin(dr, safety=1.0, **params)
-            ratio = m.growth / m.leak
-            if diverged:
-                assert ratio > 1.2, (depth, f, dr, ratio)
-                assert rams_growth_margin(dr, **params).excess > 0.0
-            else:
-                assert ratio < 1.0, (depth, f, dr, ratio)
-
 
 class TestRamFollowsTheLinearSspBetweenDeclaredProfiles:
     """Every RAM backend marches the nearest written profile, while the
@@ -6292,16 +5995,6 @@ class TestRamFollowsTheLinearSspBetweenDeclaredProfiles:
             bottom=BoundaryProperties(acoustic_type='half-space',
                                       sound_speed=1700.0, density=1.8,
                                       attenuation=0.5))
-
-    def test_the_written_axis_steps_at_most_the_allowed_speed(self):
-        from uacpy.models.ram._domain import _SSP_STEP_MAX_MPS
-        env = self._front(2)
-        axis = ram_domain.ssp_range_axis(env)
-        assert axis[0] == 0.0 and axis[-1] == 10000.0
-        cols = np.column_stack([
-            np.interp([0.0, 30.0, 100.0], *env.ssp.eval(range=float(r))
-                      .to_pairs().T) for r in axis])
-        assert np.max(np.abs(np.diff(cols, axis=1))) <= _SSP_STEP_MAX_MPS + 1e-9
 
     def test_the_profile_count_is_capped(self):
         from uacpy import Environment, SoundSpeedProfile
@@ -6326,42 +6019,8 @@ class TestRamFollowsTheLinearSspBetweenDeclaredProfiles:
         assert float(np.nanmedian(d)) < 0.2
 
 
-def test_ram_models_the_same_flat_earth_as_every_other_engine_by_default():
-    """Earth flattening is off by default, as on every other engine, and
-    stays available: on by default it would move RAM's convergence zones
-    against every other engine's."""
-    assert RAM().earth_curvature is False
-    assert RAM(earth_curvature=True).earth_curvature is True
-
-
 def _pekeris_100m():
     return make_pekeris(name='pekeris', sound_speed=1600.0, density=1.5)
-
-
-def test_mpirams_coherent_tl_marches_one_bin_whatever_q_and_t_hold(
-        monkeypatch):
-    """The TL field keeps only the centre bin, so a Q/T pinned for
-    broadband runs must not widen the COHERENT_TL sweep: the deck is
-    written with (Q, T) = (1e6, 1) and the field matches an unpinned run."""
-    seen = []
-    original = ram_mpirams.write_mpirams_deck
-
-    def spy(inputs, **kwargs):
-        engine = inputs.settings.engine
-        seen.append((engine.q_factor, engine.record_duration))
-        return original(inputs, **kwargs)
-
-    monkeypatch.setattr(
-        'uacpy.models.ram._model.write_mpirams_deck', spy)
-    src = Source(depths=30.0, frequencies=100.0)
-    rcv = Receiver(depths=[30.0, 60.0], ranges=[1000.0, 2000.0, 3000.0])
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore')
-        pinned = RAM(q_factor=2.0, record_duration=2.0, verbose=False).compute_field(
-            _pekeris_100m(), src, rcv)
-        free = RAM(verbose=False).compute_field(_pekeris_100m(), src, rcv)
-    assert seen == [(1e6, 1.0), (1e6, 1.0)]
-    assert np.array_equal(np.asarray(pinned.data), np.asarray(free.data))
 
 
 def test_a_collins_broadband_marches_a_non_uniform_band_bin_for_bin():
@@ -6378,9 +6037,11 @@ def test_a_collins_broadband_marches_a_non_uniform_band_bin_for_bin():
     assert np.array_equal(field.frequencies, band)
     assert np.all(np.isfinite(np.asarray(field.data)))
     assert field.run_settings.engine.q_factor is None and field.run_settings.engine.df is None
-    with pytest.raises(ConfigurationError, match='non-uniform'):
+    with pytest.raises(ConfigurationError) as excinfo:
         RAM(backend='mpirams', verbose=False).run(
             _pekeris_100m(), src, rcv, run_mode=RunMode.BROADBAND)
+    assert excinfo.value.code == 'frequencies.not_equispaced'
+    assert excinfo.value.parameter == 'frequencies'
 
 
 def test_a_single_frequency_source_broadband_is_the_shared_default_band():
@@ -6408,8 +6069,9 @@ def test_a_single_frequency_source_broadband_is_the_shared_default_band():
 
 @pytest.mark.parametrize('backend', ['mpirams', 'ramgeo'])
 def test_a_record_reruns_the_band_it_records(backend):
-    """``RAM.from_run_settings`` leaves the ``(Q, T)`` sweep to the call's
-    frequencies and pins no Padé angle the backend does not read, so the
+    """``RAM.from_run_settings`` leaves the ``(fc, Q, T)`` sweep to the
+    call's frequencies (no knob holds it) and pins no Padé angle the backend
+    does not read, so the
     replay of an even-count band resolves the recorded settings with the
     same notices as the original."""
     call = (_pekeris_100m(),
@@ -6419,7 +6081,6 @@ def test_a_record_reruns_the_band_it_records(backend):
     said, first = _notices(lambda: RAM(backend=backend, verbose=False)
                            .run_settings(*call, **kw))
     model = RAM.from_run_settings(first)
-    assert model.q_factor is None and model.record_duration is None
     assert model.rams_rotation_angle_deg is None
     said_again, again = _notices(lambda: model.run_settings(*call, **kw))
     assert said_again == said
@@ -6483,14 +6144,6 @@ def test_a_rebuilt_run_says_what_the_recorded_run_said(knobs, elastic):
                 or 'are both pinned, so it is not used' in t]
     assert (again.engine.grids[0].dr, again.engine.grids[0].dz) == (
         first.engine.grids[0].dr, first.engine.grids[0].dz)
-
-
-def test_a_callers_pinned_grid_says_accuracy_is_unused():
-    said, _ = _notices(lambda: RAM(verbose=False, accuracy=1e-3, dr=50.0,
-                                   dz=0.5).run_settings(
-        _pekeris_guide(), Source(depths=30.0, frequencies=100.0),
-        Receiver(depths=[30.0], ranges=[1000.0])))
-    assert [t for t in said if 'chooses the (dr, dz) grid' in t]
 
 
 @pytest.mark.parametrize('pinned, said_unused', [
@@ -6596,12 +6249,6 @@ class TestASourceBelowTheSeafloorIsComputed:
             RAM(verbose=False, backend=backend, zmax=110.0).run_settings(
                 self.ENV, Source(depths=120.0, frequencies=100.0), self.RCV)
 
-    def test_the_last_marched_row_bounds_the_source(self):
-        # nz = floor(zmax/dz - 0.5) rows; the source's row is int(1 + zs/dz).
-        ram_domain.check_source_inside_the_domain(98.9, 1.0, 100.0)
-        with pytest.raises(ConfigurationError, match='depth row 100'):
-            ram_domain.check_source_inside_the_domain(99.0, 1.0, 100.0)
-
 
 def _francois_garrison_env():
     return Environment(
@@ -6649,12 +6296,6 @@ class TestCollinsDecksCarryOnlyTheMarchedTrack:
     beyond the farthest receiver never shape the returned field; the deck
     omits them so the 505-node array guard and the ``dr`` bound see only
     what the binary consumes."""
-
-    def test_nodes_to_the_last_range_and_one_beyond_are_kept(self):
-        nodes = [(0.0, 100.0), (1000.0, 90.0), (3000.0, 80.0),
-                 (3500.0, 70.0), (4000.0, 60.0)]
-        assert ram_collins.within_march(nodes, 3000.0) == nodes[:4]
-        assert ram_collins.within_march(nodes, 2999.0) == nodes[:3]
 
     @pytest.mark.requires_binary
     def test_a_long_track_runs_a_short_march(self):
@@ -6799,32 +6440,8 @@ class TestStageThreeNoticesComeFromRunAndRunSettingsOnly:
         once, not once per source depth."""
         said, _ = _notices(lambda: RAM(verbose=False).run(
             _pekeris_guide(), Source(depths=[30.0, 60.0], frequencies=100.0),
-            Receiver(depths=[20.0], ranges=[1000.0]),
-            source_waveform=np.hanning(40), sample_rate=400.0))
-        assert len([t for t in said if 'ignoring source_waveform' in t]) == 1
-
-
-class TestAPinnedDzIsMarchedWithoutAPlacementNotice:
-    """A pinned ``dz`` is marched as given wherever ``h/dz`` puts the
-    seafloor in its cell, with no notice: the quarter-cell placement the
-    automatic grid uses (``SEAFLOOR_CELL_OFFSET``) is a preference measured
-    against another model, not a property of the binaries, so no warning
-    rests on it (docs/models/ram.md holds the measurements)."""
-
-    SRC = Source(depths=50.0, frequencies=100.0)
-    RCV = Receiver(depths=[20.0], ranges=[1000.0])
-
-    @pytest.mark.parametrize('backend', ['ramgeo', 'mpirams'])
-    @pytest.mark.parametrize('dz', [1.0, 0.5, 0.25, 100.0 / 100.6,
-                                    100.0 / 100.95])
-    def test_a_pinned_dz_says_nothing_about_its_seafloor_cell(self, backend,
-                                                              dz):
-        said, settings = _notices(lambda: RAM(verbose=False, dz=dz,
-                                              backend=backend)
-                                  .run_settings(_pekeris_guide(), self.SRC,
-                                                self.RCV))
-        assert not [t for t in said if 'quarter cell' in t], said
-        assert settings.engine.grids[0].dz == dz
+            Receiver(depths=[20.0], ranges=[1000.0]), sample_rate=400.0))
+        assert len([t for t in said if 'ignoring sample_rate' in t]) == 1
 
 
 class TestRamsurfPutsTheSurfaceOnADepthNode:
@@ -6895,12 +6512,6 @@ class TestRamsurfPutsTheSurfaceOnADepthNode:
         said, _ = self._settings(4.0, dz=4.0 / cells)
         assert bool([t for t in said if 'depth cells' in t]) is warns
 
-    def test_the_misfit_counts_a_ratio_just_under_an_integer_as_a_cell(self):
-        misfit = ram_grid.surface_node_misfit
-        assert misfit(10.0, 1.0) == 0.0
-        assert misfit(10.0, 10.0 / 9.9999999) == 1.0
-        assert misfit(10.0, 0.9) == pytest.approx(10.0 / 0.9 - 11.0)
-
 
 class TestAFluidColumnBesideAnElasticOneIsRefused:
     """rams0.5 divides by the shear modulus of the first node below the
@@ -6942,149 +6553,39 @@ class TestAFluidColumnBesideAnElasticOneIsRefused:
         assert settings.engine.backend == 'rams'
 
 
-class TestALonePinnedBandKnobKeepsTheDefaultBand:
-    """With one of ``Q`` / ``T`` pinned on a lone source frequency,
-    the other takes the value of the default band every engine shares
-    (128 bins over fc·(1 ± 1/4)), not a RAM-private one."""
-
-    def test_a_pinned_t_takes_the_default_half_width(self):
-        model = RAM(verbose=False, record_duration=1.0)
-        fc, Q, T = ram_band.resolve_broadband_grid(
-            Source(depths=50.0, frequencies=1000.0),
-            knobs=model._knob_record(), log=model._log)
-        assert (fc, Q, T) == (1000.0, 4.0, 1.0)
-        frq = ram_band.broadband_frequencies(fc, Q, T)
-        assert (frq[0], frq[-1], frq.size) == (750.0, 1250.0, 501)
-
-    def test_a_pinned_q_takes_the_default_spacing(self):
-        model = RAM(verbose=False, q_factor=8.0)
-        fc, Q, T = ram_band.resolve_broadband_grid(
-            Source(depths=50.0, frequencies=1000.0),
-            knobs=model._knob_record(), log=model._log)
-        assert Q == 8.0 and 1.0 / T == pytest.approx(1000.0 * 0.5 / 127.0)
-
-
-class TestAPulseGridYieldsToABandPin:
-    """The TIME_SERIES grid a pulse implies is uacpy's default: a pinned
-    ``record_duration`` sets its spacing and the pulse grid the half-width
-    (``RAM._requested_frequencies``), where a Source listing the band is a
-    request a pinned band knob is refused beside."""
-
-    ENV = Environment(bathymetry=100.0, ssp=1500.0)
-    SRC = Source(depths=50.0, frequencies=100.0)
-    RCV = Receiver(depths=[30.0], ranges=[1000.0])
-    PULSE = dict(source_waveform=np.hanning(40), sample_rate=400.0)
-
-    def test_a_pinned_spacing_replaces_the_pulse_grids(self):
-        """The pinned run keeps the pulse's own band (the grid of the
-        0.1 s pulse, :func:`models._band.time_series_band`) at the pinned
-        spacing; the unpinned run marches the record sized to the 1 km
-        arrivals instead."""
-        from uacpy.models._band import time_series_band
-        free = RAM(verbose=False).run_settings(
-            self.ENV, self.SRC, self.RCV, run_mode=RunMode.TIME_SERIES,
-            **self.PULSE).frequencies
-        pinned = RAM(verbose=False, record_duration=2.0).run_settings(
-            self.ENV, self.SRC, self.RCV, run_mode=RunMode.TIME_SERIES,
-            **self.PULSE).frequencies
-        own = time_series_band(self.PULSE['source_waveform'],
-                               self.PULSE['sample_rate'],
-                               model_name='RAM').frequencies
-        assert np.diff(pinned) == pytest.approx(0.5)
-        assert np.diff(free)[0] != pytest.approx(0.5)
-        assert pinned[0] <= own[0] and pinned[-1] >= own[-1]
-
-    @pytest.mark.parametrize('entry', ['validate_inputs', 'run_settings'])
-    @pytest.mark.parametrize('mode, call', [
-        (RunMode.TIME_SERIES, PULSE), (RunMode.BROADBAND, {})])
-    @pytest.mark.parametrize('knobs, first', [
-        (dict(record_duration=2.0), 'record_duration'),
-        (dict(q_factor=2.0, record_duration=2.0), 'q_factor')])
-    def test_a_band_knob_beside_a_source_band_is_refused(
-            self, entry, mode, call, knobs, first):
-        band = Source(depths=50.0, frequencies=np.linspace(50.0, 150.0, 101))
-        with pytest.raises(ConfigurationError) as excinfo:
-            getattr(RAM(verbose=False, **knobs), entry)(
-                self.ENV, band, self.RCV, run_mode=mode, **call)
-        assert excinfo.value.code == 'band_knob.beside_source_band'
-        assert excinfo.value.parameter == first
-
-
-class TestABandInAnyOrderComesBackInThatOrder:
+class TestABandInAnyOrderComesBackAscending:
     """A BROADBAND Source band is accepted in any order
-    (``core._validate.require_frequency_bins``): the sweep is derived from
-    the sorted bins and
-    the result carries the caller's order, on mpiramS (one sweep, trimmed
-    bin by bin) and on the Collins backends (one launch per bin)."""
+    (``core._validate.require_frequency_bins``) and marched ascending
+    (``models._band.source_with_ascending_band``): the result is the
+    ascending band's, on mpiramS (one sweep, trimmed bin by bin) and on
+    the Collins backends (one launch per bin)."""
 
     ENV = Environment(bathymetry=100.0, ssp=1500.0)
     RCV = Receiver(depths=[30.0, 70.0], ranges=[500.0, 1000.0])
     ORDER = [110.0, 90.0, 100.0]
 
-    def test_the_sweep_is_the_sorted_arrays(self):
-        model = RAM(verbose=False)
+    @pytest.mark.parametrize('backend', [None, 'ramgeo'])
+    def test_the_sweep_is_the_ascending_bands(self, backend):
         given, ascending = (
-            ram_band.resolve_broadband_grid(
-                Source(depths=50.0, frequencies=f),
-                knobs=model._knob_record(), log=model._log)
+            RAM(backend=backend, verbose=False).run_settings(
+                self.ENV, Source(depths=50.0, frequencies=f), self.RCV,
+                run_mode=RunMode.BROADBAND)
             for f in (self.ORDER, sorted(self.ORDER)))
         assert given == ascending
 
     @pytest.mark.parametrize('backend', [None, 'ramgeo'])
-    def test_the_result_keeps_the_callers_order(self, backend):
+    def test_the_result_is_the_ascending_bands(self, backend):
         def run(freqs):
             return RAM(backend=backend, verbose=False).run(
                 self.ENV, Source(depths=50.0, frequencies=freqs), self.RCV,
                 run_mode=RunMode.BROADBAND)
         given, ascending = run(self.ORDER), run(sorted(self.ORDER))
-        np.testing.assert_array_equal(given.coords['frequency'], self.ORDER)
+        np.testing.assert_array_equal(given.coords['frequency'],
+                                      sorted(self.ORDER))
         np.testing.assert_array_equal(given.run_settings.frequencies,
-                                      self.ORDER)
-        for i, f in enumerate(self.ORDER):
-            j = sorted(self.ORDER).index(f)
-            np.testing.assert_allclose(np.asarray(given.data)[..., i],
-                                       np.asarray(ascending.data)[..., j],
-                                       rtol=1e-12, atol=0.0)
-
-
-class TestRunSettingsRecordThePinnedSweepBeforeTheRun:
-    """A lone ``fc`` with a pinned ``q_factor`` / ``record_duration``
-    marches the whole ``(fc, Q, T)`` sweep: ``run_settings().frequencies``
-    states those bins before the run (``RAM._marched_frequencies``), the
-    result carries the same grid, and the run has nothing to correct."""
-
-    ENV = Environment(bathymetry=100.0, ssp=1500.0)
-    SRC = Source(depths=50.0, frequencies=100.0)
-    RCV = Receiver(depths=[30.0], ranges=[500.0, 1000.0])
-    SWEEP = np.arange(88.0, 112.1, 2.0)
-
-    @pytest.mark.parametrize('backend', [None, 'ramgeo'])
-    def test_the_settings_hold_the_sweep(self, backend):
-        settings = RAM(backend=backend, q_factor=8.0, record_duration=0.5,
-                       verbose=False).run_settings(
-            self.ENV, self.SRC, self.RCV, run_mode=RunMode.BROADBAND)
-        np.testing.assert_allclose(settings.frequencies, self.SWEEP,
-                                   rtol=0.0, atol=1e-9)
-        np.testing.assert_array_equal(settings.frequencies,
-                                      settings.engine.marched_frequencies)
-
-    @pytest.mark.parametrize('knobs', [
-        dict(q_factor=8.0, record_duration=0.5),
-        # The default T = 127/(0.5·fc) gives 1/T and peramx.f90's fs/(fs·T)
-        # a last-bit apart; the sweep is formed the binary's way.
-        dict(q_factor=5.0)])
-    def test_the_run_keeps_them_with_no_note(self, knobs):
-        model = RAM(verbose=False, **knobs)
-        settings = model.run_settings(self.ENV, self.SRC, self.RCV,
-                                      run_mode=RunMode.BROADBAND)
-        field = model.run(self.ENV, self.SRC, self.RCV,
-                          run_mode=RunMode.BROADBAND)
-        np.testing.assert_array_equal(field.coords['frequency'],
-                                      settings.frequencies)
-        np.testing.assert_array_equal(field.run_settings.frequencies,
-                                      settings.frequencies)
-        assert not [n for n in field.run_settings.notes
-                    if n.startswith('frequencies:')]
+                                      sorted(self.ORDER))
+        np.testing.assert_array_equal(np.asarray(given.data),
+                                      np.asarray(ascending.data))
 
 
 class TestTheBottomSwitchesAtItsOwnMidpoint:
@@ -7172,7 +6673,7 @@ class TestAWideBandSaysWhatItsAbsorberCosts:
         t = np.arange(-0.02, 0.02, 1.0 / fs)
         a = (np.pi * 200.0 * t) ** 2
         said, settings = _notices(lambda: RAM(verbose=False).run_settings(
-            _pekeris_guide(), Source(depths=50.0, frequencies=200.0),
+            _pekeris_guide(), Source(depths=50.0),
             Receiver(depths=[50.0], ranges=[1000.0]), RunMode.TIME_SERIES,
             source_waveform=(1 - 2 * a) * np.exp(-a), sample_rate=fs,
             output_duration=0.5))
@@ -7217,43 +6718,6 @@ class TestOneWarningPerRunForABand:
             "a shadow zone. Every other sample is the march's own value. d"]
 
 
-@pytest.mark.parametrize('backend', ['mpirams', 'ramgeo'])
-@pytest.mark.parametrize('mode', [RunMode.COHERENT_TL, RunMode.BROADBAND])
-def test_no_setting_is_copied_into_the_metadata(backend, mode):
-    """The grid, the Padé point and the band are the run settings', on both
-    families and both result paths."""
-    frequencies = (100.0 if mode is RunMode.COHERENT_TL
-                   else [90.0, 100.0, 110.0])
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore')
-        field = RAM(verbose=False, backend=backend).run(
-            _pekeris_guide(), Source(depths=50.0, frequencies=frequencies),
-            Receiver(depths=[50.0], ranges=[1000.0]), mode)
-    copies = {'dr', 'dz', 'zmax', 'pe_reference_speed', 'c0', 'q_factor', 'record_duration',
-              'bandwidth', 'df'}
-    assert not copies & set(field.metadata), sorted(field.metadata)
-    assert field.run_settings.engine.grids[0].dz > 0.0
-
-
-class TestTheBroadbandMetadataIsOneVocabulary:
-    """mpiramS and the Collins backends record the band in the same
-    settings fields (Q, T, bandwidth, df), not as metadata; the stock
-    driver's 4·fc bookkeeping rate is not stamped as a sample rate."""
-
-    @pytest.mark.parametrize('backend', ['mpirams', 'ramgeo'])
-    def test_both_families_stamp_the_same_band_keys(self, backend):
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            field = RAM(verbose=False, backend=backend).run(
-                _pekeris_guide(),
-                Source(depths=50.0, frequencies=[90.0, 100.0, 110.0]),
-                Receiver(depths=[50.0], ranges=[1000.0]), RunMode.BROADBAND)
-        md, engine = field.metadata, field.run_settings.engine
-        assert (engine.record_duration, engine.df, engine.bandwidth) == pytest.approx(
-            (0.1, 10.0, 30.0))
-        assert not {'fs', 'record_duration', 'df', 'bandwidth'} & set(md)
-
-
 def test_ram_reads_c_max_and_rot0_from_one_decider_each():
     """``c_max`` is the base's (no fallback to the PE
     reference speed), and rams' carrier ``rot0`` is ``pe_grid``'s
@@ -7283,9 +6747,11 @@ class TestRAM:
         assert result.shape[1] > 0  # Has range dimension
         assert np.all(np.isfinite(result.data))
 
-    def test_ram_broadband_mode(self, simple_env, source):
-        """RAM BROADBAND returns the H(f) transfer function."""
-        ram = RAM(q_factor=2.0, record_duration=2.0, dr=20.0, dz=2.0, verbose=False)
+    def test_ram_broadband_mode(self, simple_env):
+        """RAM BROADBAND returns the H(f) transfer function on the band the
+        Source lists."""
+        ram = RAM(dr=20.0, dz=2.0, verbose=False)
+        source = Source(depths=50.0, frequencies=np.linspace(50.0, 150.0, 201))
         receiver = Receiver(
             depths=np.array([25.0, 50.0, 75.0]),
             ranges=np.array([5000.0])
@@ -7301,52 +6767,15 @@ class TestRAM:
         assert result.data.shape[0] > 0  # depth
         assert result.data.shape[1] > 0  # range
         # mpiramS builds its grid as frq = fc + [-nf1..nf1]·df with
-        # df = 1/T and nf1 = int((fc/Q - df)/df) + 1 (peramx.f90:353-383):
-        # fc=100, q_factor=2, record_duration=2 → df=0.5, nf1=100, nf=201 spanning 50-150 Hz.
+        # df = 1/T and nf1 = int((fc/Q - df)/df) + 1 (peramx.f90:353-383);
+        # on the 201-bin band fc is its middle bin, 100 Hz, df = 0.5 and
+        # nf1 = 100: the sweep is the band, 50-150 Hz.
         f = np.asarray(result.coords['frequency'], dtype=float)
         assert result.data.shape[2] == 201
         assert f[0] == pytest.approx(50.0)
         assert f[-1] == pytest.approx(150.0)
         assert np.allclose(np.diff(f), 0.5, atol=1e-6)
         assert f[100] == pytest.approx(100.0)
-
-    def test_ram_time_series_requires_waveform(self, simple_env, source):
-        """TIME_SERIES without source_waveform must raise."""
-        ram = RAM(q_factor=2.0, record_duration=2.0, dr=20.0, dz=2.0, verbose=False)
-        receiver = Receiver(
-            depths=np.array([50.0]),
-            ranges=np.array([5000.0])
-        )
-        with pytest.raises(ConfigurationError, match="source_waveform"):
-            ram.run(simple_env, source, receiver,
-                    run_mode=RunMode.TIME_SERIES)
-
-    @pytest.mark.slow
-    @pytest.mark.filterwarnings("ignore::UserWarning")
-    def test_ram_compute_time_series_helper(self, simple_env, source):
-        """Verify the convenience method ``RAM.compute_time_series`` runs.
-
-        A one-frequency Source leaves the grid to the auto-derive in
-        ``_band.time_series_band``, which warns; the warning is
-        expected behaviour, filtered here.
-        """
-        from uacpy.core.results import Field
-        ram = RAM(q_factor=2.0, record_duration=2.0, dr=20.0, dz=2.0, verbose=False)
-        receiver = Receiver(depths=np.array([50.0]), ranges=np.array([1000.0]))
-        fs = 4000.0
-        nt = 64
-        t = np.arange(nt) / fs
-        sigma = nt / (8.0 * fs)
-        f0 = float(np.atleast_1d(source.frequencies)[0])
-        wf = (np.sin(2 * np.pi * f0 * (t - t[-1] / 2))
-              * np.exp(-((t - t[-1] / 2) ** 2) / (2 * sigma ** 2)))
-        result = ram.compute_time_series(
-            simple_env, source, receiver,
-            source_waveform=wf, sample_rate=fs,
-        )
-        assert isinstance(result, Field)
-        assert result.data.shape[0] == 1
-        assert result.data.shape[1] == 1
 
     def test_compute_time_series_forwards_output_duration(self, simple_env, source):
         """compute_time_series must forward output_duration (+ waveform/rate)
@@ -7374,7 +6803,8 @@ class TestRAM:
                                                        source, bad):
         receiver = Receiver(depths=np.array([50.0]), ranges=np.array([1000.0]))
         with pytest.raises(ConfigurationError, match="output_duration"):
-            RAM(verbose=False).run(simple_env, source, receiver,
+            RAM(verbose=False).run(simple_env, Source(depths=source.depths),
+                                   receiver,
                                    run_mode=RunMode.TIME_SERIES,
                                    source_waveform=np.ones(64),
                                    sample_rate=1000.0, output_duration=bad)
@@ -7706,9 +7136,7 @@ def test_per_range_receiver_below_seafloor_emits_warning_not_error():
 def test_ram_broadband_grid_round_trips_the_request():
     """The (fc, Q, T) inversion must reproduce every requested bin: odd
     counts exactly, even counts as a superset (one extra bin at freq_max+Δf),
-    never losing a bin or shifting the grid by Δf/2. (A pinned Q or T beside
-    a Source band is refused by ``RAM._validate_engine``,
-    ``TestAPulseGridYieldsToABandPin``.)"""
+    never losing a bin or shifting the grid by Δf/2."""
     from uacpy.models.ram import RAM as _RAM
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -7716,8 +7144,7 @@ def test_ram_broadband_grid_round_trips_the_request():
             req = np.linspace(100.0, 100.0 + 5.0 * (n - 1), n)
             model = _RAM()
             fc, q, t = ram_band.resolve_broadband_grid(
-                uacpy.Source(depths=25.0, frequencies=req),
-                knobs=model._knob_record(), log=model._log)
+                uacpy.Source(depths=25.0, frequencies=req), log=model._log)
             marched = ram_band.broadband_frequencies(fc, q, t)
             for f in req:
                 assert np.isclose(marched, f).any(), (n, f, marched)

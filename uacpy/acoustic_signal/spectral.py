@@ -18,11 +18,12 @@ from uacpy.core.exceptions import (
     ConfigurationError, FallbackWarning, NumericsWarning, ValidityWarning,
 )
 from uacpy.core.constants import REFERENCE_PRESSURE_WATER
-from uacpy.core.acoustics import no_energy_mask, power_to_dB
+from uacpy.core.acoustics import power_to_dB
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core._validate import (
-    _MAX_CHANNELS_GUESSED, refuse_non_finite_samples, require_finite_signal,
-    require_non_negative, require_positive_finite_scalar,
+    _MAX_CHANNELS_GUESSED, normalize_axis, refuse_non_finite_samples,
+    require_finite_signal, require_non_negative,
+    require_positive_finite_scalar,
 )
 from uacpy.acoustic_signal._windows import (
     _DEFAULT_NPERSEG, _welch_noverlap, _welch_nperseg,
@@ -200,7 +201,7 @@ _BAND_WINDOW = "boxcar"
 # a transform along that last axis is 2-3 "samples" long.
 
 
-def _time_axis_last(data, axis, who):
+def _time_axis_last(data, axis, who, *, name="data", verb="transformed"):
     """``data`` with its time axis moved last, ready for an estimator.
 
     ``axis=None`` means the last axis, as in scipy, but an input shaped like a
@@ -209,14 +210,20 @@ def _time_axis_last(data, axis, who):
     along its channels: a Welch estimate of a (48000, 3) array along its last
     axis is 48 000 two-bin "spectra", with no error. Pass ``axis=0`` for that
     layout, or ``axis=-1`` to confirm the last axis is time.
+
+    The refusals of a ragged input and of the layout name the caller's
+    argument ``name``, and the layout one says what the caller would have
+    done along the channels, ``verb`` (a past participle); an ``axis`` the
+    array does not have is refused by :func:`normalize_axis`.
     """
     try:
         arr = np.asarray(data)
     except ValueError as exc:
         raise ConfigurationError(
-            f"{who}: data is not a rectangular array ({exc}).",
+            f"{who}: {name} is not a rectangular array ({exc}).",
             remediation="Pass one record as a 1-D array, or channels of "
-                        "equal length as a 2-D array.") from exc
+                        "equal length as a 2-D array.",
+            code='signal.not_an_array', parameter=name) from exc
     if arr.dtype == object:
         # Not numeric (a Field, say): the signal validator downstream names
         # what was passed and the bridge to its data.
@@ -225,18 +232,14 @@ def _time_axis_last(data, axis, who):
         if (arr.ndim == 2 and arr.shape[-1] <= _MAX_CHANNELS_GUESSED
                 and arr.shape[0] > arr.shape[-1]):
             raise ConfigurationError(
-                f"{who}: data is shaped {arr.shape}, which reads as "
+                f"{who}: {name} is shaped {arr.shape}, which reads as "
                 f"(n_samples, n_channels) — read_wav's layout — so the last "
-                f"axis would be transformed across the channels.",
+                f"axis would be {verb} across the channels.",
                 remediation="Pass axis=0 for (n_samples, n_channels), or "
-                            "axis=-1 if the last axis really is time.")
+                            "axis=-1 if the last axis really is time.",
+                code='axis.ambiguous', parameter='axis')
         return arr
-    try:
-        return np.moveaxis(arr, int(axis), -1)
-    except (np.exceptions.AxisError, TypeError, ValueError) as exc:
-        raise ConfigurationError(
-            f"{who}: axis={axis!r} is not an axis of data shaped "
-            f"{arr.shape}.") from exc
+    return np.moveaxis(arr, normalize_axis(arr, axis, who), -1)
 
 
 def _is_record_list(data):
@@ -329,29 +332,39 @@ class SpectralEstimate(PlottedResult,
                        namedtuple("SpectralEstimate", "frequencies power")):
     """An averaged power estimate: ``frequencies`` and linear ``power``.
 
-    The tuple is the measurement, so ``frequencies, power = welch(x, fs)``
-    keeps working; everything that says what the measurement MEANS
-    is an attribute, survives pickling and copying, and takes no part in
-    equality:
+    Unpacks as ``frequencies, power``; what the values mean rides on
+    attributes, kept through pickling and copying, not part of equality.
 
-    ``scaling``
-        ``'density'`` (Pa²/Hz), ``'spectrum'`` (Pa²) or ``'exposure'``
-        (Pa²·s) — which statistic ``power`` holds.
-    ``method``
-        ``'welch'`` or ``'constant_q'``: whether the bins are equal width or
-        geometric, which is what lets a plot choose its frequency axis
-        without being told.
-    ``bands`` / ``band_type``
-        The ``(low, center, high)`` edges and the ladder they came from when
-        the values sit on standard bands (``sound_exposure``), else ``None``.
+    Parameters
+    ----------
+    frequencies : ndarray
+        Frequency axis or band centres, Hz.
+    power : ndarray
+        Linear power, frequency last.
+    scaling : {'density', 'spectrum', 'exposure'}, optional
+        Pa²/Hz, Pa² per bin, or Pa²·s per band. Default is ``'density'``.
+    method : {'welch', 'constant_q'}, optional
+        Equal-width or geometric bins. Default is ``'welch'``.
+    bands : tuple of ndarray, optional
+        ``(low, center, high)`` edges when the values sit on standard bands.
+        Default is None.
+    band_type : str, optional
+        The ladder of ``bands``. Default is None.
 
-    Carried at all because a plot axis reading "/Hz" over band power is wrong
-    by the window's noise-equivalent bandwidth and says nothing about being
-    wrong. A consumer that has to be told which it holds is a consumer that
-    can be told the wrong one.
+    See Also
+    --------
+    welch : The equal-width estimate.
+    sound_exposure : The band exposure.
 
-    :meth:`level_dB` gives ``power`` as a level in dB re a reference
-    pressure, and :meth:`band_levels` a density's standard band levels.
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> x = np.sin(2 * np.pi * 100.0 * np.arange(10000) / fs)
+    >>> est = sig.welch(x, fs, nperseg=1000)
+    >>> est.scaling, est.method, est.power.shape
+    ('density', 'welch', (501,))
     """
 
     _attrs = ("scaling", "method", "bands", "band_type")
@@ -374,39 +387,58 @@ class SpectralEstimate(PlottedResult,
         return "plot_band_levels" if self.bands is not None else "plot_psd"
 
     def level_dB(self, ref=REFERENCE_PRESSURE_WATER):
-        """``power`` as a level in dB re the reference pressure ``ref`` (Pa,
-        1 µPa by default): :func:`~uacpy.core.acoustics.power_to_dB`, which
-        divides by ``ref²`` because ``power`` is a squared pressure. The
-        unit is that of the statistic ``scaling`` names — dB re 1 µPa²/Hz
-        for a density, dB re 1 µPa² for a spectrum, dB re 1 µPa²·s per band
-        for an exposure — and the level is the one :meth:`plot` draws.
+        """Return ``power`` as a level in dB re ``ref``, the level ``plot()`` draws.
+
+        dB re ``ref**2``/Hz for a density, ``ref**2`` for a spectrum, ``ref**2``·s per
+        band for an exposure.
 
         Parameters
         ----------
         ref : float, optional
-            Reference pressure (Pa); ``REFERENCE_PRESSURE_AIR`` (20 µPa)
-            for air.
+            Reference pressure, Pa; ``REFERENCE_PRESSURE_AIR`` for air. Default is
+            1e-06.
 
         Returns
         -------
         numpy.ndarray
-            The levels, shaped as ``power``.
+            The levels, the shape of ``power``.
         """
         return power_to_dB(self.power, ref)
 
     def band_levels(self, *, band_type="decidecade", freq_min=None,
                     freq_max=None, ref=REFERENCE_PRESSURE_WATER):
-        """The estimate integrated into the band levels of a standard
-        ladder: :func:`~uacpy.acoustic_signal.band_levels` of ``power`` over
-        ``frequencies`` (``band_type``, ``freq_min``, ``freq_max``, ``ref``
-        passed on), a
-        :class:`~uacpy.acoustic_signal.BandLevels` with one band row per
-        channel of a multichannel estimate.
+        """Return the estimate's bins summed into a standard ladder's band levels.
 
-        Band levels integrate a density over each band, so an estimate of
-        another ``scaling`` — per-bin power, whose bins would be counted
-        again by their width, or an exposure — is refused, as is one whose
-        values already sit on standard bands.
+        :func:`~uacpy.acoustic_signal.band_levels` of ``power``; one band row per
+        channel.
+
+        Parameters
+        ----------
+        band_type : {'decidecade', 'octave'}, optional
+            The ladder. Default is ``'decidecade'``.
+        freq_min : float, optional
+            Bottom of the band span, Hz. Default is None: the grid's.
+        freq_max : float, optional
+            Top of the band span, Hz. Default is None: the grid's.
+        ref : float, optional
+            Reference pressure, Pa. Default is 1e-06.
+
+        Returns
+        -------
+        BandLevels
+            The band levels, dB re ``ref**2``.
+
+        Raises
+        ------
+        ConfigurationError
+            ``choice.unknown``; without a code: a ``scaling`` other than
+            ``'density'``, values already on bands, and the refusals of
+            :func:`~uacpy.acoustic_signal.band_levels`.
+
+        Warns
+        -----
+        NumericsWarning
+            Bands holding fewer than two bins.
         """
         who = "SpectralEstimate.band_levels"
         if self.bands is not None:
@@ -414,11 +446,12 @@ class SpectralEstimate(PlottedResult,
                 f"{who}: this estimate's values already sit on "
                 f"{self.band_type} bands.",
                 remediation="Read its levels with level_dB(), or estimate "
-                            "on bins (welch) to integrate another ladder.")
+                            "on bins (welch) to sum them into another "
+                            "ladder.")
         if self.scaling != "density":
             raise ConfigurationError(
-                f"{who}: band levels integrate a density (Pa²/Hz), and this "
-                f"estimate holds scaling={self.scaling!r}.",
+                f"{who}: band levels sum the bins of a density (Pa²/Hz), "
+                f"and this estimate holds scaling={self.scaling!r}.",
                 remediation="Estimate with scaling='density' (welch's "
                             "default).")
         # Deferred: bands imports this module at load time.
@@ -434,42 +467,58 @@ class ProbabilisticSpectralEstimate(
         PlottedResult,
         namedtuple("ProbabilisticSpectralEstimate",
                    "frequencies level_edges_dB pdf")):
-    """A histogram of spectral levels: one probability column per frequency.
+    """A histogram of spectral levels, one probability column per frequency.
 
-    What the ``probabilistic_*`` estimators return, whichever statistic they
-    name. The tuple is the measurement — ``frequencies``, ``level_edges_dB`` and
-    the ``pdf`` over them — and everything that says what it MEANS is an
-    attribute, the same names :class:`SpectralEstimate` uses where they
-    overlap:
+    What the ``probabilistic_*`` estimators return. Unpacks as
+    ``frequencies, level_edges_dB, pdf``; the rest are attributes, named as on
+    :class:`SpectralEstimate`.
 
-    ``mean_dB`` / ``std_dB``
-        Per-frequency summaries over every segment that carries energy, so
-        they are not clipped by ``level_min_dB`` / ``level_max_dB`` the way
-        the histogram is; a silent segment's no-energy level is left out
-        (:func:`level_histogram`).
-    ``level_step_dB``
-        Height of one histogram bin, the ``level_step_dB`` it was asked for.
-    ``scaling`` / ``method`` / ``bands`` / ``band_type``
-        As on :class:`SpectralEstimate`.
-    ``ref``
-        The reference the dB levels are stated against.
-    ``segment_duration``
-        The interval each sample describes, in seconds; ``None`` for a
-        constant-Q histogram, which samples single frames whose length is per
-        bin rather than one duration for the whole estimate.
-    ``segment_levels_dB`` / ``segment_times``
-        The level (dB) of every segment at every frequency,
-        ``(n_segments, n_frequencies)``, the population the histogram,
-        ``mean_dB`` and ``std_dB`` are taken over (no-energy levels aside),
-        and the centre time (s)
-        of each segment within its record. With several records the
-        segments are pooled record by record, so the times restart with
-        each. ``None`` for a constant-Q histogram, whose frames per bin
-        differ in number.
+    Parameters
+    ----------
+    frequencies : ndarray
+        Frequency axis (or band centres), Hz.
+    level_edges_dB : ndarray
+        Level bin edges, dB.
+    pdf : ndarray
+        Density ``(n_levels, n_frequencies)``, integrating to 1 over the window.
+    mean_dB : ndarray, optional
+        Mean level per frequency over every segment with energy. Default is None.
+    std_dB : ndarray, optional
+        Its standard deviation. Default is None.
+    level_step_dB : float, optional
+        Height of one level bin, dB. Default is None.
+    segment_duration : float, optional
+        Seconds each sample describes, None for constant Q. Default is None.
+    ref : float, optional
+        Reference pressure of the levels, Pa. Default is 1e-06.
+    scaling : str, optional
+        ``'density'``, ``'spectrum'`` or ``'exposure'``. Default is ``'density'``.
+    method : str, optional
+        ``'welch'`` or ``'constant_q'``. Default is ``'welch'``.
+    bands : tuple of ndarray, optional
+        ``(low, center, high)`` band edges, Hz, on standard bands. Default is None.
+    band_type : str, optional
+        The ladder of ``bands``. Default is None.
+    segment_levels_dB : ndarray, optional
+        Level of every segment, ``(n_segments, n_frequencies)``, records pooled
+        in turn; None for constant Q. Default is None.
+    segment_times : ndarray, optional
+        Centre time of each segment in its record, s. Default is None.
 
-    :meth:`percentiles` reads level percentiles off ``segment_levels_dB``,
-    over every segment, where a quantile read off ``pdf`` is clipped by the
-    histogram window.
+    See Also
+    --------
+    probabilistic_welch : The Welch histogram.
+    level_histogram : The histogram rule.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> noise = np.random.default_rng(0).standard_normal(20000)
+    >>> p = sig.probabilistic_welch(noise, fs, nperseg=256)
+    >>> p.pdf.shape, p.segment_levels_dB.shape
+    ((150, 129), (39, 129))
     """
 
     _attrs = ("mean_dB", "std_dB", "level_step_dB", "segment_duration", "ref",
@@ -503,10 +552,26 @@ class ProbabilisticSpectralEstimate(
         return self
 
     def percentiles(self, q):
-        """Level percentiles (dB) per frequency over every segment:
-        :func:`level_percentiles` of ``segment_levels_dB``, shape
-        ``(len(q), n_frequencies)``, or ``(n_frequencies,)`` for a scalar
-        ``q``."""
+        """Return level percentiles (dB) per frequency over every segment.
+
+        Read off ``segment_levels_dB``, not clipped by the histogram window.
+
+        Parameters
+        ----------
+        q : float or array_like
+            Percentiles, 0 to 100.
+
+        Returns
+        -------
+        ndarray
+            ``(len(q), n_frequencies)``, or ``(n_frequencies,)`` for a scalar ``q``.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: a constant-Q estimate, which keeps no per-segment
+            levels; ``q`` outside 0 to 100.
+        """
         if self.segment_levels_dB is None:
             raise ConfigurationError(
                 "ProbabilisticSpectralEstimate.percentiles: this "
@@ -743,87 +808,75 @@ def welch(data, sample_rate, *, scaling="density", nperseg=None,
           noverlap=None, nfft=None, detrend="constant", average="mean",
           window=None, freq_min=None, freq_max=None, integration_time=None,
           axis=None):
-    """Welch estimate on equal-width bins: Pa²/Hz or Pa² per bin.
-
-    Averaged periodograms of overlapping segments (Welch 1967), which is the
-    workhorse spectral estimate: ``nperseg`` sets the resolution, and the
-    averaging trades variance for it.
+    """Return the Welch estimate on equal-width bins: Pa²/Hz or Pa² per bin.
 
     Parameters
     ----------
     data : array_like
-        Pressure record (Pa) with time along ``axis``.
+        Pressure record, Pa, time along ``axis``.
     sample_rate : float
-        Sample rate (Hz).
+        Sample rate, Hz.
     scaling : {'density', 'spectrum'}, optional
-        ``'density'`` divides each bin's power by the window's
-        noise-equivalent bandwidth, giving Pa²/Hz — independent of ``window``
-        and ``nperseg``, which is what makes it the statistic for NOISE.
-        ``'spectrum'`` leaves the power in the bin, giving Pa², where an
-        on-bin tone reads its full ``A²/2`` — the statistic for TONES. They
-        differ by that bandwidth (18.5 dB for a 1024-point hann at 48 kHz),
-        so which one a number is cannot be read off its value; the estimate
-        carries ``.scaling`` for exactly that reason.
-    nperseg, noverlap, nfft, detrend, average
-        The segmentation, forwarded to :func:`scipy.signal.welch`.
-        ``nperseg=None`` takes 8192 samples (uacpy guidance:
-        about 1 Hz bins at an 8 kHz rate), or the whole record when it is
-        shorter, or an array ``window``'s own length; a given ``nperseg``
-        is used as given, and refused when longer than the record.
-        ``noverlap=None`` keeps every independent sample the default windows
-        yield: half a segment under hann, 78.3 % under flattop (Abraham
-        §9.2.10.1, :func:`~uacpy.acoustic_signal._windows._default_noverlap`).
-        Any other window also takes half a segment (uacpy guidance: one
-        overlap for every window but flat-top), short of that rule for a
-        window with a larger independent sample rate (Blackman needs
-        58.5 %): pass ``noverlap`` for it. A given ``noverlap`` outside 0 to
-        ``nperseg - 1`` is refused: a negative one leaves gaps between the
-        segments, and one of ``nperseg`` or more never advances.
-        ``average='median'`` is the robust choice for a record with
-        transients in it — a passing ship moves the mean of the periodograms
-        and leaves the median on the background. ``detrend`` is
-        ``'constant'`` (subtract each segment's mean, scipy's default),
-        ``'linear'``, a callable, or ``False``. Subtracting the mean of a
-        segment that holds part of a transient adds a step the transient does
-        not have, which puts energy into the lowest bins: pass
-        ``detrend=False`` for pulses and model time series.
+        ``'density'`` (Pa²/Hz, noise) or ``'spectrum'`` (Pa² per bin, an
+        on-bin tone reading ``A**2/2``). Default is ``'density'``.
+    nperseg : int, optional
+        Segment length, no longer than the record. Default is None: 8192, the
+        record if shorter, an array window's length.
+    noverlap : int, optional
+        Segment overlap, 0 to ``nperseg - 1``. Default is None: 78.3 % for
+        flat-top, half a segment for every other window.
+    nfft : int, optional
+        Zero-padded FFT length. Default is None: ``nperseg``.
+    detrend : str, callable or bool, optional
+        Per-segment detrend: ``'constant'``, ``'linear'``, a callable, or
+        False. Default is ``'constant'``.
+    average : {'mean', 'median'}, optional
+        Periodogram average; ``'median'`` resists transients. Default is ``'mean'``.
     window : str, optional
-        ``None`` takes the default the scaling measures best: ``hann`` for a
-        density, where a narrow main lobe matters and scalloping does not;
-        ``flattop`` for a spectrum, where a tone half a bin off centre reads
-        about 0.01 dB low instead of hann's **1.42 dB**. Flat-top pays for it
-        in resolution: its noise-equivalent bandwidth is 3.77 bins against
-        hann's 1.50, and its main lobe 10 bins against hann's 4, so two tones
-        closer than that merge. Pass ``window='hann'`` where separating
-        neighbours matters more than reading their level.
-    freq_min, freq_max : float, optional
-        Frequency range to report. Welch resolves the whole spectrum either
-        way, so this crops the answer rather than making it cheaper.
+        Segment taper. Default is None: ``'hann'`` for a density, ``'flattop'``
+        for a spectrum.
+    freq_min : float, optional
+        Lowest frequency reported, Hz (a crop). Default is None: 0.
+    freq_max : float, optional
+        Highest frequency reported, Hz. Default is None: Nyquist.
     integration_time : float, optional
-        Seconds of record to use, from the start; the whole record by
-        default.
+        Record seconds used, from the start. Default is None: all.
     axis : int, optional
-        The time axis of a multichannel ``data``; the estimate runs along
-        it and ``power`` carries frequency LAST (one spectrum per channel).
-        ``None`` is the last axis, except that a ``(n_samples, n_channels)``
-        array — :func:`uacpy.io.read_wav`'s layout — is refused rather than
-        transformed across its channels; pass ``axis=0`` for it.
+        Time axis; a 2-D ``(n_samples, n_channels)`` array is refused without
+        ``axis=0``. Default is None: the last axis.
 
     Returns
     -------
     SpectralEstimate
-        ``(frequencies, power)``, linear and reference-free, carrying
-        ``.scaling``. ``.plot()`` draws it in dB.
+        ``(frequencies, power)``, linear, frequency last, with ``scaling``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``signal.not_an_array``, ``signal.empty``, ``signal.not_finite``,
+        ``axis.ambiguous``, ``array_axis.not_an_integer``,
+        ``array_axis.out_of_range``, ``value.not_positive``,
+        ``value.not_finite``, ``value.not_a_number``; without a code: an unknown ``scaling``, ``nperseg`` longer than the
+        record (or segment), an array window of another length, ``noverlap``
+        out of range, an ``integration_time`` under one sample.
+
+    Warns
+    -----
+    ValidityWarning
+        Complex input: a two-sided spectrum on an unsorted axis.
+
+    See Also
+    --------
+    constant_q : Geometric bins.
+    probabilistic_welch : The distribution over time segments.
 
     Examples
     --------
-    A unit sine reads its full ``A²/2`` on its bin under ``'spectrum'``:
-
     >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
     >>> fs = 1000.0
-    >>> t = np.arange(10_000) / fs
-    >>> est = welch(np.sin(2 * np.pi * 100.0 * t), fs, scaling='spectrum',
-    ...             nperseg=1000)
+    >>> x = np.sin(2 * np.pi * 100.0 * np.arange(10000) / fs)
+    >>> est = sig.welch(x, fs, scaling='spectrum', nperseg=1000)
     >>> peak = int(np.argmax(est.power))
     >>> float(est.frequencies[peak]), round(float(est.power[peak]), 6)
     (100.0, 0.5)
@@ -839,56 +892,70 @@ def welch(data, sample_rate, *, scaling="density", nperseg=None,
 def constant_q(data, sample_rate, *, scaling="density", freq_min=20.0, freq_max=None,
                bins_per_octave=24, window="hann",
                integration_time=None, axis=None):
-    """Constant-Q estimate on geometric bins: Pa²/Hz or Pa² per bin.
+    """Return the constant-Q estimate on geometric bins: Pa²/Hz or Pa² per bin.
 
-    One kernel per bin, each Q cycles long, so bin width grows with frequency
-    — the resolution hearing has, and the one a soundscape spanning decades
-    wants. ``scaling`` means what it means on :func:`welch`, except that the
-    bandwidth a density divides by is a different number in every bin.
-
-    There is no ``hop``: every bin steps by a quarter of its own kernel, so
-    every sample carries equal weight in every bin and a transient reads its
-    time-averaged power wherever it falls. Frames whose window reaches past
-    the record are dropped, so a low bin averages fewer frames than a high
-    one.
+    One kernel per bin, Q cycles long, stepping a quarter kernel; frames past
+    the record are dropped, so low bins average fewer frames.
 
     Parameters
     ----------
     data : array_like
-        Pressure record (Pa) with time along ``axis``.
+        Pressure record, Pa, time along ``axis``.
     sample_rate : float
-        Sample rate (Hz).
+        Sample rate, Hz.
     scaling : {'density', 'spectrum'}, optional
-        As on :func:`welch`; the bandwidth a density divides by is a
-        different number in every bin.
-    freq_min, freq_max : float, optional
-        First and last bin centre. ``freq_min`` is 20 Hz by default (uacpy
-        guidance); an unset
-        ``freq_max`` ends the ladder at the last bin below the first one whose
-        negative-frequency image leaks more than 0.01 dB into a tone's
-        level — measured at 8 kHz at 0.4525·fs for 12 bins per octave,
-        0.4795·fs for 24 and 0.4935·fs for 48 (longer kernels reject the
-        image closer to Nyquist); the ladder is anchored at ``freq_min``, so
-        the fraction moves with ``sample_rate``. An explicit ``freq_max`` above that is honoured, with a
-        warning naming how high those bins read a tone.
+        As on :func:`welch`, the density bandwidth differing per bin. Default
+        is ``'density'``.
+    freq_min : float, optional
+        First bin centre, Hz. Default is 20.0.
+    freq_max : float, optional
+        Last bin centre, Hz, at most Nyquist. Default is None: the last bin
+        whose image leaks under 0.01 dB into a tone.
     bins_per_octave : int, optional
-        Bins per octave, which fixes Q. Default 24 (uacpy guidance).
+        Bins per octave, which fixes Q. Default is 24.
     window : str, optional
-        The kernel's own taper — its length IS the bin's bandwidth, so
-        changing it changes the Q the estimator is named for. Unlike
-        :func:`welch` there is no per-scaling default for that reason: the
-        default is ``'hann'``, which ``None`` also selects.
+        Kernel taper; None is ``'hann'``. Default is ``'hann'``.
     integration_time : float, optional
-        Seconds of record to use, from the start.
+        Record seconds used, from the start. Default is None: all.
     axis : int, optional
-        The time axis of a multichannel ``data``, as on :func:`welch`: the
-        estimate runs along it and ``power`` carries frequency LAST (one
-        spectrum per channel).
+        Time axis; a 2-D ``(n_samples, n_channels)`` array is refused without
+        ``axis=0``. Default is None: the last axis.
 
     Returns
     -------
     SpectralEstimate
-        ``(frequencies, power)`` carrying ``.method='constant_q'``.
+        ``(frequencies, power)`` with ``method='constant_q'``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``signal.complex``, ``signal.wrong_dimension``,
+        ``frequency.above_nyquist``, ``signal.not_an_array``, ``signal.empty``, ``signal.not_finite``,
+        ``axis.ambiguous``, ``array_axis.not_an_integer``,
+        ``array_axis.out_of_range``, ``value.not_positive``,
+        ``value.not_finite``, ``value.not_a_number``; without a code: ``freq_min`` not above 0 or
+        not below ``freq_max``, an unknown ``scaling``.
+
+    Warns
+    -----
+    NumericsWarning
+        Bins near Nyquist whose image raises a tone's level, named; low bins
+        longer than the record, dropped or read short.
+
+    See Also
+    --------
+    welch : Equal-width bins.
+    constant_q_spectrogram : The same bins over time.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> x = np.sin(2 * np.pi * 100.0 * np.arange(10000) / fs)
+    >>> est = sig.constant_q(x, fs, freq_min=50.0)
+    >>> est.method, float(est.frequencies[0])
+    ('constant_q', 50.0)
     """
     _require_bin_scaling(scaling, "constant_q")
     return _estimate(data, sample_rate, method="constant_q", scaling=scaling,
@@ -902,83 +969,77 @@ def sound_exposure(data, sample_rate, *, band_type="decidecade",
                    n_bands=None, nperseg=None, batch_size=None, freq_min=8.9125,
                    freq_max=22387, integration_time=None, weighting=None,
                    axis=None):
-    """Sound exposure per standard band, in Pa²·s — ISO 18405's SEL, linear.
+    """Return the sound exposure per standard band, Pa²·s: ISO 18405's SEL, linear.
 
-    The energy the record delivered in each band: the statistic for an
-    *event* rather than for a state. A pile-driving strike or a passage is
-    measured by the energy it puts in the water, not by the power it averages
-    over however long you happened to record.
+    A boxcar window, no overlap, no detrend and padding to whole segments
+    count every bin's energy once.
 
     Parameters
     ----------
     data : array_like
-        Pressure record (Pa) with time along ``axis``.
+        Pressure record, Pa, time along ``axis``.
     sample_rate : float
-        Sample rate (Hz).
-    band_type : str, optional
-        The ladder, one of :data:`BAND_TYPES`: ``'decidecade'`` (ISO 18405)
-        by default, ``'octave'`` (both IEC 61260-1 base-10) or
-        ``'linear'``.
+        Sample rate, Hz.
+    band_type : {'decidecade', 'octave', 'linear'}, optional
+        The ladder, IEC 61260-1 base-10 for the first two. Default is
+        ``'decidecade'``.
     n_bands : int, optional
-        How many equal-width bands ``band_type='linear'`` cuts, required
-        there. The geometric ladders' bands are fixed by the standard: given
-        with one of them, ``n_bands`` is not used and a ``FallbackWarning``
-        says so. Linear bands are used as given, so one reaching above
-        Nyquist is ``NaN`` (the record never sampled it), with a warning;
-        the geometric ladders drop such a band.
+        Band count of ``'linear'``, required there, positive. Default is None.
     nperseg : int, optional
-        FFT segment length; the sample rate by default, i.e. 1 Hz bins.
+        FFT segment length, samples. Default is None: ``sample_rate``, 1 Hz bins.
     batch_size : int, optional
-        How many samples are read at a time, so a multi-hour record never
-        materialises as one segment matrix. A whole number of segments by
-        default. Memory, not method.
-    freq_min, freq_max : float, optional
-        The band span. The defaults are the base-10 edges of the nominal
-        10 Hz – 20 kHz reporting range.
+        Samples read at a time. Default is None: whole segments.
+    freq_min : float, optional
+        Bottom of the band span, Hz, positive. Default is 8.9125.
+    freq_max : float, optional
+        Top of the band span, Hz. Default is 22387.
     integration_time : float, optional
-        Seconds of record to integrate, from the start.
+        Record seconds used, from the start. Default is None: all.
     weighting : str, callable or (array_like, array_like), optional
-        Frequency weighting, unweighted by default: a hearing group of
-        :data:`~uacpy.noise.HEARING_GROUPS` (Southall et al. 2019), a
-        function ``W(frequency) -> dB``, or a ``(frequencies, W_dB)``
-        table (:func:`~uacpy.acoustics.frequency_weighting`). Each FFT bin's
-        energy is weighted at the bin's own frequency before the bands sum
-        it, so the bands hold the weighted exposure and their total is the
-        weighted SEL of the band span.
+        Per bin: a ``uacpy.noise.HEARING_GROUPS`` name, ``W(frequency) -> dB``
+        or a ``(frequencies, W_dB)`` table. Default is None: unweighted.
     axis : int, optional
-        The time axis of a multichannel ``data``, as on :func:`welch`: the
-        exposure is taken along it per channel, on one band ladder, and
-        ``power`` carries the bands LAST (one band row per channel).
-        ``None`` is the last axis, except that a ``(n_samples,
-        n_channels)`` array — :func:`uacpy.io.read_wav`'s layout — is
-        refused rather than integrated across its channels; pass
-        ``axis=0`` for it.
-
-    Notes
-    -----
-    A band level synthesised from FFT lines behaves like a filter-bank one
-    from "at least ten spectral lines in each band" (Fahy, *Sound
-    Intensity*). At the default 1 Hz bins the seven lowest decidecade bands
-    (10-40 Hz) hold 2 to 7 lines: that costs spectral detail inside a band
-    and the variance of its estimate, not its total or its width — each band
-    takes the FFT bins it overlaps in proportion to the overlap, so it
-    integrates exactly its own width, as :func:`band_levels`
-    does. ``nperseg`` near ``10 * sample_rate / 2.3`` (4.3 s, for the 10 Hz
-    band's 2.3 Hz width) resolves them at the cost of time resolution.
-
-    This takes no ``window``, ``noverlap``, ``detrend`` or ``average``: a
-    band's value is the overlap-weighted sum of the bins it covers, which is
-    the band's energy only when every bin's energy is counted once and whole. The boxcar window, zero
-    overlap and absent detrending that make that true are not choices here, so
-    they are not arguments at all — the enforcement is the signature, not a
-    runtime refusal. The record is padded to whole segments rather than
-    truncated, so no sample is dropped either.
+        Time axis; a 2-D ``(n_samples, n_channels)`` array is refused without
+        ``axis=0``. Default is None: the last axis.
 
     Returns
     -------
     SpectralEstimate
-        ``(centers, exposure)`` carrying ``.bands``, the ``(low, center,
-        high)`` edges. ``.plot()`` draws it as bars in dB re 1 µPa²·s.
+        ``(centers, exposure)``, bands last, with ``bands`` and
+        ``scaling='exposure'``; a linear band past Nyquist, or inside the 0 Hz
+        bin, is NaN.
+
+    Raises
+    ------
+    ConfigurationError
+        ``signal.complex``, ``signal.not_an_array``, ``signal.empty``, ``signal.not_finite``,
+        ``axis.ambiguous``, ``array_axis.not_an_integer``,
+        ``array_axis.out_of_range``, ``value.not_positive``,
+        ``value.not_finite``, ``value.not_a_number``; without a code: complex data, a scalar, an unknown ``band_type``, ``'linear'``
+        without ``n_bands``, a band span out of order or with no band under
+        Nyquist.
+
+    Warns
+    -----
+    FallbackWarning
+        ``n_bands`` given with a standard ladder, and not used.
+    NumericsWarning
+        Linear bands past Nyquist (NaN); a ``batch_size`` not whole segments.
+
+    See Also
+    --------
+    probabilistic_sound_exposure : Its distribution over segments.
+    band_levels : Band levels of a PSD.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> noise = np.random.default_rng(0).standard_normal(20000)
+    >>> e = sig.sound_exposure(noise, fs)
+    >>> e.scaling, e.band_type, e.power.shape
+    ('exposure', 'decidecade', (17,))
     """
     # An exposure is reported per band, so the ladder is not optional here;
     # for the energy in one FFT bin, multiply a welch spectrum by the
@@ -1045,7 +1106,7 @@ def _probabilistic_estimate(
     energy, so they are not
     clipped by ``level_min_dB`` / ``level_max_dB`` the way the histogram is; if levels fall
     outside that window the two stop describing the same population. A
-    silent segment's no-energy level (-600 dB) is left out of the histogram
+    silent segment's no-energy level (``-inf``) is left out of the histogram
     and of both, with one notice counting them (:func:`level_histogram`).
 
     Every level in the result is dB re ``ref**2`` (per Hz, since the default
@@ -1182,12 +1243,12 @@ def _probabilistic_estimate(
     pdf_matrix, mean_psd, std_psd, n_left_out, n_levels = _level_statistics(
         who, psd_segments_dB, level_edges_dB)
     _warn_no_energy_levels(who, n_left_out, n_levels)
-    energetic = psd_segments_dB[~no_energy_mask(psd_segments_dB)]
+    energetic = psd_segments_dB[~np.isinf(psd_segments_dB)]
     if energetic.size == 0:
         warnings.warn(
-            f"{who}: every segment carries no energy (the -600 dB marker of "
-            f"a silent record), so pdf is all-NaN and mean_dB is the marker. "
-            f"Check that the record holds signal.",
+            f"{who}: every segment carries no energy (a silent record), so "
+            f"pdf is all-NaN and mean_dB is -inf. Check that the record "
+            f"holds signal.",
             NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
     elif np.all(np.isnan(pdf_matrix)):
         warnings.warn(
@@ -1219,41 +1280,47 @@ def _probabilistic_estimate(
 
 
 def spectral_centroid(frequencies, weights, *, axis=-1):
-    """The ``weights``-weighted mean of ``frequencies`` (Hz):
-    ``Σ wᵢ fᵢ / Σ wᵢ``, or the plain mean of ``frequencies`` when the
-    weights sum to nothing.
+    """Return the ``weights``-weighted mean frequency ``sum(w*f) / sum(w)``, Hz.
 
-    The frequency a band-collapsing reducer pins: a 500 Hz burst weighted by
-    its energy spectrum ``|S(f)|²`` onto a 25 Hz-4 kHz axis is a map of
-    500 Hz, not of the axis midpoint.
+    The plain mean of ``frequencies`` when the weights sum to zero.
 
     Parameters
     ----------
     frequencies : array_like
-        Frequencies (Hz), 1-D.
+        Frequencies, Hz, 1-D.
     weights : array_like
-        A non-negative weight per frequency (e.g. an energy spectrum) along
-        ``axis``; every other axis is a channel with its own centroid. A
-        negative or non-finite weight is refused.
+        Non-negative finite weight per frequency along ``axis`` (an energy
+        spectrum); other axes are channels.
     axis : int, optional
-        The frequency axis of ``weights``. Default ``-1``.
+        The frequency axis of ``weights``. Default is -1.
 
     Returns
     -------
     float or ndarray
-        The centroid: a float for one channel, else one per channel (the
-        shape of ``weights`` without ``axis``).
+        The centroid, one per channel.
+
+    Raises
+    ------
+    ConfigurationError
+        ``value.negative``, ``value.not_finite``, ``value.not_a_number``;
+        without a code: weights not one per frequency.
+
+    See Also
+    --------
+    welch : An energy spectrum to weight by.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.acoustic_signal import spectral_centroid
+    >>> float(spectral_centroid(np.array([100.0, 200.0, 300.0]), np.array([0.0, 1.0, 1.0])))
+    250.0
     """
     band = np.atleast_1d(np.asarray(frequencies, dtype=float))
     w = np.atleast_1d(np.asarray(weights, dtype=float))
     require_non_negative(w, "spectral_centroid: weights",
                          hint="one finite, non-negative weight per frequency")
-    try:
-        w = np.moveaxis(w, int(axis), -1)
-    except (np.exceptions.AxisError, TypeError, ValueError) as exc:
-        raise ConfigurationError(
-            f"spectral_centroid: axis={axis!r} is not an axis of weights "
-            f"shaped {np.shape(weights)}.") from exc
+    w = np.moveaxis(w, normalize_axis(w, axis, "spectral_centroid"), -1)
     if band.ndim != 1 or w.shape[-1] != band.size:
         raise ConfigurationError(
             f"spectral_centroid: weights must hold one value per frequency "
@@ -1284,51 +1351,47 @@ def _level_edges(level_min_dB, level_max_dB, level_step_dB):
 
 
 def level_histogram(levels_dB, level_edges_dB, *, axis=0):
-    """The probability density of dB levels over ``level_edges_dB``, with
-    their mean and standard deviation: ``(pdf, mean_dB, std_dB)``.
+    """Return the probability density of dB levels with their mean and standard deviation.
 
-    Each 1-D slice of ``levels_dB`` along ``axis`` is one population (a
-    frequency's levels over the segments, as the ``probabilistic_*``
-    estimators pass it) and gets its own density column,
-    ``np.histogram(..., density=True)``: it integrates to 1 over the levels
-    inside ``[level_edges_dB[0], level_edges_dB[-1]]``, and a bin holding no level
-    is 0. A population with no level inside the window has no density at
-    all: its whole column is ``NaN``.
-    ``mean_dB`` and ``std_dB`` are taken over every level of the slice that
-    carries energy, inside the window or not.
-
-    A no-energy level — the -600 dB marker a silent segment gets from
-    :func:`~uacpy.core.acoustics.power_to_dB`, found by
-    :func:`~uacpy.core.acoustics.no_energy_mask` — is not a level: the dB
-    of zero energy is undefined, and averaging the marker in moves the
-    mean by however far the marker sits from the record. In a population
-    that carries energy those levels are left out of ``pdf``, ``mean_dB``
-    and ``std_dB``, and one ``FallbackWarning`` counts them. A population
-    whose every level is the marker carries no energy at all: its
-    ``mean_dB`` is the marker and its ``std_dB`` 0. Percentiles
-    (:func:`level_percentiles`) are order statistics and keep the marker,
-    which sorts below every level.
+    Each slice along ``axis`` is one population, ``np.histogram(...,
+    density=True)``. No-energy levels (``-inf``) are left out of all three.
 
     Parameters
     ----------
     levels_dB : array_like
-        Levels (dB); the populations run along ``axis``.
-    level_edges_dB : array_like, 1-D
-        Increasing bin edges (dB).
-    axis : int
-        The axis each population runs along.
+        Levels, dB; the populations run along ``axis``.
+    level_edges_dB : array_like
+        Bin edges, dB, 1-D, at least 2, increasing.
+    axis : int, optional
+        The axis each population runs along. Default is 0.
 
     Returns
     -------
     pdf : ndarray
-        ``(len(level_edges_dB) - 1, *other axes)``: one density column per
-        population.
+        ``(len(level_edges_dB) - 1, *other axes)``; a population with no level
+        in the window is a NaN column.
     mean_dB, std_dB : ndarray
-        The shape of ``levels_dB`` without ``axis``.
+        Over every level with energy, inside the window or not; ``-inf`` and 0
+        for an all-silent population.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: edges not 1-D, short or increasing; a scalar.
+
+    Warns
+    -----
+    FallbackWarning
+        No-energy levels left out, counted.
+
+    See Also
+    --------
+    level_percentiles : Order statistics of the same levels.
 
     Examples
     --------
     >>> import numpy as np
+    >>> from uacpy.acoustic_signal import level_histogram
     >>> pdf, mean, std = level_histogram(np.array([60.0, 61.0, 61.5, 70.0]),
     ...                                  np.arange(60.0, 64.0, 1.0))
     >>> pdf.tolist()
@@ -1357,12 +1420,15 @@ def _level_statistics(who, levels_dB, level_edges_dB, axis=0):
         raise ConfigurationError(
             f"{who}: levels_dB must have an axis to histogram "
             "along; got a scalar.")
+    axis = normalize_axis(levels, axis, who)
     moved = np.moveaxis(levels, axis, 0)
     columns = moved.reshape(moved.shape[0], -1)
-    marker = no_energy_mask(columns)
-    # A population of markers alone carries no energy and keeps them: its
-    # mean is the marker. Elsewhere the markers are not levels.
-    left_out = marker & ~marker.all(axis=0)
+    no_energy = np.isinf(columns)
+    # A population of no-energy levels alone carries no energy and keeps
+    # them: its mean is -inf and its spread 0. Elsewhere they are not
+    # levels.
+    silent = no_energy.all(axis=0)
+    left_out = no_energy & ~silent
     pdf = np.zeros((edges.size - 1, columns.shape[1]))
     for i in range(columns.shape[1]):
         # density=True over a population with no level inside the window
@@ -1374,15 +1440,20 @@ def _level_statistics(who, levels_dB, level_edges_dB, axis=0):
                                    density=True)
         pdf[:, i] = hist
     out_shape = moved.shape[1:]
-    if left_out.any():
-        kept = ~left_out
-        n_kept = kept.sum(axis=0)
-        mean = np.where(kept, columns, 0.0).sum(axis=0) / n_kept
-        std = np.sqrt(np.where(kept, (columns - mean) ** 2, 0.0).sum(axis=0)
-                      / n_kept)
-        mean, std = mean.reshape(out_shape), std.reshape(out_shape)
-    else:
-        mean, std = np.mean(levels, axis=axis), np.std(levels, axis=axis)
+    # A silent population's spread is set below: its levels less their mean
+    # are -inf - -inf, NaN, there.
+    with np.errstate(invalid='ignore'):
+        if left_out.any():
+            kept = ~left_out
+            n_kept = kept.sum(axis=0)
+            mean = np.where(kept, columns, 0.0).sum(axis=0) / n_kept
+            std = np.sqrt(np.where(kept, (columns - mean) ** 2,
+                                   0.0).sum(axis=0) / n_kept)
+            mean, std = mean.reshape(out_shape), std.reshape(out_shape)
+        else:
+            mean, std = np.mean(levels, axis=axis), np.std(levels, axis=axis)
+    if silent.any():
+        std = np.where(silent.reshape(out_shape), 0.0, std)[()]
     return (pdf.reshape((edges.size - 1,) + out_shape), mean, std,
             int(left_out.sum()), int(columns.size))
 
@@ -1393,30 +1464,45 @@ def _warn_no_energy_levels(who, n_left_out, n_levels):
     the caller counted."""
     if n_left_out:
         warnings.warn(
-            f"{who}: {n_left_out} of {n_levels} levels carry no energy (the "
-            f"-600 dB marker of silence) and are left out of pdf, mean_dB "
-            f"and std_dB, which describe the levels that carry energy.",
+            f"{who}: {n_left_out} of {n_levels} levels carry no energy "
+            f"(-inf dB, silence) and are left out of pdf, mean_dB and "
+            f"std_dB, which describe the levels that carry energy.",
             FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
 
 def level_percentiles(levels_dB, q, *, axis=0):
-    """Percentiles ``q`` (0-100) of dB levels along ``axis``:
-    :func:`numpy.percentile`, with ``q`` checked by name. What
-    :meth:`ProbabilisticSpectralEstimate.percentiles` returns from a
-    ``probabilistic_*`` estimate's ``segment_levels_dB``.
+    """Return percentiles ``q`` (0-100) of dB levels along ``axis``.
+
+    ``numpy.percentile``; a no-energy level (``-inf``) sorts below every level
+    and is kept.
 
     Parameters
     ----------
     levels_dB : array_like
-        Levels (dB).
+        Levels, dB.
     q : float or array_like
-        Percentiles, 0-100.
+        Percentiles, 0 to 100.
     axis : int, optional
-        The axis the percentiles run along. Default 0.
+        The axis the percentiles run along. Default is 0.
+
+    Returns
+    -------
+    ndarray
+        The percentiles, ``q``'s axis first.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``q`` outside 0 to 100.
+
+    See Also
+    --------
+    level_histogram : The density of the same levels.
 
     Examples
     --------
     >>> import numpy as np
+    >>> from uacpy.acoustic_signal import level_percentiles
     >>> level_percentiles(np.array([[60.0], [62.0], [70.0]]), [50, 100]).tolist()
     [[62.0], [70.0]]
     """
@@ -1425,7 +1511,15 @@ def level_percentiles(levels_dB, q, *, axis=0):
         raise ConfigurationError(
             f"level_percentiles: q must be percentiles in [0, 100]; got "
             f"{q!r}.")
-    return np.percentile(np.asarray(levels_dB, dtype=float), qs, axis=axis)
+    levels = np.asarray(levels_dB, dtype=float)
+    axis = normalize_axis(levels, axis, "level_percentiles")
+    # A percentile interpolates between its two order statistics, and
+    # beside a no-energy level (-inf) that interpolation is NaN: the
+    # percentile is -inf where the lower one is.
+    with np.errstate(invalid='ignore'):
+        out = np.percentile(levels, qs, axis=axis)
+    lower = np.percentile(levels, qs, axis=axis, method='lower')
+    return np.where(np.isneginf(lower), -np.inf, out)[()]
 
 
 #: Share of a frequency column's levels that may fall outside the histogram
@@ -1451,7 +1545,7 @@ def _warn_levels_outside_window(who, columns, freqs, level_edges_dB):
     outside = np.full(len(columns), np.nan)
     for i, col in enumerate(columns):
         col = np.asarray(col)
-        col = col[np.isfinite(col) & ~no_energy_mask(col)]
+        col = col[np.isfinite(col)]
         if col.size:
             outside[i] = np.mean((col < lo) | (col > hi))
     lossy = np.flatnonzero(outside > _LEVELS_OUTSIDE_WARN_FRACTION)
@@ -1476,72 +1570,84 @@ def probabilistic_welch(
         nperseg=None,
         noverlap=None, detrend="constant", window=None, freq_min=None, freq_max=None,
         integration_time=None, ref=REFERENCE_PRESSURE_WATER, axis=None):
-    """Probability density of Welch levels, in dB re ref²/Hz or ref² (1 µPa).
+    """Return the probability density of Welch levels per frequency, dB re ``ref**2``/Hz or ``ref**2``.
 
-    The McNamara & Buland (2004) soundscape statistic: a Welch
-    estimate per time segment, histogrammed per frequency, so a month of
-    recording reads as a distribution rather than as one averaged line. The
-    defaults — 1 s segments overlapping 50 %, 1 dB level bins over 0-150 dB,
-    and :func:`welch`'s 8192-sample ``nperseg`` — are uacpy guidance.
-
-    ``mean_dB`` is the mean of the segments' dB levels, which on noise sits
-    below the power mean :func:`welch` returns: a segment's estimate is the
-    average of ``L`` looks, each exponentially distributed, so it is
-    gamma-distributed with shape ``L`` (Abraham, *Underwater Acoustic Signal
-    Processing*, 2019, §7.3.6 and §9.3.2), whose mean dB level is
-    ``(10/ln10)·(ψ(L) − ln L)`` from the dB of its mean — the full
-    ``10·γ/ln10`` = 2.51 dB for one look, as at the defaults for any
-    ``sample_rate`` up to 8192 Hz (measured on white noise: 2.49 dB at
-    8 kHz, 0.23 dB at 48 kHz with ten looks).
+    Welch estimates per time segment (``nfft = nperseg``, mean),
+    histogrammed (McNamara & Buland 2004).
 
     Parameters
     ----------
     data : array_like or list of array_like
-        Pressure record (Pa) with time along ``axis``, or a list of 1-D
-        records of different lengths; every channel and record goes into the
-        one histogram.
+        Pressure, Pa, time along ``axis``, or a list of 1-D records, pooled.
     sample_rate : float
-        Sample rate (Hz).
-    scaling, nperseg, noverlap, detrend, window, freq_min, freq_max, integration_time
-        As on :func:`welch`, with the time segment in place of the record:
-        unset, ``nperseg`` is 8192 samples or the whole time segment when
-        that is shorter; a given ``nperseg`` longer than the time segment,
-        or a ``noverlap`` outside 0 to ``nperseg - 1``, is refused. Each time
-        segment's estimate is :func:`scipy.signal.welch` with no
-        zero-padding (``nfft = nperseg``) and the mean of its periodograms
-        (``average='mean'``); :func:`welch`'s ``nfft`` and ``average`` are
-        not taken here.
+        Sample rate, Hz.
+    scaling : {'density', 'spectrum'}, optional
+        As on :func:`welch`. Default is ``'density'``.
     segment_duration : float, optional
-        Seconds per time segment — the interval each sample of the histogram
-        describes.
+        Time segment, s, at least one sample. Default is 1.0.
     segment_overlap_percent : float, optional
-        How far consecutive time segments overlap, in percent, from 0 up to,
-        not including, 100.
+        Segment overlap, percent, 0 to under 100. Default is 50.
     level_step_dB : float, optional
-        Height of one level bin, in dB.
-    level_min_dB, level_max_dB : float, optional
-        The level window the histogram covers; levels outside it are absent
-        from ``pdf`` but counted in ``mean_dB`` / ``std_dB``. A silent
-        segment's no-energy level is left out of all three, with one notice
-        counting them (:func:`level_histogram`). Each
-        ``pdf`` column is normalised over the levels inside the window, so
-        a warning names any frequency losing more than 5 % of its levels.
+        Level bin height, dB. Default is 1.0.
+    level_min_dB : float, optional
+        Histogram floor, dB, finite, below ``level_max_dB``. Default is 0.
+    level_max_dB : float, optional
+        Histogram ceiling, dB. Default is 150.
+    nperseg : int, optional
+        Welch segment length. Default is None: 8192, capped at a time
+        segment.
+    noverlap : int, optional
+        As on :func:`welch`. Default is None.
+    detrend : str, callable or bool, optional
+        As on :func:`welch`. Default is ``'constant'``.
+    window : str, optional
+        As on :func:`welch`. Default is None: per ``scaling``.
+    freq_min, freq_max : float, optional
+        Frequencies reported, Hz. Default is None: 0 and Nyquist.
+    integration_time : float, optional
+        Record seconds used, from the start. Default is None: all.
     ref : float, optional
-        Reference pressure the dB levels are stated against (1 µPa in Pa by
-        default), carried on the result so a plot cannot assume another.
+        Level reference pressure, Pa. Default is 1e-06.
     axis : int, optional
-        The time axis of a multichannel ``data``, as on :func:`welch`;
-        every channel's segments go into the one histogram. A list of 1-D
-        records is also accepted.
+        Time axis; a 2-D ``(n_samples, n_channels)`` array is refused without
+        ``axis=0``. Default is None: the last axis.
 
     Returns
     -------
     ProbabilisticSpectralEstimate
-        ``(frequencies, level_edges_dB, pdf)`` carrying ``.mean_dB``,
-        ``.std_dB`` and the descriptors; ``.plot()`` draws the histogram.
-        A ``pdf`` bin no segment fell in is 0 (``pdf[:, i].sum() *
-        level_step_dB == 1``); a frequency with no level inside the window
-        is a ``NaN`` column. ``.plot()`` draws empty bins blank.
+        ``(frequencies, level_edges_dB, pdf)`` with ``mean_dB``, ``std_dB``
+        and the descriptors.
+
+    Raises
+    ------
+    ConfigurationError
+        ``signal.not_an_array``, ``signal.empty``, ``signal.not_finite``,
+        ``axis.ambiguous``, ``array_axis.not_an_integer``,
+        ``array_axis.out_of_range``, ``value.not_positive``,
+        ``value.not_finite``, ``value.not_a_number``; without a code: those of
+        :func:`welch`, a bad level window, segment or overlap, a record shorter
+        than a segment, a list element not 1-D.
+
+    Warns
+    -----
+    NumericsWarning
+        A silent record; no level in the window; over 5 % of a frequency's
+        levels outside it.
+    FallbackWarning
+        No-energy levels left out, counted.
+
+    See Also
+    --------
+    welch : The averaged estimate.
+    probabilistic_constant_q : Single constant-Q frames.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> noise = np.random.default_rng(0).standard_normal(20000)
+    >>> sig.probabilistic_welch(noise, 1000.0, nperseg=256).pdf.shape
+    (150, 129)
     """
     _require_bin_scaling(scaling, "probabilistic_welch")
     return _probabilistic_estimate(
@@ -1558,55 +1664,82 @@ def probabilistic_constant_q(
         bins_per_octave=24, window="hann", level_step_dB=1.0, level_min_dB=0,
         level_max_dB=150, integration_time=None, ref=REFERENCE_PRESSURE_WATER,
         axis=None):
-    """Probability density of constant-Q levels, in dB re ref²/Hz or ref² (1 µPa).
+    """Return the probability density of constant-Q levels, dB re ``ref**2``/Hz or ``ref**2``.
 
-    The constant-Q analogue of a PPSD, and a different population from it:
-    each sample here is a *single unaveraged frame*, where the Welch histogram
-    samples an average over a whole time segment. Its spread is therefore
-    wider. On Gaussian noise, whose frame power is exponentially distributed
-    (Abraham, *Underwater Acoustic Signal Processing*, 2019, §7.3.6),
-    ``mean_dB`` sits ``10·γ/ln10`` = 2.51 dB below the power mean
-    :func:`constant_q` returns from the same record; a steady tone, whose
-    frame power is the same in every frame (§7.5.1's deterministic signal),
-    shows no offset (measured at 8 kHz over 20 s: 2.48 dB on white noise,
-    0.00 dB at a 1 kHz tone's bin).
+    Each sample is one unaveraged kernel frame, a quarter kernel apart.
 
     Parameters
     ----------
     data : array_like or list of array_like
-        Pressure record (Pa) with time along ``axis``, or a list of 1-D
-        records of different lengths; every channel and record goes into the
-        one histogram.
+        Pressure, Pa, time along ``axis``, or a list of 1-D records, pooled.
     sample_rate : float
-        Sample rate (Hz).
-    scaling, freq_min, freq_max, bins_per_octave, window, integration_time
-        As on :func:`constant_q`. There is no ``segment_duration`` or
-        ``segment_overlap_percent`` here: a constant-Q histogram samples single kernel
-        frames, whose length is set per bin by Q, not time segments a caller
-        cuts. There is no ``hop`` either: every bin steps by a quarter of its
-        own kernel, so every sample carries equal weight in the histogram.
+        Sample rate, Hz.
+    scaling : {'density', 'spectrum'}, optional
+        As on :func:`constant_q`. Default is ``'density'``.
+    freq_min : float, optional
+        First bin centre, Hz. Default is 20.0.
+    freq_max : float, optional
+        Last bin centre, Hz, at most Nyquist. Default is None: the last bin
+        whose image leaks under 0.01 dB into a tone.
+    bins_per_octave : int, optional
+        Bins per octave, which fixes Q. Default is 24.
+    window : str, optional
+        Kernel taper; None is ``'hann'``. Default is ``'hann'``.
     level_step_dB : float, optional
-        Height of one level bin, in dB.
-    level_min_dB, level_max_dB : float, optional
-        The level window the histogram covers; levels outside it are absent
-        from ``pdf`` but counted in ``mean_dB`` / ``std_dB``. A silent
-        segment's no-energy level is left out of all three, with one notice
-        counting them (:func:`level_histogram`). Each
-        ``pdf`` column is normalised over the levels inside the window, so
-        a warning names any frequency losing more than 5 % of its levels.
+        Level bin height, dB. Default is 1.0.
+    level_min_dB : float, optional
+        Histogram floor, dB, finite, below ``level_max_dB``. Default is 0.
+    level_max_dB : float, optional
+        Histogram ceiling, dB. Default is 150.
+    integration_time : float, optional
+        Record seconds used, from the start. Default is None: all.
     ref : float, optional
-        Reference pressure the dB levels are stated against (1 µPa in Pa by
-        default), carried on the result so a plot cannot assume another.
-
+        Level reference pressure, Pa. Default is 1e-06.
     axis : int, optional
-        The time axis, as on :func:`welch`.
+        Time axis; a 2-D ``(n_samples, n_channels)`` array is refused without
+        ``axis=0``. Default is None: the last axis.
 
     Returns
     -------
     ProbabilisticSpectralEstimate
-        ``(frequencies, level_edges_dB, pdf)`` with ``.segment_duration = None`` —
-        each sample is one kernel frame, whose length is per bin rather than
-        one duration for the whole estimate.
+        ``(frequencies, level_edges_dB, pdf)`` with ``mean_dB``, ``std_dB``
+        and the descriptors. ``segment_duration`` and ``segment_levels_dB`` are None.
+
+    Raises
+    ------
+    ConfigurationError
+        ``signal.complex``, ``signal.wrong_dimension``,
+        ``frequency.above_nyquist``, ``signal.not_an_array``, ``signal.empty``, ``signal.not_finite``,
+        ``axis.ambiguous``, ``array_axis.not_an_integer``,
+        ``array_axis.out_of_range``, ``value.not_positive``,
+        ``value.not_finite``, ``value.not_a_number``; without a code: the refusals of
+        :func:`constant_q`, the level window not finite and increasing.
+
+    Warns
+    -----
+    NumericsWarning
+        Bins near Nyquist whose image raises a tone's level, named; low bins
+        longer than the record, dropped or read short.
+    NumericsWarning
+        A silent record; no level in the window; over 5 % of a frequency's
+        levels outside it.
+    FallbackWarning
+        No-energy levels left out, counted.
+
+    See Also
+    --------
+    constant_q : The averaged estimate.
+    probabilistic_welch : Averaged time segments.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> noise = np.random.default_rng(0).standard_normal(20000)
+    >>> p = sig.probabilistic_constant_q(noise, fs, freq_min=50.0)
+    >>> p.method, p.segment_duration
+    ('constant_q', None)
     """
     _require_bin_scaling(scaling, "probabilistic_constant_q")
     return _probabilistic_estimate(
@@ -1623,55 +1756,85 @@ def probabilistic_sound_exposure(
         nperseg=None, batch_size=None, freq_min=8.9125, freq_max=22387,
         integration_time=None, ref=REFERENCE_PRESSURE_WATER, axis=None,
         weighting=None):
-    """Probability density of sound exposure levels, in dB re ref²·s (1 µPa²·s) per band.
+    """Return the probability density of band exposure levels, dB re ``ref**2``·s per band.
 
-    How a monitoring record reports what a day of piling or a week of
-    passages delivered, rather than what its loudest minute did: each sample
-    is ONE ``segment_duration`` segment's energy, so the level axis moves with
-    that duration: doubling it adds 3.01 dB to the energy each sample
-    integrates. ``mean_dB`` moves slightly more than that — measured +3.07 to
-    +3.11 dB — because it is a mean of logs, and a longer segment averages
-    more Welch segments and so carries less of that bias.
+    Each sample is one segment's energy: levels rise 3.01 dB per doubling
+    of ``segment_duration``.
 
     Parameters
     ----------
     data : array_like or list of array_like
-        Pressure record (Pa) with time along ``axis``, or a list of 1-D
-        records of different lengths; every channel and record goes into the
-        one histogram.
+        Pressure, Pa, time along ``axis``, or a list of 1-D records, pooled.
     sample_rate : float
-        Sample rate (Hz).
-    band_type, n_bands, nperseg, batch_size, freq_min, freq_max, integration_time, weighting
-        As on :func:`sound_exposure`, which also explains why there is no
-        window, overlap, detrending or averaging to set.
+        Sample rate, Hz.
     segment_duration : float, optional
-        Seconds per time segment — here, the record each exposure integrates,
-        which is why the level axis moves with it.
+        Time segment, s, at least one sample. Default is 1.0.
     segment_overlap_percent : float, optional
-        How far consecutive time segments overlap, in percent, from 0 up to,
-        not including, 100.
+        Segment overlap, percent, 0 to under 100. Default is 50.
     level_step_dB : float, optional
-        Height of one level bin, in dB.
-    level_min_dB, level_max_dB : float, optional
-        The level window the histogram covers; levels outside it are absent
-        from ``pdf`` but counted in ``mean_dB`` / ``std_dB``. A silent
-        segment's no-energy level is left out of all three, with one notice
-        counting them (:func:`level_histogram`). Each
-        ``pdf`` column is normalised over the levels inside the window, so
-        a warning names any frequency losing more than 5 % of its levels.
+        Level bin height, dB. Default is 1.0.
+    level_min_dB : float, optional
+        Histogram floor, dB, finite, below ``level_max_dB``. Default is 0.
+    level_max_dB : float, optional
+        Histogram ceiling, dB. Default is 150.
+    band_type : {'decidecade', 'octave', 'linear'}, optional
+        As on :func:`sound_exposure`. Default is ``'decidecade'``.
+    n_bands : int, optional
+        As on :func:`sound_exposure`. Default is None.
+    nperseg : int, optional
+        As on :func:`sound_exposure`. Default is None: ``sample_rate``.
+    batch_size : int, optional
+        As on :func:`sound_exposure`. Default is None: whole segments.
+    freq_min : float, optional
+        As on :func:`sound_exposure`. Default is 8.9125.
+    freq_max : float, optional
+        As on :func:`sound_exposure`. Default is 22387.
+    integration_time : float, optional
+        Record seconds used, from the start. Default is None: all.
     ref : float, optional
-        Reference pressure the dB levels are stated against (1 µPa in Pa by
-        default), carried on the result so a plot cannot assume another.
-
+        Level reference pressure, Pa. Default is 1e-06.
     axis : int, optional
-        The time axis of a multichannel ``data``, as on :func:`welch`;
-        every channel's segments go into the one histogram.
+        Time axis; a 2-D ``(n_samples, n_channels)`` array is refused without
+        ``axis=0``. Default is None: the last axis.
+    weighting : str, callable or (array_like, array_like), optional
+        As on :func:`sound_exposure`. Default is None: unweighted.
 
     Returns
     -------
     ProbabilisticSpectralEstimate
-        ``(frequencies, level_edges_dB, pdf)`` carrying ``.bands`` and the
-        descriptors; ``.plot()`` draws the histogram.
+        ``(frequencies, level_edges_dB, pdf)`` with ``mean_dB``, ``std_dB``
+        and the descriptors.
+
+    Raises
+    ------
+    ConfigurationError
+        ``signal.complex``, ``signal.not_an_array``, ``signal.empty``, ``signal.not_finite``,
+        ``axis.ambiguous``, ``array_axis.not_an_integer``,
+        ``array_axis.out_of_range``, ``value.not_positive``,
+        ``value.not_finite``, ``value.not_a_number``; without a code:
+        those of :func:`sound_exposure`;
+        a bad level window, segment or overlap, a record shorter
+        than a segment, a list element not 1-D.
+
+    Warns
+    -----
+    FallbackWarning
+        As on :func:`sound_exposure` and :func:`probabilistic_welch`.
+    NumericsWarning
+        As on :func:`sound_exposure` and :func:`probabilistic_welch`.
+
+    See Also
+    --------
+    sound_exposure : The total exposure.
+    probabilistic_welch : The same for a PSD.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> noise = np.random.default_rng(0).standard_normal(20000)
+    >>> sig.probabilistic_sound_exposure(noise, 1000.0).pdf.shape
+    (150, 17)
     """
     _check_band_type(band_type, "probabilistic_sound_exposure")
     _check_n_bands(band_type, n_bands, "probabilistic_sound_exposure")

@@ -80,17 +80,14 @@ def _carriers(name):
             Receiver(depths=[20.0, 50.0], ranges=[200.0, 400.0]))
 
 
-def _mode_kwargs(mode, model):
-    """A TIME_SERIES run's pulse and a 1 s record, unless the engine's own
-    knob fixes the record."""
+def _mode_kwargs(mode):
+    """A TIME_SERIES run's pulse and a 1 s record."""
     if mode != RunMode.TIME_SERIES:
         return {}
     n = np.arange(64)
-    record = ({} if model._record_knob() is not None
-              else dict(output_duration=1.0))
     return dict(source_waveform=np.hanning(64)
                 * np.sin(2 * np.pi * 100.0 * n / 800.0),
-                sample_rate=800.0, **record)
+                sample_rate=800.0, output_duration=1.0)
 
 
 def _floor_warnings(call, *args, **kwargs):
@@ -104,8 +101,11 @@ def _floor_warnings(call, *args, **kwargs):
 def _example_floor_warnings(name, mode, **knobs):
     model = build_engine(name, **{**_EXTRA_KNOBS.get(name, {}), **knobs})
     env, src, rcv = _carriers(name)
+    if mode == RunMode.TIME_SERIES:
+        # The pulse states the band.
+        src = Source(depths=src.depths)
     return _floor_warnings(model.run_settings, env, src, rcv, mode,
-                           **_mode_kwargs(mode, model))
+                           **_mode_kwargs(mode))
 
 
 def _munk():

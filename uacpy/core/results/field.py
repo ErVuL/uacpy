@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import warnings
 import numpy as np
-from typing import Optional, Dict, Any, List, Tuple, TYPE_CHECKING, Union
+from types import MappingProxyType
+from typing import (Optional, Dict, Any, List, Mapping, Tuple, TYPE_CHECKING,
+                    Union)
 
 from uacpy.core._validate import (
     UNIFORM_STEP_RTOL, location_follows_transect, require_finite,
-    reject_complex, steps_are_uniform,
+    require_positive_finite_scalar, reject_complex, steps_are_uniform,
 )
 from uacpy.core._weighting_inputs import (
     warn_in_air_group_in_water, warn_table_leaves_energy_out,
@@ -21,12 +23,14 @@ from uacpy.acoustic_signal._synthesis import (record_samples,
 from uacpy.core.constants import (DEFAULT_SOUND_SPEED,
                                   REFERENCE_PRESSURE_WATER)
 from uacpy.core.exceptions import (
-    ConfigurationError, FallbackWarning, NumericsWarning,
+    ConfigurationError, FallbackWarning, NumericsWarning, UnavailableViewError,
 )
 from uacpy.core._plotting import plotter
-from uacpy.core._grid import (INTERP_METHODS, coarse_axes, nearest_index_on_axis,
+from uacpy.core._grid import (INTERP_METHODS, axis_match_tolerance,
+                              coarse_axes, nearest_index_on_axis,
                               collapse_axis, finite_scalar_label,
-                              quarter_wavelength, _resample_depth_range)
+                              off_axis_notice, quarter_wavelength,
+                              _resample_depth_range)
 from uacpy.core.bathymetry import mask_below_seafloor
 from uacpy.core.environment import Bathymetry, Environment
 from uacpy.core._warn_frames import USER_FRAME_SKIP
@@ -45,8 +49,7 @@ from uacpy.core._export import (GLOBAL_ATTRS_KEY, _from_json, _to_json,
                                 join_complex, read_only, require_extra,
                                 untagged_array)
 from uacpy.core.results._base import (Result, _integer_index,
-                                     _window_pair, axis_match_tolerance,
-                                     coordinate_axis)
+                                     _window_pair, coordinate_axis)
 from uacpy.core._repr import build, qty
 from uacpy.core.results.speeds import SoundSpeeds
 
@@ -91,62 +94,71 @@ _SAID_UNTAGGED_ARRAY: set = set()
 #: phase reference.
 SHD_FILE_BACKEND = 'shd file'
 
-#: The unit of a received spectrum: :meth:`Field.to_transfer_function` of a
-#: received pressure trace, source spectrum × channel transfer function, a
-#: density in Pa per hertz.
-_RECEIVED_SPECTRUM_UNIT = 'Pa·s'
+#: The remediation of a component refused where pressure is required, by
+#: its family. A velocity component is a linear field like a pressure, so
+#: its own received signal is synthesised from it. An intensity is a
+#: product of pressure and velocity, real, and no pressure metric applies
+#: to it; an active intensity has a time-domain form, the mean of
+#: ``p(t)·v(t)``, while a reactive one exists only in the frequency domain,
+#: so its remediation names that route and not the time average, which is
+#: the active intensity.
+_COMPONENT_REMEDIES: Mapping[str, str] = MappingProxyType({
+    'velocity': ("Take it from the pressure Field. A velocity component's "
+                 "received signal is Field.synthesize_time_series of it, "
+                 "which keeps the kind and unit "
+                 "(VectorField.synthesize_time_series for every component "
+                 "of a vector)."),
+    'intensity': ("Take it from the pressure Field; a pressure metric does "
+                  "not apply to an intensity. The time-domain intensity "
+                  "comes from a VectorField of traces: "
+                  "VectorField.intensity(average='time')."),
+    'reactive_intensity': (
+        "Take it from the pressure Field; a pressure metric does not apply "
+        "to an intensity. A reactive intensity exists only in the frequency "
+        "domain: VectorField.reactive_intensity() of a frequency-domain "
+        "vector gives it. The time average of p(t)·v(t) is the active "
+        "intensity, not the reactive one."),
+})
 
 
-def _received_spectrum_refusal(who: str, why: str) -> str:
-    """The message refusing a received spectrum (unit ``'Pa·s'``) where a
-    propagation loss is assumed; ``why`` says what the call would make of
-    it."""
-    return (f"{who}: this field is a received spectrum (unit 'Pa·s', the "
-            f"transform of a received pressure trace: source spectrum × "
-            f"channel transfer function), not a transmission loss, so "
-            f"{why}. Its level in dB is field.plot(value='dB'), or "
-            f"20*np.log10(abs(field.data)) as an array.")
-
-
-def _refuse_component_kind(field: "Field", who: str, what: str, *,
-                           velocity_remedy: str = '') -> None:
-    """Refuse ``field`` when it is a component of a particle velocity or an
-    intensity (:data:`~uacpy.core.results.quantities.COMPONENT_KINDS`):
-    ``what``, the result ``who`` makes, is defined on pressure, and made
-    from one of those it would read the component's values as pressure.
-    Every other kind meets the refusals each method already makes of it.
-
-    The remediation is the family's. A velocity component is a linear
-    field like a pressure, so its own received signal is synthesised from
-    it, and ``velocity_remedy`` opens that remediation with the call's own
-    way out. An intensity is a product of pressure and velocity, real, and
-    no pressure metric applies to it. An active intensity has a time-domain
-    form, the mean of ``p(t)·v(t)``; a reactive one exists only in the
-    frequency domain, so its remediation names that route and not the time
-    average, which is the active intensity."""
-    if field.kind not in _quantities.COMPONENT_KINDS:
-        return
-    raise ConfigurationError(
-        f"{who}: {what} is defined on pressure; this Field is "
-        f"kind={field.kind!r}, a component of a particle velocity or an "
-        f"intensity, and the result would read its values as pressure.",
-        remediation=(
-            (f"{velocity_remedy} " if velocity_remedy else "")
-            + "Take it from the pressure Field. A velocity component's "
-              "received signal is Field.synthesize_time_series of it, which "
-              "keeps the kind and unit (VectorField.synthesize_time_series "
-              "for every component of a vector)."
-            if field.kind in _quantities.VELOCITY_KINDS else
-            "Take it from the pressure Field; a pressure metric does not "
-            "apply to an intensity. A reactive intensity exists only in the "
-            "frequency domain: VectorField.reactive_intensity() of a "
-            "frequency-domain vector gives it. The time average of "
-            "p(t)·v(t) is the active intensity, not the reactive one."
-            if field.kind in _quantities.REACTIVE_INTENSITY_KINDS else
-            "Take it from the pressure Field; a pressure metric does not "
-            "apply to an intensity. The time-domain intensity comes from a "
-            "VectorField of traces: VectorField.intensity(average='time')."),
-        code='field.not_pressure', parameter='kind')
+def _family_refusal(spec, velocity_remedy: str,
+                    spectrum_remedy: str = '') -> Tuple[str, str]:
+    """``(what the kind is, how to get the call's result instead)`` for a
+    Field of the registered quantity ``spec`` refused where pressure is
+    required (:meth:`Field._require_family`), both by its family: a
+    component of a velocity or an intensity (``velocity_remedy`` opening a
+    velocity's remediation with the call's own way out), a quantity of the
+    medium record, the length, direction or energy density of a vector, a
+    received spectrum (``spectrum_remedy``, the call's own way out, in
+    place of the transfer function's route), or any other quantity."""
+    if (spec.family in _quantities._FLOW_FAMILIES
+            and spec.component is not None):
+        remedy = _COMPONENT_REMEDIES[spec.family]
+        if spec.family == 'velocity' and velocity_remedy:
+            remedy = f"{velocity_remedy} {remedy}"
+        return ("a component of a particle velocity or an intensity",
+                remedy)
+    if spec.family in _quantities._MEDIUM_FAMILIES:
+        return ("a velocity in pressure units (ρc·v), a specific impedance "
+                "(p/v) or a characteristic impedance (ρc) of a vector",
+                "Take it from the pressure Field; ρc·v is a particle "
+                "velocity scaled by the medium, not a pressure a pressure "
+                "metric applies to.")
+    if spec.family in (_quantities._FLOW_FAMILIES
+                       + _quantities._DERIVED_FAMILIES):
+        return ("the length, direction or energy density of a vector",
+                "Take it from the pressure Field; a pressure metric does "
+                "not apply to a quantity a VectorField method returns.")
+    if spec.family == 'received_spectrum':
+        return ("a received spectrum (the transform of a received pressure "
+                "trace: source spectrum × channel transfer function), not "
+                "a transfer function H",
+                spectrum_remedy or (
+                    "Take it of the transfer function H(f) the run "
+                    "returned; the transform of an impulse response, "
+                    "impulse_response(...).to_transfer_function(), is H."))
+    return (f"a quantity other than pressure ({_trace_quantity(spec.name)})",
+            "Take it from the pressure Field the model returns.")
 
 
 def _trace_quantity(kind: str) -> str:
@@ -160,113 +172,124 @@ def _trace_quantity(kind: str) -> str:
 
 
 class Field(Result):
-    """Generic gridded result. One container for every spatially or
-    spectrally gridded uacpy output.
+    """Gridded result: one container for every spatially or spectrally gridded output.
 
-    The dtype of :attr:`data` plus the keys in :attr:`coords` tell you
-    what the field represents:
+    The axes are the keys of ``coords``, in ``data``'s axis order; :attr:`kind`
+    and :attr:`unit`, set at construction, say what the values are, and every
+    Field derived from this one inherits them.
 
-    =========================  ================================  =====================================
-    dtype                      ``coords`` keys                    Physical meaning
-    =========================  ================================  =====================================
-    complex                    ``{depth, range}``                Narrowband pressure ``p(d, r)``
-    real                       ``{depth, range}``                TL in dB
-    complex                    ``{depth, range, frequency}``     Broadband ``H(d, r, f)``
-    real                       ``{depth, range, time}``          Time-domain ``p(d, r, t)``
-    real                       ``{time}``                        Single-point trace
-    complex                    ``{source_depth, depth, range}``  Multi-source complex pressure (``.kind == 'pressure'``; ``.dB`` derives dB)
-    =========================  ================================  =====================================
+    Parameters
+    ----------
+    data : array_like
+        The values, shaped as the ``coords`` sizes in their order; copied.
+    coords : dict of str to array_like
+        Axis name to 1-D real finite labels: ``depth`` and ``source_depth``
+        (m, positive down), ``range`` (m), ``frequency`` (Hz), ``time`` (s).
+    pinned : dict of str to float, optional
+        The label of each axis a slice dropped, in its units; never also an
+        axis. Default is None.
+    aux_coords : dict, optional
+        ``name -> (axis, labels)``: real labels along an axis, NaN where
+        unknown, as a receiver line's ``receiver_depth``. Default is None.
+    kind : str, optional
+        The quantity, a name of the ``quantities`` registry (``'level'``,
+        ``'reverberation'``, ...). Default is None: ``'pressure'``.
+    unit : str, optional
+        The unit of ``data``, one registered for ``kind``. Default is None:
+        read off the storage, as :attr:`unit` says.
+    coherent : bool, optional
+        Whether a pressure field is a coherent sum over paths. Default is None:
+        decided from the storage, as :attr:`coherent` says.
+    reference : float, optional
+        The linear value 0 dB refers to (:attr:`reference`). Default is None.
+    reference_unit : str, optional
+        The unit of ``reference``. Default is None.
+    speeds : SoundSpeeds, optional
+        The medium's named speeds the syntheses place records by. Default is
+        None.
+    synthesis_floor : int, optional
+        The time-sample count of the producer's own transform; a real count
+        is rounded up. Default is None.
+    band : (float, float), optional
+        The ``(low, high)`` band (Hz) the field stands for. Default is None.
+    synthesis_window : str, optional
+        The band window a trace was synthesised through. Default is None.
+    no_mode_bins : sequence of int, optional
+        Indices on the ``frequency`` axis where a normal-mode binary found no
+        mode. Default is None.
+    sonar_budget : dict, optional
+        The budget of a signal-excess map, as ``SonarBudget.to_dict()``
+        writes it. Default is None.
+    sigma_dB : float, optional
+        The fluctuation spread (dB) of a detection-probability map. Default is
+        None.
+    weighting : str, optional
+        The frequency weighting of an exposure map. Default is None.
+    track_events : int, optional
+        The number of events a track sum added. Default is None.
+    reduction_speed : float, optional
+        The speed (m/s, positive, finite) a reduced ``time`` axis is reduced
+        by. Default is None.
+    removed_delay : dict, optional
+        ``{'delay': s, 'sound_speed': m/s or None}`` taken out of ``H(f)``.
+        Default is None.
+    superposed_sources : dict, optional
+        ``{'depths': [...], 'weights': [...], 'coherent': bool}`` of a
+        :meth:`superpose` sum. Default is None.
+    resampled : str, optional
+        The method of the :meth:`resample_to` that made the grid. Default is
+        None.
+    sample_rate : float, optional
+        Rate (Hz) of the record a received spectrum came from; required there,
+        refused on any other kind. Default is None.
+    **kwargs
+        The identity keywords of :class:`~uacpy.Result` (``model``,
+        ``frequencies``, ``source_depths``, ``metadata``, ...).
 
-    ``data.shape`` matches the insertion order of :attr:`coords`, which
-    **is** the axis order — reordering ``coords`` after construction
-    desynchronises it from ``data``. The canonical order is
-    ``source_depth → depth → range → frequency`` (or ``time``).
+    Attributes
+    ----------
+    data : ndarray
+        The payload, writeable: ``field.data *= k`` rescales the field.
+    coords : dict of str to ndarray
+        The axes, in the order of ``data``'s axes; reordering them breaks it.
+    pinned : dict of str to float
+        Every label a slice or reduction dropped; derived Fields inherit it.
+    aux_coords : dict
+        ``name -> (axis, labels)``, narrowed and dropped with their axis.
 
-    Axis units and signs: ``depth`` and ``source_depth`` in metres below
-    the sea surface (positive down, as in the ``.env`` sound-speed profile
-    every wrapped model reads), ``range`` in metres from the source,
-    ``time`` in seconds, ``frequency`` in Hz.
+    Raises
+    ------
+    ConfigurationError
+        ``metadata.restates_field`` (``metadata`` holding a quantity,
+        synthesis, derivation or identity attribute), ``field.no_sample_rate``
+        (``sample_rate`` missing on a received spectrum or given on another
+        kind), ``value.complex`` and ``value.not_finite`` (``coords``),
+        ``value.not_finite``, ``value.not_positive`` and ``value.not_a_number``
+        (``sample_rate``); without a code, ``coords`` not a dict of 1-D arrays,
+        a ``data`` shape other than theirs, a pinned name that is an axis, an
+        unknown ``kind`` or ``unit``, a malformed ``aux_coords``, ``band``,
+        ``no_mode_bins``, ``speeds``, ``removed_delay`` or
+        ``superposed_sources``, a ``reduction_speed`` not positive and finite,
+        and the refusals of :class:`~uacpy.Result`.
 
-    What the numbers are — the quantity and its unit — is given by
-    ``kind=`` and ``unit=`` at construction (``Field(data=…, coords=…,
-    kind='level', unit='dB')``), one of the names registered in
-    :mod:`uacpy.core.results.quantities`. They are attributes of the Field,
-    with :attr:`coherent` and, for a surface in dB re one of its own values,
-    :attr:`reference` / :attr:`reference_unit`: set when the Field is built
-    and carried by :meth:`replace` to every Field derived from it, never
-    re-read from its storage. A ``metadata`` carrying one of them is refused. The unit is
-    the ``unit=`` given, or read off the table above.
+    See Also
+    --------
+    uacpy.VectorField : A pressure Field with its particle velocity.
+    uacpy.stack_fields : Fields of several sources on one ``source_depth`` axis.
+    uacpy.Result : The identity every result carries.
 
-    Auxiliary coordinates
-    ---------------------
-    :attr:`aux_coords` holds labels that run along an axis without being one:
-    ``aux_coords={'receiver_depth': ('range', depths)}`` gives each sample
-    of an irregular receiver line its depth. An entry follows its axis:
-    :meth:`window` and :meth:`reindex` narrow or widen it with the axis, and
-    a slice or reduction that drops the axis, or relabels it, drops it.
-    :meth:`to_xarray` writes each as a non-dimension coordinate.
-
-    Derivation record
-    -----------------
-    What a derivation records about how the Field was made, and a
-    reader of the Field acts on, is held as attributes:
-    :attr:`band` (the band a reducer collapsed onto one pinned
-    centroid, or the pulse band SPARC marched), :attr:`synthesis_window`
-    (the band window a trace was synthesised through),
-    :attr:`no_mode_bins` (the bins where a normal-mode model's binary
-    found no mode), :attr:`sonar_budget` (the budget a signal-excess
-    map was built with), :attr:`sigma_dB` (the fluctuation spread
-    of a detection-probability map), :attr:`weighting` (the frequency
-    weighting of an exposure map), :attr:`track_events` (how many
-    events a track sum added), :attr:`reduction_speed` (the speed a
-    reduced-time axis is reduced by), :attr:`removed_delay` (the delay
-    :meth:`remove_delay` took out of ``H(f)``), :attr:`superposed_sources`
-    (what :meth:`superpose` added) and :attr:`resampled` (the method
-    :meth:`resample_to` interpolated the field with). They are set when the
-    Field is
-    built and carried by :meth:`replace`; a ``metadata`` carrying one
-    of them (or ``window``, the synthesis window's metadata spelling)
-    is refused.
-
-    Payload and derived views
-    -------------------------
-    :attr:`data` is the payload, and it is **writeable**: the attribute is
-    the stored array itself, so ``field.data *= k`` rescales the result in
-    place. The derived views refuse that — :attr:`p` and the real branch of
-    :attr:`dB` (and of :attr:`tl`, which is ``.dB`` under the quantity's
-    name on pressure fields) hand back arrays with ``writeable=False`` —
-    but ``.p`` is a
-    view of *this same buffer*, so its read-only flag protects the accessor
-    rather than the field: a write through ``.data`` changes what ``.p`` and
-    ``.dB`` return afterwards. What the copy-on-ingest in the constructor
-    guarantees is the other direction — the stored array never aliases the
-    caller's, so mutating the array you passed in cannot reach the Field.
-
-    Slicing
-    -------
-    :meth:`at` (label) and :meth:`isel` (index) collapse a named axis
-    to a single sample. The axis is **dropped** from :attr:`coords` and
-    the selected coordinate value is recorded in :attr:`pinned`::
-
-        narrow = tf.at(frequency=200)
-        narrow.coords        # {'depth': ..., 'range': ...}
-        narrow.pinned        # {'frequency': 198.4}    nearest sample
-
-    :meth:`max` does the same for every axis at once (picking the
-    argmax of ``|data|``) — returns a scalar Field with empty
-    ``coords`` and every axis pinned.
-
-    :attr:`pinned` is therefore the record of what was dropped:
-    ``{axis_name: label}`` in that axis's own units, never an index. It
-    accumulates over successive slices and every derived Field inherits it,
-    so a consumer can always recover which cell a reduced result came from
-    — that is what the plotters put in the subtitle and what
-    :meth:`impulse_response` reads to place the record of a sliced cell. A
-    pinned value is one of the stored samples for :meth:`at` / :meth:`isel` /
-    :meth:`max`, but the *requested* value clamped into range for
-    :meth:`eval`, so a consumer must not assume it appears in any coord
-    array. Pinning ``frequency`` or ``source_depth`` also narrows the
-    identity fields ``frequencies`` / ``source_depths`` to the pinned value.
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import uacpy
+    >>> f = uacpy.Field(data=np.array([[0.1, 0.01, 0.001]], dtype=complex),
+    ...                 coords={'depth': [10.0], 'range': [100.0, 200.0, 300.0]})
+    >>> f.kind, f.unit, f.shape
+    ('pressure', 'Pa', (1, 3))
+    >>> np.round(f.dB, 1)
+    array([[20., 40., 60.]])
+    >>> f.at(range=190.0).pinned
+    {'range': 200.0}
     """
 
     #: The quantity attributes: what the data is, and how to read it. Set
@@ -317,20 +340,24 @@ class Field(Result):
         removed_delay: Optional[Dict[str, Optional[float]]] = None,
         superposed_sources: Optional[Dict[str, Any]] = None,
         resampled: Optional[str] = None,
+        sample_rate: Optional[float] = None,
         **kwargs,
     ):
         # The quantity, the synthesis inputs and the derivation record are
         # this Field's own attributes, decided here once; a metadata entry
         # naming one would be a second decider.
+        # A received spectrum's sample rate is its own attribute too.
         meta_keys = set(kwargs.get('metadata') or {})
-        carried = sorted(meta_keys & set(self._QUANTITY + self._SYNTHESIS
-                                         + self._DERIVATION))
+        carried = sorted(meta_keys & (
+            set(self._QUANTITY + self._SYNTHESIS + self._DERIVATION)
+            | ({'sample_rate'} if kind == 'received_spectrum' else set())))
         if carried:
             raise ConfigurationError(
                 f"Field: metadata carries {carried}, which are attributes "
                 f"of the Field, not metadata.",
                 remediation="Pass them as keywords: Field(..., "
-                            + ", ".join(f"{t}=..." for t in carried) + ").")
+                            + ", ".join(f"{t}=..." for t in carried) + ").",
+                code='metadata.restates_field', parameter='metadata')
         spelled = sorted(meta_keys & (set(self._METADATA_SPEEDS)
                                       | {self._METADATA_FLOOR}))
         if spelled:
@@ -347,7 +374,8 @@ class Field(Result):
                                   + ")"] if members else [])
                                 + (["synthesis_floor=..."]
                                    if self._METADATA_FLOOR in spelled
-                                   else [])) + ").")
+                                   else [])) + ").",
+                code='metadata.restates_field', parameter='metadata')
         renamed = sorted(meta_keys & set(self._METADATA_DERIVATION))
         if renamed:
             raise ConfigurationError(
@@ -356,7 +384,8 @@ class Field(Result):
                 remediation="Pass them as keywords: Field(..., "
                             + ", ".join(
                                 f"{self._METADATA_DERIVATION[t]}=..."
-                                for t in renamed) + ").")
+                                for t in renamed) + ").",
+                code='metadata.restates_field', parameter='metadata')
         if band is not None:
             band = tuple(float(v) for v in np.ravel(band))
             if len(band) != 2:
@@ -393,6 +422,31 @@ class Field(Result):
         self._superposed_sources = _superposed_record(superposed_sources)
         self._resampled = None if resampled is None else str(resampled)
         self._kind = str(kind) if kind else 'pressure'
+        # The sample rate of the record a received spectrum was transformed
+        # from tells its 0 Hz and Nyquist bins from the others, which its
+        # one-sided level weighs once (Quantity.one_sided). A trace's is
+        # read from its time axis, and no other kind has one.
+        if self._kind == 'received_spectrum':
+            if sample_rate is None:
+                raise ConfigurationError(
+                    "Field: a received spectrum states the sample rate of "
+                    "the record it was transformed from (sample_rate=, "
+                    "Hz): its level counts the 0 Hz and Nyquist bins once "
+                    "and every other bin twice.",
+                    remediation="Take it of the pressure trace with "
+                                "to_transfer_function(), which states it, "
+                                "or pass sample_rate=.",
+                    code='field.no_sample_rate', parameter='sample_rate')
+            sample_rate = require_positive_finite_scalar(
+                sample_rate, 'Field', 'sample_rate', ' Hz')
+        elif sample_rate is not None:
+            raise ConfigurationError(
+                f"Field: sample_rate= is stated by a received spectrum "
+                f"only; this field's kind is {self._kind!r}.",
+                remediation="Drop sample_rate=; a trace's sample rate is "
+                            "read from its time axis (Field.sample_rate).",
+                code='field.no_sample_rate', parameter='sample_rate')
+        self._sample_rate = sample_rate
         if not isinstance(coords, dict):
             raise ConfigurationError(
                 "Field.coords: must be a dict of axis_name → 1-D array."
@@ -558,37 +612,33 @@ class Field(Result):
     def replace(self, **changes) -> "Field":
         """A new Field like this one, with ``changes`` applied.
 
-        ``changes`` names any of ``data``, ``coords``, ``pinned``,
-        ``aux_coords``, the quantity (``kind``, ``unit``, ``coherent``,
-        ``reference``, ``reference_unit``; :meth:`_quantity`), the
-        synthesis inputs (``speeds``, ``synthesis_floor``), the derivation
-        record (:attr:`_DERIVATION`, the class doc's "Derivation record")
-        and the identity
-        fields (``model``, ``backend``, ``source_depths``, ``frequencies``,
-        ``phase_reference``, ``model_source``, ``run_mode``,
-        ``source_level_dB``, ``source_weights``, ``metadata``,
-        ``run_settings``, ``location``, ``transect``, ``date``,
-        ``data_sources``) and ``components``; everything not named carries
-        over, :attr:`components` only while the quantity's ``kind`` is
-        unchanged. The result
-        is built by the constructor, so it passes every check a new Field
-        does; ``coherent=None`` decides the coherence anew. Auxiliary
-        coordinates follow their axis: one whose axis ``coords=`` drops or
-        relabels is dropped, unless ``aux_coords=`` states the new set; so
-        do :attr:`no_mode_bins`, kept where the new ``frequency`` axis holds
-        their frequencies, unless ``no_mode_bins=`` states them.
+        Everything not named carries over, ``components`` and a received
+        spectrum's ``sample_rate`` while ``kind`` is unchanged; ``aux_coords``,
+        :attr:`no_mode_bins` and a ``location`` derived from the ``transect``
+        follow what they belong to.
 
         Parameters
         ----------
         **changes
-            The fields to change (see above).
+            Any constructor keyword, identity included, ``components`` or
+            ``sample_rate``; ``coherent=None`` decides the coherence anew.
+
+        Returns
+        -------
+        Field
+            Built by the constructor, so it passes every check a new Field does.
+
+        Raises
+        ------
+        ConfigurationError
+            A name that is no constructor keyword, and the constructor's refusals.
         """
         fields = {'data': self.data, 'coords': self.coords,
                   'pinned': self.pinned, **self.id_kwargs(),
                   **self._quantity(), 'speeds': self._speeds,
                   'synthesis_floor': self._synthesis_floor,
                   **self._derivation(),
-                  'components': None}
+                  'components': None, 'sample_rate': None}
         allowed = set(fields) | {'aux_coords'}
         unknown = sorted(set(changes) - allowed)
         if unknown:
@@ -605,6 +655,8 @@ class Field(Result):
         # objects; a derivation to another quantity starts without them.
         if 'components' not in changes and fields['kind'] == self.kind:
             fields['components'] = self.components
+        if 'sample_rate' not in changes and fields['kind'] == self.kind:
+            fields['sample_rate'] = self._sample_rate
         if 'aux_coords' not in changes:
             fields['aux_coords'] = self._aux_coords_on(fields['coords'])
         if 'no_mode_bins' not in changes:
@@ -621,9 +673,10 @@ class Field(Result):
                     reference_unit=self._reference_unit)
 
     def _derivation(self) -> dict:
-        """The derivation record (every :attr:`_DERIVATION` attribute, the
-        class doc's "Derivation record") as constructor keywords: what
-        :meth:`replace` carries to a derived Field."""
+        """The derivation record (every :attr:`_DERIVATION` attribute, the class's
+        derivation keywords from ``band`` to ``resampled``) as constructor
+        keywords: what :meth:`replace` carries to a derived Field.
+        """
         return {tag: getattr(self, f'_{tag}') for tag in self._DERIVATION}
 
     def _storage_unit(self) -> str:
@@ -665,125 +718,59 @@ class Field(Result):
 
     @property
     def kind(self) -> str:
-        """What the field physically **is** — the quantity it carries.
+        """The quantity the values are: ``'pressure'``, else the ``kind=`` given.
 
-        ``'pressure'`` by default; a producer of something else builds the
-        Field with ``kind=`` (e.g. ``'reverberation'``). This is one of three
-        independent axes, and asking the wrong one is how consumers break:
-
-        ==============  =========================  ========================
-        axis            question it answers        ask it for
-        ==============  =========================  ========================
-        ``kind``        *what* is this?            is comparing these two
-                                                   fields meaningful at all
-        ``unit``        what is it *measured in*?  is it linear or in dB
-        ``data.dtype``  how is it *stored*?        is there phase to work with
-        ==============  =========================  ========================
-
-        There is no ``Field.dtype``; ask :attr:`data` for its ``dtype``, or
-        :attr:`is_complex` for the boolean. Which way is louder takes two
-        axes: linear data is louder where ``|data|`` is larger, and for dB
-        data :func:`~uacpy.core.results.quantities.is_loss` of the kind says
-        whether less is louder (see :meth:`max`).
-
-        Transmission loss is **not** a separate kind: ``-20·log10|p|`` is the
-        same pressure field written in dB, which is the ``unit`` axis's job.
-        That is why a RAM TL field and a Kraken complex field compare — same
-        kind — while reverberation, which shares TL's representation exactly,
-        does not.
-
-        The **domain** is not a fourth axis either: it is already in
-        :attr:`coords`, as a ``'time'`` or ``'frequency'`` entry.
+        Transmission loss is pressure in dB, not a kind; the domain is the ``time``
+        or ``frequency`` axis, the storage ``data.dtype``. Whether less dB is
+        louder depends on the kind (:meth:`max`).
         """
         return self._kind
 
     @property
     def unit(self) -> str:
-        """What :attr:`data` is measured in — ``'Pa'`` or ``'dB'`` for
-        pressure (``'Pa·s'`` for a received spectrum, the transform of a
-        received pressure trace by :meth:`to_transfer_function`: source
-        spectrum × channel transfer function), a registered unit for
-        every other kind (``'m/s'`` or ``'dB'`` for a particle velocity,
-        ``'W/m²'`` or ``'dB'`` for an intensity).
+        """The unit of ``data``: ``'Pa'`` or ``'dB'`` for pressure, a registered unit for any other kind.
 
-        Decided once, when the Field is built: the ``unit=`` given, else
-        read off the storage — for pressure,
-        complex data and time-domain traces are linear pressure, real
-        frequency-domain data is a level in dB; every other kind takes its
-        first registered unit, the linear one of a velocity or an intensity
-        whatever its dtype. Every Field derived from this
-        one (a slice, :meth:`max`, :meth:`window`, a source sum) inherits it,
-        so a pressure trace sliced at one instant is still in Pa. Real linear
-        magnitudes built by hand therefore need ``unit='Pa'`` at
-        construction; untagged, a real map without a time axis is read as TL.
-
-        Which way is louder needs this **and** :attr:`kind`: for dB data,
-        :func:`~uacpy.core.results.quantities.is_loss` of the kind says whether
-        less is louder. Reading ``unit == 'dB'`` alone as a loss inverts every
-        dB level (signal excess, an ambiguity surface) — see :meth:`max`.
+        The ``unit=`` given, else read off the storage: complex or time-domain
+        pressure is ``'Pa'``, real frequency-domain pressure ``'dB'``, another kind
+        its first unit. Derived Fields inherit it.
         """
         return self._unit
 
     @property
     def reference(self) -> Optional[float]:
-        """The linear value 0 dB refers to, when this Field's dB values
-        are relative to one of its own or to a reference the caller chose —
-        ``None`` otherwise.
+        """The linear value 0 dB refers to, or None.
 
-        An ambiguity surface is in dB re its peak, and the peak is a power
-        the processor computed (a ``Covariance`` surface in the
-        covariance's unit, a trace-normalised Bartlett surface a number up
-        to 1). A sound-exposure or peak-pressure map
-        (:meth:`sound_exposure_level`, :meth:`peak_sound_pressure_level`) is
-        in dB re the ``ref`` pressure its call was given, kept here squared
-        (``ref**2`` in Pa²·s or Pa²), and its label names any ``ref`` but
-        1 µPa. Either way it is kept here, in :attr:`reference_unit`, so
-        ``reference * 10**(data / 10)`` is the linear quantity again.
-        Recorded when the Field is built and inherited by every Field derived
-        from this one, as :attr:`unit` is.
+        Set on an ambiguity surface (dB re its peak) and on exposure and peak maps
+        (``ref**2``): ``reference * 10**(data / 10)`` is the linear quantity.
+        Derived Fields inherit it.
         """
         return self._reference
 
     @property
     def reference_unit(self) -> Optional[str]:
-        """The unit :attr:`reference` is in (``'1'`` for a normalised
-        surface, ``''`` for a covariance that records no unit, ``'Pa²·s'``
-        for an exposure, ``'Pa²'`` for a peak), or ``None`` when there is
-        no reference."""
+        """The unit of :attr:`reference` (``'1'``, ``''``, ``'Pa²·s'``, ``'Pa²'``), or None without one.
+        """
         return self._reference_unit
 
     @property
     def coherent(self) -> Optional[bool]:
-        """Whether this pressure field is a coherent sum over paths — the
-        field whose TL carries interference fringes.
+        """Whether this pressure field is a coherent sum over paths, or None.
 
-        Decided once, when the Field is built, as :attr:`unit` is: the
-        producer's answer
-        (a model run stamps the ``coherent`` its ``outputs[mode]``
-        declares), else, for a frequency-domain pressure field, ``True`` when
-        it carries a :attr:`phase_reference` or came from a ``COHERENT_TL``
-        run, and ``False`` otherwise. OAST's coherent TL is stored as real dB
-        with the run mode as its only record, and a ``BROADBAND`` result
-        sliced at one frequency is the same coherent pressure under another
-        run mode, so neither the dtype nor the run mode alone answers it.
-        Every Field derived from this one (a slice, :meth:`max`,
-        :meth:`to_dB`) inherits the stored answer, except a sum that
-        drops the phase: a band average (:meth:`broadband_loss`) and an
-        incoherent :meth:`superpose` are ``False`` whatever the parent
-        states. ``None`` for a
-        time-domain trace and every snapshot of one, and for every kind
-        other than pressure, where the question does not arise.
+        The producer's answer, else True for frequency-domain pressure with a
+        ``phase_reference`` or from ``COHERENT_TL``. Inherited, but False after
+        :meth:`broadband_loss` and an incoherent :meth:`superpose`; None for traces,
+        their snapshots and other kinds.
         """
         return self._coherent
 
     @property
     def speeds(self) -> Optional[SoundSpeeds]:
-        """The named sound speeds of the medium this Field was computed in
-        (:class:`~uacpy.core.results.SoundSpeeds`): those its producer
-        stated, with ``waveguide_min`` / ``waveguide_max`` taken from
-        :attr:`run_settings` where it states none. ``None`` when neither
-        states any. :meth:`synthesize_time_series` and
-        :meth:`impulse_response` place their records with them."""
+        """The medium's named speeds (:class:`~uacpy.SoundSpeeds`), or None.
+
+        Those the producer stated, ``waveguide_min`` and ``waveguide_max`` taken
+        from ``run_settings`` where it states none; the syntheses place their
+        records by them.
+        """
         settings = self.run_settings
         waveguide = (None if settings is None
                      else getattr(settings, 'waveguide', None))
@@ -794,63 +781,49 @@ class Field(Result):
 
     @property
     def synthesis_floor(self) -> Optional[int]:
-        """The least whole number of samples covering the time-sample
-        count the producer's own transform used (mpiramS's ``Nsam``, OASP's
-        ``NX``, OASSP's ``NT``), or ``None``: a record of the run. The
-        synthesis sizes its own record from its ``sample_rate`` and the
-        frequency spacing."""
+        """The time-sample count of the producer's own transform, rounded up, or None.
+
+        mpiramS's ``Nsam``, OASP's ``NX``, OASSP's ``NT``: a record of the run; a
+        synthesis sizes its record from its own rate and the frequency spacing.
+        """
         return self._synthesis_floor
 
     @property
     def band(self) -> Optional[Tuple[float, float]]:
-        """The frequency band ``(low, high)`` in Hz the field stands for
-        where its frequency identity cannot say it: the band a reducer
-        (:meth:`broadband_loss`, :meth:`sound_exposure_level`, ...)
-        collapsed onto one pinned centroid, or the pulse band a
-        time-marching run (SPARC) marched; ``None`` otherwise. A plotter
-        captions a pinned frequency with it as a band average, so a field
-        that keeps one frequency (a sample :meth:`at` / :meth:`isel` /
-        :meth:`eval` takes off its frequency axis, :meth:`extract_tone`)
-        or states its band on a frequency axis (:meth:`to_transfer_function`)
-        carries none."""
+        """The band ``(low, high)`` in Hz the field stands for, or None.
+
+        The band a reducer collapsed onto one pinned centroid, or the pulse band
+        SPARC marched; None once one frequency is kept (:meth:`at`,
+        :meth:`extract_tone`) or the band is a frequency axis.
+        """
         return self._band
 
     @property
     def synthesis_window(self) -> Optional[str]:
-        """The spectral window the time-series synthesis applied across
-        the band of ``H(f)`` before the IFFT (``'hann'``, ``'hamming'``,
-        ``'blackman'``, ``'tukey'``), or ``None``: no window, or not a
-        synthesised trace. :meth:`to_transfer_function` warns when it is
-        set, since the spectrum it returns still carries the window."""
+        """The band window a trace was synthesised through (``'hann'``, ...), or None.
+
+        :meth:`to_transfer_function` of such a trace warns: its spectrum still
+        carries the window.
+        """
         return self._synthesis_window
 
     @property
     def no_mode_bins(self) -> Optional[Tuple[int, ...]]:
-        """The indices (sorted) of the frequency bins in which a normal-mode
-        model's binary found no mode in its phase-speed window — below its
-        first modal cut-off, outside a pinned window, or where krakenc's
-        root finder kept none (Kraken's band routes, docs/models/kraken.md
-        §7) — which the field holds as NaN, wherever they sit in the band;
-        ``None`` when there are none or the producer states none.
-        Every synthesis from the field (:meth:`synthesize_time_series` and
-        the exposure and peak maps built on it, :meth:`to_time_trace`,
-        :meth:`impulse_response`, :meth:`broadband_loss`,
-        :meth:`truncate_response`) takes those bins as zero, the empty
-        modal sum, as a ``TIME_SERIES`` run does, and names them in one
-        warning.
-        A derived field keeps the bins whose frequency its axis still holds
-        (:meth:`replace`)."""
+        """Sorted indices of the frequency bins where a normal-mode binary found no mode, or None.
+
+        Held as NaN; every synthesis takes them as zero, the empty modal sum,
+        naming them in one warning. A derived field keeps those its axis still
+        holds.
+        """
         return self._no_mode_bins
 
     @property
     def sonar_budget(self) -> Optional[Dict[str, Any]]:
-        """The sonar budget a signal-excess map was built with, as
-        ``SonarBudget.to_dict()`` writes it (``'__class__'``, ``mode`` and
-        every term, an array term as an array), carried onto the maps
-        derived from it; ``None`` on any other field.
-        ``SonarBudget.from_dict(field.sonar_budget)`` rebuilds the budget.
-        A copy, its arrays too: the field's own record cannot be edited
-        through it."""
+        """The budget a signal-excess map was built with, or None.
+
+        As ``SonarBudget.to_dict()`` writes it, carried onto the maps derived from
+        it; ``SonarBudget.from_dict(field.sonar_budget)`` rebuilds it. A copy.
+        """
         if self._sonar_budget is None:
             return None
         return {name: (value.copy() if isinstance(value, np.ndarray)
@@ -859,64 +832,56 @@ class Field(Result):
 
     @property
     def sigma_dB(self) -> Optional[float]:
-        """The fluctuation spread sigma (dB) a detection-probability map
-        was computed with
-        (:func:`~uacpy.sonar.transition_probability_field`); ``None`` on
-        any other field."""
+        """The fluctuation spread (dB) of a detection-probability map, or None.
+
+        As :func:`~uacpy.sonar.transition_probability_field` computed it.
+        """
         return self._sigma_dB
 
     @property
     def weighting(self) -> Optional[str]:
-        """The frequency weighting of an exposure map: a hearing-group
-        name, or ``'custom'`` for a function or table of the caller's
-        (:meth:`sound_exposure_level`); ``None`` when unweighted."""
+        """The frequency weighting of an exposure map, or None when unweighted.
+
+        A hearing-group name, or ``'custom'`` for a function or table.
+        """
         return self._weighting
 
     @property
     def track_events(self) -> Optional[int]:
-        """How many events :meth:`track_exposure` summed into this map,
-        whose ``range`` axis is then the receiver's closest approach to the
-        track; ``None`` on any other field."""
+        """How many events :meth:`track_exposure` summed, or None.
+
+        The ``range`` axis is then the receiver's closest approach to the track.
+        """
         return self._track_events
 
     @property
     def reduction_speed(self) -> Optional[float]:
-        """The speed ``c`` (m/s) this Field's ``time`` axis is reduced by:
-        the axis is the reduced time ``t − |r|/c``, the same for every
-        range, so a cell at range ``r`` holds absolute times ``time +
-        |r|/c`` (Jensen et al., *Computational Ocean Acoustics*,
-        sect. 8.2.1.3, eq. 8.15: each range's record starts with it).
-        ``None`` for an absolute time axis, or no time axis."""
+        """The speed ``c`` (m/s) the ``time`` axis is reduced by, or None.
+
+        The axis is ``t - |r|/c``, so a cell at range ``r`` holds the absolute
+        times ``time + |r|/c``; None for an absolute time axis, or none.
+        """
         return self._reduction_speed
 
     @property
     def removed_delay(self) -> Optional[Dict[str, Optional[float]]]:
-        """The delay :meth:`remove_delay` took out of this ``H(f)``:
-        ``{'delay': τ0, 'sound_speed': c}``, the cell at range ``r``
-        advanced by ``τ0 + r/c`` (by ``τ0`` alone when ``c`` is ``None``).
-        Every synthesis from this field (:meth:`impulse_response`,
-        :meth:`to_time_trace`, :meth:`synthesize_time_series`, the time
-        series behind :meth:`sound_exposure_level` and
-        :meth:`peak_sound_pressure_level`) puts the delay back
-        first, so its record sits on the true time. ``None`` on any other
-        field, a dB map derived from an advanced ``H(f)`` (:meth:`to_dB`, a
-        band-collapsing reducer, an incoherent :meth:`superpose`) included:
-        it holds no phase to put the delay back into. A copy: the field's
-        own record cannot be edited through it."""
+        """The delay :meth:`remove_delay` took out, ``{'delay': τ0, 'sound_speed': c}``, or None.
+
+        Range ``r`` was advanced by ``τ0 + r/c`` (``τ0`` when ``c`` is None); every
+        synthesis puts it back first. None on a dB map derived from such ``H(f)``.
+        A copy.
+        """
         record = self._removed_delay
         return None if record is None else dict(record)
 
     @property
     def superposed_sources(self) -> Optional[Dict[str, Any]]:
-        """What :meth:`superpose` added into this field: ``{'depths':
-        [...], 'weights': [...], 'coherent': bool}`` — the source depths
-        (m), the weight each was scaled by (complex for a coherent sum, the
-        magnitudes for an intensity sum) and how they were added. A run of
-        a one-depth ``Source`` with a non-unit weight records that depth
-        and weight alone. ``None`` on any other field. Written by
-        :meth:`to_dict` and :meth:`to_xarray`; the plotters caption a sum
-        of several sources by it. A copy: the field's own record cannot be
-        edited through it."""
+        """What :meth:`superpose` added, ``{'depths', 'weights', 'coherent'}``, or None.
+
+        Depths (m) and the weight of each (complex for a coherent sum, magnitudes
+        otherwise); a weighted one-depth run records its own. The plotters caption
+        by it. A copy.
+        """
         record = self._superposed_sources
         return None if record is None else {
             key: (list(value) if isinstance(value, list) else value)
@@ -924,13 +889,11 @@ class Field(Result):
 
     @property
     def resampled(self) -> Optional[str]:
-        """The interpolation method (``'linear'``, ``'nearest'``,
-        ``'cubic'``) of the latest :meth:`resample_to` that put this field on
-        its grid, carried onto every field cut or derived from it: its
-        samples are then uacpy's interpolant of the producer's, not the
-        producer's own, and :meth:`particle_velocity` refuses them. ``None``
-        on a field on the grid its producer computed; cutting one
-        (:meth:`at`, :meth:`isel`, :meth:`window`) keeps it ``None``."""
+        """The method of the latest :meth:`resample_to` that made this grid, or None.
+
+        Carried onto every field cut or derived from it, files included;
+        :meth:`particle_velocity` refuses such a field.
+        """
         return self._resampled
 
     @classmethod
@@ -957,24 +920,16 @@ class Field(Result):
     # ── persistence ───────────────────────────────────────────────────
 
     def to_dict(self) -> Dict[str, Any]:
-        """Serialise this field to a plain dict for caching / round-trip.
+        """Write the field to a plain dict, for caching and a round trip.
 
-        Values are numpy arrays, Python scalars and three plain dicts
-        (``coords``, ``pinned``, ``metadata``); data preserves its
-        real/complex dtype. The result pickles directly. ``np.savez(f,
-        **d)`` stores the dicts and ``None`` entries as pickled object
-        arrays, so read it back with ``np.load(f, allow_pickle=True)`` and
-        pass that mapping to :meth:`from_dict`, which unwraps them. That load
-        unpickles, so use it only on files you wrote; :meth:`to_netcdf` /
-        :meth:`from_netcdf` is the route for a file from elsewhere. Convert
-        the arrays to lists yourself for JSON. ``coords`` insertion order
-        matches the data axes. The quantity (``kind``, ``unit``,
-        ``coherent``, ``reference``, ``reference_unit``), the synthesis
-        inputs (``speeds`` as its plain dict, ``synthesis_floor``) and the
-        derivation record (every :attr:`_DERIVATION` attribute) are written
-        at the top level. A field with auxiliary coordinates adds
-        ``aux_coords``
-        (``name -> (dim, values)``). Reconstruct with ``Field.from_dict(d)``.
+        Numpy arrays, scalars and plain dicts (``coords``, ``pinned``,
+        ``metadata``), the quantity, synthesis inputs and derivation record at the
+        top level; ``aux_coords`` and a received spectrum's ``sample_rate`` if set.
+
+        Returns
+        -------
+        dict
+            Pickles as it is; :meth:`from_dict` rebuilds the Field.
         """
         out = {
             'kind': self.kind,
@@ -994,23 +949,29 @@ class Field(Result):
         if self.aux_coords:
             out['aux_coords'] = {name: (dim, values.copy()) for name, (dim, values)
                                  in self.aux_coords.items()}
+        if self._sample_rate is not None:
+            out['sample_rate'] = self._sample_rate
         return out
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> 'Field':
-        """Reconstruct a :class:`Field` from :meth:`to_dict` output.
-
-        Also takes the mapping ``np.load(f, allow_pickle=True)`` returns for
-        a file written with ``np.savez(f, **field.to_dict())``: every entry
-        but ``data`` arrives there as a 0-d array (a pickled dict, ``None``
-        or string) and is unwrapped to the value it holds. ``data`` is left
-        alone, since a fully pinned field's data is itself 0-d. Load such a
-        file only if you wrote it: ``allow_pickle=True`` unpickles.
+        """Rebuild a Field from :meth:`to_dict` output.
 
         Parameters
         ----------
         d : mapping
-            :meth:`to_dict` output, or the mapping ``np.load`` returns for it.
+            :meth:`to_dict` output, or ``np.load(f, allow_pickle=True)`` of
+            ``np.savez(f, **d)``, which unpickles: load only files you wrote.
+
+        Returns
+        -------
+        Field
+            The field as it was written.
+
+        Raises
+        ------
+        ConfigurationError
+            An entry missing, and the constructor's refusals.
         """
         d = cls._unwrap_saved(d, payload=('data',), required=(
             'coords', 'kind', 'unit', 'coherent', 'pinned', 'reference',
@@ -1031,6 +992,7 @@ class Field(Result):
             pinned=d.get('pinned') or None,
             aux_coords=d.get('aux_coords') or None,
             speeds=speeds, synthesis_floor=floor,
+            sample_rate=d.get('sample_rate'),
             **derivation,
             **quantity,
             **identity,
@@ -1053,52 +1015,33 @@ class Field(Result):
         return None if quantity is None else quantity.long_names.get(unit)
 
     def to_xarray(self):
-        """This field as an ``xarray.DataArray`` (optional extra
-        ``uacpy[xarray]``).
+        """Convert the field to an ``xarray.DataArray``; needs the ``uacpy[xarray]`` extra.
 
-        ``dims`` are the :attr:`coords` names in axis order and each axis is
-        a coordinate; every :attr:`pinned` axis becomes a scalar coordinate,
-        which is how xarray records a selected label, and every
-        :attr:`aux_coords` entry a non-dimension coordinate along its axis.
-        ``attrs`` carry the
-        quantity (``kind``, ``unit``, and ``coherent``, ``reference`` and
-        ``reference_unit`` where they are set), the identity (``model``,
-        ``backend``,
-        ``phase_reference``, ``run_mode``, ``frequencies``, ``source_depths``, and the
-        producing engine's id as ``model_source_id`` (the ids, joined by
-        ``', '``, of a result derived from several models); the settings the run
-        used as the JSON record ``run_settings``, which reads back as
-        :attr:`run_settings`, beside the one-line ``run_settings_summary``,
-        which reads back as metadata; the environment's ``location`` as
-        ``[lat, lon]``, ``transect`` as ``[lat0, lon0, lat1, lon1]``,
-        ``date`` as ISO text and ``data_sources`` as JSON, each when set),
-        the synthesis inputs (each stated member of
-        :attr:`speeds`, the run settings' waveguide included, as
-        ``speeds_<member>``, and ``synthesis_floor``), the derivation record
-        under its own names (:attr:`band` as a real array named in
-        ``attrs['tuple_attrs']``, :attr:`sonar_budget`,
-        :attr:`removed_delay` and :attr:`superposed_sources` as JSON
-        strings, the others as themselves; each where it is set), the source identity
-        (``source_level_dB``, and :attr:`source_weights` written as a complex
-        entry is) and every
-        :attr:`metadata` entry a NetCDF attribute can hold: a string,
-        number, bool or real numeric array as itself; a complex number or
-        array as a
-        ``<key>_real`` / ``<key>_imag`` pair named in ``attrs['complex_attrs']``;
-        a tuple or list of numbers as a real array
-        named in ``attrs['tuple_attrs']``; a list of strings (one file path
-        per source depth) as a JSON string named in
-        ``attrs['string_list_attrs']``. :meth:`from_xarray` restores all
-        four. Any other entry (a dict, an array of more than one dimension)
-        is left out, with a warning naming it. The DataArray's
-        ``name`` says what its numbers are
-        (:meth:`~uacpy.core.results.quantities.Quantity.export_name`): a
-        ``pressure`` field is ``pressure`` in Pa, ``transmission_loss`` in
-        dB and ``received_spectrum`` in Pa·s, every other kind its own
-        name; ``attrs['kind']`` holds the kind. ``to_dataset()`` works
-        directly;
-        :meth:`to_netcdf` writes complex data as real and imaginary parts
-        any netCDF backend stores.
+        Dims are the axes; ``pinned`` labels are scalar coordinates, ``aux_coords``
+        non-dimension ones. Named by what its numbers are: ``pressure`` in Pa,
+        ``transmission_loss`` in dB, ``received_spectrum_level``, ...
+
+        Returns
+        -------
+        xarray.DataArray
+            ``attrs``: ``kind``, ``units``, the quantity tags set; the identity,
+            ``run_settings`` as JSON beside ``run_settings_summary``, ``location``,
+            ``transect``, ``date`` in ISO, ``data_sources`` as JSON;
+            ``speeds_<member>``, ``synthesis_floor``, a spectrum's ``sample_rate``;
+            the derivation record by name (``band`` an array, dicts as JSON); each
+            ``metadata`` entry as itself, a complex one as ``<key>_real`` /
+            ``<key>_imag``, number tuples as arrays, string lists as JSON, listed
+            in ``complex_attrs``, ``tuple_attrs``, ``string_list_attrs``.
+
+        Raises
+        ------
+        ConfigurationError
+            xarray not installed.
+
+        Warns
+        -----
+        FallbackWarning
+            A ``metadata`` entry no attribute holds (a dict, a 2-D array), left out.
         """
         xr = require_extra('xarray', 'Field.to_xarray')
         # Each coordinate with its CF units and, by name, the CF axis
@@ -1134,6 +1077,9 @@ class Field(Result):
                     attrs[f'speeds_{name}'] = value
         if self._synthesis_floor is not None:
             attrs['synthesis_floor'] = self._synthesis_floor
+        # A received spectrum's own sample rate (its metadata holds none).
+        if self._sample_rate is not None:
+            attrs['sample_rate'] = self._sample_rate
         # The source identity is written as every result's export writes
         # it (Result._export_attrs), beside the metadata.
         source = self._source_identity()
@@ -1162,35 +1108,34 @@ class Field(Result):
 
     @classmethod
     def from_xarray(cls, array) -> 'Field':
-        """A :class:`Field` from an ``xarray.DataArray``, such as
-        :meth:`to_xarray` writes or ``xarray.open_dataarray`` reads back.
+        """Build a Field from an ``xarray.DataArray``, as :meth:`to_xarray` writes it.
 
-        Each dimension must carry a 1-D coordinate of the same name; scalar
-        coordinates become :attr:`pinned`, and 1-D non-dimension ones
-        :attr:`aux_coords`. ``kind`` / ``unit`` and the
-        identity attrs are restored; the remaining attrs become
-        :attr:`metadata`, the complex and tuple entries :meth:`to_xarray`
-        encoded put back together. The producing engine comes back by its
-        id(s) as :attr:`model_source_id`, since the engine record itself
-        does not travel through a file; a figure of the reloaded Field
-        credits it by that id.
-
-        A pinned ``frequency`` or ``source_depth`` narrows that identity
-        (``frequencies`` / ``source_depths``) to the pinned value, as
-        :meth:`at` does, when the attrs carry none or list several values of
-        which it is one — a plane ``da.isel(source_depth=i)`` cut from the
-        array of a multi-depth field reads back as that one source's
-        field. An axis whose labels differ from the identity it lists —
-        fewer of them (``da.sel(source_depth=slice(...))``) or the same in
-        another order (``da.sortby('source_depth', ascending=False)``) —
-        sets the identity to its labels, and ``source_weights`` to the
-        weight of each source depth it holds, matched by label, as
-        :meth:`window` does.
+        Scalar coordinates become ``pinned``, 1-D non-dimension ones
+        ``aux_coords``, unknown attrs ``metadata``; the engine comes back as its
+        ``model_source_id`` alone.
 
         Parameters
         ----------
         array : xarray.DataArray
-            An array as :meth:`to_xarray` writes it.
+            An array as :meth:`to_xarray` writes it or ``xarray.open_dataarray``
+            reads it back.
+
+        Returns
+        -------
+        Field
+            A pinned, narrowed or reordered ``frequency`` / ``source_depth`` axis
+            narrows its identity, and ``source_weights``, to its labels.
+
+        Raises
+        ------
+        ConfigurationError
+            A dimension without a coordinate, and the constructor's refusals.
+
+        Warns
+        -----
+        FallbackWarning
+            Once per process, an array with neither a ``kind`` nor a ``units``
+            attribute, read with the constructor's defaults.
         """
         # A file's complex data, stored as real and imaginary parts.
         array = join_complex(array)
@@ -1220,6 +1165,10 @@ class Field(Result):
                  for key in list(metadata) if key.startswith('speeds_')}
         speeds = SoundSpeeds(**named) if named else None
         floor = metadata.pop('synthesis_floor', None)
+        # A received spectrum's own sample rate; on any other kind (an
+        # external array of a recording, say) the attr stays metadata.
+        sample_rate = (metadata.pop('sample_rate', None)
+                       if attrs.get('kind') == 'received_spectrum' else None)
         derivation = cls._derivation_from(metadata, {})
         # The no-mode bins index the band the attrs list; an array narrowed
         # along it keeps those whose frequency it still holds.
@@ -1255,7 +1204,7 @@ class Field(Result):
             reference=attrs.get('reference'),
             reference_unit=attrs.get('reference_unit'),
             metadata=metadata or None,
-            speeds=speeds, synthesis_floor=floor,
+            speeds=speeds, synthesis_floor=floor, sample_rate=sample_rate,
             **derivation,
             **identity, **source,
         )
@@ -1307,12 +1256,14 @@ class Field(Result):
             bits.append("values in the engine's own normalisation "
                         "(uacpy.models.kraken.shd_to_pressure for a Kraken "
                         ".shd)")
-        # A field carrying a whole band in its identity but no frequency
-        # axis (a synthesised time series, say) states the band, not its
-        # first sample; a map that collapsed a band (an exposure, a band
-        # loss) states the band it spans, and its weighting.
+        # With no frequency axis, the frequencies read as f0 and
+        # n_frequencies read them (_frequency_values): a band in the
+        # identity (a synthesised time series, say) is stated as the band,
+        # not its first sample, and a pinned frequency as that frequency; a
+        # map that collapsed a band (an exposure, a band loss) states the
+        # band it spans, and its weighting.
         if 'frequency' not in self.coords:
-            band = self.frequencies
+            band = self._frequency_values()
             if self._band is not None:
                 lo, hi = self._band
                 bits.append(f"band {qty(lo)}–{qty(hi, 'Hz')}")
@@ -1320,8 +1271,8 @@ class Field(Result):
                 bits.append(f"band {qty(np.min(band))}–"
                             f"{qty(np.max(band), 'Hz')} ({len(band)} "
                             f"frequencies)")
-            elif self.f0 is not None:
-                bits.append(coordinate_axis('frequency', self.f0))
+            elif band is not None:
+                bits.append(coordinate_axis('frequency', float(band[0])))
         if self.weighting:
             bits.append(f"{self.weighting}-weighted")
         # A track product's range axis is the closest-approach distance
@@ -1335,6 +1286,8 @@ class Field(Result):
         bits.append(' × '.join(coordinate_axis(name, values)
                                for name, values in self.coords.items())
                     or 'scalar')
+        if self._sample_rate is not None:
+            bits.append(f"record at {qty(self._sample_rate, 'Hz')}")
         if self._reduction_speed is not None:
             bits.append(f"time reduced by r/{self._reduction_speed:g} m/s")
         removed = self._removed_delay
@@ -1357,140 +1310,236 @@ class Field(Result):
 
     # ── value accessors ───────────────────────────────────────────────
 
+    def _require_family(self, who: str, what: str,
+                        families: Tuple[str, ...] = ('pressure',), *,
+                        velocity_remedy: str = '',
+                        spectrum_remedy: str = '',
+                        remediation: str = '') -> None:
+        """Refuse this Field unless its kind is of one of ``families``
+        (:attr:`~uacpy.core.results.quantities.Quantity.family`): ``what``,
+        what ``who`` makes or reads, is defined on those alone, and the
+        values of any other kind are not what it takes
+        (``field.not_pressure``, ``parameter='kind'``). The message says
+        what the kind is, and the remediation is its family's
+        (:func:`_family_refusal`), ``velocity_remedy`` opening a velocity
+        component's with the call's own way out and ``spectrum_remedy``
+        replacing a received spectrum's with it; ``remediation``, the
+        call's own, replaces it for every kind refused."""
+        spec = _quantities.quantity(self.kind)
+        if spec.family in families:
+            return
+        on = ' or '.join(_trace_quantity(family) for family in families)
+        held, remedy = _family_refusal(spec, velocity_remedy,
+                                       spectrum_remedy)
+        raise ConfigurationError(
+            f"{who}: {what} is defined on {on}; this Field is "
+            f"kind={self.kind!r}, {held}, whose values are not {on}.",
+            remediation=remediation or remedy, code='field.not_pressure',
+            parameter='kind')
+
+    def _require_dB_form(self, who: str) -> None:
+        """Refuse this field where it has no dB form, with an
+        :class:`~uacpy.core.exceptions.UnavailableViewError`
+        (``field.no_level``) naming ``who``, the call made.
+
+        A field has a dB form when it is already in dB, when its kind
+        declares a level (a particle velocity, an intensity, a received
+        spectrum), or when its data are complex and its kind is measured in
+        dB (a pressure: its transmission loss). Nothing else has one: a
+        time trace holds the samples of a signal, a kind with no dB unit (an
+        impedance, ρc·v, an angle, a probability) has no level, and real
+        data in a linear unit is not a level. :attr:`dB`, :meth:`view`,
+        :meth:`to_dB`, :meth:`at_source_level`, the incoherent
+        :meth:`superpose` and the sonar budgets all refuse by this one
+        rule."""
+        if 'time' in self.coords:
+            raise UnavailableViewError(
+                f"{who}: a time-domain trace holds samples of "
+                f"{_trace_quantity(self.kind)}, not a level.",
+                remediation="The samples are .data (value='real' in a plot "
+                            "or view); .extract_tone(f) recovers a complex "
+                            "narrowband field, which has a dB view.",
+                code='field.no_level', parameter='coords')
+        spec = _quantities.quantity(self.kind)
+        if (spec.one_sided and self.unit != 'dB'
+                and 'frequency' not in self.coords
+                and 'frequency' not in self.pinned):
+            raise UnavailableViewError(
+                f"{who}: this {_trace_quantity(self.kind)} holds no "
+                f"frequency (no frequency axis, none pinned), so its "
+                f"one-sided level cannot tell its 0 Hz and Nyquist bins "
+                f"from the others.",
+                remediation="Keep its frequency axis, as "
+                            "to_transfer_function() returns it, or select "
+                            "a bin with .at(frequency=...).",
+                code='field.no_level', parameter='coords')
+        if self.unit == 'dB' or spec.level is not None:
+            return
+        if 'dB' not in spec.units:
+            raise UnavailableViewError(
+                f"{who}: a field of kind {self.kind!r} has no level in dB.",
+                remediation="Take its modulus, abs(field.data) or "
+                            "plot(value='magnitude'), or its values, .data "
+                            "or plot(value='real').",
+                code='field.no_level', parameter='kind')
+        if not self.is_complex:
+            # A pressure in dB is read as a loss, so the dB form a caller
+            # builds of real pressure depends on what the values are
+            # relative to; a level kind's is its level.
+            if _quantities.is_loss(self.kind):
+                how = ("A pressure relative to the source at 1 m, as a "
+                       "model returns it, has a transmission loss: "
+                       "field.replace(data=uacpy.acoustics."
+                       "transmission_loss_dB(field.data), unit='dB'). An "
+                       "absolute pressure in Pa has a level re 1 µPa "
+                       "instead (uacpy.acoustics.spl of a record), which "
+                       "uacpy holds as kind='level', not as a pressure in "
+                       "dB, which reads as a loss.")
+            else:
+                how = (f"If a dB view of {self.unit!r} is meaningful, take "
+                       f"20*np.log10(np.abs(field.data)) yourself and tag "
+                       f"the result unit='dB'.")
+            raise UnavailableViewError(
+                f"{who}: this field is in {self.unit!r}, not dB, so its "
+                f"values are not a level.",
+                remediation="Its values are .data (value='real' in a plot "
+                            "or view). " + how,
+                code='field.no_level', parameter='unit')
+
     @property
     def dB(self) -> np.ndarray:
-        """This field's dB view, at ``data.shape``.
+        """The values in dB, at ``data``'s shape.
 
-        A kind whose registry entry declares a level
-        (:attr:`~uacpy.core.results.quantities.Quantity.level`) and is not
-        stored in dB is that level, complex or real data alike (a fresh
-        array, :func:`~uacpy.core.results.quantities.level_dB`): a particle
-        velocity is ``20·log10(|v| / 1 nm/s)``, an intensity, active or
-        reactive, ``10·log10(|I| / 1 pW/m²)``. Both are levels, so more is
-        louder.
+        Complex pressure gives its transmission loss ``-20·log10|data|``, a kind
+        declaring a level gives that level, real dB data itself (read-only).
 
-        Otherwise ``-20·log10(|data|)`` if data is complex — for pressure
-        that is transmission loss (a fresh array) — except a received spectrum
-        (unit ``'Pa·s'``, :meth:`to_transfer_function` of a received
-        pressure trace), which carries the source spectrum and so is no
-        loss: its dB view is its level ``+20·log10(|data|)`` re 1 Pa·s, the
-        same numbers as ``20*np.log10(abs(field.data))``. Otherwise
-        ``data`` **itself**
-        (real data outside the time domain is already a level), as a
-        **read-only view**: the dB values are the field, so mutating them in
-        place would corrupt the result.
+        Returns
+        -------
+        ndarray
+            A loss or a level: velocity re 1 nm/s, intensity re 1 pW/m², received
+            spectrum re 1 µPa²·s/Hz one-sided. An exact zero is ``+inf`` as a loss,
+            ``-inf`` as a level; NaN stays NaN. Real dB data comes back as a view
+            aliasing ``data``, in its dtype (float32 of a ``.shd`` result).
 
-        The real branch converts nothing, so the array carries the field's
-        own **dtype** — float32 for a ``.shd``-backed result, since
-        :meth:`to_dB` of a complex64 field is float32 — and it **aliases**
-        :attr:`data` whatever that dtype is, so a later write through
-        ``data`` shows up in an array taken earlier. A caller that needs
-        float64 regardless of the engine that produced the field asks for it:
-        ``np.asarray(field.dB, dtype=float)``.
+        Raises
+        ------
+        UnavailableViewError
+            ``field.no_level``: a time trace, a kind with neither a level nor a dB
+            unit, or real data in a linear unit. An ``AttributeError`` and a
+            ``ConfigurationError``.
 
-        Named for the *unit*, not the quantity: on a reverberation or
-        signal-excess field this returns that quantity's dB values, and
-        calling it ``.tl`` would have been the same misnomer the ``kind``
-        axis removed. :attr:`tl` is the pressure-only spelling and refuses
-        every other ``kind``. Which **direction** those dB values run is
-        :func:`~uacpy.core.results.quantities.is_loss` of the kind — see
-        :meth:`max`.
-
-        Raises :class:`AttributeError` for a time-domain field (one
-        carrying a ``'time'`` axis) — a time trace holds the samples of
-        its signal (a pressure, a particle velocity, an instantaneous
-        intensity), not a level; use ``.data`` to read
-        raw samples or ``.extract_tone(f)`` to recover a complex narrowband
-        field first."""
-        if 'time' in self.coords:
-            raise AttributeError(
-                f"Field.dB: a time-domain trace holds samples of "
-                f"{_trace_quantity(self.kind)}, not a level; use .data for "
-                f"raw samples or .extract_tone(f) to recover a complex "
-                f"narrowband field first."
-            )
+        Warns
+        -----
+        FallbackWarning
+            A field over ``source_depth`` whose Source weights are not all one:
+            they are not applied (:meth:`superpose` applies them).
+        """
+        self._require_dB_form('Field.dB')
         self._warn_if_weights_unapplied('dB')
         if self.unit != 'dB':
-            # A velocity or an intensity: a level re its own reference,
-            # whatever the dtype, and never a transmission loss.
-            level = _quantities.level_dB(self.kind, self.data)
+            # A velocity, an intensity or a received spectrum: a level re
+            # its own reference, whatever the dtype, and never a
+            # transmission loss.
+            level = self._level()
             if level is not None:
                 return level
         if self.is_complex:
-            if self.unit == _RECEIVED_SPECTRUM_UNIT:
-                return -transmission_loss_dB(self.data)
-            return transmission_loss_dB(self.data)
-        # Real data is handed back as-is, which is only a level if the field
-        # says it is one: a Field carrying a dimensionless quantity — e.g.
-        # `sonar_equation`'s probability-of-detection field, kind=
-        # 'probability_of_detection', unit='1' — has no dB view, and its raw
-        # values returned as dB would be a wrong reading. `Field.max()`
-        # consults `self.unit` too, so the two accessors agree.
-        # ``to_dB()`` is not the remedy to offer here. It converts a real
-        # field only when its kind registers a level (a velocity, an
-        # intensity), and such a field returned its level above; every other
-        # real field it returns as ``self``. This branch is reachable only
-        # for real data of a kind with no level — the complex branch above
-        # returns before it — so the set of fields that can see this message
-        # is exactly the set on which ``to_dB()`` does nothing, and the
-        # message names the arithmetic instead.
-        if self.unit != 'dB':
-            raise AttributeError(
-                f"Field.dB: this field is in {self.unit!r}, not dB, so its "
-                f"values are not a level; use .data for the raw values. "
-                f"to_dB() returns a real field unchanged, so if a dB view of "
-                f"{self.unit!r} is meaningful, take "
-                f"20*np.log10(np.abs(field.data)) yourself and tag the result "
-                f"unit='dB'."
-            )
+            loss = transmission_loss_dB(self.data)
+            return loss if _quantities.is_loss(self.kind) else -loss
         view = self.data.view()
         view.flags.writeable = False
         return view
 
+    def _level(self) -> Optional[np.ndarray]:
+        """The values as a level re the kind's reference
+        (:func:`~uacpy.core.results.quantities.level_dB`), ``None`` for a
+        kind with no level: what :attr:`dB` and :meth:`to_dB` give, and so
+        :meth:`view` and the plots. A one-sided spectral density
+        (:attr:`~uacpy.core.results.quantities.Quantity.one_sided`, the
+        received spectrum) is weighed by bin, ``E_f = 2|X|²`` with ``|X|²``
+        at 0 Hz and at the Nyquist frequency :attr:`sample_rate`/2, which
+        have no negative twin (Pierce, *Acoustics*, §2.8.2, p.129), so that
+        ``Σ E_f·Δf`` over the record's bins is its ``∫p²dt``."""
+        spec = _quantities.quantity(self.kind)
+        if spec.level is None:
+            return None
+        values = self.data
+        if spec.one_sided:
+            values = np.abs(values) * np.sqrt(self._one_sided_weights())
+        # The private conversion: level_dB refuses a one-sided kind, whose
+        # bins are weighed here.
+        return _quantities._level_dB(self.kind, values)
+
+    def _one_sided_weights(self) -> np.ndarray:
+        """The weight of each frequency bin in a one-sided level: 1 at
+        0 Hz and at the Nyquist frequency (:attr:`sample_rate`/2, a record
+        of an even number of samples), 2 elsewhere; along the
+        ``frequency`` axis, shaped to broadcast against :attr:`data`, or
+        the one weight of a pinned frequency. The bins are told apart to a
+        tolerance relative to the rate, since the rfft's frequencies are
+        ``k/(N·dt)`` in floating point."""
+        if 'frequency' in self.coords:
+            freqs = self.coords['frequency']
+            shape = [1] * self.data.ndim
+            shape[list(self.coords).index('frequency')] = freqs.size
+        else:
+            freqs = np.asarray(self.pinned['frequency'], dtype=float)
+            shape = []
+        tol = 1e-9 * self._sample_rate
+        single = ((np.abs(freqs) <= tol)
+                  | (np.abs(freqs - 0.5 * self._sample_rate) <= tol))
+        return np.where(single, 1.0, 2.0).reshape(shape)
+
     @property
     def tl(self) -> np.ndarray:
-        """Transmission loss in dB — :attr:`dB` restricted to pressure fields.
+        """Transmission loss in dB: :attr:`dB`, on pressure fields only.
 
-        The values are exactly :attr:`dB`'s (``-20·log10(|data|)`` for
-        complex pressure; the same read-only view for a real dB pressure
-        field), under the name the quantity carries in the literature, so
-        a reader of ``result.tl`` knows the field is pressure-derived
-        without consulting :attr:`kind`.
+        The same values, under the name that says the field is pressure-derived.
 
-        Raises :class:`AttributeError` for any other ``kind``: a
-        reverberation or detection field has its own dB view in :attr:`dB`,
-        and returning it here would label that quantity a transmission
-        loss. Reverberation is a loss too, and runs the same direction, but
-        it is a different loss — scattering, not one-way propagation — so
-        the two do not share a scale. A received spectrum (unit ``'Pa·s'``,
-        :meth:`to_transfer_function` of a received pressure trace) is
-        refused too: it carries the source spectrum, so it is no loss."""
+        Raises
+        ------
+        UnavailableViewError
+            ``field.no_transmission_loss``: a kind other than pressure, whose dB
+            view is :attr:`dB`; ``field.no_level``: a pressure with no dB form. An
+            ``AttributeError`` and a ``ConfigurationError``.
+
+        Warns
+        -----
+        FallbackWarning
+            A field over ``source_depth`` whose Source weights are not all one:
+            they are not applied (:meth:`superpose` applies them).
+        """
         if self.kind != 'pressure':
-            raise AttributeError(
-                f"Field.tl: this field's kind is {self.kind!r}, not "
-                f"'pressure', so its values are not a transmission loss; "
-                f"its level view is .dB."
-            )
-        if self.unit == _RECEIVED_SPECTRUM_UNIT:
-            raise AttributeError(_received_spectrum_refusal(
-                'Field.tl', 'it has no transmission loss to return'))
+            raise UnavailableViewError(
+                f"Field.tl: this field's kind is {self.kind!r} "
+                f"({_trace_quantity(self.kind)}), not 'pressure', so its "
+                f"values hold no transmission loss.",
+                remediation="Its own dB view, where it has one, is .dB "
+                            "(a level, or a loss of another kind); .tl "
+                            "is the one-way propagation loss of a "
+                            "pressure field.",
+                code='field.no_transmission_loss', parameter='kind')
+        self._require_dB_form('Field.tl')
         return self.dB
 
     @property
     def p(self) -> np.ndarray:
-        """Complex pressure / transfer-function values, as a read-only view.
+        """Complex pressure (or transfer function) values, a read-only view of ``data``.
 
-        Pressure fields only, as :attr:`tl`: any other :attr:`kind` (a
-        velocity or intensity component, a reverberation) raises
-        :class:`AttributeError`, since its values are not a pressure;
-        :attr:`data` holds them in the field's own :attr:`unit`. Raises
-        :class:`AttributeError` too when :attr:`data` is real — phase has
-        been discarded.
+        The flag is on the view: a write through the writeable ``data`` shows in
+        it.
 
-        The read-only flag is on this view, not on the buffer: :attr:`data`
-        is the same memory and is writeable, so ``field.data *= k`` rescales
-        what this returns. See "Payload and derived views" in the class
-        docstring."""
+        Raises
+        ------
+        AttributeError
+            A kind other than pressure, or real data, which has no phase.
+
+        Warns
+        -----
+        FallbackWarning
+            A field over ``source_depth`` whose Source weights are not all one:
+            they are not applied (:meth:`superpose` applies them).
+        """
         if self.kind != 'pressure':
             raise AttributeError(
                 f"Field.p: this field's kind is {self.kind!r}, not "
@@ -1527,7 +1576,13 @@ class Field(Result):
 
     @property
     def magnitude(self) -> np.ndarray:
-        """Element-wise amplitude ``|data|`` (complex fields only)."""
+        """Element-wise amplitude ``|data|``, of complex data.
+
+        Raises
+        ------
+        AttributeError
+            Real data.
+        """
         if not self.is_complex:
             raise AttributeError(
                 "Field.magnitude: requires complex data."
@@ -1536,7 +1591,13 @@ class Field(Result):
 
     @property
     def phase(self) -> np.ndarray:
-        """Element-wise phase angle in radians, ``angle(data)`` (complex fields only)."""
+        """Element-wise phase ``angle(data)`` in radians, of complex data.
+
+        Raises
+        ------
+        AttributeError
+            Real data.
+        """
         if not self.is_complex:
             raise AttributeError("Field.phase: requires complex data.")
         return np.angle(self.data)
@@ -1545,17 +1606,20 @@ class Field(Result):
 
     @property
     def depths(self) -> Optional[np.ndarray]:
-        """The ``depth`` axis (m) as a read-only view, or ``None``."""
+        """The ``depth`` axis (m) as a read-only view, or None.
+        """
         return self._axis_view('depth')
 
     @property
     def ranges(self) -> Optional[np.ndarray]:
-        """The ``range`` axis (m) as a read-only view, or ``None``."""
+        """The ``range`` axis (m) as a read-only view, or None.
+        """
         return self._axis_view('range')
 
     @property
     def times(self) -> Optional[np.ndarray]:
-        """The ``time`` axis (s) as a read-only view, or ``None``."""
+        """The ``time`` axis (s) as a read-only view, or None.
+        """
         return self._axis_view('time')
 
     def _axis_view(self, name: str) -> Optional[np.ndarray]:
@@ -1587,75 +1651,70 @@ class Field(Result):
     VIEWS = ('dB', 'level', 'magnitude', 'phase', 'real', 'imag')
 
     def view(self, value: str) -> np.ndarray:
-        """One derived view of :attr:`data`, by name: what a plotter draws
-        for its ``value=`` argument, without plotting.
-
-        ``'dB'`` is :attr:`dB` (TL for complex pressure, the level of a
-        received spectrum, a particle velocity's level re 1 nm/s and an
-        intensity's re 1 pW/m², the stored level for a real dB field)
-        wherever the data is complex, already in dB, or of a kind whose
-        registry entry declares a level (a real intensity in W/m², whose
-        sign the level drops); other real data in a linear unit is refused.
-        ``'level'`` is ``20*log10|data|``, the modulus as a
-        level (``-dB`` on complex pressure, ``dB`` itself on a received
-        spectrum, ``dB - 180`` on a velocity, whose ``dB`` is re 1 nm/s;
-        complex data only); ``'magnitude'`` and
-        ``'phase'`` are :attr:`magnitude` and :attr:`phase`; ``'real'`` and
-        ``'imag'`` the parts of the data (``'real'`` of real data is the data
-        itself). Every view is read-only.
+        """Return one derived view of ``data`` by name: what a plotter's ``value=`` draws.
 
         Parameters
         ----------
         value : {'dB', 'level', 'magnitude', 'phase', 'real', 'imag'}
-            The view to return.
+            ``'dB'`` is :attr:`dB`, ``'level'`` it counted up (``-dB`` of a
+            loss); ``'real'`` of real data is the data.
+
+        Returns
+        -------
+        ndarray
+            The view, read-only.
 
         Raises
         ------
         ConfigurationError
-            An unknown ``value``, or a view the data cannot give: a level
-            of a time trace, ``'dB'`` of real data not in dB whose kind
-            declares no level, or a complex-only view of real data.
+            ``choice.unknown`` (an unknown ``value``), ``field.not_complex``
+            (``'magnitude'``, ``'phase'`` or ``'imag'`` of real data).
+        UnavailableViewError
+            ``field.no_level``: ``'dB'`` or ``'level'`` of a field :attr:`dB`
+            refuses.
+
+        Warns
+        -----
+        FallbackWarning
+            ``'dB'`` or ``'level'`` over ``source_depth`` whose Source weights are
+            not all one: they are not applied (:meth:`superpose` applies them).
         """
-        who = 'Field.view'
-        if value not in self.VIEWS:
-            raise ConfigurationError(
-                f"{who}: value={value!r} is not a view; one of "
-                f"{list(self.VIEWS)}.")
-        if value in ('dB', 'level') and 'time' in self.coords:
-            raise ConfigurationError(
-                f"{who}: value={value!r} has no meaning on a time-domain "
-                f"field — a trace holds samples of "
-                f"{_trace_quantity(self.kind)}, not a level.",
-                remediation="Use 'real' for the samples, or "
-                            ".extract_tone(f) for a complex narrowband "
-                            "field with a dB view.")
+        self._require_view(value, 'Field.view')
         if value == 'dB':
-            if (not self.is_complex and self.unit != 'dB'
-                    and _quantities.quantity(self.kind).level is None):
-                raise ConfigurationError(
-                    f"{who}: value='dB' has no meaning on this field — its "
-                    f"data are real and in {self.unit!r}, not a level.",
-                    remediation="Use value='real' for the values "
-                                "themselves.")
             return self.dB
+        if value == 'level':
+            # The dB form itself, turned over where it is a loss: the
+            # reference and the factor stay the ones dB reads.
+            dB = self.dB
+            return read_only(-dB if _quantities.is_loss(self.kind) else dB)
         if value == 'real':
             return read_only(self.data.real if self.is_complex
                              else self.data)
-        if not self.is_complex:
-            raise ConfigurationError(
-                f"{who}: value={value!r} requires complex data; this field "
-                f"is real{' and already a level, whose view is dB' if value == 'level' else ''}.")
-        if value == 'level':
-            if _quantities.quantity(self.kind).level is not None:
-                # Its dB is a level re its own reference (1 nm/s, 1 pW/m²),
-                # not -20·log10|data|, so the modulus is taken afresh.
-                self._warn_if_weights_unapplied('dB')
-                return read_only(-transmission_loss_dB(self.data))
-            level = self.dB
-            return read_only(level if self.unit == _RECEIVED_SPECTRUM_UNIT
-                             else -level)
         return read_only({'magnitude': self.magnitude, 'phase': self.phase,
                           'imag': self.data.imag}[value])
+
+    def _require_view(self, value: str, who: str) -> None:
+        """Refuse a ``value`` this field has no view of: a name that is no
+        view (``choice.unknown``), ``'dB'`` or ``'level'`` of a field with
+        no dB form (:meth:`_require_dB_form`), or a complex-only view
+        (``'magnitude'``, ``'phase'``, ``'imag'``) of real data
+        (``field.not_complex``). :meth:`view` and the plotters' ``value=``
+        refuse by this one rule, ``who`` naming the call made."""
+        if value not in self.VIEWS:
+            raise ConfigurationError(
+                f"{who}: value={value!r} is not a view; one of "
+                f"{list(self.VIEWS)}.",
+                code='choice.unknown', parameter='value')
+        if value in ('dB', 'level'):
+            # Both are the field's dB form, so both exist where it does.
+            self._require_dB_form(who)
+        elif value != 'real' and not self.is_complex:
+            raise ConfigurationError(
+                f"{who}: value={value!r} requires complex data; this field "
+                f"is real.",
+                remediation="Its values are value='real'; a level in dB is "
+                            "value='dB' where the field has one.",
+                code='field.not_complex', parameter='value')
 
     @property
     def n_depths(self) -> int:
@@ -1672,33 +1731,56 @@ class Field(Result):
         t = self.coords.get('time')
         return int(t.size) if t is not None else 0
 
+    def _stated_frequency(self) -> Union[np.ndarray, float, None]:
+        """The frequency this Field's values are at (Hz): its ``'frequency'``
+        axis as a float array, else the frequency :meth:`at` pinned, else the
+        one entry of the identity list ``frequencies`` of a field with no
+        time, as a float; ``None`` when it states none (no axis, none pinned,
+        and ``frequencies`` empty or a band, or the list of a time-domain
+        field, a time axis or a pinned time, whose one listed frequency is
+        the band it was synthesised from, not a frequency of ``H(f)``). The
+        one rule every reader of a Field's frequency follows:
+        :meth:`remove_delay`, the velocity derivation, ``beamform_field``,
+        :attr:`f0` and the repr."""
+        if 'frequency' in self.coords:
+            return np.asarray(self.coords['frequency'], dtype=float)
+        if 'frequency' in self.pinned:
+            return float(self.pinned['frequency'])
+        timed = 'time' in self.coords or 'time' in self.pinned
+        if (not timed and self.frequencies is not None
+                and len(self.frequencies) == 1):
+            return float(self.frequencies[0])
+        return None
+
     def _frequency_values(self) -> Optional[np.ndarray]:
-        """The frequencies this Field holds: its ``'frequency'`` axis when it
-        has one, else the identity list ``frequencies`` (a narrowband field,
-        or the band a time trace was synthesised from), else ``None``."""
-        f = self.coords.get('frequency')
-        if f is not None and f.size:
-            return f
+        """The frequencies this Field holds: the one it states
+        (:meth:`_stated_frequency`) when there is one, else the identity list
+        ``frequencies`` (the band a time trace was synthesised from), else
+        ``None``."""
+        stated = self._stated_frequency()
+        if stated is not None and np.size(stated):
+            return np.atleast_1d(stated)
         if self.frequencies is not None and len(self.frequencies):
             return self.frequencies
         return None
 
     @property
     def n_frequencies(self) -> int:
-        """Number of frequencies: the length of the ``'frequency'`` axis when
-        there is one, else of the identity list :attr:`frequencies`. A time
-        trace carries the band it was synthesised from as that list, so it
-        counts that band's samples; 0 only when neither is present."""
+        """The number of frequencies: the ``frequency`` axis's length, 1 for a pinned one, else ``len(frequencies)``.
+
+        A time trace counts the band it was synthesised from; 0 when none is
+        present.
+        """
         f = self._frequency_values()
         return 0 if f is None else int(np.size(f))
 
     @property
     def f0(self) -> Optional[float]:
-        """First frequency (Hz) — the only one for a narrowband result, the
-        lowest sample of an ascending band otherwise, never its centre. Read
-        off the ``'frequency'`` axis when there is one, else the identity list
-        :attr:`frequencies`, which on a time trace is the band it was
-        synthesised from; ``None`` when neither is present."""
+        """The first frequency (Hz), or None: the only one, or the lowest of an ascending band.
+
+        Read off the ``frequency`` axis, else a pinned frequency, else
+        ``frequencies`` (on a trace, the band it was synthesised from).
+        """
         f = self._frequency_values()
         return None if f is None else float(f[0])
 
@@ -1761,7 +1843,7 @@ class Field(Result):
     def _highest_frequency(self) -> Optional[float]:
         """Highest frequency (Hz) the field carries, or ``None``.
 
-        Resolved from the same two sources as :attr:`f0` and in the same
+        Resolved from the same sources as :attr:`f0` and in the same
         order. The undersampling guard wants this rather than ``f0`` because
         the quarter-wavelength condition binds at the shortest wavelength
         present, which is the top of the band.
@@ -1771,13 +1853,11 @@ class Field(Result):
 
     @property
     def dt(self) -> Optional[float]:
-        """Time-axis sample spacing in seconds: the axis span over its
-        intervals, ``(t[-1] − t[0]) / (n − 1)``; ``None`` without a time axis
-        or with one time sample, where no spacing exists. On an absolute
-        axis far from 0 the first step alone carries the rounding of the
-        start time (a relative error of 1.7e-9 for a 1 s record at 44.1 kHz
-        starting at 999.9 s); the span carries that of the whole record
-        (3.9e-14)."""
+        """The time step (s), ``(t[-1] - t[0]) / (n - 1)``, or None without two time samples.
+
+        The span over the intervals, not the first step, which would carry the
+        rounding of a start time far from 0.
+        """
         t = self.coords.get('time')
         if t is None or t.size < 2:
             return None
@@ -1785,28 +1865,44 @@ class Field(Result):
 
     @property
     def sample_rate(self) -> Optional[float]:
-        """Sampling rate in Hz, ``1/dt``; ``None`` where :attr:`dt` is
-        ``None`` or the time axis does not increase."""
+        """The record's sample rate (Hz): ``1/dt`` of a trace, the stored rate of a received spectrum.
+
+        None on any other field, and on a trace whose :attr:`dt` is None or whose
+        time axis does not increase.
+        """
+        if self._sample_rate is not None:
+            return self._sample_rate
         dt = self.dt
         return None if dt is None or dt <= 0.0 else 1.0 / dt
 
     # ── slicing ────────────────────────────────────────────────────────
 
     def at(self, **kwargs) -> "Field":
-        """Label-based slice. Each kwarg names a coord axis; nearest
-        sample is picked and the axis is **dropped** from :attr:`coords`
-        (its selected value lands in :attr:`pinned`).
-
-        The label must be finite. ``argmin`` over ``|coord − label|`` has no
-        nearest sample to find when every distance is ``NaN`` or ``inf``, and
-        an over-large label loses the coord to float cancellation the same
-        way; all three land on index 0, which is a real sample and so reads
-        as a successful slice.
+        """Select the nearest sample on each named axis, dropping it into ``pinned``.
 
         Parameters
         ----------
         **kwargs
-            ``axis=label`` per axis to slice, each label finite.
+            ``axis=label`` per axis, each label one finite real number in the
+            axis's units.
+
+        Returns
+        -------
+        Field
+            Without those axes, the samples' labels in ``pinned``; pinning
+            ``frequency`` or ``source_depth`` narrows that identity to it.
+
+        Raises
+        ------
+        ConfigurationError
+            An unknown or empty axis, a label that is not one finite real number,
+            or one so large it absorbs the axis.
+
+        Warns
+        -----
+        FallbackWarning
+            A label more than half the edge step past the axis: the edge sample is
+            returned.
         """
         return self._at(kwargs, who="Field.at")
 
@@ -1832,19 +1928,9 @@ class Field(Result):
         either end of the ``name`` axis: the nearest sample is then the edge
         one, a different place from the one asked for. A one-sample axis has
         no step to measure against and is left alone."""
-        axis = np.asarray(self.coords[name], dtype=float)
-        if axis.size < 2:
+        said = off_axis_notice(self.coords[name], label, name, who=who)
+        if said is None:
             return
-        order = np.sort(axis)
-        low_tol = 0.5 * (order[1] - order[0])
-        high_tol = 0.5 * (order[-1] - order[-2])
-        if order[0] - low_tol <= label <= order[-1] + high_tol:
-            return
-        edge = order[0] if label < order[0] else order[-1]
-        said = (
-            f"{who}: {name}={label:g} lies outside the {name!r} axis "
-            f"[{order[0]:g}, {order[-1]:g}] by more than half a sample step; "
-            f"the edge sample {name}={edge:g} is returned instead.")
         if notices is None:
             warnings.warn(said, FallbackWarning,
                           skip_file_prefixes=USER_FRAME_SKIP)
@@ -1873,53 +1959,49 @@ class Field(Result):
             notices.append((FallbackWarning, said))
 
     def isel(self, **kwargs) -> "Field":
-        """Integer-index slice. Same semantics as :meth:`at` but the
-        value is a positional index into the coord array, an integer: a
-        float such as ``1.7`` is refused rather than truncated to ``1``.
+        """Select a sample by integer index on each named axis, as :meth:`at` does by label.
 
         Parameters
         ----------
         **kwargs
-            ``axis=index`` per axis to slice, each an integer.
+            ``axis=index`` per axis, an integer; ``1.7`` is refused, not truncated.
+
+        Returns
+        -------
+        Field
+            As :meth:`at` returns it.
+
+        Raises
+        ------
+        ConfigurationError
+            An unknown or empty axis, or an index that is not an integer.
+        IndexError
+            An index out of range.
         """
         self._check_axes(kwargs)
         return self._slice({name: _integer_index(i, f"Field.isel: {name}")
                             for name, i in kwargs.items()})
 
     def window(self, **bounds) -> "Field":
-        """Label-based axis window: narrow an axis and **keep** it.
-
-        :meth:`at` and :meth:`isel` collapse an axis to one sample. This
-        narrows one instead: each kwarg names a coord axis and an inclusive
-        ``(lo, hi)`` pair in that axis's own units, samples outside it are
-        dropped, and the axis survives with what remains — so the result is
-        still a field over that axis rather than a slice through it. ``None``
-        for either end leaves that end alone, so ``window(time=(0.0, None))``
-        trims a pre-roll and nothing else.
-
-        Several models put the same scene on different spans — a time-marching
-        solver integrating from a negative pre-roll while an IFFT one starts at
-        zero — and comparing them means cutting both to one window.
-
-        Raises when a window selects no sample: an empty axis is not a smaller
-        field but a field with nothing in it, and every later slice of it would
-        fail somewhere less obvious.
+        """Narrow axes to inclusive label ranges, keeping them as axes.
 
         Parameters
         ----------
         **bounds
-            ``axis=(lo, hi)`` per axis to narrow, inclusive; ``None`` leaves that
-            end alone.
+            ``axis=(lo, hi)`` per axis, inclusive, in its units; None leaves that
+            end open.
 
-        Examples
-        --------
-        >>> import numpy as np
-        >>> from uacpy.core.results import Field
-        >>> f = Field(data=np.arange(5.0).reshape(1, 5),
-        ...           coords={'depth': np.array([10.0]),
-        ...                   'range': np.linspace(0.0, 400.0, 5)})
-        >>> f.window(range=(100.0, 300.0)).ranges
-        array([100., 200., 300.])
+        Returns
+        -------
+        Field
+            The kept samples; ``aux_coords``, ``components`` and the identity of a
+            ``frequency`` or ``source_depth`` axis narrowed with them.
+
+        Raises
+        ------
+        ConfigurationError
+            An unknown or empty axis, a bound that is not a ``(lo, hi)`` pair, or
+            a window that keeps no sample.
         """
         self._check_axes(bounds)
         data = self.data
@@ -1956,40 +2038,33 @@ class Field(Result):
                                  pinned=self.pinned)))
 
     def reindex(self, fill_value: float = np.nan, **axes) -> "Field":
-        """This field on wider axes: each kwarg names a coord axis and the
-        labels it should run over, which must include every stored label.
+        """Widen axes to the labels given, which include every stored one: the inverse of :meth:`window`.
 
-        Stored samples land at their own labels, matched within
-        :func:`~uacpy.core.results._base.axis_match_tolerance` — a label
-        written to an engine's deck and read back from its output carries
-        the file's rounding (Kraken's float32 depths sit 2.5e-6 m off) — and
-        the result is labelled with the labels given. The
-        labels added hold ``fill_value``, NaN by default — no data, the
-        package's marker for a cell a model did not solve, rather than a
-        silent zero. The inverse of :meth:`window`: restoring the receiver
-        depths a model could not resolve, or the requested ranges an engine
-        reported a subset of. An identity-bearing axis (``frequency``,
-        ``source_depth``) carries its identity along, as in :meth:`window`;
-        auxiliary coordinates along a reindexed axis take ``fill_value`` at
-        the added labels too.
+        Stored samples land at their labels, matched within a deck's rounding
+        (Kraken's float32 depths sit 2.5e-6 m off); the labels added hold
+        ``fill_value``.
 
         Parameters
         ----------
         fill_value : float, optional
-            Value at the added labels. Default NaN.
+            Value at the added labels, there in ``aux_coords`` too. Default is
+            ``np.nan``: no data.
         **axes
-            ``axis=labels`` per axis to widen, the labels including every stored
-            one.
+            ``axis=labels`` per axis: 1-D, finite, distinct, every stored label
+            among them.
 
-        Examples
-        --------
-        >>> import numpy as np
-        >>> from uacpy.core.results import Field
-        >>> f = Field(data=np.array([[1.0, 2.0]]),
-        ...           coords={'depth': np.array([10.0]),
-        ...                   'range': np.array([100.0, 300.0])})
-        >>> f.reindex(range=[100.0, 200.0, 300.0]).data
-        array([[ 1., nan,  2.]])
+        Returns
+        -------
+        Field
+            The wider field; a ``frequency`` or ``source_depth`` axis carries its
+            identity along.
+
+        Raises
+        ------
+        ConfigurationError
+            ``value.complex``, ``value.not_finite`` (labels); without a code, an
+            unknown or empty axis, labels not 1-D or repeated, a stored label
+            missing, one label for two stored samples.
         """
         self._check_axes(axes)
         data = self.data
@@ -2048,33 +2123,25 @@ class Field(Result):
                                  pinned=self.pinned))
 
     def shift(self, **offsets) -> "Field":
-        """Translate a coordinate axis by a constant. The data is untouched.
-
-        Each kwarg names a coord axis and an offset in that axis's own units.
-        Use it to move an origin: a transfer function synthesised against a
-        source waveform carries that waveform's own peak offset into its time
-        axis, and ``shift(time=-peak)`` puts the emission at ``t=0`` so it
-        lines up with a solver that marches from the emission itself.
-
-        ``frequency`` and ``source_depth`` are refused: each also stands in
-        the Field's identity (:attr:`frequencies`, :attr:`source_depths`), and
-        a translated axis would leave :attr:`f0` naming a frequency the field
-        no longer holds. A frequency-domain delay is :meth:`remove_delay`.
+        """Translate axes by constants; the data is untouched.
 
         Parameters
         ----------
         **offsets
-            ``axis=offset`` per axis to translate, in the axis's units.
+            ``axis=offset`` per axis, finite, in its units: ``shift(time=-peak)``
+            puts an emission at 0.
 
-        Examples
-        --------
-        >>> import numpy as np
-        >>> from uacpy.core.results import Field
-        >>> f = Field(data=np.zeros((1, 3)),
-        ...           coords={'depth': np.array([10.0]),
-        ...                   'time': np.array([0.0, 0.1, 0.2])})
-        >>> f.shift(time=-0.1).times
-        array([-0.1,  0. ,  0.1])
+        Returns
+        -------
+        Field
+            The relabelled field, ``aux_coords`` kept.
+
+        Raises
+        ------
+        ConfigurationError
+            An unknown or empty axis, ``frequency`` or ``source_depth`` (identity
+            axes; a delay of ``H(f)`` is :meth:`remove_delay`), an offset that is
+            not finite.
         """
         self._check_axes(offsets)
         identity = [name for name in offsets
@@ -2102,77 +2169,32 @@ class Field(Result):
 
     def remove_delay(self, delay: Optional[float] = None, *,
                      sound_speed: Optional[float] = None) -> "Field":
-        """Advance a transfer function: ``H(f) · exp(+2πi·f·τ)``.
+        """Advance a transfer function, ``H(f)·exp(+2πi·f·τ)``: the frequency-domain :meth:`shift`.
 
-        The frequency-domain counterpart of :meth:`shift` — shifting a time
-        axis by ``-τ`` and removing a delay ``τ`` from ``H(f)`` are the same
-        operation on the two representations.
-
-        Give **either** ``delay`` (s, signed; a negative one *adds* delay) or
-        ``sound_speed``, which takes the delay from this field's own range as
-        ``r/c``. There is no default: ``r/c`` is the delay worth removing, and
-        a Field carries ``r`` but not ``c`` — the sound speed belongs to the
-        Environment that produced it, and guessing 1500 m/s would be the
-        package inventing a number the caller did not supply.
-
-        With ``sound_speed`` on a field that still has a range axis, **each
-        range is advanced by its own** ``r/c`` — the reduced-time convention,
-        which lines every trace up on its geometric arrival. On a single range
-        (sliced, or pinned by :meth:`at`) that is just the one delay.
-
-        Why it matters: the phase of a delay wraps at ``1/τ`` in frequency, so
-        on a grid of spacing ``Δf`` it is unambiguous only for
-        ``τ < 1/(2·Δf)``. A 3.3 s travel time on a 1 Hz grid is aliased beyond
-        reading, and two models sampled on *different* grids alias differently
-        and appear to disagree when they do not. Removing the bulk delay leaves
-        the multipath residual, which the grid does resolve.
-
-        The magnitude is untouched — this multiplies by a unit-modulus factor —
-        so ``|H|`` and any TL derived from it are unchanged. The delay is
-        recorded in :attr:`removed_delay` (added to what an earlier call
-        removed), and every synthesis from the result puts it back first:
-        :meth:`impulse_response`, :meth:`to_time_trace` and
-        :meth:`synthesize_time_series` of the advanced ``H`` return the
-        record of the ``H`` it came from, on the true time. On plain arrays
-        this is :func:`~uacpy.acoustic_signal.remove_delay`.
+        ``|H|`` is unchanged. With ``sound_speed`` each range is advanced by its
+        own ``r/c``. Array form: :func:`~uacpy.acoustic_signal.remove_delay`.
 
         Parameters
         ----------
         delay : float, optional
-            Delay to remove (s), signed. Mutually exclusive with
-            ``sound_speed``.
+            The delay to remove (s), signed; exclusive with ``sound_speed``.
+            Default is None.
         sound_speed : float, optional
-            Reference speed in m/s; the delay becomes ``r/c`` from this field's
-            own range. Mutually exclusive with ``delay``.
+            Speed (m/s) making the delay ``r/c`` from the field's range; exclusive
+            with ``delay``. Default is None.
 
         Returns
         -------
         Field
-            Same coords and identity; the phase moves and
-            :attr:`removed_delay` records the delay.
+            Same axes and identity; :attr:`removed_delay` adds the delay to an
+            earlier one, and every synthesis puts it back first.
 
         Raises
         ------
         ConfigurationError
-            Neither or both arguments, no ``frequency`` axis (a time-domain
-            field wants :meth:`shift`), real data (no phase to move), no range
-            to take ``r/c`` from, or a non-finite / non-positive value.
-
-        Examples
-        --------
-        >>> import numpy as np
-        >>> from uacpy.core.results import Field
-        >>> f = np.array([100.0, 200.0])
-        >>> H = Field(data=np.exp(-2j * np.pi * f * 0.01).reshape(1, 1, 2),
-        ...           coords={'depth': np.array([50.0]),
-        ...                   'range': np.array([15.0]), 'frequency': f})
-        >>> np.round(np.angle(H.remove_delay(0.01).data).ravel(), 6)
-        array([0., 0.])
-
-        The same thing from the geometry, since 15 m at 1500 m/s is 0.01 s:
-
-        >>> np.round(np.angle(H.remove_delay(sound_speed=1500.0).data).ravel(), 6)
-        array([0., 0.])
+            Neither or both arguments, real data, no frequency (axis, pinned or
+            the one listed: a time-domain field wants :meth:`shift`), no range for
+            ``sound_speed``, a delay not finite or a speed not positive and finite.
         """
         if (delay is None) == (sound_speed is None):
             raise ConfigurationError(
@@ -2239,32 +2261,37 @@ class Field(Result):
                             removed_delay=record)
 
     def eval(self, **kwargs) -> "Field":
-        """Interpolated slice — the interpolating counterpart of :meth:`at`.
+        """Interpolate at a label on each named axis, dropping it into ``pinned``.
 
-        Each kwarg names a coord axis and a value; the data is interpolated
-        along that axis (constant extrapolation past the ends, with a
-        warning naming the edge value held) and the axis collapsed into
-        :attr:`pinned`. ``method=`` picks the scheme —
-        ``'linear'`` (default), ``'nearest'``, or ``'cubic'``. Use :meth:`at`
-        for the nearest stored sample when you must not fabricate values. Note
-        that interpolating a real **TL (dB)** field happens in dB and smooths
-        sharp interference nulls; slice complex pressure (or use ``at``) for
-        null-critical work. Next to a no-energy cell (the ±600 dB marker,
-        :func:`~uacpy.acoustics.no_energy_mask`) a dB field is interpolated
-        in energy instead, the cell counting as zero, and ``'cubic'`` is
-        refused over the marker
-        (:func:`~uacpy.acoustics.resample_depth_range` with ``dB=True``).
+        ``pinned`` records the label asked for, clamped into range, not a stored
+        sample. Real dB is interpolated in dB, in energy next to a no-energy cell.
+        Array form: :func:`~uacpy.acoustics.resample_along_axis`.
 
         Parameters
         ----------
         **kwargs
-            ``axis=value`` per axis to interpolate, and ``method=``:
+            ``axis=value`` per axis, one finite real number each, and ``method=``:
             ``'linear'`` (default), ``'nearest'`` or ``'cubic'``.
 
-        On plain arrays this is
-        :func:`~uacpy.acoustics.resample_along_axis` at one coordinate per
-        axis (``dB=True`` on a real dB field); what the method adds is the
-        axis bookkeeping, the pinned coordinate and the warnings.
+        Returns
+        -------
+        Field
+            Without those axes; past an axis end the edge value is held.
+
+        Raises
+        ------
+        ConfigurationError
+            An unknown or empty axis, a value not one finite real number, an
+            unknown ``method``, ``'cubic'`` over a no-energy cell of a dB field.
+
+        Warns
+        -----
+        FallbackWarning
+            A value past the axis end, where the edge value is held.
+        NumericsWarning
+            A coherent field coarser than a quarter wavelength on an interpolated
+            axis, or than ``c/(4r)`` along frequency, or with no frequency to
+            check by; not under ``'nearest'``.
         """
         return self._eval(kwargs, who="Field.eval")
 
@@ -2308,22 +2335,28 @@ class Field(Result):
                                  pinned=pinned)))
 
     def max(self) -> "Field":
-        """Slice at the loudest field point; **where** it is is
-        :attr:`pinned`.
+        """Select the loudest sample: every axis goes to ``pinned``.
 
-        Every axis collapses to a pinned scalar: the returned Field has empty
-        :attr:`coords`, 0-D :attr:`data` (the value), and each original
-        axis's coordinate in :attr:`pinned` — ``{'depth': 62.0,
-        'range': 3200.0}`` for the peak of a matched-field ambiguity surface,
-        which its repr also shows. ``NaN`` no-data cells (e.g. Bellhop's
-        ``r = 0`` column) are excluded.
+        Loudest is the largest ``|data|`` of linear data (a one-sided spectrum
+        weighed per bin), the least of a loss in dB (transmission loss, OASS
+        reverberation), the largest of another dB level. NaN cells are skipped.
 
-        Linear data (``unit='Pa'``): global argmax of ``|data|``. Two dB
-        quantities are losses, so the least of either is the loudest:
-        transmission loss (``kind='pressure'`` in ``unit='dB'``) and OASS
-        reverberation, which OASES writes as ``-10·log10 E[|p_scat|²]``. The
-        other dB quantities are levels (signal excess, an ambiguity surface),
-        where more is more."""
+        Returns
+        -------
+        Field
+            0-D ``data`` holding the value, the cell's labels in ``pinned``.
+
+        Raises
+        ------
+        ConfigurationError
+            Empty data, or no sample that is not NaN.
+
+        Warns
+        -----
+        FallbackWarning
+            A loss in dB over ``source_depth`` whose Source weights are not all
+            one: they are not applied (:meth:`superpose` applies them).
+        """
         # OASES's reverberation is a loss: CVMAGS -> VALG10 -> VSMUL(-5E0) in
         # REVINT (oassun26.f:853-858, option 'r'), stored unchanged and tagged
         # oass_quantity='reverberation_loss_dB'. Read as a level, max would
@@ -2334,50 +2367,57 @@ class Field(Result):
                 f"give shape {self.data.shape}. An axis was sliced to "
                 f"nothing; widen the .at/.isel/.window selection that produced this "
                 f"Field.")
-        if self.is_complex:
-            strength = np.abs(self.data)  # complex is linear: loudest |p|
-        elif self.unit == 'dB' and _quantities.is_loss(self.kind):
+        if self.is_complex or self.unit != 'dB':
+            strength = self._linear_strength()   # loudest |p|
+        elif _quantities.is_loss(self.kind):
             strength = -np.asarray(self.dB, dtype=float)  # least loss = loudest
-        elif self.unit == 'dB':
-            strength = np.asarray(self.data, dtype=float)  # a level: more is more
         else:
-            strength = np.abs(self.data)
-        if not np.isfinite(strength).any():
+            strength = np.asarray(self.data, dtype=float)  # a level: more is more
+        # Among the cells with data: a silent cell (no energy, a strength of
+        # -inf) is one, and on an all-silent field the loudest is the first.
+        present = np.flatnonzero(~np.isnan(strength))
+        if present.size == 0:
             raise ConfigurationError(
                 "Field.max: no finite samples (all NaN no-data cells)")
-        flat = int(np.nanargmax(strength))
+        flat = int(present[np.argmax(strength.ravel()[present])])
         idx = np.unravel_index(flat, self.data.shape)
         idx_map = {name: int(i) for name, i in zip(self.coords, idx)}
         return self._slice(idx_map)
 
-    def loudest_along(self, axis: str) -> "Field":
-        """The loudest value along ``axis`` at every other point: a Field
-        over the remaining axes, ``axis`` gone. ``sel.loudest_along('depth')``
-        is, per range, the loudest exposure over depth — the worst-case
-        receiver depth of an impact assessment, as a Field with its
-        coordinates, unit and kind.
+    def _linear_strength(self) -> np.ndarray:
+        """How loud each sample of linear or complex data is, the ranking
+        :meth:`max` and :meth:`loudest_along` share: ``|data|``, times the
+        square root of the bin weight of a one-sided spectral density along
+        its frequency axis (:meth:`_one_sided_weights`), so the ranking is
+        the dB view's. A pinned frequency weighs every sample alike."""
+        strength = np.abs(np.asarray(self.data)).astype(float)
+        if (_quantities.quantity(self.kind).one_sided
+                and 'frequency' in self.coords):
+            strength = strength * np.sqrt(self._one_sided_weights())
+        return strength
 
-        "Loudest" is :meth:`max`'s rule, point by point: the largest ``|p|``
-        of linear or complex data (the sample itself is kept, sign and phase
-        with it), the least of a loss in dB (transmission loss, OASS
-        reverberation), the largest of a level in dB — ``np.nanmax`` along
-        the axis for a level. A point whose samples are all no data
-        (``NaN``) stays ``NaN``; one whose samples are all silent keeps the
-        no-energy marker (-600 dB on a level, 600 dB on a loss,
-        :func:`~uacpy.acoustics.no_energy_mask`), since any real sample is
-        louder than it.
+    def loudest_along(self, axis: str) -> "Field":
+        """Reduce ``axis`` to its loudest value at every other point, ranked as :meth:`max` ranks.
+
+        The sample itself is kept, sign and phase too. A point with no data along
+        ``axis`` stays NaN; one whose samples are all silent is silent.
 
         Parameters
         ----------
         axis : str
-            The axis to reduce, one of :attr:`axes`.
+            The axis to reduce.
 
         Returns
         -------
         Field
-            The same quantity, identity and derivation record, ``axis``
-            dropped with the auxiliary coordinates along it. Which sample
-            won is not recorded: it differs from point to point.
+            Same quantity, identity and record, without ``axis`` and its
+            ``aux_coords``, and without ``source_weights`` over ``source_depth``;
+            which sample won is not recorded.
+
+        Raises
+        ------
+        ConfigurationError
+            An axis the field lacks, or one with no samples.
         """
         who = "Field.loudest_along"
         if axis not in self.coords:
@@ -2390,14 +2430,21 @@ class Field(Result):
             raise ConfigurationError(
                 f"{who}: the {axis!r} axis has no samples to choose from.")
         if self.is_complex or self.unit != 'dB':
-            strength = np.abs(data).astype(float)
+            strength = self._linear_strength()
         elif _quantities.is_loss(self.kind):
             strength = -data.astype(float)        # least loss = loudest
         else:
             strength = data.astype(float)         # a level: more is more
         no_data = np.isnan(strength)
-        winner = np.argmax(np.where(no_data, -np.inf, strength),
-                           axis=position)
+        ranked = np.where(no_data, -np.inf, strength)
+        winner = np.argmax(ranked, axis=position)
+        # Where the loudest strength is -inf, every sample with data is
+        # silent and ties with the no-data placeholder: the first sample
+        # with data wins, so a silent point is not read as no data.
+        silent = np.isneginf(np.take_along_axis(
+            ranked, np.expand_dims(winner, position), axis=position
+        ).squeeze(position))
+        winner = np.where(silent, np.argmax(~no_data, axis=position), winner)
         values = np.take_along_axis(
             data, np.expand_dims(winner, position), axis=position
         ).squeeze(position)
@@ -2478,211 +2525,145 @@ class Field(Result):
                                  coords=new_coords, pinned=new_pinned)))
 
     def at_source_level(self, source_level_dB: Optional[float] = None) -> "Field":
-        """This field as an absolute received level: ``SL - TL``.
+        """Convert the loss to an absolute received level, ``SL - TL``.
 
-        The propagation term of the sonar equation. Transmission loss is
-        referenced to a unit source at 1 m, so a TL field says how much
-        quieter a cell is than the source, not how loud it is; naming the
-        level the source was driven at turns it into what a hydrophone
-        there would measure.
-
-        Reads the loss the field already carries: ``-20·log10|p|`` for
-        complex pressure, and the stored numbers themselves for a real dB
-        result (Kraken's ``INCOHERENT_TL``, OAST's TL, or an incoherent
-        :meth:`superpose`). The result is ``kind='level'``, which
-        is what keeps a plotter from captioning it "TL (dB)" and from
-        running a 1-D cut through it backwards — a level is not a loss.
-
-        A superposed multi-source field carries its array's gain inside the
-        loss (the reference is still one unit source at 1 m), so the level
-        this returns is the array's, driven at ``source_level_dB`` per unit
-        source. Scale the ``Source`` weights to normalise the array instead.
-
-        A cell no energy reached (the loss carries the no-energy marker)
-        stays marked: it comes back at ``-NO_ENERGY_DB``, which
-        :func:`~uacpy.core.acoustics.no_energy_mask` recognises, not at a
-        finite ``SL - 600``.
-
-        Raises :class:`ConfigurationError` for a time-domain trace, or real
-        data in any unit but dB (a trace snapshot, linear magnitudes), which
-        are linear pressure rather than a loss — there is nothing to
-        subtract — and for a received spectrum (unit ``'Pa·s'``), which
-        already carries the source.
-
-        On plain arrays this is
-        :func:`~uacpy.core.acoustics.received_level_dB`.
+        Complex pressure gives ``SL + 20·log10|p|``, a real dB loss (Kraken's
+        ``INCOHERENT_TL``, OAST's, an incoherent :meth:`superpose`) ``SL`` minus
+        it. Array form: :func:`~uacpy.acoustics.received_level_dB`.
 
         Parameters
         ----------
         source_level_dB : float, optional
-            Source level (dB re 1 µPa² m²); ``None`` is the field's own
-            :attr:`source_level_dB`.
+            Source level, dB re 1 µPa² m²; a superposed field takes it per unit
+            source. Default is None: the field's own ``source_level_dB``.
+
+        Returns
+        -------
+        Field
+            ``kind='level'`` in dB: ``-inf`` where no energy arrived, NaN kept.
+
+        Raises
+        ------
+        ConfigurationError
+            ``field.not_a_loss`` (a level, a residual, a received spectrum),
+            ``field.no_source_level`` (none given nor carried); without a code, a
+            level that is not finite.
+        UnavailableViewError
+            ``field.no_level``: a time trace, or real data in a linear unit.
+
+        Warns
+        -----
+        FallbackWarning
+            A field over ``source_depth`` whose Source weights are not all one:
+            they are not applied (:meth:`superpose` applies them).
         """
         if not _quantities.is_loss(self.kind):
-            already = " it is already a level" if self.kind == 'level' else ""
+            why = {'level': "it is already a level",
+                   'received_spectrum': "a received spectrum already "
+                                        "carries the source, which a source "
+                                        "level would count a second time"
+                   }.get(self.kind, f"its values, "
+                                    f"{_trace_quantity(self.kind)}, are not "
+                                    f"a propagation loss")
             raise ConfigurationError(
                 f"Field.at_source_level: this field's kind is "
                 f"{self.kind!r}, which is not a transmission loss, so a "
-                f"source level has nothing to subtract from —{already or ' a '
-                'residual, a normalised power and a signal excess are all dB '
-                'and none of them is a propagation loss'}. Apply the level to "
-                f"the loss the run returned, once."
-            )
-        if 'time' in self.coords or (not self.is_complex
-                                     and self.unit != 'dB'):
-            what = ("a time-domain trace" if 'time' in self.coords
-                    else f"real data in {self.unit!r} (a time-trace snapshot, "
-                         f"or linear magnitudes)")
-            raise ConfigurationError(
-                f"Field.at_source_level: {what} is linear pressure, not a "
-                f"transmission loss, so a source level has nothing to "
-                f"subtract from. Take .extract_tone(f) of the trace for a "
-                f"narrowband field first, or scale .data by the source "
-                f"amplitude directly."
-            )
-        if self.unit == _RECEIVED_SPECTRUM_UNIT:
-            raise ConfigurationError(_received_spectrum_refusal(
-                'Field.at_source_level', 'it already carries the source, '
-                'which a source level would count a second time'))
+                f"source level has nothing to subtract from: {why}.",
+                remediation="Apply the level to the loss the run returned, "
+                            "once.",
+                code='field.not_a_loss', parameter='kind')
+        self._require_dB_form('Field.at_source_level')
         if source_level_dB is None:
             source_level_dB = self.source_level_dB
         if source_level_dB is None:
             raise ConfigurationError(
                 "Field.at_source_level: no source level to apply. Give one "
                 "here, or set Source(source_level_dB=...) on the run so "
-                "every result it produces carries it."
-            )
+                "every result it produces carries it.",
+                code='field.no_source_level', parameter='source_level_dB')
         sl = float(source_level_dB)
         if not np.isfinite(sl):
             raise ConfigurationError(
                 f"Field.at_source_level: source_level_dB must be finite; "
                 f"got {source_level_dB!r}.")
         loss = np.asarray(self.dB, dtype=float)
-        # SL - TL is received_level_dB's, which keeps a no-energy cell at
-        # the level view of the marker rather than a finite SL - 600.
-        # A level map holds no phase, so no removed-delay record (as to_dB).
+        # SL - TL is received_level_dB's. A level map holds no phase, so
+        # no removed-delay record (as to_dB).
         return self.replace(data=_received_level_dB(sl, loss), kind='level',
                             unit='dB', source_level_dB=sl, removed_delay=None)
 
     def superpose(self, weights=None, *, coherent: bool = True) -> "Field":
-        """The field of the sources on the ``source_depth`` axis driven
-        together: one :class:`Field` holding ``Σ wᵢ·pᵢ`` over that axis on
-        the receiver grid.
+        """Sum the sources on the ``source_depth`` axis, driven together, into one field.
 
-        A run over a ``Source`` with several depths returns one Field whose
-        leading ``source_depth`` axis holds the unit-amplitude field of
-        each depth. Adding their complex pressure is how a multi-source
-        array is driven: the engines are linear in the source amplitude, so
-        the field of a weighted array is the weighted sum of the unit-source
-        fields. A coherent sum therefore needs complex pressure
-        (``phase_reference`` intact) or time-domain traces — a dB-only field
-        has lost its phase and is refused.
+        The engines are linear in the source amplitude, so a weighted array's
+        field is the weighted sum of the unit-source fields.
 
         Parameters
         ----------
-        weights : array-like, optional
-            One coefficient per source depth. ``None`` reads the weights
-            the ``Source`` that produced the field carried
-            (:attr:`source_weights`, stamped by :meth:`PropagationModel.run`),
-            else unit weights. Complex on complex pressure; real on
-            time-domain traces, which are real samples. ``coherent=False``
-            uses only ``|w|``.
-        coherent : bool, keyword-only
-            How the sources combine, which is a statement about the sources
-            and not about the arithmetic:
-
-            ``True`` (default) adds complex pressure, ``Σ wᵢ·pᵢ`` — the
-            sources are driven together with a fixed relative phase, as the
-            elements of one array are.
-
-            ``False`` adds intensity, ``√Σ|wᵢ·pᵢ|²`` — the sources are
-            mutually incoherent (separate platforms, unrelated tones,
-            random relative phase), so their phases carry no information and
-            only ``|w|`` is read. N identical sources then give
-            ``10·log10(N)`` where a coherent sum gives ``20·log10(N)``.
-            The result has no phase, so it comes back the way every engine
-            returns its own incoherent mode: real dB, ``phase_reference``
-            cleared. A dB-only field, which cannot add coherently, adds this
-            way; the power sum is
-            :func:`~uacpy.core.acoustics.sum_levels_dB`'s.
+        weights : array_like, optional
+            One coefficient per source depth: complex on complex pressure, real on
+            traces. Default is None: the carried ``source_weights``, else ones.
+        coherent : bool, optional
+            True adds pressure, ``Σ wᵢ·pᵢ``; False adds intensity,
+            ``√Σ|wᵢ·pᵢ|²``, with ``|w|`` only, as real dB (the sum of
+            :func:`~uacpy.acoustics.sum_levels_dB`). Default is True.
 
         Returns
         -------
         Field
-            The grid without the ``source_depth`` axis, ``source_depths``
-            the axis's depths, ``source_weights`` cleared and
-            :attr:`superposed_sources` recording the ``depths``, the
-            ``weights`` and whether the sum was ``coherent``. A coherent sum
-            keeps the ``phase_reference``; an incoherent one clears it and
-            returns real dB.
+            Without the ``source_depth`` axis; ``source_weights`` cleared,
+            :attr:`superposed_sources` set; an incoherent sum has no
+            ``phase_reference``.
 
         Raises
         ------
         ConfigurationError
-            A field without a ``source_depth`` axis; a weight vector of the
-            wrong length or with a non-finite entry. A coherent sum also
-            refuses a real frequency-domain (dB) field, a complex weight on
-            time-domain traces, and a complex weight on data carrying no
-            phase reference; an incoherent sum refuses time-domain traces
-            and snapshots of one, which do not add in intensity sample by
-            sample, and every kind that is not the power behind a loss or a
-            level (a ``difference``, a probability, a signal excess, a
-            peak, an ambiguity surface, an impulse response), and a
-            received spectrum (unit ``'Pa·s'``), whose real-dB sum would
-            read as TL. Real data in ``'Pa'`` adds as linear magnitudes.
+            ``field.no_intensity_sum``: an incoherent sum of a kind that is no
+            power behind a loss or level (a difference, a probability, a signal
+            excess, a peak, an ambiguity, an impulse response, a received
+            spectrum). Without a code: no ``source_depth`` axis, weights of the
+            wrong length or not finite; coherently, real frequency-domain data, a
+            complex weight on traces or on data with no phase reference;
+            incoherently, time traces and their snapshots.
+        UnavailableViewError
+            ``field.no_level``: an incoherent sum of real data in a linear unit.
+
+        Warns
+        -----
+        FallbackWarning
+            Complex weights in an incoherent sum: their phases are dropped.
         """
         from uacpy.core.results._superposition import superpose_field
         return superpose_field(self, weights, coherent=coherent,
                                who='Field.superpose')
 
     def to_dB(self) -> "Field":
-        """Return a real-dB Field via ``-20·log10(|data|)``, or for a
-        particle velocity or an intensity via its level.
+        """Convert to dB: a pressure's transmission loss, or the level of a kind declaring one.
 
-        A kind whose registry entry declares a level
-        (:attr:`~uacpy.core.results.quantities.Quantity.level`) and is not
-        yet in dB becomes that level, the values of :attr:`dB`, complex or
-        real data alike: dB re 1 nm/s for a velocity, dB re 1 pW/m² for an
-        intensity, active or reactive. Its :attr:`kind` is kept. A time
-        trace of one has no level (:attr:`dB` refuses it) and is returned
-        unchanged, as a real pressure trace is.
+        Velocity re 1 nm/s, intensity re 1 pW/m², received spectrum re
+        1 µPa²·s/Hz; the kind is kept. A field already in dB is returned as is.
 
-        For every other kind, a no-op when ``data`` is already real —
-        including a real field whose
-        unit is not dB, which is returned unchanged and whose :attr:`dB` still
-        refuses it. There is no linear-to-dB conversion here for such real
-        data: the sign convention above is the *transmission-loss* one, and
-        applying it to an arbitrary real quantity would invent a level the
-        field does not carry.
+        Returns
+        -------
+        Field
+            The :attr:`dB` values, ``unit='dB'``, no ``phase_reference`` and no
+            :attr:`removed_delay`; :attr:`coherent` inherited.
 
-        :attr:`unit` describes the *data*, so it becomes ``'dB'`` rather
-        than carried across: a unit left saying ``'Pa'`` on dB data sends
-        :meth:`max` down its linear branch, where the largest ``|TL|`` is the
-        quietest point rather than the loudest.
-
-        The dB values have no phase, so :attr:`phase_reference` is ``None``;
-        :attr:`coherent` is inherited, since a coherent field's TL keeps its
-        interference fringes.
-
-        Raises :class:`ConfigurationError` for a received spectrum (unit
-        ``'Pa·s'``, :meth:`to_transfer_function` of a received pressure
-        trace): it carries the source spectrum, so its dB form is no
-        transmission loss. Its level in dB is ``field.plot(value='dB')``,
-        or ``20*np.log10(abs(field.data))`` as an array."""
-        if (self.unit != 'dB'
-                and _quantities.quantity(self.kind).level is not None):
-            if 'time' in self.coords:
-                return self
+        Raises
+        ------
+        UnavailableViewError
+            ``field.no_level``, as :attr:`dB` refuses it: a time trace, a kind
+            with neither a level nor a dB unit, real data in a linear unit. A
+            ``ConfigurationError``.
+        """
+        self._require_dB_form('Field.to_dB')
+        if self.unit == 'dB':
+            return self
+        if _quantities.quantity(self.kind).level is not None:
             # A dB map holds no phase, so no delay record of one either.
-            return self.replace(data=_quantities.level_dB(self.kind,
-                                                          self.data),
+            return self.replace(data=self._level(),
                                 unit='dB', phase_reference=None,
                                 removed_delay=None)
-        if not self.is_complex:
-            return self
-        if self.unit == _RECEIVED_SPECTRUM_UNIT:
-            raise ConfigurationError(_received_spectrum_refusal(
-                'Field.to_dB', 'a real-dB Field of it would read as one'))
         # A dB map holds no phase, so no delay record of one: the
         # syntheses that put a removed delay back take complex data.
         return self.replace(data=transmission_loss_dB(self.data), unit='dB',
@@ -2691,19 +2672,28 @@ class Field(Result):
     # ── (depth, range) operations ─────────────────────────────────────
 
     def mask_below_seafloor(self, bathymetry) -> "Field":
-        """Return a copy with samples below the seafloor set to NaN.
+        """Set every sample below the seafloor to NaN, in a copy.
 
-        Requires ``depth`` and ``range`` axes, wherever they lie; every
-        other axis (the ``source_depth`` axis of a multi-depth run,
-        frequency, time) takes the mask of its receiver cell, since the
-        seafloor bounds the receivers whatever the source. The computation
-        is :func:`uacpy.acoustics.mask_below_seafloor`.
+        Needs ``depth`` and ``range`` axes; any other axis takes its receiver
+        cell's mask. Array form: :func:`~uacpy.acoustics.mask_below_seafloor`.
 
         Parameters
         ----------
         bathymetry : Bathymetry, Environment or array_like
             The seafloor: a carrier, an environment's, or ``(N, 2)``
             ``(range, depth)`` rows.
+
+        Returns
+        -------
+        Field
+            The masked field.
+
+        Raises
+        ------
+        ConfigurationError
+            ``axis.not_increasing`` (ranges of the seafloor); without a code, no
+            ``depth`` or ``range`` axis, an array not shaped ``(N, 2)``, the other
+            refusals of :class:`~uacpy.Bathymetry`.
         """
         order = list(self.coords)
         if 'depth' not in order or 'range' not in order:
@@ -2738,187 +2728,52 @@ class Field(Result):
     def particle_velocity(self, env: Environment, *,
                           receiver: Optional["Receiver"] = None
                           ) -> "VectorField":
-        """The particle velocity of this complex pressure field, by Euler's
-        equation on its grid: a :class:`~uacpy.core.results.VectorField` of
-        the pressure and the radial and vertical velocity (m/s).
+        """Derive the particle velocity of this complex pressure field by Euler's equation on its grid.
 
-        The linearised momentum equation ``ρ ∂v/∂t = −∇p`` in uacpy's
-        ``exp(+iωt)`` convention (outgoing waves ``exp(−ikr)``) gives
-        ``v = (i/(ωρ))·∇p`` (Fahy, *Sound Intensity*, §4.4); a plane wave
-        moves the water at ``p/(ρc)`` along its propagation. ``v_r`` is
-        positive away from the source and ``v_z`` positive **down**, like
-        the depth axis. Each frequency bin takes its own ``ω``; a narrowband
-        field takes its one frequency (pinned, or its ``frequencies``).
-
-        The gradient is a finite difference on the field's own grid that
-        never spans two media (:func:`uacpy.acoustics.particle_velocity`'s
-        stencil rule): central where both neighbours are in the cell's
-        medium, one-sided second order at the sea surface, the seafloor, a
-        layer interface or the grid's edge, two-point first order where only
-        one neighbour is left, NaN where none is. A cell on an interface
-        belongs to the upper medium, so the water's ``v_z`` is the one at
-        the seafloor; ``v_z`` is continuous there while ``∂p/∂z`` jumps with
-        ``ρ`` (Jensen et al., *Computational Ocean Acoustics*, eq. 5.290).
-        The medium and density of every cell come from ``env`` at the cell's
-        range: ``env.water_density`` at and above the seafloor
-        (``env.bathymetry`` there), and below it the layer or half-space of
-        the nearest ``env.bottom`` column, as the decks switch. Two kinds
-        of cell are in no medium, hold no field and get NaN, whatever the
-        pressure array holds there: a cell below a vacuum, rigid or
-        reflection-table basement, and a cell above the sea surface at its
-        range, ``depth < −η(r)`` with ``η`` the height of ``env.altimetry``
-        (positive up; 0, so ``depth < 0``, on a flat surface), so no
-        difference crosses the pressure-release surface; a cell on the
-        surface is water. Each slice of the leading axes (a
-        frequency bin, a source depth) is differentiated around its own
-        missing samples, grouped with the slices missing the same ones: a
-        bin with no value anywhere (a normal-mode run's no-mode bin) leaves
-        the other bins' stencils as they are. A delay :meth:`remove_delay`
-        took out is put back before the gradient and taken out of the
-        velocity after it, so every part carries the same
-        :attr:`removed_delay`.
-
-        **The stencil recipe.** Run the model on
-        ``sensors.with_gradient_stencil(depth_spacing=h, range_spacing=h)``,
-        ``h`` about λ/50 at the highest frequency and the slowest sound
-        speed, and derive with ``receiver=sensors``: the velocity on the
-        sensors, the derivative taken on the grid around them. Every
-        accuracy figure is an error against the local velocity scale, the
-        magnitude of the velocity vector, about ``|p|/(ρc)``; a component
-        much weaker than the vector (``v_z`` in near-horizontal
-        propagation) has a larger error relative to its own size, which the
-        warnings do not report. One
-        :class:`~uacpy.core.exceptions.NumericsWarning` says where the
-        formula's own error at the spacing used exceeds 0.5 dB either way
-        (a central difference reads ``sin(kh)/kh`` of the gradient, 0.5 dB
-        low at ``kh`` = 0.584), with the spacing that meets it; one where a
-        cell took the two-point difference; and one where a cell holding a
-        pressure gets no velocity on an axis, having no finite sample of its
-        own medium beside it.
-
-        **What the engine's record says.** A field carrying its run record
-        (:attr:`run_settings`) is also held to the same 0.5 dB by what that
-        record says limits its derivative, one warning each, with the knob
-        value that meets it: the cells the engine interpolated the complex
-        field across (Kraken's and Scooter's ``n_mesh`` in depth, RAM's
-        ``dz`` × ``depth_decimation``), the error of the ranges mpiramS
-        labels its field with, and the single precision of the travel times
-        a Bellhop ``BROADBAND`` field is synthesised from, a floor under the
-        spacing. In range a Collins RAM backend (``ramgeo``, ``rams``,
-        ``ramsurf``) writes its field every ``dr × ndr`` and resamples it
-        with modulus and phase apart, which no bound covers near a pressure
-        minimum: a range stencil on the ranges it wrote reads its own
-        samples and is exact, and any other gets one warning with no figure,
-        which names ``backend='mpirams'`` (it marches to every requested
-        range). Inside one engine cell a centred difference reads the
-        cell's chord slope, an error up to ``k·H/2``, and a one-sided one
-        (within two steps of the sea surface, the seafloor or an interface)
-        up to ``k·H``, so a sensor there needs about twice the mesh; a
-        stencil spanning more of the cell reads less, and the default
-        20-points-per-wavelength mode mesh is within the target for a
-        centred stencil of λ/50 at the bin's own frequency and not for a
-        much finer one: in a band, a stencil sized at the top bin is finer
-        than that at the lower bins, below about 0.8·f_max, where the
-        default mesh warns, naming the mesh count to pass. A field
-        :meth:`resample_to` moved (its :attr:`resampled` record set) is
-        refused: its samples are uacpy's own interpolant, whose derivative
-        no check bounds, so derive on the run's own grid, before any
-        :meth:`resample_to`, and resample the parts of the vector instead.
-        Cutting a field (:meth:`at`, :meth:`isel`, :meth:`window`) keeps the
-        run's samples, so a cut field is derived as the field it was cut
-        from is. A record that
-        does not describe the field (another environment's media, a
-        frequency its run did not solve) is refused.
-
-        **Engine accuracy.** The vertical velocity is only as good as the
-        engine's vertical field structure, which the derivation cannot
-        check: ``v_z`` is the small part of the velocity in a waveguide, and
-        an engine's pressure error weighs on it far more where it lies in
-        the steep components. Against the analytic Pekeris field (100 and
-        400 Hz, an array at 5 km, a λ/50 stencil), every engine's two
-        components were within 0.5 dB of the velocity vector's magnitude
-        past its own pressure error. Against their own size, Kraken's,
-        Scooter's and OASP's ``v_z`` were within 0.2 dB and RAM's 1.3–2.5
-        dB (complex error), and Bellhop's 4.7–9 dB in level (9.6–10.3 dB
-        in complex terms at 400 Hz), with hat and Gaussian beams alike and
-        whatever the spacing. Use a normal-mode or wavenumber engine for
-        ``v_z``. Bellhop's record marks its depth derivative unreliable,
-        its beams interpolating the field across the ray fan, and the
-        derivation warns once that ``v_z`` is.
-
-        **The environment the engine ran on.** An engine that cannot read a
-        feature of ``env`` runs on a collapsed copy (a
-        :class:`~uacpy.core.exceptions.FallbackWarning` says so; Scooter
-        flattens a sloping seafloor, and an engine that reads no altimetry
-        runs under a flat surface). Pass that copy,
-        ``model.projected_environment(env, source, receiver, run_mode,
-        ...)``: given the original, the derivation puts the
-        seafloor, the one-sided differences and the seabed density where
-        the engine's field is still water.
+        ``v = (i/(ωρ))·∇p`` for ``exp(+iωt)``, each bin at its own ω, by finite
+        differences that never span two media; ``v_r`` is positive away from the
+        source, ``v_z`` positive down.
 
         Parameters
         ----------
         env : Environment
-            The environment the field was computed in (see above): its
-            densities and the boundaries between its media.
+            The environment the engine ran on, ``model.projected_environment``
+            where the run collapsed it with a ``FallbackWarning``.
         receiver : Receiver, optional
-            The positions to return the velocity at, each depth and range
-            a sample of this field's axes (to a millionth of the axis
-            span, the rounding a deck writes them with); the derivative
-            still uses the whole grid. ``None`` (default) returns every
-            cell.
+            Positions to return, each on the axes to a millionth of their span;
+            the derivative uses the whole grid. Default is None: every cell.
 
         Returns
         -------
         VectorField
-            ``frame='cylindrical'``, with parts ``'pressure'`` (this field
-            on the output cells), ``'radial'`` (kind ``velocity_radial``)
-            and ``'vertical'`` (``velocity_vertical``), complex, in m/s,
-            on this field's axes, each carrying its identity, speeds and
-            derivation record.
+            ``frame='cylindrical'``, parts ``'pressure'``, ``'radial'``
+            (``velocity_radial``) and ``'vertical'`` (``velocity_vertical``),
+            complex, m/s, each with the field's identity, speeds and record. A
+            cell in no medium (under a vacuum, rigid or table basement; above the
+            surface) is NaN.
 
         Raises
         ------
         ConfigurationError
-            ``code='velocity.time_domain'`` for a time trace;
-            ``'velocity.received_spectrum'`` for a received spectrum
-            (``'Pa·s'``); ``'velocity.no_phase'`` for a field that is not a
-            complex pressure (a TL map, another kind);
-            ``'velocity.resampled_field'`` for a field :meth:`resample_to`
-            put on its grid; ``'velocity.paired_grid'`` for an irregular
-            receiver line (no depth axis); ``'velocity.axis_too_short'``
-            for fewer than 2 samples along depth or range;
-            ``'axis.not_increasing'`` for a
-            depth or range axis out of increasing order (``reindex`` puts
-            it in order); ``'velocity.no_frequency'`` for
-            no frequency axis and not one frequency;
-            ``'velocity.frequency_not_positive'`` for a bin at 0 Hz or
-            below; ``'velocity.not_an_environment'`` and
-            ``'velocity.not_a_receiver'`` for arguments of another type;
-            ``'velocity.elastic_medium'`` for an output cell holding a
-            pressure in a medium with a shear speed;
-            ``'velocity.receiver_off_grid'`` for a receiver position that
-            is not a sample of the axes;
-            ``'velocity.environment_mismatch'`` for an ``env`` whose media
-            the field's run record does not hold (pass the environment the
-            engine ran on) and ``'velocity.frequency_mismatch'`` for a
-            frequency of the field its run record says the run did not
-            solve.
+            ``velocity.time_domain`` (a trace), ``velocity.received_spectrum``,
+            ``velocity.no_phase`` (not complex pressure),
+            ``velocity.resampled_field`` (:attr:`resampled` set),
+            ``velocity.paired_grid`` (no depth axis), ``velocity.axis_too_short``
+            (under two samples), ``axis.not_increasing``,
+            ``velocity.no_frequency``, ``velocity.frequency_not_positive``,
+            ``velocity.not_an_environment``, ``velocity.not_a_receiver``,
+            ``velocity.elastic_medium`` (an output cell in a medium with shear),
+            ``velocity.receiver_off_grid``, ``velocity.environment_mismatch``
+            (media the run record does not hold), ``velocity.frequency_mismatch``
+            (a frequency the run did not solve).
 
-        Examples
-        --------
-        >>> import numpy as np
-        >>> import uacpy
-        >>> from uacpy.analytic import free_field
-        >>> sensors = uacpy.Receiver(depths=[50.0], ranges=[1000.0])
-        >>> grid = sensors.with_gradient_stencil(depth_spacing=0.03,
-        ...                                      range_spacing=0.03)
-        >>> H = free_field(uacpy.Source(depths=[40.0], frequencies=[1000.0]),
-        ...                grid)
-        >>> vs = H.particle_velocity(uacpy.Environment(bathymetry=500.0),
-        ...                          receiver=sensors)
-        >>> list(vs.parts), vs.radial.unit
-        (['pressure', 'radial', 'vertical'], 'm/s')
+        Warns
+        -----
+        NumericsWarning
+            The spacing's own error past 0.5 dB, a two-point difference, a
+            pressure cell with no velocity on an axis, and each limit the run
+            record names (an engine mesh, mpiramS ranges, a Collins RAM range
+            grid, Bellhop's travel times and ``v_z``).
         """
         from uacpy.core.results._velocity_derivation import derive
         return derive(self, env, receiver=receiver,
@@ -3040,8 +2895,14 @@ class Field(Result):
         :meth:`plot_transfer_function` draws a phase panel along it on
         purpose; :meth:`_warn_if_frequency_axis_undersamples` is that axis's
         guard and this one must not fire on it.
+
+        A kind whose phase carries no carrier
+        (:attr:`~uacpy.core.results.quantities.Quantity.carrier_phase` is
+        ``False``: the specific impedance ``p/v``, a ratio in which the
+        carrier cancels) has nothing to alias and passes.
         """
-        if not self.is_complex:
+        if (not self.is_complex
+                or not _quantities.quantity(self.kind).carrier_phase):
             return
         axes = [(name, np.asarray(self.coords[name], dtype=float))
                 for name in ('depth', 'range', 'source_depth')
@@ -3088,22 +2949,29 @@ class Field(Result):
                        'phase': '_warn_if_phase_view_aliases'}
 
     def check_sampling(self, view: str = 'interpolate') -> None:
-        """Warn when this field's grid is too coarse for ``view``.
+        """Warn when the grid is too coarse for ``view``.
 
-        ``'interpolate'`` asks whether a coherent field may be interpolated
-        between its samples: every spatial axis against a quarter wavelength
-        at the highest frequency carried, and the frequency axis against the
-        range it reaches — what :meth:`eval` and :meth:`resample_to` check.
-        ``'phase'`` asks whether a phase-sensitive view (a phase, real or
-        imaginary map) resolves the carrier: the spatial axes against half a
-        wavelength (Nyquist) — what the field plotters check. A real field
-        carries no carrier and passes both; a complex field with no
-        frequency warns that it cannot be checked.
+        ``'interpolate'`` checks what :meth:`eval` and :meth:`resample_to` need,
+        ``'phase'`` what a phase, real or imaginary map needs (the plotters).
 
         Parameters
         ----------
         view : {'interpolate', 'phase'}, optional
-            The question asked (see above). Default ``'interpolate'``.
+            The question asked. Default is ``'interpolate'``.
+
+        Raises
+        ------
+        ConfigurationError
+            An unknown ``view``.
+
+        Warns
+        -----
+        NumericsWarning
+            ``'interpolate'``: a spatial axis coarser than a quarter wavelength at
+            the highest frequency, or a frequency step over ``c/(4r)``.
+            ``'phase'``: a spatial axis at or over half a wavelength. A complex
+            field with no frequency cannot be checked; a real field, or a ratio's
+            phase, passes.
         """
         self._check_sampling(view, f"Field.check_sampling(view={view!r})")
 
@@ -3125,42 +2993,11 @@ class Field(Result):
         ranges: np.ndarray,
         method: str = 'linear',
     ) -> "Field":
-        """Resample onto a new ``(depth, range)`` grid.
+        """Interpolate onto a new ``(depth, range)`` grid, other axes carried through.
 
-        Takes any field with a ``depth`` and a ``range`` axis; every other
-        axis (a ``source_depth``, a ``frequency``, a ``time``) is carried
-        through. Complex data is interpolated component-wise. Out-of-bound
-        queries return NaN, and so does a query whose stencil touches a NaN
-        sample. On a dB field a query whose stencil touches a no-energy cell
-        (the ±600 dB marker, :func:`~uacpy.acoustics.no_energy_mask`) is
-        interpolated in energy, the cell counting as zero, and ``'cubic'``
-        is refused over the marker (``dB=True`` below).
-
-        Keyword-only and depth-first, like every other axis pair on a
-        :class:`Field`: passing the two vectors the other way round would
-        otherwise resample onto a transposed grid that is mostly NaN.
-
-        Interpolating a **coherent** field only works while the carrier is
-        resolved: samples must be under a quarter wavelength apart **on both
-        axes**, or the interpolant cuts across opposite-phase lobes and biases
-        the level upward — +2.6 dB from range alone, +1.4 dB from depth alone,
-        +4.9 dB from the two together. Both spacings are checked against the
-        wavelength at the highest frequency the field carries (its shortest
-        wavelength) and a coarse one warns — except under
-        ``method='nearest'``, which returns a stored sample and fabricates
-        nothing, the same exemption :meth:`eval` makes. Take :attr:`dB` first
-        if only the level is wanted; a real field carries no carrier and
-        interpolates freely.
-
-        The result records ``method`` in :attr:`resampled`, which every
-        field cut or derived from it carries, saved files included: its
-        samples are uacpy's interpolant, so :meth:`particle_velocity`
-        refuses it (derive on the run's own grid first).
-
-        On plain arrays this is
-        :func:`~uacpy.acoustics.resample_depth_range`, with ``dB=True`` on
-        a dB field; what the method adds is the undersampling check, the
-        Field re-wrap and the record.
+        Complex data by component; NaN out of bounds or next to NaN; a dB field in
+        energy next to a no-energy cell. Array form:
+        :func:`~uacpy.acoustics.resample_depth_range`.
 
         Parameters
         ----------
@@ -3169,7 +3006,24 @@ class Field(Result):
         ranges : ndarray
             The new range axis (m).
         method : {'linear', 'nearest', 'cubic'}, optional
-            Interpolation scheme, as on :meth:`eval`. Default ``'linear'``.
+            Interpolation scheme, as on :meth:`eval`. Default is ``'linear'``.
+
+        Returns
+        -------
+        Field
+            On the new grid, ``method`` recorded in :attr:`resampled`.
+
+        Raises
+        ------
+        ConfigurationError
+            No ``depth`` or ``range`` axis, an unknown ``method``, ``'cubic'``
+            with under 4 samples an axis or over a no-energy cell of a dB field.
+
+        Warns
+        -----
+        NumericsWarning
+            A coherent field coarser than a quarter wavelength at its highest
+            frequency; not under ``'nearest'``.
         """
         who = "Field.resample_to"
         missing = [name for name in ('depth', 'range')
@@ -3211,78 +3065,93 @@ class Field(Result):
         window: Optional[str] = 'boxcar',
         t_start: Union[float, str, None] = None,
     ) -> "Field":
-        """What one receiver gets: the impulse response ``h(t)`` of one
-        cell, or with ``source_waveform`` the signal received there.
+        """Return what one receiver gets: one cell's impulse response, or the signal received there.
 
-        The cell is ``self.at(depth=depth, range=range)``, and the trace is
-        that cell's :meth:`impulse_response` (``h`` in 1/s,
-        ``kind='impulse_response'``) or, with ``source_waveform``, its
-        :meth:`synthesize_time_series` (the received ``p(t)``)::
-
-            h = H.to_time_trace(depth=50, range=5000, sample_rate=fs)
-            p = H.to_time_trace(depth=50, range=5000,
-                                source_waveform=chirp, sample_rate=fs)
-
-        It returns one ``Field`` over ``time`` with the cell's ``depth`` and
-        ``range`` in :attr:`pinned`, on absolute time by default; a field
-        with a leading ``source_depth`` axis (a multi-depth run) gives each
-        source's trace on that axis. For every cell at once, call those two
-        methods on the grid; :meth:`apply` plays a signal of any length
-        through an impulse response.
+        The cell is :meth:`at` of ``depth`` and ``range``; the trace is its
+        :meth:`impulse_response`, or with ``source_waveform`` its
+        :meth:`synthesize_time_series`.
 
         Parameters
         ----------
         sample_rate : float
-            Rate (Hz) of the trace, and of ``source_waveform``.
-        depth, range : float, optional
-            The receiver, matched to the **nearest** stored sample as by
-            :meth:`at` (a FallbackWarning when it lies off the axis). Needed
-            on an axis holding several values; an axis of one value, or one
-            already pinned (``H.at(depth=…, range=…).to_time_trace(...)``),
-            takes none.
+            Rate (Hz) of the trace and of ``source_waveform``.
+        depth : float, optional
+            Receiver depth (m), the nearest sample; needed on an axis of several
+            depths. Default is None.
+        range : float, optional
+            Receiver range (m), the nearest sample; needed on an axis of several
+            ranges. Default is None.
         source_waveform : ndarray, optional
-            The 1-D transmitted signal sampled at ``sample_rate`` (the
-            generators return a ``(time, signal)`` pair; pass
-            ``lfm_chirp(...)[1]``). ``None``: the impulse response.
+            The 1-D transmitted signal, at ``sample_rate``. Default is None: the
+            impulse response.
         window : str, optional
-            Spectral window across the whole band of ``H(f)``, as on
-            :meth:`impulse_response` and :meth:`synthesize_time_series`.
-            ``'boxcar'`` (default; ``None`` takes it too) is ``H`` itself:
-            the received spectrum is the source spectrum times the channel
-            transfer function, with no extra filter, as Jensen et al.
-            synthesise it (*Computational Ocean Acoustics*, sect. 8.2.1.1). The hard
-            band edges of a bare ``h(t)`` then ring (highest sidelobe 13 dB
-            below the peak untapered, 32 dB with a Hann: Abraham,
-            *Underwater Acoustic Signal Processing*, sect. 4.10 and 4.10.6),
-            so pass ``window='hann'`` to display ``h(t)`` without that
-            ringing. A band window filters the pulse and removes energy (a
-            Hann costs 0.8-7.7 dB on ordinary pulses).
-        t_start : float, 'reduced' or None
-            Where the record sits. ``None`` (default): placed from the
-            cell's distance from the source and the model's sound speeds,
-            on absolute time, as :meth:`synthesize_time_series` places it.
-            A number: the time (s) of the first sample. ``'reduced'``: the
-            reduced time ``t − |r|/c`` of :meth:`impulse_response`.
+            Band window across ``H(f)``; None takes ``'boxcar'``, ``H`` itself.
+            Default is ``'boxcar'``.
+        t_start : float or {'reduced'}, optional
+            Time (s) of the first sample, or ``'reduced'`` for ``t - |r|/c``.
+            Default is None: absolute time, placed from the cell's distance.
+
+        Returns
+        -------
+        Field
+            Over ``time``, the cell in ``pinned``: ``kind='impulse_response'`` in
+            1/s, or the received pressure; one trace per source on a
+            ``source_depth`` axis.
 
         Raises
         ------
         ConfigurationError
-            A field holding several depths or ranges with no ``depth=`` /
-            ``range=`` to pick one, a ``depth=`` / ``range=`` on a field
-            without that axis, and the refusals of :meth:`impulse_response`
-            / :meth:`synthesize_time_series`.
+            ``field.not_a_transfer_function`` (a received spectrum),
+            ``field.not_pressure`` (no waveform, a kind with no impulse response);
+            without a code, several depths or ranges and no label, a label on an
+            axis the field lacks; the refusals of the two methods.
+
+        Warns
+        -----
+        FallbackWarning
+            A label off the axis; and the warnings of the two methods.
         """
-        who = "Field.to_time_trace"
+        return self._time_trace(sample_rate, depth=depth, range=range,
+                                source_waveform=source_waveform,
+                                window=window, t_start=t_start,
+                                who="Field.to_time_trace")
+
+    def _time_trace(self, sample_rate, *, depth, range, source_waveform,
+                    window, t_start, who: str) -> "Field":
+        """:meth:`to_time_trace`, its refusals and notices naming ``who``,
+        the method the caller called (``BeamformedField.to_time_trace``
+        hands a beam here): a received spectrum first, which is no transfer
+        function (``field.not_a_transfer_function``, worded for the trace
+        asked for), then a kind with no impulse response, then the cell
+        and its trace."""
+        self._refuse_received_spectrum(who,
+                                       waveform=source_waveform is not None)
         if source_waveform is None:
-            _refuse_component_kind(
-                self, who, "the impulse response it returns with no "
+            self._require_family(
+                who, "the impulse response it returns with no "
                 "source_waveform",
                 velocity_remedy="Pass source_waveform= for the signal this "
                                 "cell receives, which keeps the kind.")
         cell = self._time_trace_cell(depth, range, who)
-        return cell._cell_time_trace(sample_rate,
-                                     source_waveform=source_waveform,
-                                     window=window, t_start=t_start, who=who)
+        if source_waveform is None:
+            return cell._impulse_response(sample_rate, t_start=t_start,
+                                          window=window, who=who)
+        return cell._synthesized(source_waveform, sample_rate,
+                                 t_start=t_start, window=window,
+                                 placement_checks=True, who=who)
+
+    def _refuse_received_spectrum(self, who: str, *, waveform: bool) -> None:
+        """Refuse a received spectrum where a transfer function is taken
+        (``field.not_a_transfer_function``, ``parameter='kind'``), ahead
+        of the family check: it has no impulse response, and a
+        ``waveform`` synthesised through it would apply its source a second
+        time."""
+        if self.kind == 'received_spectrum':
+            # Deferred: _field_synthesis builds Fields, so it imports this
+            # module at load time.
+            from uacpy.core.results._field_synthesis import (
+                _refuse_time_domain_native)
+            _refuse_time_domain_native(self, who, waveform=waveform)
 
     def _time_trace_cell(self, depth: Optional[float],
                          range: Optional[float], who: str) -> "Field":
@@ -3321,20 +3190,6 @@ class Field(Result):
                   "grid.")
         return self._at(labels, who) if labels else self
 
-    def _cell_time_trace(self, sample_rate, *, source_waveform, window,
-                         t_start, who: str) -> "Field":
-        """The trace of this one cell (:meth:`to_time_trace` once the cell
-        is chosen): its :meth:`impulse_response`, or with
-        ``source_waveform`` its :meth:`synthesize_time_series`, their
-        refusals and notices naming ``who``, the method the caller
-        called."""
-        if source_waveform is None:
-            return self._impulse_response(sample_rate, t_start=t_start,
-                                          window=window, who=who)
-        return self._synthesized(source_waveform, sample_rate,
-                                 t_start=t_start, window=window,
-                                 placement_checks=True, who=who)
-
     #: The axes, in order, the IFFT synthesis runs on.
     _SYNTHESIS_AXES = ('depth', 'range', 'frequency')
 
@@ -3372,8 +3227,9 @@ class Field(Result):
                 f"response to synthesise.",
                 remediation="Run the model with run_mode=RunMode.BROADBAND "
                             "on a Source listing a band of frequencies "
-                            "(docs/guide/results.md, section 6a), and call "
-                            "this on that field.")
+                            "(docs/guide/results.md, section 'Turn a band "
+                            "into a received signal'), and call this on "
+                            "that field.")
         if not f.is_complex:
             # Real data on a frequency axis is a level (Field._storage_unit
             # reads it as dB): transforming it would read decibels as
@@ -3431,7 +3287,8 @@ class Field(Result):
         back, ``H(f)·exp(−2πi·f·τ)`` with ``τ = τ0 + r/c`` per range, and no
         record left: the ``H`` that :meth:`remove_delay` advanced, whose
         records the synthesis places on the true time. The frequency and
-        the range are each an axis, in any position, or pinned
+        the range are each an axis, in any position, or pinned, and the
+        frequency may be the one a narrowband field lists
         (:meth:`_delay_grid`, which :meth:`remove_delay` reads them with). A
         field with no record is returned as it is.
 
@@ -3440,8 +3297,8 @@ class Field(Result):
         ConfigurationError
             ``code='removed_delay.no_range'`` for a record with an ``r/c``
             term on a field with no range,
-            ``code='removed_delay.no_frequency'`` on one with no frequency,
-            on an axis or pinned:
+            ``code='removed_delay.no_frequency'`` on one that states no
+            frequency (:meth:`_stated_frequency`):
             a record given to :class:`Field` by hand, which
             :meth:`remove_delay` never writes.
         """
@@ -3463,8 +3320,9 @@ class Field(Result):
         if hertz is None:
             raise ConfigurationError(
                 f"Field: removed_delay={record!r} lives in the phase of "
-                f"H(f), but this field has no frequency, on an axis or "
-                f"pinned (axes {list(self.coords)}).",
+                f"H(f), but this field states no frequency: none on an "
+                f"axis, pinned or as the one entry of the frequencies of a "
+                f"field with no time (axes {list(self.coords)}).",
                 remediation="Keep the frequency axis, or pin it with "
                             "at(frequency=...).",
                 code='removed_delay.no_frequency', parameter='removed_delay')
@@ -3476,22 +3334,19 @@ class Field(Result):
     def _delay_grid(self):
         """``(hertz, axis, ranges)``: where the phase of a delay is read on
         this field, by :meth:`remove_delay` and
-        :meth:`_with_removed_delay_restored`. ``hertz`` and ``axis`` are the
-        frequencies (Hz) and the index of their axis, or the frequency
-        :meth:`at` pinned and ``-1``, as
+        :meth:`_with_removed_delay_restored`. ``hertz`` is the frequency the
+        field states (:meth:`_stated_frequency`) and ``axis`` the index of
+        its axis, or ``-1`` for one frequency, as
         :func:`~uacpy.acoustic_signal.remove_delay` takes them; ``ranges``
         is the range coordinate (m) shaped to broadcast along its axis, or
         the pinned range. Either is ``None`` on a field that has neither.
         """
         axes = list(self.coords)
-        if 'frequency' in self.coords:
-            hertz, axis = self.coords['frequency'], axes.index('frequency')
-        elif 'frequency' in self.pinned:
-            # Collapsed by at(frequency=…); the value survives in pinned, so
-            # the operation is still well defined — a constant phase.
-            hertz, axis = float(self.pinned['frequency']), -1
-        else:
-            hertz, axis = None, -1
+        # One frequency (pinned by at(frequency=…), or the one a narrowband
+        # field lists) is a constant phase, still well defined.
+        hertz = self._stated_frequency()
+        axis = (axes.index('frequency') if 'frequency' in self.coords
+                else -1)
         if 'range' in self.coords:
             shape = [1] * self.data.ndim
             shape[axes.index('range')] = self.coords['range'].size
@@ -3506,69 +3361,42 @@ class Field(Result):
     def truncate_response(self, duration: float, *,
                           origin: Union[str, float] = 'peak',
                           window: Optional[str] = 'boxcar') -> "Field":
-        """``H(f)`` with its impulse response cut to ``duration`` — the
-        transfer function a pulse that long actually sees.
+        """Cut each cell's impulse response to ``duration``: the ``H(f)`` a pulse that long sees.
 
-        Requires a ``frequency`` axis with a uniform spacing and complex
-        data. Every cell is transformed to its own impulse response over the
-        band, windowed, and transformed back; the coords, the axis order and
-        the identity are unchanged. The :attr:`no_mode_bins` enter the
-        transform as zero, the empty modal sum, as in every synthesis from
-        ``H(f)``, and stay ``NaN`` (no data) in the ``H`` returned.
-
-        The reasoning, the literature and the measurements behind this method
-        are in ``docs/theory/broadband_products.md``, section "Cutting a
-        transfer function to a pulse length".
+        Each cell goes to its impulse response over the band, is windowed and comes
+        back; :attr:`no_mode_bins` enter as zero and stay NaN. Array form:
+        :func:`~uacpy.acoustic_signal.truncate_response`.
 
         Parameters
         ----------
         duration : float
-            Pulse length in seconds. The window reaches this far either side
-            of the origin, so ``2 * duration`` must fit inside ``1/df``.
-        origin : {'peak'} or float, default 'peak'
-            Where the window is centred. ``'peak'`` puts it on each cell's
-            own ``argmax |h|``, which is the copy a receiver synchronises
-            to. A float is a time in seconds from the start of the ``1/df``
-            record, shared by every cell.
-        window : {'boxcar', 'hann'} or None, default 'boxcar'
-            ``'boxcar'``, the default (``None`` takes it too), is a
-            rectangular gate, as
-            :func:`~uacpy.acoustic_signal.truncate_response`'s
-            default: the separability criterion stated plainly —
-            inside interferes, outside does not — and puts the rectangle's
-            own sinc skirt on ``H``. ``'hann'`` tapers the cut instead,
-            trading a wider effective window for a skirt 32 dB down.
+            Pulse length (s); ``2 * duration`` must fit inside the ``1/df`` record.
+        origin : {'peak'} or float, optional
+            Window centre: each cell's own ``argmax |h|``, or a time (s) from the
+            record's start shared by every cell. Default is ``'peak'``.
+        window : {'boxcar', 'hann'} or None, optional
+            A rectangular gate (None takes it too), or a Hann taper, wider, its
+            skirt 32 dB down. Default is ``'boxcar'``.
 
         Returns
         -------
         Field
-            Same coords and identity; only ``data`` changes.
-
-        Warns
-        -----
-        NumericsWarning
-            When more than 2 % of the response's energy (uacpy guidance)
-            sits in the half of the ``1/df`` record furthest from the window.
-            The record is one period of a DFT, so an arrival later than
-            ``1/df`` is not absent from it — it has folded back onto the
-            early part, where no window can tell it from an early arrival.
-            The check catches only a response still live in that far half: a
-            path just past the record's end folds near the origin and is not
-            seen, so silence does not show the record holds the response.
-            Size the grid from the arrivals (:meth:`Arrivals.synthesis_band
-            <uacpy.core.results.Arrivals.synthesis_band>`), or refine it
-            until the result is stable.
+            Same axes and identity; only ``data`` changes.
 
         Raises
         ------
         ConfigurationError
-            No ``frequency`` axis, a non-uniform one, fewer than two
-            frequencies, real data, an unknown ``window``, a non-finite or
-            out-of-range ``duration``, or an ``origin`` outside the record.
+            ``frequencies.not_equispaced``; without a code, no ``frequency`` axis
+            or under two frequencies, real data, an unknown ``window``, a
+            ``duration`` not finite or out of range, an ``origin`` off the record.
 
-        On plain arrays this is
-        :func:`~uacpy.acoustic_signal.truncate_response`; what the
-        method adds is the coord check and the Field re-wrap.
+        Warns
+        -----
+        NumericsWarning
+            More than 2 % of the response's energy in the half of the record
+            furthest from the window: a later arrival has folded onto it.
+        ValidityWarning
+            :attr:`no_mode_bins` taken as zero, the empty modal sum.
         """
         who = "Field.truncate_response"
         if 'frequency' not in self.coords:
@@ -3622,123 +3450,57 @@ class Field(Result):
 
     def broadband_loss(self, source_spectrum=None, *, source_waveform=None,
                        sample_rate=None, weighting=None) -> "Field":
-        """Propagation loss averaged over this field's band — the level a
-        signal of finite bandwidth reaches, as a map.
+        """Average the propagation loss over the band: the level a signal of finite bandwidth reaches.
 
-        The transmission loss a model returns is the **continuous-wave**
-        answer: one frequency, every path interfering at once. A signal with
-        bandwidth does not see that. It sees the band average, and the
-        quantity has a name — Ainslie defines **broadband propagation loss**
-        for a white source as the frequency average of the coherent
-        propagation factor over the sonar bandwidth ``B`` about its centre
-        ``f_m`` (*Principles of Sonar Performance Modelling*, sect. 11.3.3,
-        Eq. 11.46), and gives the coloured-spectrum generalisation in its
-        footnote 13.
-        Abraham writes the same ratio as the propagation loss of a pulse,
-        ``L_p = int |U_o|^2 df / int |H|^2 |U_o|^2 df`` (sect. 3.2.4.2), and
-        Ainslie again as the energy propagation factor behind total path
-        loss (sect. 3.3.2.1). They are one formula, which is what this
-        computes::
-
-            10 log10( sum_f w(f) / sum_f w(f) |H(f)|^2 ),  w = |source_spectrum|^2
-
-        The reasoning, the literature and the measurements behind this method
-        are in ``docs/theory/broadband_products.md``, section "Broadband
-        propagation loss".
-
-        **Where the field comes from.** This needs a complex ``H(f)`` over a
-        ``frequency`` axis, which is what ``RunMode.BROADBAND`` returns —
-        every engine that declares that run mode offers it, and ``COHERENT_TL``
-        takes a single source frequency by construction::
-
-            f = np.arange(800.0, 1201.0, 20.0)
-            H = model.run(env, Source(depths=20.0, frequencies=f), rcv,
-                          run_mode=RunMode.BROADBAND)
+        ``10·log10(Σ w / Σ w·|H|²)``, ``w = |S(f)|²``: broadband propagation loss.
+        Array form: :func:`~uacpy.acoustic_signal.broadband_loss`.
 
         Parameters
         ----------
         source_spectrum : array_like, optional
-            The source's spectrum already sampled on this field's
-            ``frequency`` axis, real or complex; only ``|source_spectrum|^2`` is
-            used, and any overall scale cancels in the ratio. ``None`` with
-            no ``source_waveform`` weights the band uniformly, which is Eq. 11.46's
-            white source.
+            The source spectrum on the ``frequency`` axis, real or complex; only
+            ``|S|²`` counts. Default is None: uniform, a white source.
         source_waveform : array_like, optional
-            A transmitted waveform, in place of ``source_spectrum`` — the loss for
-            THAT signal, whatever it is. Its spectrum is evaluated on this
-            field's axis by
-            :func:`~uacpy.acoustic_signal.waveform_spectrum_at`, the same DTFT
-            ``synthesize_time_series`` uses, so the answer satisfies
-            ``SEL = ESL - loss`` exactly. Do not pre-interpolate an ``rfft``
-            onto the axis and pass it as ``source_spectrum`` instead: the two grids
-            rarely coincide, and interpolation is a triangular-kernel
-            convolution rather than a resampling — tens of per cent of error
-            in ``S(f)`` for ordinary waveforms (43-75 % measured), and a
-            >100 % median error on a grid half a bin off the waveform's own,
-            as :func:`~uacpy.acoustic_signal.waveform_spectrum_at` quotes.
-            Requires ``sample_rate``.
+            A waveform in place of ``source_spectrum``, its spectrum taken on the
+            axis as the synthesis takes it. Default is None.
         sample_rate : float, optional
-            Rate (Hz) ``source_waveform`` is sampled at.
+            Rate (Hz) of ``source_waveform``, required with it. Default is None.
         weighting : str, callable or (array_like, array_like), optional
-            Frequency weighting, unweighted by default: a hearing group of
-            :data:`~uacpy.noise.HEARING_GROUPS` (Southall et al. 2019), a
-            function ``W(frequency) -> dB``, or a ``(frequencies,
-            W_dB)`` table (:func:`~uacpy.acoustics.frequency_weighting`).
-            The band weights become ``w(f)·10**(W(f)/10)``, the weighted
-            energy spectrum, which is how the band route of a weighted
-            exposure counts it (Southall et al. 2019: the weighted spectrum
-            integrated across frequency); the map records it in
-            :attr:`weighting`, as :meth:`sound_exposure_level` does.
+            A group of :data:`~uacpy.noise.HEARING_GROUPS`, ``W(f) -> dB`` or a
+            ``(frequencies, W_dB)`` table: ``w·10**(W/10)``. Default is None.
 
         Returns
         -------
         Field
-            The loss in dB, ``kind='pressure'`` and ``unit='dB'`` so
-            :attr:`tl` and :meth:`plot` treat it as the transmission-loss
-            map it is. The ``frequency`` axis is gone; the band it averaged
-            is kept in :attr:`band` as ``(first, last)`` — the
-            identity narrows to a single value, so ``.frequencies`` is NOT
-            where to look for it — and :attr:`pinned['frequency']` records
-            the spectrum-weighted centroid of the axis's samples — the
-            signal's own centre for a ``source_waveform`` (a 500 Hz burst over a
-            25 Hz-4 kHz axis pins 500 Hz, not the axis's 2 kHz midpoint,
-            which is what a plotter would otherwise caption the map with),
-            and the mean of the samples for a white source, which is the
-            band centre on the uniform axes these runs produce. A
-            ``weighting`` does not move it: the pin is the source
-            spectrum's centroid, as on :meth:`sound_exposure_level` and
-            :meth:`peak_sound_pressure_level`, the weighting being recorded
-            in :attr:`weighting`.
-            A cell no path reached (zero H at every bin) is the 600 dB
-            no-energy marker (:data:`~uacpy.core.constants.NO_ENERGY_DB`);
-            a ``NaN`` cell (no data) stays ``NaN``. The :attr:`no_mode_bins`
-            count as zero, the empty modal sum, as in
-            :meth:`sound_exposure_level`, so ``SEL = ESL - loss`` holds on a
-            band that reaches below a normal-mode model's first cut-off
-            too. The map is not
-            :attr:`coherent` and has no :attr:`phase_reference`: the band
-            average removes the interference fringes, so it is the loss a
-            detection budget takes without the coherent-TL warning.
+            ``kind='pressure'`` in dB without the ``frequency`` axis: :attr:`band`
+            the ``(first, last)`` averaged, ``pinned['frequency']`` the source
+            spectrum's centroid, :attr:`weighting` set, not :attr:`coherent`, no
+            ``phase_reference``. ``+inf`` where no path arrived, NaN kept.
 
         Raises
         ------
         ConfigurationError
-            No ``frequency`` axis, real data, a received spectrum (unit
-            ``'Pa·s'``, :meth:`to_transfer_function` of a pressure trace:
-            source spectrum × channel transfer function), a
-            ``source_spectrum`` whose length is
-            not the frequency axis's, a non-finite or zero-energy
-            ``source_spectrum``, both ``source_spectrum`` and ``source_waveform``, a
-            ``source_waveform`` without a ``sample_rate``, or a ``weighting``
-            that carries no weight anywhere on the band.
+            ``field.not_pressure`` (a received spectrum among them);
+            ``value.not_a_number``, ``value.not_finite``, ``value.not_positive``
+            (``sample_rate``); without a code, no ``frequency`` axis, real data, a
+            ``source_spectrum`` of the wrong length, not finite or of no energy,
+            both spectrum and waveform, a waveform without ``sample_rate``, a
+            ``weighting`` weightless on the band.
 
-        On plain arrays this is
-        :func:`~uacpy.acoustic_signal.broadband_loss`; what the
-        method adds is turning ``source_waveform`` into ``w(f)``, the weighted
-        centroid pin and the band metadata.
+        Warns
+        -----
+        ValidityWarning
+            :attr:`no_mode_bins` taken as zero; a weighting table leaving most of
+            the energy outside its span.
         """
         who = "Field.broadband_loss"
-        _refuse_component_kind(self, who, "a broadband propagation loss")
+        self._require_family(
+            who, "a broadband propagation loss",
+            spectrum_remedy="Take it of the transfer function H(f) the run "
+                            "returned, the source given as source_spectrum= "
+                            "or source_waveform=; the transform of an "
+                            "impulse response, impulse_response(...)."
+                            "to_transfer_function(), is H.")
         if 'frequency' not in self.coords:
             raise ConfigurationError(
                 f"{who}: needs a frequency axis to average over; a "
@@ -3753,17 +3515,6 @@ class Field(Result):
                 f"{who}: needs complex H(f). A dB or TL field has lost the "
                 f"phase, so averaging it is an incoherent sum and not "
                 f"Eq. 11.46 — see the note on RunMode.INCOHERENT_TL.")
-        if self.unit == _RECEIVED_SPECTRUM_UNIT:
-            raise ConfigurationError(
-                f"{who}: this field is a received spectrum (unit 'Pa·s', "
-                f"the transform of a received pressure trace: source "
-                f"spectrum × channel transfer function), not a transfer "
-                f"function H; its band mean carries the source spectrum and "
-                f"is no propagation loss.",
-                remediation="Transform an impulse response instead "
-                            "(impulse_response(...).to_transfer_function() "
-                            "is H), or give the source to the model's H with "
-                            "source_spectrum= or source_waveform=.")
         freqs = np.asarray(self.coords['frequency'], dtype=float)
         axis = list(self.coords).index('frequency')
         source_spectrum = waveform_spectrum_on(
@@ -3837,75 +3588,59 @@ class Field(Result):
         t_start: Union[float, str, None] = None,
         window: Optional[str] = 'boxcar',
     ) -> "Field":
-        """Every cell's received signal: ``source_waveform`` through each
-        cell's ``H(f)``, as a time-domain Field shaped ``(n_d, n_r, n_t)``
-        sampled at exactly ``sample_rate``.
+        """Pass ``source_waveform`` through every cell's ``H(f)``: the received signals.
 
-        Takes the ``(depth, range, frequency)`` grid a broadband run returns,
-        or a slice of one whose ``depth`` / ``range`` went to :attr:`pinned`;
-        the result then keeps the slice's axes, with ``time`` in place of
-        ``frequency``.
-
-        The record is ``1/Δf`` long and circular: an arrival later than
-        that after the record's start lands back on its early part, at a
-        fixed place, with nothing at the record's end to show for it — so
-        whether the grid holds the channel is knowable only from the
-        arrivals (:meth:`Arrivals.synthesis_band`, or the notice a Bellhop
-        BROADBAND run gives on its default grid). A record shorter than the
-        waveform itself is refused: the result would be the waveform folded
-        onto itself. :meth:`impulse_response` and :meth:`apply` convolve
-        instead, which holds a signal of any length. Real (dB or TL) data is
-        refused too: it has no phase, and its decibels are not pressure.
+        Takes a broadband ``(depth, range, frequency)`` grid, or a slice of one;
+        the record is ``1/Δf`` long and circular; one ``BROADBAND`` run serves
+        several signals. Array form:
+        :func:`~uacpy.acoustic_signal.synthesize_time_series`.
 
         Parameters
         ----------
         source_waveform : ndarray
-            The 1-D signal only — the waveform generators return a
-            ``(time, signal)`` pair, so pass ``lfm_chirp(...)[1]``.
+            The 1-D signal (a generator returns ``(time, signal)``: pass
+            ``lfm_chirp(...)[1]``), the source pressure (Pa) at 1 m.
         sample_rate : float
-            Sample rate (Hz) the waveform is sampled at, and the rate of
-            the result: ``sample_rate/Δf`` samples per record when that is
-            a whole number, else the next whole number above it, each at
-            ``t_start + n/sample_rate`` exactly.
-        t_start : float, 'reduced' or None
-            Where the records sit. ``None`` (default): one window every
-            cell shares, opening a lead before the earliest arrival the
-            geometry allows, at the cell nearest the source: its
-            straight-line distance from the source over the fastest stated
-            speed, where the Field states its source and receiver depths,
-            else the smallest ``|range|`` on the axis over that speed (as
-            for a Field built from arrivals, whose ``speeds.water_max`` is
-            a first arrival's ``r/τ`` and bounds the range). A number: that
-            shared start
-            (s). ``'reduced'``: each range its own record, opening
-            ``|r|/c`` less a lead (Jensen et al., *Computational Ocean
-            Acoustics*, sect. 8.2.1.3, eq. 8.15), so a record need hold the
-            dispersion only, not the travel time across the range span; the
-            result's ``time`` axis is then the reduced time ``t − |r|/c``,
-            the same for every range, and ``c`` is its
-            :attr:`reduction_speed`. The depths move no record, so a
-            Field and any slice of it share one axis; a warning says when
-            a cell's direct arrival, over its straight-line distance from
-            the source, falls past the end of its record (a receiver far
-            below the source at short range), which ``t_start=None``
-            places one record on instead.
-        window : str
-            Spectral window across the whole band of ``H(f)`` (``'hann'``,
-            ``'hamming'``, ``'blackman'``, ``'tukey'``): it spans the band,
-            so it is a filter, not an edge taper. Default ``'boxcar'`` (no
-            window; ``None`` takes it too): the received spectrum is the
-            source spectrum times the channel transfer function, as Jensen
-            et al. synthesise it (*Computational Ocean Acoustics*,
-            sect. 8.2.1.1), and a window here would filter
-            the pulse and bias its level low. With no window, a band that
-            cuts through the waveform's spectrum rings, and a warning says
-            so.
+            Rate (Hz) of the waveform and of the result: ``sample_rate/Δf``
+            samples a record, rounded up.
+        t_start : float or {'reduced'}, optional
+            Start (s) of one shared record, or ``'reduced'``: a record per range
+            from ``|r|/c`` less a lead. Default is None: one shared record opening
+            before the earliest arrival the geometry allows.
+        window : str, optional
+            Band window across ``H(f)`` (``'hann'``, ``'hamming'``, ``'blackman'``,
+            ``'tukey'``), a filter; None takes ``'boxcar'``. Default is
+            ``'boxcar'``.
 
-        On plain arrays this is
-        :func:`~uacpy.acoustic_signal.synthesize_time_series`; what the method
-        adds is the start time estimated from the range and the model's sound
-        speed, per-cell warnings named by depth and range, and the Field
-        re-wrap."""
+        Returns
+        -------
+        Field
+            The slice's axes with ``time`` in place of ``frequency``; reduced time
+            ``t - |r|/c`` with :attr:`reduction_speed` on ``'reduced'``.
+
+        Raises
+        ------
+        ConfigurationError
+            ``field.not_a_transfer_function`` (a received spectrum, a windowed
+            trace's spectrum), ``frequencies.not_equispaced``,
+            ``removed_delay.no_range`` and ``removed_delay.no_frequency`` (a
+            :attr:`removed_delay` the field cannot put back),
+            ``value.not_a_number``, ``value.not_finite``, ``value.not_positive``
+            (``sample_rate``); without a code, no ``frequency`` axis, real data,
+            axes out of order, no range, a record shorter than the waveform, a
+            waveform that is not a finite 1-D signal.
+
+        Warns
+        -----
+        NumericsWarning
+            A fold (an arrival past the record, a range span longer than it),
+            energy at an auto-placed record's edge, a band cutting into the
+            waveform's spectrum.
+        FallbackWarning
+            No speed stamped: the record is placed on 1500 m/s.
+        ValidityWarning
+            :attr:`no_mode_bins` taken as zero, the empty modal sum.
+        """
         return self._synthesized(source_waveform, sample_rate,
                                  t_start=t_start, window=window,
                                  placement_checks=True,
@@ -3951,83 +3686,57 @@ class Field(Result):
     def impulse_response(self, *, sample_rate: float,
                          t_start: Union[float, str, None] = 'reduced',
                          window: Optional[str] = 'boxcar') -> "Field":
-        """The impulse response ``h(t)`` of every cell, at exactly
-        ``sample_rate``: the channel a signal of any length is then played
-        through by :meth:`apply`.
+        """Return the impulse response ``h(t)`` of every cell, at ``sample_rate`` exactly.
 
-        Takes the ``(depth, range, frequency)`` grid a broadband run
-        returns, or a slice of one whose ``depth`` / ``range`` went to
-        :attr:`pinned`. Each cell's ``h`` is the density ``Σ H(f) e^{2πift}
-        Δf`` (1/s, ``kind='impulse_response'``) over one ``1/Δf`` record,
-        ``sample_rate/Δf`` samples when that is a whole number and the next
-        whole number above it otherwise, each at its own instant exactly —
-        the taps of :func:`~uacpy.acoustic_signal.
-        impulse_response_from_transfer_function` times ``sample_rate``.
-
-        By default every range has its own record, opening ``|r|/c`` less a
-        lead (Jensen et al., *Computational Ocean Acoustics*, sect.
-        8.2.1.3, eq. 8.15: a "running" time window), ``c`` the fastest
-        speed the model stamped; the ``time`` axis is then the reduced time
-        ``t − |r|/c``, the same for every range, and ``c`` is the result's
-        :attr:`reduction_speed`. The record need hold only the channel's
-        dispersion, not the travel time across the range span. Eq. 8.16
-        sizes it by the minimum modal group velocity over the band, which
-        lies below the water speed (the Airy phase, sect. 2.4.5.2) and is
-        not known here; a warning says when the arrival at the slowest
-        stated water speed falls after the record, a weaker test that a
-        slower tail can still pass. Like every record of a frequency grid,
-        it is periodic in ``1/Δf``: a path arriving after it lands at its
-        delay modulo ``1/Δf``, which nothing in ``h`` can show.
+        ``h = Σ H(f)·exp(2πift)·Δf`` (1/s) over one ``1/Δf`` record; what
+        :meth:`apply` plays a signal through. Array form:
+        :func:`~uacpy.acoustic_signal.impulse_response_from_transfer_function`,
+        times ``sample_rate``.
 
         Parameters
         ----------
         sample_rate : float
-            The rate (Hz) of ``h``, and of every signal :meth:`apply` takes.
-        t_start : 'reduced', float or None, default 'reduced'
-            ``'reduced'``: each range its own record, as above. A number:
-            one shared record starting there (s), on an absolute time axis.
-            ``None``: one shared record anchored on the cell nearest the
-            source, as :meth:`synthesize_time_series` places it. A shared
-            record holds every range only when it outlasts the travel time
-            across the range span; a warning says when it does not (the far
-            ranges' arrivals wrap into it), as on
-            :meth:`synthesize_time_series`.
+            Rate (Hz) of ``h``, and of every signal :meth:`apply` takes.
+        t_start : {'reduced'} or float or None, optional
+            ``'reduced'``: a record per range from ``|r|/c`` less a lead; a
+            number: one shared record from there (s); None: one placed as by
+            :meth:`synthesize_time_series`. Default is ``'reduced'``.
         window : str, optional
-            A spectral window across the band (as on
-            :meth:`synthesize_time_series`); ``'boxcar'`` (default; ``None``
-            takes it too) is ``H`` itself, so :meth:`apply` returns what
-            :meth:`synthesize_time_series` does, convolved linearly instead
-            of on the circular record. Its hard band edges ring (highest
-            sidelobe 13 dB below the peak untapered, 32 dB with a Hann:
-            Abraham, *Underwater Acoustic Signal Processing*, sect. 4.10 and
-            4.10.6); ``window='hann'`` displays ``h`` without that ringing,
-            at the cost of filtering it.
+            Band window across ``H(f)``; None takes ``'boxcar'``, ``H`` itself.
+            Default is ``'boxcar'``.
 
         Returns
         -------
         Field
-            ``kind='impulse_response'`` in 1/s on this Field's axes with
-            ``time`` in place of ``frequency``, at ``sample_rate``.
+            ``kind='impulse_response'`` in 1/s, ``time`` in place of
+            ``frequency``; on ``'reduced'``, ``t - |r|/c``, ``c`` the fastest
+            stamped speed, kept as :attr:`reduction_speed`.
 
         Raises
         ------
         ConfigurationError
-            A Field without a ``frequency`` axis to transform, a
-            non-uniform one, a non-positive ``sample_rate``, a record of
-            more than 2**26 samples, a ``t_start`` other than a number,
-            ``None`` or ``'reduced'``, a time-domain Field, and real (dB or
-            TL) data, which has no phase to synthesise from.
+            ``field.not_a_transfer_function``, ``field.not_pressure`` (a kind with
+            no impulse response), ``frequencies.not_equispaced``,
+            ``removed_delay.no_range``, ``removed_delay.no_frequency``,
+            ``value.not_a_number``, ``value.not_finite``, ``value.not_positive``
+            (``sample_rate``); without a code, no ``frequency`` axis, real data, a
+            record over 2**26 samples, another ``t_start``.
 
-        On plain arrays this is
-        :func:`~uacpy.acoustic_signal.impulse_response_from_transfer_function`
-        with ``t_start=`` one start per cell; what the method adds is the
-        record placement from the range axis and the model's speeds, and
-        the Field re-wrap.
+        Warns
+        -----
+        NumericsWarning
+            The arrival at the slowest stated water speed after its record; a
+            shared record shorter than the travel time across the range span.
+        FallbackWarning
+            No speed stamped: reduced by 1500 m/s.
+        ValidityWarning
+            :attr:`no_mode_bins` taken as zero, the empty modal sum.
         """
         who = "Field.impulse_response"
+        self._refuse_received_spectrum(who, waveform=False)
         # h(t) is a pressure ratio in 1/s: of a velocity it would lose the
         # velocity's kind and unit.
-        _refuse_component_kind(self, who, "an impulse response")
+        self._require_family(who, "an impulse response")
         return self._impulse_response(sample_rate, t_start=t_start,
                                       window=window, who=who)
 
@@ -4050,48 +3759,33 @@ class Field(Result):
 
     def apply(self, *, source_waveform: np.ndarray,
               sample_rate: float) -> "Field":
-        """``source_waveform`` played through this impulse response: the
-        pressure every cell receives, by linear convolution.
+        """Play ``source_waveform`` through this impulse response, by linear convolution.
 
-        For a Field of ``kind='impulse_response'`` on a ``time`` axis
-        (:meth:`impulse_response`, :meth:`Arrivals.impulse_response
-        <uacpy.core.results.Arrivals.impulse_response>`): each cell's ``h``,
-        in taps ``h·dt``, convolved with the waveform by FFT overlap-add
-        (:func:`~uacpy.acoustic_signal.apply_impulse_response`). The result
-        is the whole linear convolution, ``N + M − 1`` samples at the same
-        rate, so nothing folds however long the waveform — the record
-        length only has to hold the channel. Each cell's output starts at
-        its response's start. A response on one range (a slice, or a
-        single-range grid) comes back on absolute time, from
-        :attr:`stream_start`; on several reduced ranges it keeps the
-        shared reduced axis and its :attr:`reduction_speed`.
-
-        For a signal too long to hold in memory, stream it through one
-        cell with :meth:`apply_blocks`.
+        Each cell's taps ``h·dt``, by FFT overlap-add: the whole ``N + M - 1``
+        samples, so nothing folds. Array form:
+        :func:`~uacpy.acoustic_signal.apply_impulse_response`.
 
         Parameters
         ----------
         source_waveform : ndarray
-            The 1-D transmitted signal (the generators return a ``(time,
-            signal)`` pair; pass ``lfm_chirp(...)[1]``), its first sample at
-            the emission, taken as the source pressure in Pa at 1 m.
+            The 1-D signal, first sample at emission, the source pressure (Pa) at
+            1 m.
         sample_rate : float
-            Rate (Hz) the waveform is sampled at: this response's own rate,
-            :attr:`sample_rate` (a mismatch is refused, not resampled).
+            Rate (Hz) of the waveform: the response's own, a mismatch refused.
 
         Returns
         -------
         Field
-            ``kind='pressure'``, unit ``'Pa'``, on this Field's axes: the
-            waveform taken as the source pressure at 1 m, as
-            :meth:`synthesize_time_series` takes it.
+            ``kind='pressure'`` in Pa on the response's axes; one range on absolute
+            time from :attr:`stream_start`, several reduced ranges on the reduced
+            axis.
 
         Raises
         ------
         ConfigurationError
-            A Field that is not an impulse response on a ``time`` axis, a
-            ``sample_rate`` other than the response's, or a waveform that is
-            not a real, finite 1-D signal.
+            A field that is no impulse response on a ``time`` axis, or has no
+            sample rate, another ``sample_rate``, a waveform that is not a real
+            finite 1-D signal.
         """
         who = "Field.apply"
         own = self._check_played_through(sample_rate, who)
@@ -4118,50 +3812,32 @@ class Field(Result):
 
     def apply_blocks(self, blocks, *, sample_rate: float,
                      block_size: Optional[int] = None):
-        """A signal arriving in blocks played through this impulse response
-        of one cell, yielded in blocks: the streaming form of :meth:`apply`,
-        in ``O(block + M)`` memory.
+        """Stream a signal in blocks through this one-cell impulse response.
 
-        ::
-
-            ir = H.impulse_response(sample_rate=fs).at(depth=60.0, range=2000.0)
-            for out in ir.apply_blocks(read_blocks(), sample_rate=fs):
-                ...                       # Pa, first sample at ir.stream_start
-
-        Each block is a 1-D piece of the transmitted signal (the source
-        pressure in Pa at 1 m), in order, at this response's own rate. The
-        yielded blocks, concatenated, are what :meth:`apply` returns for the
-        whole signal — the linear convolution, the channel's ring after the
-        last block yielded once ``blocks`` is exhausted — and carry no time
-        axis: the first output sample is at :attr:`stream_start` and each
-        next one ``1/sample_rate`` later.
-
-        On plain arrays this is
-        :func:`~uacpy.acoustic_signal.apply_impulse_response_blocks` on the
-        taps ``h·dt``.
+        The streaming :meth:`apply`, in ``O(block + M)`` memory: the blocks
+        yielded, joined, are what :meth:`apply` returns, the first sample at
+        :attr:`stream_start`, each next one ``1/sample_rate`` later.
 
         Parameters
         ----------
         blocks : iterable of array_like
-            The signal, as 1-D blocks of any lengths, in order.
+            The signal as 1-D blocks of any length, in order (Pa at 1 m).
         sample_rate : float
-            Rate (Hz) the blocks are sampled at: this response's own rate,
-            :attr:`sample_rate` (a mismatch is refused, not resampled).
+            Rate (Hz) of the blocks: the response's own, a mismatch refused.
         block_size : int, optional
-            Input samples per transform, as on
+            Input samples per transform. Default is None: the rule of
             :func:`~uacpy.acoustic_signal.apply_impulse_response_blocks`.
 
         Returns
         -------
         iterator of ndarray
-            The output blocks (Pa).
+            The output blocks (Pa), the channel's ring after the last input.
 
         Raises
         ------
         ConfigurationError
-            A Field that is not an impulse response on a ``time`` axis, one
-            holding more than one cell, a ``sample_rate`` other than the
-            response's; and, while streaming, the refusals of
+            A field that is no impulse response on a ``time`` axis, one of several
+            cells, another ``sample_rate``; while streaming, the refusals of
             :func:`~uacpy.acoustic_signal.apply_impulse_response_blocks`.
         """
         who = "Field.apply_blocks"
@@ -4183,13 +3859,11 @@ class Field(Result):
 
     @property
     def stream_start(self) -> Optional[float]:
-        """The time (s) of the first sample a signal played through this
-        impulse response of one cell comes out at, where :meth:`apply` and
-        :meth:`apply_blocks` start: the response's first time, plus
-        ``|r|/``:attr:`reduction_speed` on a reduced time axis (Jensen et
-        al., *Computational Ocean Acoustics*, sect. 8.2.1.3, eq. 8.15).
-        ``None`` for a field that is not the impulse response of one
-        cell."""
+        """The time (s) of the first sample :meth:`apply` and :meth:`apply_blocks` output.
+
+        The response's first time, plus ``|r|/c`` on a reduced axis; None for a
+        field that is not the impulse response of one cell.
+        """
         if (self.kind != 'impulse_response' or 'time' not in self.coords
                 or any(values.size > 1 for name, values
                        in self.coords.items() if name != 'time')):
@@ -4244,149 +3918,65 @@ class Field(Result):
         t_start: Optional[float] = None,
         weighting=None,
     ) -> "Field":
-        """Sound exposure level of one transmission of ``source_waveform``,
-        cell by cell — the energy a transient delivers, as a map.
+        """Compute the sound exposure level of one transmission, cell by cell.
 
-        A time-domain Field (``'time'`` axis, pressure in Pa: a TIME_SERIES
-        run, SPARC's traces, :meth:`synthesize_time_series`'s output) already
-        holds the received ``p(t)``, so it takes no waveform: each cell's
-        trace is integrated as it stands, as a finite record
-        (:func:`~uacpy.acoustics.sound_exposure_level`).
-
-        The reasoning, the literature and the measurements behind this method
-        are in ``docs/theory/broadband_products.md``, section "Sound exposure
-        level and the record length".
-
-        Each cell's trace is synthesised by
-        :meth:`synthesize_time_series` and integrated::
-
-            SEL = 10 log10( sum_t p(t)^2 * dt / ref^2 )
-
-        The integral runs over the **whole** record, which is what the
-        definition asks for: Ainslie's time intervals are "chosen to contain
-        the whole of the transmitted pulse". Nothing is gated away, so a
-        late arrival contributes its energy even where it is too late to
-        interfere. Whether it interferes is :meth:`broadband_loss`'s
-        question, and whether a receiver that opens for ``T`` would see it
-        at all is :meth:`truncate_response`'s.
-
-        **There is no source-level argument: the level rides on the
-        waveform's amplitude.** ``synthesize_time_series`` reproduces the
-        source waveform where ``H`` is unity, so ``source_waveform`` is the
-        source's pressure at the range this field's ``H`` is referenced to —
-        1 m for a transmission-loss field. Scale it and the map scales with
-        it. The field's own :attr:`source_level_dB` is not applied, so the
-        map carries none. For a source level ``SL`` in dB re 1 µPa² m², the waveform's
-        rms pressure is ``1e-6 * 10**(SL/20)`` Pa::
-
-            unit = waveform / np.sqrt(np.mean(waveform ** 2))
-            sel = H.sound_exposure_level(
-                source_waveform=unit * 1e-6 * 10 ** (SL / 20), sample_rate=fs)
-
-        Passing a waveform of unit **energy** in the ref units instead,
-        ``∫u² dt = (1 µPa)²·1 s``::
-
-            u = waveform / np.sqrt(np.sum(waveform ** 2) / fs) * 1e-6
-            loss = H.sound_exposure_level(source_waveform=u, sample_rate=fs)
-
-        returns the propagation term alone, and the source level goes on
-        afterwards as an **energy** source level, ``ESL = SL + 10 log10(T)``
-        for constant power over the pulse (Ainslie Eq. 3.155): ``SEL = ESL +
-        loss``, and the two routes agree exactly. The rms-normalised
-        ``unit`` above does not serve here: its result already holds the
-        pulse's own ``10 log10(T)`` and the 120 dB between Pa and µPa, so
-        adding ESL to it counts both twice — ``120 + 10 log10(T)`` dB high,
-        100 dB for a 10 ms pulse. Worked through: ``SL`` = 190 dB re 1 µPa²
-        m², a 10 ms burst, 100 m of spherical spreading. Received level
-        is 190 - 40 = 150 dB re 1 µPa², so the exposure is 150 + 10 log10(0.01)
-        = **130 dB re 1 µPa²·s**, which is what both routes return.
+        ``10·log10(Σ p(t)²·dt / ref²)`` over each cell's whole record: a trace as
+        it stands, an ``H(f)`` synthesised first. No source level: it rides on the
+        waveform's amplitude. Array form: :func:`~uacpy.acoustics.sound_exposure_level`.
 
         Parameters
         ----------
-        source_waveform : ndarray
-            The 1-D transmitted waveform; the generators return a
-            ``(time, signal)`` pair, so pass ``tone_burst(...)[1]``.
-            Required on ``H(f)``, refused on a time-domain Field.
-        sample_rate : float
-            Rate (Hz) the waveform is sampled at. Refused on a time-domain
-            Field, as ``t_start`` and a ``window`` other than ``'boxcar'``
-            (no taper) are: its traces are integrated whole, at their own
-            rate (cut one first with :meth:`window`).
-        ref : float, default 1e-6
-            Reference pressure (Pa). The exposure ref is its square,
-            so the default gives dB re 1 µPa²·s. The map records ``ref**2``
-            as :attr:`reference`, and its label names a ``ref`` other than
-            1 µPa (``'SEL (dB re (20 µPa)²·s)'``).
-        window : str or None, default 'boxcar'
-            Band taper, passed to :meth:`synthesize_time_series`. A flat band
-            is what this method asks for, because a taper removes energy
-            the integral is defined to
-            count, and how much it removes depends on where in the band the
-            signal sits rather than on anything physical: a 5-cycle 500 Hz
-            burst synthesised over a 25 Hz-4 kHz band reads 52.675 dB flat
-            — exact against ``10 log10(int u^2 dt / r^2 / ref^2)`` — and
-            35.572 dB under ``'hann'``, 17.1 dB light, because 500 Hz sits
-            an eighth of the way up the band where the taper stands at
-            0.135. A taper shapes a waveform; it must not set an energy.
-        t_start
-            Passed to :meth:`synthesize_time_series`.
+        source_waveform : ndarray, optional
+            The 1-D waveform, source pressure (Pa) at 1 m: required on ``H(f)``,
+            refused on a trace. Default is None.
+        sample_rate : float, optional
+            Rate (Hz) of the waveform; refused on a trace. Default is None.
+        ref : float, optional
+            Reference pressure (Pa), kept squared in :attr:`reference`. Default is
+            1e-6: dB re 1 µPa²·s.
+        window : str or None, optional
+            Band window of the synthesis; only ``'boxcar'``, no taper, on a trace.
+            Default is ``'boxcar'``.
+        t_start : float, optional
+            Record start, as on :meth:`synthesize_time_series`; refused on a
+            trace. Default is None.
         weighting : str, callable or (array_like, array_like), optional
-            Frequency weighting, unweighted by default: a hearing group of
-            :data:`~uacpy.noise.HEARING_GROUPS` (Southall et al. 2019), a
-            function ``W(frequency) -> dB``, or a ``(frequencies,
-            W_dB)`` table (:func:`~uacpy.acoustics.frequency_weighting`).
-            ``H(f)`` is multiplied by ``10**(W/20)`` before synthesis, which
-            is the received pressure weighted in frequency — the
-            weighted SEL of :func:`~uacpy.acoustics.sound_exposure_level`,
-            exactly, on this band.
+            A group of :data:`~uacpy.noise.HEARING_GROUPS`, ``W(f) -> dB`` or a
+            ``(frequencies, W_dB)`` table, as ``10**(W/20)`` on ``H``. Default is
+            None.
 
         Returns
         -------
         Field
-            ``(depth, range)`` in dB, ``kind='sound_exposure'`` — a level,
-            so it reads upward and never shares a colorbar with a TL map.
-            A cell no path reached (zero H, or a trace that is zero
-            throughout) is the no-energy marker at ``-NO_ENERGY_DB``
-            (-600 dB, :func:`~uacpy.acoustics.no_energy_mask` finds it), as
-            on :meth:`at_source_level`; a ``NaN`` cell (no data) stays
-            ``NaN``. A weighted map records its
-            weighting in :attr:`weighting`: the group name, or ``'custom'``
-            for a function or a table.
-            :meth:`track_exposure` accumulates the map along a source track,
-            and :func:`~uacpy.acoustics.sum_levels_dB` sums the maps of
-            several events.
+            ``kind='sound_exposure'`` in dB, a level: ``-inf`` where no energy
+            arrived, NaN kept; :attr:`band`, :attr:`weighting` (``'custom'`` for a
+            function or table), the source's centroid pinned, no
+            ``source_level_dB``.
 
         Raises
         ------
         ConfigurationError
-            Real data (a dB or TL field), non-canonical coords
-            (:meth:`synthesize_time_series` requires
-            ``['depth', 'range', 'frequency']``), a non-positive
-            ``ref``, or a ``1/df`` record shorter than the **pulse**
-            (:meth:`synthesize_time_series`).
+            ``field.not_pressure``, and the refusals of
+            :meth:`synthesize_time_series`; without a code, real data, a ``ref``
+            not positive, a waveform on a trace or none on ``H(f)``, a synthesis
+            setting on a trace, a trace of one sample.
 
         Warns
         -----
         NumericsWarning
-            When the band holds more than 0.1 dB less than the waveform's
-            whole energy, stating the share it holds; for a weighted map,
-            its whole WEIGHTED energy, the quantity the map integrates (a
-            VHF-weighted strike whose spectrum runs past the band is
-            otherwise read low). Nothing warns about
-            the **channel** outlasting the record, and that gap is real —
-            see the ``1/Δf`` record note in :meth:`synthesize_time_series`
-            and "A fold corrupts this" in
-            ``docs/theory/broadband_products.md``; size the grid
-            with :meth:`Arrivals.synthesis_band` at ``margin=2`` or more,
-            since an energy product needs the record to beat twice the
-            delay spread (``dtau·df < 0.5``, same page), which the default
-            margin 1.2 does not give.
-
-        On plain arrays the level itself is
-        :func:`~uacpy.core.acoustics.sound_exposure_level`.
+            The band holds more than 0.1 dB less than the waveform's (weighted)
+            energy. Nothing warns when the channel outlasts the record.
+        ValidityWarning
+            An in-air hearing group on a level re 1 µPa; a weighting table leaving
+            most of the energy outside its span; :attr:`no_mode_bins` taken as
+            zero.
         """
         who = "Field.sound_exposure_level"
-        _refuse_component_kind(self, who, "a sound exposure level")
+        self._require_family(
+            who, "a sound exposure level",
+            spectrum_remedy="Take it of the received pressure trace the "
+                            "spectrum was transformed from; a recording "
+                            "has no run and no H(f) to take it of.")
         if 'time' in self.axes:
             if self.sample_rate is None:
                 # An exposure integrates over the time step; a peak needs
@@ -4416,7 +4006,7 @@ class Field(Result):
                 f"waveform to the source level rather than calling "
                 f"at_source_level() first (see above).")
         # The integral and its dB step are acoustics.sound_exposure_level's,
-        # a silent cell at the no-energy marker included; what this method
+        # a silent cell's -inf included; what this method
         # adds is the synthesis and the band metadata.
         channel = self
         if weighting is not None:
@@ -4443,68 +4033,45 @@ class Field(Result):
     def track_exposure(self, positions, *, closest_approach,
                        along=None, event_duration=None,
                        per_event: bool = False) -> "Field":
-        """Cumulative SEL of a source moving along a straight track, from
-        this single-event SEL map — or, for a continuous source, from a
-        received-level map held ``event_duration`` per event.
+        """Accumulate the SEL of a source on a straight track, from this single-event map.
 
-        Each event at along-track position ``x_i`` reaches a receiver at
-        closest-approach distance ``d`` from ``r_i = √(d² + x_i²)`` away,
-        and the receiver's cumulative SEL is the energy sum of this map at
-        those ranges (:func:`~uacpy.acoustics.track_exposure`, which states
-        the assumptions). The track is taken to stay in this environment,
-        whatever the source's bearing.
-
-        Two exposure routes reach it. The waveform route is a single-event
-        SEL map, :meth:`sound_exposure_level` (``kind='sound_exposure'``,
-        shots, pulses). The band route is a received-level map
-        (``kind='level'``): a band-averaged loss at a source level,
-        ``H.broadband_loss(source_spectrum=S).at_source_level(SL)``, the
-        level a continuous source (a vessel) holds at each cell. Sampled as
-        one event per ``event_duration`` ``Δt``, positions ``v·Δt`` apart,
-        each event's SEL is that level plus ``10·log10(Δt / 1 s)``.
+        An event at along-track ``x_i`` reaches a receiver at closest approach
+        ``d`` from ``√(d² + x_i²)``; the map is summed in energy there
+        (:func:`~uacpy.acoustics.track_exposure`), the track kept in this
+        environment.
 
         Parameters
         ----------
         positions : array_like
-            Along-track position of each event (m) from the point of closest
-            approach; pulses every ``Δt`` at speed ``v`` are
-            ``np.arange(-L, L, v * Δt)``.
+            Along-track position of each event (m) from closest approach:
+            ``np.arange(-L, L, v * Δt)`` for pulses every ``Δt`` at speed ``v``.
         closest_approach : array_like
             Receiver distances from the track (m).
         along : array_like, optional
-            Receiver along-track coordinates (m), in the frame of
-            ``positions``: the plan view, drawn by
-            :func:`~uacpy.plot.plot_track_exposure`. Unset, every receiver
-            is abeam of the point ``positions`` are measured from.
+            Receiver along-track coordinates (m) in the frame of ``positions``, a
+            plan view. Default is None: every receiver abeam of the origin.
         event_duration : float, optional
-            Seconds each event lasts. Required on a received-level map
-            (``kind='level'``), refused on an SEL map, which is already
-            one event's energy.
+            Seconds each event lasts: required on a level map (each event's SEL is
+            the level plus ``10·log10(Δt)``), refused on an SEL map. Default is
+            None.
         per_event : bool, optional
-            ``True`` returns each event's SEL instead of their sum: the
-            summands of the total, on a ``position`` axis (m, the events'
-            along-track positions) after ``range``. ``.at(depth=z,
-            range=d)`` of it is the exposure of one receiver event by event
-            along the passage. Default ``False``.
+            Return each event's SEL on a ``position`` axis after ``range`` instead
+            of their sum. Default is False.
 
         Returns
         -------
         Field
-            ``kind='sound_exposure'`` on ``(depth, range)``, where **range is
-            the closest-approach distance**, not the range from one source;
-            with ``along``, on ``(depth, along, range)``; with ``per_event``
-            a ``position`` axis follows. :attr:`track_events` holds the
-            number of events summed (unset per event), and a weighted map
-            keeps its :attr:`weighting`.
+            ``kind='sound_exposure'`` on ``(depth, range)``, ``range`` the
+            closest-approach distance; ``(depth, along, range)`` with ``along``;
+            :attr:`track_events` the event count (unset per event).
 
         Raises
         ------
         ConfigurationError
-            This map is neither a single-event SEL map nor a received-level
-            map, or is already this method's output (a track sum, or the
-            per-event map with its ``position`` axis), ``event_duration`` is
-            missing on a level map or given on an SEL map, or an event lies
-            beyond the map's range span.
+            A map that is neither SEL (:meth:`sound_exposure_level`) nor received
+            level (``kind='level'``) over ``range``, or is already a track
+            product; ``event_duration`` missing on a level map or given on an SEL
+            map; an event beyond the map's range span.
         """
         who = "Field.track_exposure"
         if (self.kind not in ('sound_exposure', 'level')
@@ -4576,75 +4143,50 @@ class Field(Result):
         window: Optional[str] = 'boxcar',
         t_start: Optional[float] = None,
     ) -> "Field":
-        """Peak sound pressure level of one transmission, cell by cell —
-        the other half of the impulsive dual metric.
+        """Compute the peak sound pressure level of one transmission, cell by cell.
 
-        ``20 log10( max|p(t)| / ref )`` on each cell's synthesised
-        trace. Exposure criteria for impulsive sound are stated as a PAIR —
-        "frequency-weighted SEL and unweighted peak sound pressure level"
-        (the abstract), with "exceeding either threshold by the
-        specified level ... sufficient to result in the predicted TTS or
-        PTS" (Southall et al., *Marine Mammal Noise Exposure Criteria*,
-        2019). :meth:`sound_exposure_level` is the first half; this is the
-        second, and neither substitutes for the other: SEL integrates the
-        whole transmission while this reads its single loudest excursion.
-
-        The reasoning, the literature and the measurements behind this method
-        are in ``docs/theory/broadband_products.md``, section "Peak sound
-        pressure level".
-
-        ``window`` defaults to ``'boxcar'`` (no taper) for the same reason
-        it does on :meth:`sound_exposure_level`, and more sharply: a band
-        taper
-        reshapes the waveform, and a peak is exactly the part of a waveform
-        a taper moves.
-
-        **The source level rides on the waveform's amplitude**, as it does
-        for SEL — see that method. Scale the waveform; do not call
-        :meth:`at_source_level` first, which this refuses. The field's own
-        :attr:`source_level_dB` is not applied, so the map carries none.
+        ``20·log10(max|p(t)| / ref)`` of each cell's trace, the other half of the
+        impulsive dual metric with :meth:`sound_exposure_level`; the level rides on
+        the waveform. Array form: :func:`~uacpy.acoustics.peak_level`.
 
         Parameters
         ----------
-        source_waveform : ndarray
-            The 1-D transmitted waveform; the generators return a
-            ``(time, signal)`` pair, so pass ``tone_burst(...)[1]``.
-            Required on ``H(f)``; a time-domain Field takes none, its peak
-            is read off the traces it holds.
-        sample_rate : float
-            Rate (Hz) ``source_waveform`` is sampled at. Refused on a
-            time-domain Field, as ``t_start`` and a ``window`` other than
-            ``'boxcar'`` (no taper) are.
-        ref : float, default 1e-6
-            Reference pressure (Pa); the default gives dB re 1 µPa². The map
-            records ``ref**2`` as :attr:`reference`, and its label names a
-            ``ref`` other than 1 µPa (``'Peak SPL (dB re (20 µPa)²)'``).
-        window, t_start
-            Passed to :meth:`synthesize_time_series`.
+        source_waveform : ndarray, optional
+            The 1-D waveform, source pressure (Pa) at 1 m: required on ``H(f)``,
+            none on a trace. Default is None.
+        sample_rate : float, optional
+            Rate (Hz) of the waveform; refused on a trace. Default is None.
+        ref : float, optional
+            Reference pressure (Pa), kept squared in :attr:`reference`. Default is
+            1e-6: dB re 1 µPa².
+        window : str or None, optional
+            Band window of the synthesis; only ``'boxcar'`` on a trace. Default is
+            ``'boxcar'``.
+        t_start : float, optional
+            Record start, as on :meth:`synthesize_time_series`; refused on a
+            trace. Default is None.
 
         Returns
         -------
         Field
-            ``(depth, range)`` in dB, ``kind='peak_pressure'`` — a level,
-            so it reads upward and never shares a colorbar with a TL map,
-            and distinct from ``'level'`` because a peak map and a
-            mean-square received-level map are both dB re 1 µPa² and are not
-            the same reading. The band it collapsed is kept in
-            :attr:`band`. A cell no path reached is the no-energy marker
-            at ``-NO_ENERGY_DB``, as on :meth:`sound_exposure_level`.
+            ``kind='peak_pressure'`` in dB, a level distinct from ``'level'``:
+            ``-inf`` where no energy arrived; :attr:`band` kept, no
+            ``source_level_dB``.
 
         Raises
         ------
         ConfigurationError
-            Real data (a dB or TL field), non-canonical coords, a
-            non-positive ``ref``, or a ``1/df`` record shorter than the
-            pulse (:meth:`synthesize_time_series`).
-
-        On plain arrays the level itself is
-        :func:`~uacpy.core.acoustics.peak_level`.
+            ``field.not_pressure``, and the refusals of
+            :meth:`synthesize_time_series`; without a code, real data, a ``ref``
+            not positive, a waveform on a trace or none on ``H(f)``, a synthesis
+            setting on a trace.
         """
         who = "Field.peak_sound_pressure_level"
-        _refuse_component_kind(self, who, "a peak sound pressure level")
+        self._require_family(
+            who, "a peak sound pressure level",
+            spectrum_remedy="Take it of the received pressure trace the "
+                            "spectrum was transformed from; a recording "
+                            "has no run and no H(f) to take it of.")
         if 'time' in self.axes:
             return self._trace_level(
                 lambda pressure, axis: _peak_level(pressure, ref, axis=axis),
@@ -4658,8 +4200,8 @@ class Field(Result):
                 f"one inverse-transforms the decibels AS pressure. Start "
                 f"from the BROADBAND field and scale the waveform to the "
                 f"source level rather than calling at_source_level().")
-        # The level is acoustics.peak_level's, a silent cell at the
-        # no-energy marker included.
+        # The level is acoustics.peak_level's, a silent cell's -inf
+        # included.
         return self._transient_level(
             lambda pressure, rate: _peak_level(pressure, ref, axis=-1),
             'peak_pressure', who, ref, source_waveform, sample_rate,
@@ -4795,102 +4337,53 @@ class Field(Result):
             **changes)
 
     def to_transfer_function(self, *, band=None) -> "Field":
-        """``H(f)`` from a time-domain Field — the inverse of
-        :meth:`impulse_response`, :meth:`to_time_trace` and
-        :meth:`synthesize_time_series` at their default ``window='boxcar'``.
+        """Transform a time-domain Field to ``H(f)``: the inverse of the syntheses at ``window='boxcar'``.
 
-        A trace synthesised through a band window (``window='hann'``) comes
-        back as ``H(f)·w(f)``, the window still on it — measured on a
-        two-path ``H``, that round trip is off by up to 100 % at the band
-        edges, where the default ``'boxcar'``'s closes to rounding. A trace
-        whose :attr:`synthesis_window` records a window other than ``None``
-        warns.
-
-        The forward direction has several routes (:meth:`impulse_response`,
-        :meth:`synthesize_time_series`,
-        :func:`~uacpy.acoustic_signal.impulse_response_from_transfer_function`);
-        this is the way back, as a carrier rather than as raw arrays.
-
-        The transform is::
-
-            H(f) = rfft(h) * dt * exp(-2 pi i f t_start)
-
-        evaluated at the trace's identity frequencies — the band it was
-        synthesised on — when they are spaced the record's resolution
-        ``1/(N dt)``: every trace :meth:`impulse_response`,
-        :meth:`to_time_trace` and :meth:`synthesize_time_series` return at a
-        ``sample_rate`` that is a whole multiple of the grid's spacing
-        ``Δf``. The round trip is then exact, including on a grid whose
-        first frequency is not a multiple of its spacing (every default
-        BROADBAND grid), whose lines fall between the ``rfft`` bins
-        (:func:`~uacpy.acoustic_signal.transfer_function_from_impulse_response`
-        with ``frequencies=``). Any other trace returns the ``rfft`` bins
-        inside its identity's band. A trace synthesised at a
-        ``sample_rate`` that is not a whole multiple of ``Δf`` holds the
-        next whole number of samples above ``sample_rate/Δf``, so its
-        resolution is not ``Δf``: its ``rfft`` bins are neither the grid's
-        frequencies nor ``H`` there (the grid's lines leak into them), and
-        it warns.
-
-        On a reduced time axis (:attr:`reduction_speed` set) each range's
-        record is put back on the absolute clock, ``time + |r|/c``, so the
-        result is the same ``H(f)`` an absolute axis gives; the result has
-        no ``reduction_speed``.
-
-        The reasoning, the literature and the measurements behind this method
-        are in ``docs/theory/broadband_products.md``, section "From a trace
-        back to H(f)".
+        ``rfft(h)·dt·exp(-2πi·f·t_start)`` at the identity frequencies when they
+        are spaced the record's resolution, else the bins inside their band; a
+        reduced axis goes back to absolute time. Array form:
+        :func:`~uacpy.acoustic_signal.transfer_function_from_impulse_response`.
 
         Parameters
         ----------
         band : (float, float), optional
-            ``(low, high)`` in Hz to keep. ``None`` uses the identity's
-            band, and falls back to every positive bin when the Field
-            carries none — a time-marched result read from a file, say.
+            ``(low, high)`` in Hz to keep. Default is None: the identity's band,
+            else every positive bin.
 
         Returns
         -------
         Field
-            Complex, with ``time`` replaced by ``frequency`` and the other
-            axes unchanged, so :meth:`plot_transfer_function` and
-            :meth:`truncate_response` take it. From an impulse response
-            (``kind='impulse_response'``, 1/s) it is ``H(f)``,
-            ``kind='pressure'`` in ``'Pa'`` per unit source as a model's,
-            which :meth:`broadband_loss` averages; from a received pressure
-            trace (``'Pa'``) it is the received spectrum, source spectrum
-            × channel transfer function, a density in ``'Pa·s'``
-            (captioned "Received spectrum"), not ``H``, which
-            :meth:`broadband_loss` refuses (its band mean carries the
-            source spectrum). It keeps the trace's :attr:`phase_reference`
-            (a trace this package synthesised is ``TIME_DOMAIN_NATIVE``) and
-            its :attr:`synthesis_window`. :meth:`impulse_response`,
-            :meth:`to_time_trace` and :meth:`synthesize_time_series` take
-            the transform of a bare impulse response, which is ``H``, and
-            refuse a received spectrum (the source spectrum still on it) or
-            the transform of a trace synthesised through a band window (the
-            window still on it): synthesising either again would apply that
-            a second time.
+            Complex, ``frequency`` in place of ``time``. Of an impulse response,
+            ``H`` (``kind='pressure'``, Pa per unit source); of a pressure trace,
+            the received spectrum (``kind='received_spectrum'``, Pa·s) with its
+            :attr:`sample_rate`. ``phase_reference`` and
+            :attr:`synthesis_window` kept, no :attr:`reduction_speed`.
 
         Raises
         ------
         ConfigurationError
-            No ``time`` axis, fewer than two samples, a non-uniform one, a
-            ``band`` that keeps no bin, or a reduced axis with no range to
-            put it back on the absolute clock.
+            ``field.not_pressure`` (another kind); without a code, no ``time``
+            axis, under two samples, a non-uniform axis, a ``band`` keeping no
+            bin, a reduced axis with no range.
 
-        On plain arrays this is
-        :func:`~uacpy.acoustic_signal.transfer_function_from_impulse_response`;
-        what the method adds is the axis bookkeeping, the band read off its
-        identity, and the ``dt`` that carries the result into the density
-        convention :meth:`impulse_response` produces (``h`` in 1/s).
+        Warns
+        -----
+        NumericsWarning
+            A trace synthesised through a band window (``H·w`` returned), or at a
+            ``sample_rate`` not a whole multiple of the grid's ``Δf`` (bins leak).
         """
         who = "Field.to_transfer_function"
-        # The transform is tagged pressure, H in Pa or a received spectrum
-        # in Pa·s; a velocity trace's spectrum has neither identity.
-        _refuse_component_kind(
-            self, who, "the spectrum it returns",
+        # The transform is H in Pa of an impulse response or the received
+        # spectrum in Pa·s of a pressure trace; any other trace's spectrum
+        # is neither.
+        self._require_family(
+            who, "the spectrum it returns", ('pressure', 'impulse_response'),
             velocity_remedy="This trace's spectrum is the H(f) Field it was "
-                            "synthesised from.")
+                            "synthesised from.",
+            spectrum_remedy="A received spectrum is already the transform "
+                            "of its trace; to_transfer_function takes a "
+                            "time trace, a pressure or an impulse "
+                            "response.")
         if 'time' not in self.coords:
             raise ConfigurationError(
                 f"{who}: needs a time axis to transform; this Field has "
@@ -4906,7 +4399,6 @@ class Field(Result):
             raise ConfigurationError(
                 f"{who}: the time axis is not uniformly spaced, so an FFT "
                 f"of it would place every bin wrongly. Resample first.")
-        axis = list(self.coords).index('time')
         band_window = self._synthesis_window
         if band_window is not None:
             warnings.warn(
@@ -4963,30 +4455,10 @@ class Field(Result):
                         NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
                 if band is None:
                     band = (float(identity[0]), float(identity[-1]))
-        # The transform, the t_start rotation and the band cut are
-        # transfer_function_from_impulse_response's; what a Field adds is
-        # the axis bookkeeping, the identity-derived grid above and the
-        # metadata below. A pressure history is real, and that function
-        # drops an analytic signal's quadrature rather than double the
-        # positive-frequency content.
-        from uacpy.acoustic_signal.channel import (
-            _transfer_function_from_impulse_response,
-        )
-        freqs, spectrum = _transfer_function_from_impulse_response(
-            self.data, 1.0 / dt, t_start=float(times[0]),
-            band=None if grid is not None else band, frequencies=grid,
-            axis=axis, who=who)
-        # That function is unscaled, matching the plain irfft of its own
-        # counterpart; a Field's H is a spectral density, the convention
-        # of impulse_response's taps × fs, so dt carries it across.
-        spectrum = spectrum * dt
-        spectrum = np.moveaxis(spectrum, axis, -1)
-        # On a reduced axis each range's record starts |r|/c later in
-        # absolute time than its label: its H carries exp(-2 pi i f |r|/c).
-        offsets = _reduced_time_offsets(self, who)
-        if offsets is not None:
-            spectrum = spectrum * np.exp(-2j * np.pi * offsets[..., None]
-                                         * freqs)
+        # What a Field adds to the transform is the identity-derived grid
+        # above and the metadata below.
+        freqs, spectrum = self._trace_spectrum(
+            who, band=None if grid is not None else band, frequencies=grid)
         coords = {name: v for name, v in self.coords.items() if name != 'time'}
         coords['frequency'] = freqs
         # H(f) is another quantity than the trace: its coherence is decided
@@ -4995,14 +4467,65 @@ class Field(Result):
         # over (a SPARC trace's marched band, say). An impulse response's
         # transform is H, per unit source as a model's; a pressure trace's
         # is the received spectrum, source spectrum × H, Pa per hertz.
-        unit = ('Pa' if self.kind == 'impulse_response'
-                else _RECEIVED_SPECTRUM_UNIT)
+        kind, unit = (('pressure', 'Pa') if self.kind == 'impulse_response'
+                      else ('received_spectrum', 'Pa·s'))
+        # The received spectrum states the rate its time axis gives; a
+        # 'sample_rate' metadata entry of the trace (a recording's, read
+        # from a file) would be a second value under that name.
+        metadata = self.metadata
+        if kind == 'received_spectrum' and metadata:
+            metadata = {key: value for key, value in metadata.items()
+                        if key != 'sample_rate'} or None
         return self.replace(
+            metadata=metadata,
             data=np.moveaxis(spectrum, -1, list(coords).index('frequency')),
-            coords=coords, kind='pressure', unit=unit, coherent=None,
+            coords=coords, kind=kind, unit=unit, coherent=None,
+            sample_rate=(self.sample_rate if kind == 'received_spectrum'
+                         else None),
             reduction_speed=None, band=None,
             **_narrowed_identity({}, ['frequency'], coords=coords,
                                  pinned=self.pinned))
+
+    def _trace_spectrum(self, who: str, *, band=None, frequencies=None
+                        ) -> Tuple[np.ndarray, np.ndarray]:
+        """``(frequencies, spectrum)`` of this trace along ``time``, the
+        spectrum with ``frequency`` as its last axis, as a density on the
+        absolute clock::
+
+            rfft(h) * dt * exp(-2 pi i f t_start)
+
+        ``H(f)`` of an impulse response, the received spectrum (Pa·s) of a
+        pressure trace. It is the one transform of a trace in this package:
+        :meth:`to_transfer_function` returns it, and
+        :meth:`VectorField.specific_impedance` takes every part of its
+        traces through it. ``band`` and ``frequencies`` are those of
+        :func:`~uacpy.acoustic_signal.transfer_function_from_impulse_response`;
+        neither returns every ``rfft`` bin from 0 Hz. The caller has checked
+        the ``time`` axis: two samples or more, uniformly spaced."""
+        times = np.asarray(self.coords['time'], dtype=float)
+        dt = float(np.mean(np.diff(times)))
+        axis = list(self.coords).index('time')
+        # The transform, the t_start rotation and the band cut are
+        # transfer_function_from_impulse_response's. A pressure history is
+        # real, and that function drops an analytic signal's quadrature
+        # rather than double the positive-frequency content.
+        from uacpy.acoustic_signal.channel import (
+            _transfer_function_from_impulse_response,
+        )
+        freqs, spectrum = _transfer_function_from_impulse_response(
+            self.data, 1.0 / dt, t_start=float(times[0]), band=band,
+            frequencies=frequencies, axis=axis, who=who)
+        # That function is unscaled, matching the plain irfft of its own
+        # counterpart; a Field's H is a spectral density, the convention
+        # of impulse_response's taps × fs, so dt carries it across.
+        spectrum = np.moveaxis(spectrum * dt, axis, -1)
+        # On a reduced axis each range's record starts |r|/c later in
+        # absolute time than its label: its H carries exp(-2 pi i f |r|/c).
+        offsets = _reduced_time_offsets(self, who)
+        if offsets is not None:
+            spectrum = spectrum * np.exp(-2j * np.pi * offsets[..., None]
+                                         * freqs)
+        return freqs, spectrum
 
     #: The view of a field none of the views :meth:`_plotter_name` picks by
     #: kind applies to: :func:`uacpy.plot.plot_field`'s drawing, its
@@ -5078,45 +4601,37 @@ class Field(Result):
     def plot_transfer_function(
         self, *, ax=None, title=None, label=None, figsize=(8, 6), **kwargs,
     ):
-        """Plot the transfer function ``H(f)`` at one receiver cell as two
-        stacked panels: modulus in dB (``20·log10|H|``, top) over phase
-        (radians, bottom), sharing a log frequency axis — the convention
-        :func:`uacpy.plot.plot_frf` draws a measured FRF in (``label=``
-        names an overlay).
+        """Plot one cell's ``H(f)``: modulus in dB over phase (rad), on a shared log frequency axis.
 
-        Reduce-then-plot: call on a field already sliced to one ``(depth,
-        range)`` cell (``H.at(depth=…, range=…).plot_transfer_function()``); a
-        single-receiver field plots directly (singleton axes are squeezed).
-        Pass ``ax=(ax_mag, ax_phase)`` to draw into existing axes. This one
-        draws two panels, so ``ax`` takes a **pair**: anything that unpacks
-        into two Axes, including the ndarray ``plt.subplots(2, 1)`` returns.
-        Returns ``fig`` and the ``(ax_mag, ax_phase)`` pair as a numpy array
-        of Axes. Draws through
-        :func:`uacpy.plot.plot_transfer_function`.
-
-        What the panels show depends on the frequency grid. Each pair of
-        paths ``dtau`` apart puts a fringe of period ``1/dtau`` on
-        ``|H(f)|``, and a grid from ``Arrivals.synthesis_band`` places
-        ``margin`` samples on it — 1.2 by default, so the modulus is drawn
-        critically sampled: a dense oscillation under a beat envelope, real
-        multipath interference but interpolated by the plotter between
-        samples. Raise ``margin`` to see the fringes. The phase is drawn
-        wrapped, and a bulk delay ``tau`` turns it once every ``1/tau`` Hz,
-        so over a band far wider than that it fills the panel; take the
-        delay out (``H * exp(2j*pi*f*tau)``) to see what remains.
+        Call it on one ``(depth, range)`` cell; singleton axes are squeezed. Draws
+        through :func:`uacpy.plot.plot_transfer_function`, as
+        :func:`uacpy.plot.plot_frf` draws a measured FRF.
 
         Parameters
         ----------
         ax : (Axes, Axes), optional
-            The ``(ax_mag, ax_phase)`` pair (see above).
+            The ``(ax_mag, ax_phase)`` pair, anything unpacking to two Axes.
+            Default is None: a new figure.
         title : str, optional
-            Title of the modulus panel. ``None`` draws the default caption.
+            Title of the modulus panel. Default is None: the default caption.
         label : str, optional
-            Legend label of both lines; a labelled line adds a legend.
+            Legend label of both lines; a label adds a legend. Default is None.
         figsize : tuple, optional
-            Size (inches) of the new figure. Default ``(8, 6)``.
+            Size (inches) of a new figure. Default is (8, 6).
         **kwargs
-            Keywords of :meth:`plot` for both panels.
+            Keywords of ``plot``, for both panels.
+
+        Returns
+        -------
+        fig : matplotlib.figure.Figure
+            The figure.
+        axes : ndarray of Axes
+            The ``(ax_mag, ax_phase)`` pair.
+
+        Raises
+        ------
+        ConfigurationError
+            A field that is not one complex ``H(f)`` cell.
         """
         return plotter('plot_transfer_function')(
             self, ax=ax, title=title, label=label, figsize=figsize, **kwargs)
@@ -5124,25 +4639,35 @@ class Field(Result):
     def plot_impulse_response(
         self, *, ax=None, title=None, figsize=(8, 4), **kwargs,
     ):
-        """Plot this impulse response ``h(t)`` (1/s,
-        ``kind='impulse_response'``) at one receiver cell.
+        """Plot one cell's impulse response ``h(t)`` (1/s).
 
-        Draws the trace it is called on — ``H.to_time_trace(depth=…,
-        range=…, sample_rate=fs).plot_impulse_response()``, or one cell of
-        :meth:`impulse_response` (singleton axes are squeezed); a transfer
-        function ``H(f)`` is refused, naming those calls. Returns
-        ``(fig, ax)``. Draws through :func:`uacpy.plot.plot_impulse_response`.
+        Call it on a trace (:meth:`to_time_trace` without a waveform, or one cell
+        of :meth:`impulse_response`); singleton axes are squeezed. Draws through
+        :func:`uacpy.plot.plot_impulse_response`.
 
         Parameters
         ----------
         ax : matplotlib.axes.Axes, optional
-            Existing axes; a new figure is made when omitted.
+            Axes to draw into. Default is None: a new figure.
         title : str, optional
-            Axes title. ``None`` draws the default caption.
+            Axes title. Default is None: the default caption.
         figsize : tuple, optional
-            Size (inches) of the new figure. Default ``(8, 4)``.
+            Size (inches) of a new figure. Default is (8, 4).
         **kwargs
-            Keywords of the trace's :meth:`plot`.
+            Keywords of the trace's ``plot``.
+
+        Returns
+        -------
+        fig : matplotlib.figure.Figure
+            The figure.
+        ax : matplotlib.axes.Axes
+            The axes.
+
+        Raises
+        ------
+        ConfigurationError
+            A field that is not one cell's impulse response on a ``time`` axis,
+            such as a transfer function.
         """
         return plotter('plot_impulse_response')(
             self, ax=ax, title=title, figsize=figsize, **kwargs)
@@ -5155,49 +4680,35 @@ class Field(Result):
         *,
         window: str = 'hann',
     ) -> "Field":
-        """Extract steady-state complex pressure at one frequency from a
-        time-domain Field. Needs a ``time`` axis; every other axis is kept,
-        so a ``(depth, range, time)`` grid gives a ``(depth, range)`` map and
-        the single ``(time,)`` trace :meth:`to_time_trace` returns gives a
-        0-d phasor.
+        """Extract the steady complex pressure at one frequency from a time-domain Field.
 
-        The transform is evaluated **at** ``frequency``, not at the nearest
-        rfft bin, so a tone that does not land on the record's bin grid is
-        recovered correctly; on a bin it reproduces the rfft to ~1e-15. The
-        returned Field's ``frequencies``/``pinned['frequency']`` therefore
-        carry the frequency asked for.
-
-        The estimate is :func:`~uacpy.acoustic_signal.tone_phasor`'s
-        window-weighted least-squares fit, which solves for the tone's
-        negative-frequency image near 0 Hz and Nyquist; at exactly 0 Hz or
-        Nyquist only the in-phase part is observable and is returned, with
-        a notice.
-
-        It measures a tone that is steady over the record. A transient's
-        energy is finite, so on a pulse response the same sum returns
-        ``2·Δf·H(f)`` or less, depending on the window and on where the pulse
-        sits; a band-limited impulse response (``kind='impulse_response'``,
-        what :meth:`impulse_response` and :meth:`to_time_trace` without a
-        source return) is therefore
-        refused, and ``trace.to_transfer_function().at(frequency=f)`` is its
-        ``H(f)``.
-
-        The returned value is the phasor ``A`` of
-        ``p(t) = Re{A·e^{+2πift}}`` — the same sign convention the IFFT
-        synthesis consumes, so a tone extracted here and an ``H(f)`` bin
-        handed to :meth:`synthesize_time_series` carry phase the same way. ``t`` is
-        absolute time: on a reduced axis (:attr:`reduction_speed` set) each
-        range's samples are read at ``time + |r|/c``, so a reduced trace and
-        an absolute one give the same phasor.
-
-        On plain arrays this is :func:`~uacpy.acoustic_signal.tone_phasor`.
+        The phasor ``A`` of ``p(t) = Re{A·exp(+2πift)}``, fitted at ``frequency``
+        itself, not the nearest bin, on absolute time. Array form:
+        :func:`~uacpy.acoustic_signal.tone_phasor`.
 
         Parameters
         ----------
         frequency : float
             The tone's frequency (Hz).
         window : str, optional
-            Taper over the record. Default ``'hann'``.
+            Taper over the record. Default is ``'hann'``.
+
+        Returns
+        -------
+        Field
+            Complex, without ``time``, ``frequency`` pinned and listed: a
+            ``(depth, range)`` map of a grid, a 0-d phasor of one trace.
+
+        Raises
+        ------
+        ConfigurationError
+            No ``time`` axis, or an impulse response, a transient:
+            ``trace.to_transfer_function().at(frequency=f)`` is its ``H(f)``.
+
+        Warns
+        -----
+        NumericsWarning
+            At exactly 0 Hz or Nyquist, where only the in-phase part is returned.
         """
         if 'time' not in self.coords:
             raise ConfigurationError(
@@ -5465,9 +4976,8 @@ def _level_of_finite_cells(level, pressure, axis: int = -1):
     ``axis``) whose traces are finite throughout, ``NaN`` at the rest: a
     cell no model output reached is no data on the map, where the plain
     level functions refuse a record holding NaN or inf. A cell whose trace
-    is exactly zero throughout reads ``-NO_ENERGY_DB``, the level view of
-    the no-energy marker (:func:`~uacpy.core.acoustics.levels.no_energy_mask`):
-    the level functions floor a silent record there for every ``ref``."""
+    is exactly zero throughout reads ``-inf``, the level the level
+    functions give a silent record for every ``ref``."""
     traces = np.moveaxis(np.asarray(pressure), axis, -1)
     finite = np.all(np.isfinite(traces), axis=-1)
     values = np.full(finite.shape, np.nan)

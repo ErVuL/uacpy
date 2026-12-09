@@ -218,47 +218,64 @@ def fetch_ssp_operational(
     verbose: Union[bool, str] = False,
     max_distance_km: Optional[float] = None,
 ) -> SoundSpeedProfile:
-    """Date-specific sound-speed profile from Copernicus Marine.
+    """Fetch a dated sound-speed profile at one point from Copernicus Marine.
+
+    The nearest available time step; never substituted past ``max_days``.
 
     Parameters
     ----------
-    point : (lat, lon)
-        Latitude/longitude in decimal degrees (WGS84).
+    point : (float, float)
+        ``(lat, lon)``, decimal degrees (WGS84).
     date : str or datetime.date
-        Calendar date of interest. The nearest available time step is used.
+        Calendar date of interest.
     formula : {'teos10', 'unesco', 'delgrosso', 'mackenzie'}, optional
-        Sound-speed equation. Default ``'teos10'``.
+        Sound-speed equation. Default is ``'teos10'``.
     max_days : int, optional
-        Maximum days the nearest available time step may differ from ``date``
-        before raising ``DataFetchError`` (the date is outside the dataset's
-        coverage). Default 31. The shared tolerance guard mirrors
-        ``argo``'s — the nearest match is never silently substituted.
-    max_distance_km : float, optional
-        Refuse data whose grid node stands farther than this (km) from the
-        requested point; ``None`` (default) sets no limit beyond the
-        ``ProvenanceWarning`` given when the node read is not the requested
-        point's own cell.
+        Days the nearest time step may lie from ``date``. Default is 31.
     dataset_id : str, optional
-        Copernicus Marine dataset carrying both ``thetao`` and ``so``.
-        Default ``None``: the product is picked by date from
-        :data:`PHYSICS_PRODUCTS` (reanalysis, else analysis/forecast), and
-        the provenance ``product`` names the dataset(s) read.
+        Copernicus Marine dataset. Default is None: picked by date
+        (reanalysis, else analysis/forecast), named in ``product``.
     verbose : bool or str, optional
-        Logging gate.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
+    max_distance_km : float, optional
+        Refuse a grid node farther than this, km. Default is None: no limit
+        beyond a warning.
 
     Returns
     -------
     SoundSpeedProfile
+        One column, with its ``'copernicus'`` provenance.
 
     Raises
     ------
     ConfigurationError
-        Unknown ``formula``, or ``copernicusmarine`` (an optional extra) is
-        not installed.
+        ``choice.unknown`` (``formula``). Without a code: ``copernicusmarine``
+        (an optional extra) not installed; a ``max_days`` not a whole number at
+        least 0; a ``max_distance_km`` not None or positive.
     DataFetchError
-        ``copernicusmarine`` is not authenticated, the service fails, the
-        location has no profile, or the nearest available time step is more
-        than ``max_days`` from ``date``.
+        ``copernicusmarine`` not authenticated; the service fails; no
+        profile at the point; the nearest step more than ``max_days`` away;
+        the node farther than ``max_distance_km``.
+
+    Warns
+    -----
+    ProvenanceWarning
+        One per call: the node read is not the point's own cell, or the step
+        not the date's.
+
+    See Also
+    --------
+    fetch_ssp : The climatology and the source chains.
+    fetch_ssp_transect_operational : Along a great circle.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> ssp = uacpy.data.fetch_ssp_operational(
+    ...     (45.6, -6.2), date='2024-07-15')  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['copernicus'].license
+    'Copernicus Marine License (free; commercial use allowed)'
     """
     formula = canonical_formula(formula, 'fetch_ssp_operational')
     lat, lon = as_coordinate(point)
@@ -309,62 +326,78 @@ def fetch_ssp_transect_operational(
     seafloor=None,
     max_distance_km: Optional[float] = None,
 ) -> SoundSpeedProfile:
-    """Range-dependent operational SSP along ``start`` → ``end`` (Copernicus).
+    """Fetch a range-dependent Copernicus profile along ``start`` to ``end``.
 
-    ``seafloor`` (a :class:`~uacpy.core.environment.Bathymetry`, optional)
-    supplies the local seafloor: a column stopping short of its own local
-    depth is extended down to it before stacking, and one already reaching
-    past it is left whole (see :func:`uacpy.data.fetch_ssp_transect`). Below
-    its own waypoint's seafloor a column holds its deepest value: it is not
-    continued to the deeper seafloor between its neighbouring columns, as a
-    WOA23 column is.
-
-    The Copernicus counterpart of :func:`uacpy.data.fetch_ssp_transect`: opens
-    the dataset once, samples ``n_points`` columns along the great-circle path,
-    and assembles a 2-D range-dependent
-    :class:`~uacpy.core.environment.SoundSpeedProfile`. See
-    :func:`fetch_ssp_operational` for parameters/exceptions.
-
-    ``n_points`` and ``max_points`` take the same values, and ``'auto'``
-    follows the same rule, as :func:`uacpy.data.fetch_ssp_transect`'s:
-    ``max_points`` waypoints are probed, consecutive waypoints falling in one
-    model grid cell (the node a column read selects, on the dataset's own
-    latitude/longitude axes) collapse, and one column is read per cell
-    crossed. Each column is one remote T/S read, so a long transect on the
-    1/12° grid makes many reads; an integer ``n_points`` reads exactly that
-    many evenly spaced columns.
+    Opens the dataset once; ``'auto'`` reads one column per model cell
+    crossed. A column is extended to its own seafloor only.
 
     Parameters
     ----------
-    start, end : (lat, lon)
-        Transect endpoints in decimal degrees.
+    start, end : (float, float)
+        Transect endpoints ``(lat, lon)``, decimal degrees; ranges run from
+        ``start``.
     date : str or datetime.date
-        Calendar date; the nearest available time step is used.
-    n_points : int or 'auto', optional
-        Columns, used as given, or ``'auto'`` for one per model grid cell
-        crossed. Default ``'auto'``.
+        Calendar date; the nearest time step is used.
+    n_points : int or {'auto'}, optional
+        Columns, used as given, or ``'auto'``: one per model cell crossed.
+        Default is ``'auto'``.
     max_points : int, optional
-        The waypoints ``'auto'`` probes; ``None`` (default) is 1000 (uacpy
-        guidance). An explicit ``n_points`` above an explicit
-        ``max_points`` is refused.
+        The waypoints ``'auto'`` probes; an explicit ``n_points`` above an
+        explicit ``max_points`` is refused. Default is None: 1000 for
+        ``'auto'`` (uacpy guidance).
     formula : {'teos10', 'unesco', 'delgrosso', 'mackenzie'}, optional
-        Sound-speed equation. Default ``'teos10'``.
+        Sound-speed equation. Default is ``'teos10'``.
     max_days : int, optional
-        Days the nearest time step may lie from ``date`` before
-        ``DataFetchError``. Default 31.
-    max_distance_km : float, optional
-        Refuse data whose grid node stands farther than this (km) from the
-        requested point; ``None`` (default) sets no limit beyond the
-        ``ProvenanceWarning`` given when the node read is not the requested
-        point's own cell.
+        Days the nearest time step may lie from ``date``. Default is 31.
     dataset_id : str, optional
-        Copernicus Marine dataset; ``None`` picks it by date (see
-        :func:`fetch_ssp_operational`).
+        Copernicus Marine dataset. Default is None: picked by date
+        (reanalysis, else analysis/forecast), named in ``product``.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
     seafloor : Bathymetry, optional
-        The transect's bathymetry; a column short of its own seafloor is
-        extended to it (see above).
+        The transect's bathymetry. Default is None.
+    max_distance_km : float, optional
+        Refuse a grid node farther than this, km. Default is None: no limit
+        beyond a warning.
+
+    Returns
+    -------
+    SoundSpeedProfile
+        Range-dependent, ranges from ``start``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``choice.unknown`` (``formula``), ``transect.coincident_endpoints``,
+        ``transect.antipodal_endpoints`` (``end``). Without a code:
+        ``copernicusmarine`` (an optional extra) not installed; an ``n_points``
+        not a count of at least 2, or above an explicit ``max_points``; a
+        ``max_days`` not a whole number at least 0; a ``max_distance_km`` not
+        None or positive.
+    DataFetchError
+        ``copernicusmarine`` not authenticated; the service fails; no
+        profile at the point; the nearest step more than ``max_days`` away;
+        the node farther than ``max_distance_km``.
+
+    Warns
+    -----
+    ProvenanceWarning
+        One per call: the node read is not the point's own cell, or the step
+        not the date's.
+
+    See Also
+    --------
+    fetch_ssp_transect : The WOA23 transect, the same sampling rule.
+    fetch_ssp_operational : One point.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> ssp = uacpy.data.fetch_ssp_transect_operational(
+    ...     (45.0, -6.0), (45.0, -5.0), date='2024-07-15')  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['copernicus'].commercial_use
+    True
     """
     formula = canonical_formula(formula, 'fetch_ssp_transect_operational')
     # Refused before the dataset is opened (a login-gated remote read).
@@ -442,40 +475,64 @@ def fetch_ts_profile_operational(
     verbose: Union[bool, str] = False,
     max_distance_km: Optional[float] = None,
 ) -> TSProfile:
-    """The temperature/salinity column from Copernicus, as a
-    :class:`~uacpy.data.TSProfile` with its ``'copernicus'`` provenance (the
-    snapped date and point, and the products read).
+    """Fetch the dated temperature and salinity column from Copernicus Marine.
 
-    Truncated at the seafloor (first non-finite level). See
-    :func:`fetch_ssp_operational` for parameters and exceptions.
-
-    The temperature is **in-situ**, like every other source's
-    (:func:`uacpy.data.fetch_ts_profile` returns WOA23's in-situ ``t_an``): the
-    dataset's ``thetao`` is potential temperature and is converted with
-    :func:`uacpy.core.acoustics.insitu_from_potential` at each level's pressure,
-    so the column goes straight into a sound-speed equation or
-    :meth:`~uacpy.core.absorption.FrancoisGarrison.from_temperature_salinity`.
+    Truncated at the seafloor (first non-finite level); the potential
+    ``thetao`` converted to in-situ temperature at each level's pressure.
 
     Parameters
     ----------
-    point : (lat, lon)
-        Site coordinates in decimal degrees.
+    point : (float, float)
+        ``(lat, lon)``, decimal degrees (WGS84).
     date : str or datetime.date
-        Calendar date; the nearest available time step is used.
+        Calendar date; the nearest time step is used.
     max_days : int, optional
-        Days the nearest time step may lie from ``date`` before
-        ``DataFetchError``. Default 31.
-    max_distance_km : float, optional
-        Refuse data whose grid node stands farther than this (km) from the
-        requested point; ``None`` (default) sets no limit beyond the
-        ``ProvenanceWarning`` given when the node read is not the requested
-        point's own cell.
+        Days the nearest time step may lie from ``date``. Default is 31.
     dataset_id : str, optional
-        Copernicus Marine dataset; ``None`` picks it by date (see
-        :func:`fetch_ssp_operational`).
+        Copernicus Marine dataset. Default is None: picked by date
+        (reanalysis, else analysis/forecast), named in ``product``.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
+    max_distance_km : float, optional
+        Refuse a grid node farther than this, km. Default is None: no limit
+        beyond a warning.
 
+    Returns
+    -------
+    TSProfile
+        The column, with its ``'copernicus'`` provenance (the snapped date and
+        point, the products read).
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``copernicusmarine`` (an optional extra) not
+        installed; a ``max_days`` not a whole number at least 0; a
+        ``max_distance_km`` not None or positive.
+    DataFetchError
+        ``copernicusmarine`` not authenticated; the service fails; no
+        column at the point; the nearest step more than ``max_days`` away;
+        the node farther than ``max_distance_km``.
+
+    Warns
+    -----
+    ProvenanceWarning
+        One per call: the node read is not the point's own cell, or the step
+        not the date's.
+
+    See Also
+    --------
+    TSProfile : The record returned.
+    fetch_ts_profile : The WOA23 column.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> column = uacpy.data.fetch_ts_profile_operational(
+    ...     (45.6, -6.2), date='2024-07-15')  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['copernicus'].id
+    'copernicus'
     """
     lat, lon = as_coordinate(point)
     # Both refused before the dataset is opened (a login-gated remote read).
@@ -735,34 +792,64 @@ def fetch_waves_operational(
     verbose: Union[bool, str] = False,
     max_distance_km: Optional[float] = None,
 ) -> SeaStateRecord:
-    """Significant wave height (m) and peak period (s) from Copernicus WAVERYS.
+    """Fetch the wave height and peak period from Copernicus WAVERYS.
 
-    Returns a :class:`~uacpy.data.SeaStateRecord` at the ``(lat, lon)`` cell
-    nearest
-    ``date`` (full reanalysis history, 1980→present). ``tp`` is ``None`` when
-    the dataset does not expose a peak-period variable; ``provenance`` is the
-    ``'waverys'`` :class:`~uacpy.data.DataProvenance` with the snapped date
-    and cell as ``data_date``/``data_point``. Raises ``DataFetchError`` on land / out of
-    coverage or when the nearest time step is more than ``max_days`` away.
+    At the cell nearest the point and the step nearest ``date`` (reanalysis,
+    1980 to present).
 
     Parameters
     ----------
-    point : (lat, lon)
-        Site coordinates in decimal degrees.
+    point : (float, float)
+        ``(lat, lon)``, decimal degrees (WGS84).
     date : str or datetime.date
-        Calendar date; the nearest available time step is used.
+        Calendar date; the nearest time step is used.
     max_days : int, optional
-        Days the nearest time step may lie from ``date`` before
-        ``DataFetchError``. Default 31.
-    max_distance_km : float, optional
-        Refuse data whose grid node stands farther than this (km) from the
-        requested point; ``None`` (default) sets no limit beyond the
-        ``ProvenanceWarning`` given when the node read is not the requested
-        point's own cell.
+        Days the nearest time step may lie from ``date``. Default is 31.
     dataset_id : str, optional
-        The WAVERYS dataset. Default the 0.2° 3-hourly reanalysis.
+        The WAVERYS dataset. Default is
+        ``'cmems_mod_glo_wav_my_0.2deg_PT3H-i'``, 0.2 degree, 3-hourly.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
+    max_distance_km : float, optional
+        Refuse a grid node farther than this, km. Default is None: no limit
+        beyond the ``ProvenanceWarning`` of a node off the point's own cell.
+
+    Returns
+    -------
+    SeaStateRecord
+        ``hs`` (m), ``tp`` (s; None when the dataset has no peak period),
+        the ``'waverys'`` provenance with the snapped date and cell.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``copernicusmarine`` (an optional extra) not
+        installed; a ``max_days`` not a whole number at least 0; a
+        ``max_distance_km`` not None or positive.
+    DataFetchError
+        ``copernicusmarine`` not authenticated; the service fails; no value
+        (land, out of coverage) at the point; the nearest step more than
+        ``max_days`` away; the node farther than ``max_distance_km``.
+
+    Warns
+    -----
+    ProvenanceWarning
+        One per call: the node read is not the point's own cell, or the step
+        not the date's.
+
+    See Also
+    --------
+    fetch_waves : WAVERYS, then WaveWatch III.
+    SeaStateRecord : The record returned.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> sea = uacpy.data.fetch_waves_operational(
+    ...     (45.6, -6.2), date='2024-07-15')  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['waverys'].id
+    'waverys'
     """
     lat, lon = as_coordinate(point)
     # Both refused before the dataset is opened (a login-gated remote read).
@@ -811,54 +898,69 @@ def fetch_ph_operational(
     verbose: Union[bool, str] = False,
     max_distance_km: Optional[float] = None,
 ) -> float:
-    """Date-specific seawater pH from Copernicus Marine biogeochemistry, on
-    the total scale.
+    """Fetch the dated seawater pH from Copernicus Marine, total scale.
 
-    The value is a bare float on the product's scale: pass
-    ``ph_scale='total'`` with it to
-    :class:`~uacpy.core.absorption.FrancoisGarrison`, which reads pH on the
-    NBS scale by default.
-    The operational counterpart of the cached GLODAP climatology
-    (:func:`uacpy.data.fetch_ph`): returns the pH at ``reference_depth`` (m,
-    nearest finite level), or at the **mid-depth** of the finite levels when
-    ``None`` (uacpy guidance). :func:`uacpy.data.fetch_environment` reads the
-    whole column instead, as ``(depth, pH)`` pairs.
-    ``dataset_id=None`` picks
-    the dataset by date from :data:`BGC_PRODUCTS`, as the physics fetchers
-    pick theirs.
-
-    Raises ``ConfigurationError`` when ``copernicusmarine`` is not installed,
-    and ``DataFetchError`` when the service fails, the location has no column,
-    or the nearest time step is more than ``max_days`` from ``date``.
-
-    The value is raw and carries no provenance;
-    :func:`uacpy.data.fetch_environment` with ``with_absorption=True``
-    returns the carrier that records it in ``.data_sources``.
+    A bare float with no provenance
+    (``fetch_environment(with_absorption=True)`` reads the whole column and
+    records it): pass ``ph_scale='total'`` with it to
+    :class:`~uacpy.FrancoisGarrison`, which reads NBS by default.
 
     Parameters
     ----------
-    point : (lat, lon)
-        Site coordinates in decimal degrees.
+    point : (float, float)
+        ``(lat, lon)``, decimal degrees (WGS84).
     date : str or datetime.date
-        Calendar date. A monthly-mean product gives the mean of the date's
-        calendar month (the nearest step only where the axis lacks that
-        month); a daily product gives the nearest step.
+        Calendar date: a monthly product gives the date's month (the nearest
+        step where the month is missing), a daily one the nearest step.
     reference_depth : float, optional
-        Depth (m) of the row returned; ``None`` is the mid-depth of the finite
-        levels.
+        Depth of the row returned, m (nearest finite level). Default is None:
+        the mid-depth of the finite levels (uacpy guidance).
     max_days : int, optional
-        Days the nearest time step may lie from ``date`` before
-        ``DataFetchError``. Default 31.
-    max_distance_km : float, optional
-        Refuse data whose grid node stands farther than this (km) from the
-        requested point; ``None`` (default) sets no limit beyond the
-        ``ProvenanceWarning`` given when the node read is not the requested
-        point's own cell.
+        Days the nearest time step may lie from ``date``. Default is 31.
     dataset_id : str, optional
-        Copernicus Marine dataset; ``None`` picks it by date from
-        :data:`BGC_PRODUCTS`.
+        Copernicus Marine dataset. Default is None: picked by date from
+        ``BGC_PRODUCTS``.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
+    max_distance_km : float, optional
+        Refuse a grid node farther than this, km. Default is None: no limit
+        beyond the ``ProvenanceWarning`` of a node off the point's own cell.
+
+    Returns
+    -------
+    float
+        The pH, total scale.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: ``copernicusmarine`` (an optional extra) not
+        installed; a ``max_days`` not a whole number at least 0; a
+        ``max_distance_km`` not None or positive.
+    DataFetchError
+        ``copernicusmarine`` not authenticated; the service fails; no
+        column at the point; the nearest step more than ``max_days`` away;
+        the node farther than ``max_distance_km``.
+
+    Warns
+    -----
+    ProvenanceWarning
+        One per call: the node read is not the point's own cell, or the step
+        not the date's.
+
+    See Also
+    --------
+    fetch_ph : The GLODAP climatology.
+    uacpy.FrancoisGarrison : Reads the pH.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> ph = uacpy.data.fetch_ph_operational(
+    ...     (45.6, -6.2), date='2024-07-15')  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['copernicus_bgc'].name
+    'Copernicus Marine global biogeochemistry reanalysis (pH)'
     """
     depth, ph, _ = _ph_column_operational(
         point, date=date, max_days=max_days, dataset_id=dataset_id,

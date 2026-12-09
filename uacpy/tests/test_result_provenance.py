@@ -337,11 +337,6 @@ class TestTheQuantityIsAttributesNotMetadata:
         described = field.list_metadata()
         assert not set(described) & {'kind', 'unit', 'coherent'}
 
-    @pytest.mark.style
-    def test_the_oass_sign_convention_is_on_the_quantity_registry(self):
-        from uacpy.core.results import quantities
-        assert 'oassun26.f:853-858' in quantities.__doc__
-
 
 @pytest.mark.requires_binary
 class TestEveryRunStampsItsRunMode:
@@ -567,11 +562,12 @@ class TestTheEnvironmentIdentity:
         for name in ('location', 'transect', 'date', 'data_sources'):
             with pytest.raises(AttributeError, match=f"'{name}'"):
                 setattr(field, name, None)
-        with pytest.raises(ConfigurationError,
-                           match=r"metadata carries \['date'\]"):
+        with pytest.raises(ConfigurationError) as excinfo:
             Field(data=np.ones((1, 1)), coords={'depth': np.array([1.0]),
                                                 'range': np.array([1.0])},
                   metadata={'date': '2026-06-14'})
+        assert excinfo.value.code == 'metadata.restates_field'
+        assert excinfo.value.parameter == 'metadata'
 
     @pytest.mark.parametrize('name, value', [
         ('data_sources', 'WOA23'), ('data_sources', '"WOA23"'),

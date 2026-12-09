@@ -37,8 +37,28 @@ class CQTResult(PlottedResult,
                 namedtuple("CQTResult", "frequencies coefficients")):
     """Constant-Q transform: geometric ``frequencies`` and complex ``coefficients``.
 
-    The tuple is the measurement, so ``frequencies, coefficients = ...``
-    keeps working; :meth:`plot` is the one obvious way to draw it.
+    Unpacks as ``frequencies, coefficients``; ``plot()`` draws it.
+
+    Parameters
+    ----------
+    frequencies : ndarray
+        Bin centres, Hz.
+    coefficients : ndarray
+        Complex band amplitudes.
+
+    See Also
+    --------
+    constant_q_transform : Builds it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> x = np.sin(2 * np.pi * 100.0 * np.arange(10000) / fs)
+    >>> f, c = sig.constant_q_transform(x[:2000], fs, freq_min=50.0)
+    >>> float(f[0])
+    50.0
     """
 
     __slots__ = ()
@@ -53,14 +73,35 @@ class CQTResult(PlottedResult,
 class CQSpectrogramResult(PlottedResult,
                           namedtuple("CQSpectrogramResult",
                                      SpectrogramResult._fields)):
-    """Constant-Q spectrogram: geometric ``frequencies``, ``times``, ``power``.
+    """Constant-Q spectrogram: geometric ``frequencies``, ``times`` and ``power``.
 
-    The tuple is the measurement, so ``frequencies, times, power = ...``
-    keeps working; :meth:`plot` is the one obvious way to draw it. What the
-    panel holds rides on ``scaling`` (``'density'`` Pa²/Hz or
-    ``'spectrum'`` Pa²), as on :class:`SpectrogramResult`, so the plot
-    labels the unit the power is in. :meth:`level_dB` gives the panel as
-    levels in dB re a reference pressure.
+    Unpacks three-wide; ``plot()`` draws it, ``scaling`` says what the panel
+    holds.
+
+    Parameters
+    ----------
+    frequencies : ndarray
+        Bin centres, Hz.
+    times : ndarray
+        Cell centres, s.
+    power : ndarray
+        The panel ``(n_frequencies, n_frames)``.
+    scaling : {'density', 'spectrum'}, optional
+        Pa²/Hz or Pa². Default is ``'density'``.
+
+    See Also
+    --------
+    constant_q_spectrogram : Builds it.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> x = np.sin(2 * np.pi * 100.0 * np.arange(10000) / fs)
+    >>> S = sig.constant_q_spectrogram(x[:4000], fs, freq_min=50.0)
+    >>> S.level_dB().shape
+    (79, 48)
     """
 
     _attrs = ("scaling",)
@@ -74,20 +115,19 @@ class CQSpectrogramResult(PlottedResult,
         return self
 
     def level_dB(self, ref=REFERENCE_PRESSURE_WATER):
-        """The panel as levels in dB re the reference pressure ``ref`` (Pa,
-        1 µPa by default): :func:`~uacpy.core.acoustics.power_to_dB` of
-        ``power``, in dB re 1 µPa²/Hz under ``scaling='density'`` and
-        dB re 1 µPa² under ``'spectrum'`` — the levels :meth:`plot` draws.
+        """Return the panel in dB re ``ref``, the levels ``plot()`` draws.
+
+        dB re ``ref**2``/Hz under ``'density'``, dB re ``ref**2`` under ``'spectrum'``.
 
         Parameters
         ----------
         ref : float, optional
-            Reference pressure (Pa).
+            Reference pressure, Pa. Default is 1e-06.
 
         Returns
         -------
         numpy.ndarray
-            The levels, shaped as ``power``.
+            The levels, the shape of ``power``.
         """
         return power_to_dB(self.power, ref)
 
@@ -432,32 +472,60 @@ def _cq_setup(data, sample_rate, freq_min, freq_max, bins_per_octave, window, wh
 # ── public API ──────────────────────────────────────────────────────────────
 def constant_q_transform(data, sample_rate, *, freq_min=20.0, freq_max=None,
                          bins_per_octave=24, window="hann"):
-    """Complex constant-Q spectrum of one frame centred on the signal.
+    """Return the complex constant-Q spectrum of one frame centred on the signal.
 
-    Returns a :class:`CQTResult` ``(frequencies, coefficients)`` — the centre
-    frequencies (Hz) and complex band amplitudes (``abs`` is the magnitude
-    spectrum). Each bin's window is centred on sample ``len(data) // 2`` and
-    its phase is referenced to that sample, so a tone ``A·cos(2π f_k t + φ)``
-    on a bin centre, ``t = 0`` at that sample, reads ``(A/2)·exp(jφ)``: the
-    analytic band amplitude, half the one-sided band power's ``A``. Best for short transients; for longer signals use
-    :func:`constant_q_spectrogram`, or :func:`constant_q`. An unset ``freq_max``
-    stops below the near-Nyquist bins whose image leaks into a tone's level,
-    as on :func:`constant_q`.
+    Phases are referenced to sample ``len(data) // 2``: an on-centre tone
+    ``A*cos(2*pi*f*t + phi)`` reads ``(A/2)*exp(j*phi)``. For short transients.
 
     Parameters
     ----------
     data : array_like
-        The signal; one frame centred on it is analysed.
+        Real signal; one frame centred on it is analysed.
     sample_rate : float
-        Sample rate (Hz).
-    freq_min, freq_max : float, optional
-        First and last bin centre (Hz); ``None`` for ``freq_max`` stops below
-        the near-Nyquist bins (see above). Default ``freq_min`` 20 Hz
-        (uacpy guidance, as on :func:`constant_q`).
+        Sample rate, Hz, positive and finite.
+    freq_min : float, optional
+        First bin centre, Hz. Default is 20.0.
+    freq_max : float, optional
+        Last bin centre, Hz, at most Nyquist. Default is None: the last bin
+        whose image leaks under 0.01 dB into a tone.
     bins_per_octave : int, optional
-        Bins per octave, which fixes Q. Default 24 (uacpy guidance).
+        Bins per octave, which fixes Q. Default is 24.
     window : str, optional
-        Kernel taper. Default ``'hann'``, which ``None`` also selects.
+        Kernel taper; None is ``'hann'``. Default is ``'hann'``.
+
+    Returns
+    -------
+    CQTResult
+        ``(frequencies, coefficients)``: Hz, complex band amplitudes.
+
+    Raises
+    ------
+    ConfigurationError
+        ``signal.complex``, ``signal.wrong_dimension``,
+        ``frequency.above_nyquist``, ``signal.not_an_array``, ``signal.empty``,
+        ``signal.not_finite``, ``value.not_positive``, ``value.not_finite``;
+        without a code: ``freq_min`` not above 0 or not below ``freq_max``.
+
+    Warns
+    -----
+    NumericsWarning
+        Bins near Nyquist whose image raises a tone's level, named; low bins
+        longer than the record, dropped or read short.
+
+    See Also
+    --------
+    constant_q_spectrogram : Constant-Q power over time.
+    constant_q : The time-averaged estimate.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> x = np.sin(2 * np.pi * 100.0 * np.arange(10000) / fs)
+    >>> r = sig.constant_q_transform(x[:2000], fs, freq_min=50.0)
+    >>> r.coefficients.shape, r.coefficients.dtype
+    ((79,), dtype('complex128'))
     """
     x, fs, freqs, kernels = _cq_setup(
         data, sample_rate, freq_min, freq_max, bins_per_octave, window,
@@ -469,48 +537,67 @@ def constant_q_transform(data, sample_rate, *, freq_min=20.0, freq_max=None,
 def constant_q_spectrogram(data, sample_rate, *, freq_min=20.0, freq_max=None,
                            bins_per_octave=24, hop=None, window="hann",
                            scaling="density"):
-    """Constant-Q spectrogram: constant-Q power over time.
+    """Return constant-Q power over time, on cells ``hop`` samples wide.
 
-    Reports power on cells ``hop`` samples wide (default: 1/8 of the longest
-    window, i.e. of the lowest-frequency bin), centred on ``times``. Every
-    sample reaches every bin: a bin whose kernel is shorter than a cell
-    averages frames spaced at most a quarter kernel apart across it, so a
-    transient between two cell centres still shows in its cell, and power
-    times the cell width summed over the cells is the energy the bin saw.
-    ``scaling='density'``
-    (default, as on :func:`constant_q` and :func:`spectrogram`) returns a
-    one-sided PSD per Hz; ``scaling='spectrum'`` returns one-sided band power
-    ``2|X_cq|**2`` (a tone of amplitude ``A`` reads ``A**2/2``). An unset
-    ``freq_max`` stops below the near-Nyquist bins whose image leaks into a
-    tone's level, as on :func:`constant_q`. Returns a :class:`CQSpectrogramResult`
-    ``(frequencies, times, power)`` with ``power`` shaped ``(n_frequencies,
-    n_frames)`` — every frame is kept, so edge frames carry visible edge
-    effects. ``times`` (s) count from the first sample of ``data``: add a
-    record's own start (a time Field's ``times[0]``) to read them on its
-    time axis.
+    Every sample reaches every bin, and power times cell width sums to the
+    bin's energy; edge frames are kept. ``times`` count from the first sample.
 
     Parameters
     ----------
     data : array_like
-        Pressure record (Pa).
+        Pressure record, Pa, real.
     sample_rate : float
-        Sample rate (Hz).
-    freq_min, freq_max : float, optional
-        First and last bin centre (Hz); ``None`` for ``freq_max`` stops below
-        the near-Nyquist bins (see above). Default ``freq_min`` 20 Hz
-        (uacpy guidance, as on :func:`constant_q`).
+        Sample rate, Hz, positive and finite.
+    freq_min : float, optional
+        First bin centre, Hz. Default is 20.0.
+    freq_max : float, optional
+        Last bin centre, Hz, at most Nyquist. Default is None: the last bin
+        whose image leaks under 0.01 dB into a tone.
     bins_per_octave : int, optional
-        Bins per octave, which fixes Q. Default 24 (uacpy guidance).
+        Bins per octave, which fixes Q. Default is 24.
     hop : int, optional
-        Cell width in samples; ``None`` is an eighth of the longest kernel
-        (the lowest bin's), capped so a short record still has eight cells
-        (uacpy guidance). That one width serves every bin, so the high bins
-        get no finer time cells than the lowest; pass a smaller ``hop`` for
-        them.
+        Cell width, samples, at least 1, the same for every bin. Default is
+        None: an eighth of the longest kernel, at least eight cells.
     window : str, optional
-        Kernel taper. Default ``'hann'``, which ``None`` also selects.
+        Kernel taper; None is ``'hann'``. Default is ``'hann'``.
     scaling : {'density', 'spectrum'}, optional
-        PSD per Hz or band power. Default ``'density'``.
+        One-sided PSD per Hz, or band power ``2*|X|**2`` (a tone reads
+        ``A**2/2``). Default is ``'density'``.
+
+    Returns
+    -------
+    CQSpectrogramResult
+        ``(frequencies, times, power)``, ``power`` ``(n_frequencies, n_frames)``.
+
+    Raises
+    ------
+    ConfigurationError
+        ``signal.complex``, ``signal.wrong_dimension``,
+        ``frequency.above_nyquist``, ``signal.not_an_array``, ``signal.empty``,
+        ``signal.not_finite``, ``value.not_positive``, ``value.not_finite``;
+        without a code: ``freq_min`` not above 0 or not below ``freq_max``, a
+        ``hop`` under 1, an unknown ``scaling``.
+
+    Warns
+    -----
+    NumericsWarning
+        Bins near Nyquist whose image raises a tone's level, named; low bins
+        longer than the record, dropped or read short.
+
+    See Also
+    --------
+    uacpy.acoustic_signal.spectrogram : Equal-width bins over time.
+    constant_q_transform : One frame, complex.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy import acoustic_signal as sig
+    >>> fs = 1000.0
+    >>> x = np.sin(2 * np.pi * 100.0 * np.arange(10000) / fs)
+    >>> S = sig.constant_q_spectrogram(x[:4000], fs, freq_min=50.0)
+    >>> S.power.shape, S.scaling
+    ((79, 48), 'density')
     """
     _check_scaling(scaling, "constant_q_spectrogram")
     x, fs, freqs, kernels = _cq_setup(
@@ -610,7 +697,9 @@ def _probabilistic_constant_q(data, sample_rate, *, window, scaling, who,
         with np.errstate(divide="ignore"):
             vals = power_to_dB(pooled[i], ref)
         pooled[i] = None
-        vals = vals[np.isfinite(vals)]
+        # No data leaves the population; a silent frame (no energy) stays,
+        # for _level_statistics to count.
+        vals = vals[~np.isnan(vals)]
         levels.append(vals)
         if vals.size == 0:
             pdf[:, i] = np.nan

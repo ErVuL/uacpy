@@ -372,37 +372,64 @@ def fetch_mars_sediment(
     timeout: float = 60.0,
     verbose: Union[bool, str] = False,
 ) -> SeabedSample:
-    """Nearest usable MARS sediment sample to a ``(lat, lon)`` point.
+    """Fetch the nearest usable AusSeabed MARS sediment sample to a point.
 
-    Returns a :class:`~uacpy.data.SeabedSample`: ``grain_size_phi``, the
-    sample's Folk class (scheme ``'folk'``) when it has one, its own
-    coordinates as ``sample_point``, its ``distance_km``, ``details['via']``
-    naming the conversion that produced ϕ (``'grain_size'`` /
-    ``'percentages'`` / ``'folk_class'``), and the ``'mars'`` provenance
-    with the sample as its ``data_point``.
+    Coverage is the Australian margin; the live WFS is asked each call.
 
     Parameters
     ----------
-    point : (lat, lon)
-        Site coordinates in decimal degrees.
+    point : (float, float)
+        ``(lat, lon)``, decimal degrees (WGS84).
     max_distance_km : float, optional
-        Farthest sample accepted (km); ``None`` (default) searches
-        :data:`MARS_SEARCH_RADIUS_KM` and returns a sample farther than
-        :data:`MARS_OFFSET_WARN_KM` with a ``ProvenanceWarning``.
+        Farthest sample accepted, km. Default is None: a 100 km search
+        (``MARS_SEARCH_RADIUS_KM``), warning past 10 km.
     layer : str, optional
-        The WFS layer queried.
+        The WFS layer queried. Default is
+        ``'ausseabed:Seabed_Sediments_Collection'``.
     base_url : str, optional
-        The WFS endpoint.
+        The WFS endpoint. Default is
+        ``'https://warehouse.ausseabed.gov.au/geoserver/wfs'``.
     timeout : float, optional
-        Per-request network timeout in seconds.
+        Network timeout of each request, s. Default is 60.0.
     verbose : bool or str, optional
-        Logging gate passed through to ``log_message``.
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
+
+    Returns
+    -------
+    SeabedSample
+        ``grain_size_phi``, the Folk class (scheme ``'folk'``) when given,
+        ``sample_point``, ``distance_km``, ``details['via']``
+        (``'grain_size'``, ``'percentages'`` or ``'folk_class'``), the
+        ``'mars'`` provenance.
 
     Raises
     ------
+    ConfigurationError
+        Without a code: a ``max_distance_km`` not None or positive.
     DataFetchError
-        Service failure, or no usable sample within ``max_distance_km``
-        (coverage is the Australian margin).
+        The service fails; no usable sample within ``max_distance_km``.
+
+    Warns
+    -----
+    ProvenanceWarning
+        A sample farther than 10 km (``MARS_OFFSET_WARN_KM``).
+    IOWarning
+        The server capped its page below the matching count: the sample may
+        not be the nearest.
+
+    See Also
+    --------
+    fetch_bottom : The sample as a seabed.
+    SeabedSample : The record returned.
+
+    Examples
+    --------
+    >>> import uacpy
+    >>> record = uacpy.data.fetch_mars_sediment(
+    ...     (-33.9, 151.4))  # doctest: +SKIP
+    >>> uacpy.data.SOURCES['mars'].license
+    'CC-BY 4.0'
     """
     lat, lon = as_coordinate(point)
     limit = checked_max_distance(max_distance_km, 'fetch_mars_sediment')

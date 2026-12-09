@@ -133,7 +133,8 @@ def attach_output_paths(
     ``cleanup`` is False. With ``cleanup=True`` the work dir is wiped
     immediately after ``run()`` returns, so no keys are written: the
     absence of a ``*_file`` / ``prt_file`` key is the documented signal
-    that the directory has been cleaned up (DOCUMENTATION.md §8).
+    that the directory has been cleaned up (each key as
+    ``Result.list_metadata`` describes it).
 
     ``primary_files`` must name only the outputs *this* run produces —
     passing every suffix a model can emit would re-attach an earlier
@@ -393,9 +394,7 @@ def warn_if_circular_record_rings(model_name: str, result, *,
                                   range_span=None,
                                   record_edge=None,
                                   record=None,
-                                  estimated_record=None,
-                                  record_knob=None,
-                                  band_sets_record=False) -> None:
+                                  estimated_record=None) -> None:
     """Warn, once, when a TIME_SERIES trace synthesised by inverse FFT has
     folded: when it is still ringing at the end of its record
     (:func:`record_tail_ratio` at or above :data:`RECORD_TAIL_LEVEL` on any
@@ -428,16 +427,7 @@ def warn_if_circular_record_rings(model_name: str, result, *,
     ``output_duration`` gets (:attr:`~uacpy.models._band.ArrivalsRecord.
     estimated_record`), when that is longer, else a record twice as long —
     Jensen et al. (*Computational Ocean Acoustics*, sect. 8.2.1.3) find the
-    window by increasing it "until a stable result is obtained".
-    ``record_knob`` names the engine knob that fixes the record when one
-    does (:meth:`~uacpy.models.base.PropagationModel._record_knob`); the
-    remedy then names that knob, since
-    ``output_duration=`` does not change such a record. ``band_sets_record``
-    (no ``output_duration`` asked for or estimated: the record is ``1/Δf``
-    of the band the call named — the Source's
-    frequencies — or of the pulse's own grid) names a finer frequency step
-    alone, the remedy valid there: ``output_duration=`` beside a named band
-    is refused (:func:`~uacpy.models._band.refuse_a_record_stated_twice`)."""
+    window by increasing it "until a stable result is obtained"."""
     worst = worst_record_tail(result)
     findings = []
     if late_arrival is not None:
@@ -478,21 +468,7 @@ def warn_if_circular_record_rings(model_name: str, result, *,
         length = ("output_duration=, at least "
                   f"{longest:.2f}s for the range span" if longest is not None
                   else "a longer output_duration=")
-    remedy = (f"Lengthen the record ({length}; or a Source listing a grid "
-              f"with a finer step: the record is 1/Δf) or place it with "
-              f"t_start=.")
-    if record_knob is not None:
-        doubled = (f"; twice it doubles the {record:.4g} s record"
-                   if record is not None else "")
-        remedy = (f"Lengthen the record (a larger {record_knob}, which "
-                  f"fixes it{doubled}) or place it with t_start=.")
-    elif band_sets_record:
-        halved = (f"; halving the step doubles the {record:.4g} s record"
-                  if record is not None else "")
-        remedy = (f"Lengthen the record with a finer frequency step "
-                  f"(the Source's frequencies when they "
-                  f"name the band: the record is 1/Δf{halved}) or place it "
-                  f"with t_start=.")
+    remedy = f"Lengthen the record ({length}) or place it with t_start=."
     if longest is not None:
         remedy += (" Or run BROADBAND and give each range its own record: "
                    "Field.synthesize_time_series(..., t_start='reduced').")
@@ -577,7 +553,7 @@ def check_output_contract(model_name: str, result,
 
 
 def finish_broadband(model_name: str, result, settings: RunSettings, *,
-                     record_knob=None, own_ladder: bool = False):
+                     own_ladder: bool = False):
     """Return the BROADBAND transfer function ``result`` of engine
     ``model_name`` as computed or, for TIME_SERIES, its synthesis with the
     pulse of ``settings.time`` (validated in stage 2,
@@ -590,10 +566,7 @@ def finish_broadband(model_name: str, result, settings: RunSettings, *,
     the returned result. The synthesised record is circular, so a trace
     still ringing at its end, or a record ending before the slowest
     arrival, warns once (:func:`warn_if_circular_record_rings`), whoever
-    chose the record; ``record_knob`` names the engine knob that fixes the
-    record, when one does, for that warning's remedy, and a record no
-    ``output_duration`` set (the band's ``1/Δf``) gets a finer frequency
-    step as its remedy. ``own_ladder`` states that the engine synthesises
+    chose the record. ``own_ladder`` states that the engine synthesises
     from a frequency ladder of its own (OASP, OASSP), the grid
     :func:`warn_if_the_grid_changed_the_record` then names.
     """
@@ -620,9 +593,7 @@ def finish_broadband(model_name: str, result, settings: RunSettings, *,
                     range_span=fold_report.get('range_span'),
                     record_edge=fold_report.get('record_edge'),
                     **record_lengths(settings, trace.coords.get('range', ())))
-    warn_if_circular_record_rings(
-        model_name, trace, record_knob=record_knob,
-        band_sets_record=time.output_duration is None, **findings)
+    warn_if_circular_record_rings(model_name, trace, **findings)
     return trace
 
 

@@ -305,8 +305,8 @@ OASP_INTEGRATION_OFFSET = 0.0
 #: OASP's lower band edge (Hz): 0, the manual's worked deck (oasp.tex:583).
 OASP_FREQ_MIN = 0.0
 
-#: OASP's FFT length when neither ``n_time_samples`` nor a requested band sets
-#: it. uacpy guidance: OASES requires only ``NT = 2^M`` (oasp.tex:129); its
+#: OASP's FFT length when no requested band sets it (a one-frequency
+#: ``BROADBAND`` run). uacpy guidance: OASES requires only ``NT = 2^M`` (oasp.tex:129); its
 #: worked decks use 2048 (oasp.tex:583) and 1024 (oasp.tex:773).
 OASP_N_TIME_SAMPLES = 4096
 

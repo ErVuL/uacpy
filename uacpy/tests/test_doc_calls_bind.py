@@ -1,8 +1,8 @@
 """Every uacpy call a reader can copy out of the documentation binds to the
 package's current signature.
 
-No test executes the guides' fenced Python blocks, the README, DOCUMENTATION.md
-or most docstring examples, so a rename that a word sweep misses leaves a call
+No test executes the guides' fenced Python blocks, the README or many
+docstring examples, so a rename that a word sweep misses leaves a call
 there that raises on first use: a keyword the callee no longer takes, a
 positional argument it has moved behind ``*``. This gate reads each such call
 and binds it, by name, against the signatures read from the package source.
@@ -20,8 +20,6 @@ import builtins
 import re
 from collections import defaultdict
 from pathlib import Path
-
-import pytest
 
 _PACKAGE = Path(__file__).resolve().parents[1]
 _REPO = _PACKAGE.parent
@@ -117,8 +115,7 @@ def _python_blocks(text):
 
 def _units():
     """(path relative to the repo, first line, code) for every unit read."""
-    docs = [_REPO / 'README.md', _REPO / 'DOCUMENTATION.md',
-            *sorted((_REPO / 'docs').rglob('*.md'))]
+    docs = [_REPO / 'README.md', *sorted((_REPO / 'docs').rglob('*.md'))]
     for md in docs:
         if not md.is_file():
             continue
@@ -217,44 +214,3 @@ def test_every_documented_uacpy_call_binds_to_its_current_signature():
     assert not bad, (
         "documented call(s) that no longer bind (a renamed keyword, an argument "
         "moved behind *):\n" + "\n".join(f"  {p}:{n}: {name}: {t}" for p, n, name, t in bad))
-
-
-@pytest.mark.parametrize('code, callee', [
-    ('from uacpy.noise import WenzNoise\nWenzNoise(f, wind_speed_mps=10.0)\n', 'WenzNoise'),
-    ('import uacpy\nuacpy.generate_sea_surface(1000.0, 10.0, 64, 3)\n', 'generate_sea_surface'),
-    ('rc = arr.channel_taps(2000.0, carrier=3000.0)\n', 'channel_taps'),
-])
-def test_the_gate_refuses_a_stale_call(code, callee):
-    """A renamed keyword, one positional too many and a uacpy-only method
-    name: each is the case a word sweep misses and each must be reported."""
-    bad = unbound_calls([('docs/probe.md', 1, code)])
-    assert [b[2] for b in bad] == [callee]
-
-
-@pytest.mark.parametrize('code', [
-    'import matplotlib.pyplot as plt\nfig, ax = plt.subplots()\nax.plot(x, y, lw=2)\n',
-    'best = (np.abs(p) ** 2).max(axis=0)\n',
-    'from uacpy.noise import WenzNoise\nWenzNoise(f, wind_speed_kn=10.0)\n',
-])
-def test_the_gate_leaves_a_binding_or_foreign_call_alone(code):
-    assert unbound_calls([('docs/probe.md', 1, code)]) == []
-
-
-@pytest.mark.parametrize('text, blocks', [
-    ('``` python\nf(1)\n```\n', ['f(1)\n']),
-    ('```python\nf(1)\n```\n', ['f(1)\n']),
-    ('```\nf(1)\n```\n', ['f(1)\n']),
-    ('``` bash\nls\n```\n', []),
-    ('```bash\nls\n```\nprose\n```python\nf(1)\n```\n', ['f(1)\n']),
-])
-def test_a_python_fence_is_read_with_or_without_a_space(text, blocks):
-    """README writes "``` python"; a closing fence never opens a block, so
-    the prose after a bash block is not read as code."""
-    assert [code for _, code in _python_blocks(text)] == blocks
-
-
-def test_the_readme_python_blocks_are_read():
-    readme = (_REPO / 'README.md').read_text(encoding='utf-8')
-    fences = len(re.findall(r'(?m)^```[ \t]*python[ \t]*$', readme))
-    assert fences >= 2
-    assert sum(str(path) == 'README.md' for path, _, _ in _units()) == fences

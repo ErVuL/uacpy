@@ -31,6 +31,7 @@ from uacpy.core.exceptions import (
     ConfigurationError, FallbackWarning, NumericsWarning, ValidityWarning,
 )
 from uacpy.core._fourier import _BLOCK_ELEMENTS
+from uacpy.core._validate import require_positive_finite_scalar
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 
 
@@ -795,13 +796,10 @@ def waveform_synthesis_setup(freqs, wf, sample_rate, *, window, who,
         raise ConfigurationError(
             f"{who}: source_waveform must have at least 2 samples; got "
             f"{n_src}.")
-    # NaN-closed (``not (sr > 0)``, not ``sr <= 0``): nan compares False
-    # against both bounds, so the plain inequality passes it through to the
-    # record length, which raises a raw ValueError instead of this typed one.
-    if not np.isfinite(sample_rate) or not (sample_rate > 0):
-        raise ConfigurationError(
-            f"{who}: sample_rate must be positive and finite; got "
-            f"{sample_rate}.")
+    # The shared scalar check, so every route that synthesises a waveform
+    # refuses a rate by the codes the impulse-response route gives.
+    sample_rate = require_positive_finite_scalar(sample_rate, who,
+                                                 "sample_rate", " Hz")
     freqs = np.asarray(freqs, dtype=float)
     if freqs.size > 1:
         # Refuse a non-uniform axis HERE, not where the grid below reaches

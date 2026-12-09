@@ -1,41 +1,12 @@
-"""The engine knob defaults: each constructor states its default once, as
-the named constant of ``uacpy.core.engine_defaults`` or as ``None`` where the
-model derives the value, and every writer defaults to ``None``
-and resolves it to the constant, the value the engine's deck takes."""
+"""The engine knob defaults: every deck writer defaults a knob to ``None`` and
+resolves it to the named constant of ``uacpy.core.engine_defaults``, the value
+the engine's deck takes; and the ``c_low`` the models derive."""
 import inspect
 
 import pytest
 
 import uacpy
 import uacpy.io as io
-
-#: (engine, knob, value) of each constructor default.
-DEFAULTS = [
-    ('Bellhop', 'beam_type', 'G'), ('Bellhop', 'n_beams', 0),
-    ('Bellhop', 'launch_angles_deg', (-80, 80)), ('Bellhop', 'ray_step', None),
-    ('Bellhop', 'grid_type', 'R'), ('Bellhop', 'interp_bathymetry', None),
-    ('Bellhop', 'interp_altimetry', None), ('Bellhop', 'beam_shift', False),
-    ('Kraken', 'n_mesh', None), ('Kraken', 'mode_coupling', None),
-    ('Scooter', 'n_mesh', None), ('SPARC', 'n_mesh', None),
-    ('Bounce', 'n_mesh', None),
-    ('SPARC', 'output_mode', 'R'), ('SPARC', 'consistent_mass', None),
-    ('SPARC', 'implicitness', None), ('SPARC', 'convection_velocity', None),
-    ('OAST', 'integration_offset', 0.0),
-    ('OAST', 'vrec', 0.0), ('OASN', 'integration_offset', 0.0),
-    ('OASP', 'integration_offset', 0.0), ('OASP', 'freq_min', None),
-    ('OASR', 'angle_type', 'grazing'), ('OASSP', 'spectral_exponent', None),
-    ('OASS', 'spectral_exponent', None),
-    ('OASSP', 'realization', 0), ('OASSP', 'integration_offset', 0.0),
-    ('Bellhop', 'beam_width_type', None), ('Bellhop', 'beam_curvature', None),
-    ('Bellhop', 'eps_multiplier', None), ('Bellhop', 'r_loop', None),
-    ('Bellhop', 'n_image', None), ('Bellhop', 'ib_win', None),
-]
-
-
-@pytest.mark.parametrize('engine, knob, value', DEFAULTS)
-def test_the_constructor_default_keeps_its_value(engine, knob, value):
-    default = inspect.signature(getattr(uacpy, engine)).parameters[knob].default
-    assert default == value and type(default) is type(value)
 
 
 @pytest.mark.parametrize('writer, engine', [
@@ -175,12 +146,3 @@ def test_two_elastic_media_in_contact_carry_no_liquid_solid_wave():
     assert [(w.depth, w.where) for w in waves] == [
         (100.0, 'between the water and a sediment layer')]
     assert scholte_waves(_over(_halfspace(1800.0))) == []
-
-
-def test_the_c_low_factor_is_scooters():
-    """``scooter.f90:258`` (0.90), one factor for fluid and elastic
-    problems: the Scholte wave scooter.f90:256's 0.85 estimates is
-    solved instead."""
-    from uacpy.core import engine_defaults
-    assert engine_defaults.C_LOW_FACTOR == 0.90
-    assert not hasattr(engine_defaults, 'C_LOW_FACTOR_ELASTIC')

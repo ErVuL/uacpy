@@ -260,20 +260,19 @@ class TestTheBandAverageIsTheLossABandwidthSees:
             two_path_field().to_dB().broadband_loss()
 
     def test_the_spectrum_of_a_received_trace_is_refused(self):
-        # A pressure trace transforms to the received spectrum (Pa·s),
-        # whose band mean carries the source spectrum; an impulse response
-        # transforms to H.
+        # A pressure trace transforms to the received spectrum, whose band
+        # mean carries the source spectrum; an impulse response transforms
+        # to H.
         fs = 8000.0
         t = np.arange(800) / fs
         x = np.zeros((1, 1, t.size))
         x[0, 0, 40], x[0, 0, 120] = 1.0, 0.5
         coords = {'depth': [10.0], 'range': [100.0], 'time': t}
         trace = Field(data=x, coords=coords, kind='pressure', unit='Pa')
-        with pytest.raises(ConfigurationError,
-                           match=r"^Field.broadband_loss: this field is a "
-                                 r"received spectrum \(unit 'Pa·s', the "
-                                 r"transform of a received pressure trace"):
+        with pytest.raises(ConfigurationError) as excinfo:
             trace.to_transfer_function().broadband_loss()
+        assert excinfo.value.code == 'field.not_pressure'
+        assert 'received spectrum' in str(excinfo.value)
         response = Field(data=x * fs, coords=coords, kind='impulse_response')
         assert np.isfinite(
             response.to_transfer_function().broadband_loss().data).all()
@@ -538,13 +537,12 @@ class TestTheExposureLevelIsTheEnergyOneTransmissionDelivers:
     @pytest.mark.parametrize('level', ['sel', 'weighted sel', 'peak'])
     @pytest.mark.parametrize('domain', ['transfer function', 'traces'])
     @pytest.mark.parametrize('ref', [1e-6, 20e-6])
-    def test_a_cell_nothing_reached_is_the_no_energy_marker(self, domain,
-                                                           level, ref):
+    def test_a_cell_nothing_reached_reads_minus_infinity(self, domain,
+                                                         level, ref):
         # A zero H (or a trace zero throughout) received no energy: the map
-        # says so with the marker no_energy_mask finds, -600 dB whatever the
-        # reference, as at_source_level does, not a level a quiet cell
-        # could read (-180 dB re 1 µPa², -206 dB re (20 µPa)²).
-        from uacpy.acoustics import no_energy_mask
+        # says so with -inf whatever the reference, as at_source_level does,
+        # not a level a quiet cell could read (-180 dB re 1 µPa², -206 dB re
+        # (20 µPa)²).
         field = free_field(ranges=(100.0, 200.0))
         data = np.array(field.data, copy=True)
         data[0, 1, :] = 0.0
@@ -566,9 +564,7 @@ class TestTheExposureLevelIsTheEnergyOneTransmissionDelivers:
                     weighting='LF' if level == 'weighted sel' else None,
                     ref=ref, **kw)
         values = np.asarray(out.data, dtype=float)
-        assert values[0, 1] == -600.0
-        np.testing.assert_array_equal(no_energy_mask(values),
-                                      [[False, True]])
+        assert values[0, 1] == -np.inf
         assert -200.0 < values[0, 0] < 200.0
 
     def test_a_flat_band_reproduces_the_source_energy_over_r_squared(self):
@@ -769,10 +765,14 @@ class TestTheExposureLevelIsTheEnergyOneTransmissionDelivers:
         """
         field = free_field(ranges=(100.0,))
         waveform = self.burst()
-        for lost in (field.to_dB(), field.at_source_level(190.0)):
-            with pytest.raises(ConfigurationError, match="complex"):
-                lost.sound_exposure_level(source_waveform=waveform,
-                                          sample_rate=RATE)
+        with pytest.raises(ConfigurationError, match="complex"):
+            field.to_dB().sound_exposure_level(source_waveform=waveform,
+                                               sample_rate=RATE)
+        # A received level is no pressure at all, which is refused first.
+        with pytest.raises(ConfigurationError) as excinfo:
+            field.at_source_level(190.0).sound_exposure_level(
+                source_waveform=waveform, sample_rate=RATE)
+        assert excinfo.value.code == 'field.not_pressure'
 
     def test_a_non_positive_reference_is_refused(self):
         field = free_field(ranges=(100.0,))
@@ -1281,10 +1281,14 @@ class TestThePeakIsTheOtherHalfOfTheDualMetric:
 
     def test_a_field_that_lost_its_phase_is_refused(self):
         field = free_field(ranges=(100.0,))
-        for lost in (field.to_dB(), field.at_source_level(190.0)):
-            with pytest.raises(ConfigurationError, match="complex"):
-                lost.peak_sound_pressure_level(source_waveform=self.burst(),
-                                               sample_rate=RATE)
+        with pytest.raises(ConfigurationError, match="complex"):
+            field.to_dB().peak_sound_pressure_level(
+                source_waveform=self.burst(), sample_rate=RATE)
+        # A received level is no pressure at all, which is refused first.
+        with pytest.raises(ConfigurationError) as excinfo:
+            field.at_source_level(190.0).peak_sound_pressure_level(
+                source_waveform=self.burst(), sample_rate=RATE)
+        assert excinfo.value.code == 'field.not_pressure'
 
     def test_a_non_positive_reference_is_refused(self):
         field = free_field(ranges=(100.0,))
@@ -1344,10 +1348,12 @@ class TestTheExposureRecordSurvivesEveryWriter:
 
     def test_metadata_naming_either_is_refused(self):
         for key in ('weighting', 'track_events'):
-            with pytest.raises(ConfigurationError, match='attributes'):
+            with pytest.raises(ConfigurationError) as excinfo:
                 Field(data=np.zeros((1, 2)),
                       coords={'depth': [1.0], 'range': [1.0, 2.0]},
                       metadata={key: 'x'})
+            assert excinfo.value.code == 'metadata.restates_field'
+            assert excinfo.value.parameter == 'metadata'
 
 
 class TestADerivedMapStatesWhatItHolds:
@@ -1366,7 +1372,7 @@ class TestADerivedMapStatesWhatItHolds:
     def sonar_budget(loss):
         from uacpy.sonar import passive_signal_excess_field
         return passive_signal_excess_field(
-            loss, source_level_dB=170.0, noise_level_dB=60.0,
+            loss.replace(source_level_dB=170.0), noise_level_dB=60.0,
             detection_threshold_dB=0.0)
 
     def test_a_band_averaged_loss_passes_a_budget_without_the_coherent_warning(

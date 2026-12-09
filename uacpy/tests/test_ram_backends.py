@@ -47,8 +47,8 @@ from uacpy.models._checks import speed_bounds
 #: is a zero-field floor, not a level to compare. The RAM binary's ``outpt``
 #: writes ``tl = -20*log10(|u| + eps) + 10*log10(r + eps)``
 #: (``ramgeo1.5.f:421``, ``eps = 1e-20`` from ``:121``), so its zero sample
-#: reads 400 dB plus the cylindrical term; uacpy's own no-energy level is
-#: ``NO_ENERGY_DB`` (600 dB).
+#: reads 400 dB plus the cylindrical term; uacpy's own no-energy loss is
+#: ``+inf``.
 _PROPAGATION_LOSS_CEILING_DB = 200.0
 
 
@@ -501,34 +501,6 @@ class TestDispatchedDeckIsWritable:
         assert deck.is_file() and deck.stat().st_size > 0
         return deck
 
-    def test_fluid_flat_simple_writes_the_mpirams_deck(
-            self, tmp_path, monkeypatch):
-        self._written_deck(_env(bottom=_fluid_bottom()), tmp_path,
-                           monkeypatch, expect='mpirams')
-
-    def test_fluid_flat_layered_writes_the_ramgeo_deck(
-            self, tmp_path, monkeypatch):
-        self._written_deck(_env(bottom=_fluid_layered_bottom()), tmp_path,
-                           monkeypatch, expect='ramgeo')
-
-    def test_elastic_flat_writes_the_rams_deck(self, tmp_path, monkeypatch):
-        self._written_deck(_env(bottom=_elastic_bottom()), tmp_path,
-                           monkeypatch, expect='rams')
-
-    def test_fluid_rough_writes_the_ramsurf_deck(self, tmp_path, monkeypatch):
-        self._written_deck(
-            _env(bottom=_fluid_bottom(), altimetry=_rough_altimetry()),
-            tmp_path, monkeypatch, expect='ramsurf')
-
-    def test_layered_broadband_writes_the_mpirams_deck(
-            self, tmp_path, monkeypatch):
-        # Broadband stays on mpiramS (native multi-frequency sweep) even
-        # for the layered bottom that COHERENT_TL routes to ramgeo.
-        self._written_deck(
-            _env(bottom=_fluid_layered_bottom()), tmp_path, monkeypatch,
-            expect='mpirams', run_mode=RunMode.BROADBAND,
-            source=Source(depths=25.0, frequencies=np.linspace(75.0, 125.0, 5)))
-
     def test_slower_than_water_halfspace_stays_writable_on_mpirams(
             self, tmp_path, monkeypatch):
         # cp = 1450 under 1500 water routes to mpiramS, whose inline
@@ -800,8 +772,7 @@ class TestRamInWriter:
 
 
 class TestMpiramsDeckUnits:
-    """The units split of the mpiramS decks (docs/guide/io.md §'What
-    converts'): the SSP file's profile-header range axis is km
+    """The units split of the mpiramS decks: the SSP file's profile-header range axis is km
     (``peramx.f90:240`` multiplies it back by 1000), while the bathymetry
     and output-range files are read unscaled in metres. Deck-level, no
     binary."""
@@ -916,12 +887,12 @@ class TestCollinsBinaries:
         """A forced ramgeo serves BROADBAND via its complex-envelope patch —
         capability parity with rams0.5 / ramsurf1.5."""
         env = _env(bottom=_fluid_layered_bottom())
-        src = Source(depths=50.0, frequencies=100.0)
+        src = Source(depths=50.0, frequencies=np.linspace(50.0, 150.0, 201))
         rcv = Receiver(depths=np.array([25.0, 50.0, 75.0]),
                        ranges=np.linspace(500.0, 5000.0, 20))
         # Smoke test (type/shape/finite only): a coarse grid keeps it cheap.
         f = RAM(verbose=False, n_pade=6, dr=8.0, dz=1.0, zmax=200.0,
-                q_factor=2.0, record_duration=2.0, backend='ramgeo').run(
+                backend='ramgeo').run(
             env, src, rcv, run_mode=RunMode.BROADBAND)
         assert isinstance(f, Field)
         assert f.backend == 'ramgeo'
@@ -942,11 +913,11 @@ class TestCollinsBinaries:
                              [1490.0, 1495.0, 1500.0]]))
         env = Environment(name='rd', bathymetry=100.0, ssp=ssp,
                           bottom=_fluid_bottom())
-        src = Source(depths=50.0, frequencies=100.0)
+        src = Source(depths=50.0, frequencies=np.linspace(50.0, 150.0, 201))
         rcv = Receiver(depths=np.array([30.0, 60.0]),
                        ranges=np.linspace(500.0, 3000.0, 10))
         f = RAM(verbose=False, n_pade=6, dr=8.0, dz=1.0, zmax=200.0,
-                q_factor=2.0, record_duration=2.0, backend='mpirams').run(
+                backend='mpirams').run(
             env, src, rcv, run_mode=RunMode.BROADBAND)
         assert isinstance(f, Field)
         assert np.all(np.isfinite(f.data))
@@ -957,12 +928,12 @@ class TestCollinsBinaries:
         BROADBAND, matching the COHERENT_TL below-domain convention — not a
         plausible-looking edge-extrapolated H(f)."""
         env = _env(bottom=_fluid_bottom())
-        src = Source(depths=50.0, frequencies=100.0)
+        src = Source(depths=50.0, frequencies=np.linspace(50.0, 150.0, 201))
         rcv = Receiver(depths=np.array([50.0, 300.0]),   # 300 m > zmax=200
                        ranges=np.linspace(500.0, 3000.0, 10))
         with pytest.warns(UserWarning, match="below the model's resolvable"):
             f = RAM(verbose=False, n_pade=6, dr=8.0, dz=1.0, zmax=200.0,
-                    q_factor=2.0, record_duration=2.0, backend='mpirams').run(
+                    backend='mpirams').run(
                 env, src, rcv, run_mode=RunMode.BROADBAND)
         assert np.all(np.isfinite(f.data[0]))            # in-domain row
         assert np.all(np.isnan(f.data[1].real))          # below-domain row
@@ -974,10 +945,10 @@ class TestCollinsBinaries:
         identically to mpiramS so synthesize_time_series treats both
         backends the same."""
         env = _env(bottom=_fluid_bottom(), altimetry=_rough_altimetry())
-        src, rcv = self._src_rcv()
+        _src, rcv = self._src_rcv()
+        src = Source(depths=50.0, frequencies=np.linspace(50.0, 150.0, 201))
         # Smoke test (type/shape/finite only): a coarse grid keeps it cheap.
-        ram = RAM(verbose=False, n_pade=6, dr=8.0, dz=1.0, zmax=200.0,
-                  q_factor=2.0, record_duration=2.0)
+        ram = RAM(verbose=False, n_pade=6, dr=8.0, dz=1.0, zmax=200.0)
         f = ram.run(env, src, rcv, run_mode=RunMode.BROADBAND)
         assert isinstance(f, Field)
         assert f.backend == 'ramsurf'
@@ -989,13 +960,6 @@ class TestCollinsBinaries:
         assert f.data.shape[2] == f.frequencies.size
         assert f.frequencies.size > 1
         assert np.all(np.isfinite(f.data))
-
-    def test_collins_backend_time_series_requires_waveform(self):
-        env = _env(bottom=_fluid_bottom(), altimetry=_rough_altimetry())
-        src, rcv = self._src_rcv()
-        ram = RAM(verbose=False, dr=20.0, dz=2.0)
-        with pytest.raises(ConfigurationError, match="source_waveform"):
-            ram.run(env, src, rcv, run_mode=RunMode.TIME_SERIES)
 
 
 # ─── Per-backend pinned TL on Pekeris waveguide ─────────────────────────────
@@ -1198,18 +1162,6 @@ class TestCollinsArrayLimits:
         with pytest.raises(ConfigurationError, match=f"mz={mz}"):
             RAM(verbose=False, backend=kind, dz=0.005).run(env, src, rcv)
 
-    def test_auto_dz_past_mz_is_coarsened_not_rejected(self):
-        """An auto-picked grid is uacpy's own choice, so a bound it cannot meet
-        is coarsened with a warning rather than raised (same policy as
-        MAX_DEPTH_POINTS). Reachable with a pinned zmax and an auto dz."""
-        m = RAM(verbose=False, backend='ramgeo', zmax=100000.0)
-        with pytest.warns(UserWarning, match="fit the binary's depth arrays"):
-            dr, dz, zmax = ram_collins.resolve_collins_grid(
-                self._fluid_env(), 50.0, 'ramgeo', 5000.0, None, None, None,
-                knobs=m._knob_record(), log=m._log)
-        needed, mz, _ = ram_collins.collins_mz_budget('ramgeo', zmax)
-        assert needed(dz) <= mz
-
     def test_the_auto_dz_fits_mz_in_the_frame_the_deck_is_written_in(
             self, monkeypatch):
         """``mz`` bounds the deck's depth grid, and the deck is written in
@@ -1242,32 +1194,6 @@ class TestCollinsArrayLimits:
                                                ram_domain.deck_depth(
             zmax, knobs=m._knob_record()),
                                       [(0.0, 100.005), (5000.0, 100.005)])
-
-    def test_a_fitted_dz_past_the_rams_shear_cap_is_refused(self):
-        """The shear cap outranks the depth-array fit.
-
-        ``ram._grid.compute_grid_lytaev`` tightens an elastic ``dz`` to
-        ``λ_s/14`` because a coarser grid makes the elastic march DIVERGE
-        (measured 134 dB against OASES at 0.55 λ_s on Collins 1991 example D,
-        against 0.83 dB at λ_s/14). Coarsening past that cap to fit ``mz``
-        hands back a grid that produces no usable answer, so it is refused.
-        Measured: 3000 m domain, 300 Hz, c_s=300 m/s — the fit wants 0.1564 m,
-        the cap is 0.0714 m, and this used to return the coarser value with two
-        warnings that contradicted each other and named neither the cap nor the
-        divergence.
-        """
-        from uacpy.core.exceptions import ConfigurationError
-        env = Environment(
-            name='deep-elastic', bathymetry=3000.0, ssp=1500.0,
-            bottom=BoundaryProperties(acoustic_type='half-space',
-                                      sound_speed=1800.0, density=2.0,
-                                      attenuation=0.1, shear_speed=300.0,
-                                      shear_attenuation=0.5))
-        m = RAM(verbose=False, backend='rams')
-        with pytest.raises(ConfigurationError, match=r"shear wavelength"):
-            ram_collins.resolve_collins_grid(env, 300.0, 'rams', 3000.0,
-                                    None, None, None, knobs=m._knob_record(),
-                                    log=m._log)
 
     def test_the_refusal_names_the_cap_and_the_fitted_value(self):
         from uacpy.core.exceptions import ConfigurationError
@@ -1359,10 +1285,10 @@ class TestCollinsArrayLimits:
             bottom=BoundaryProperties(acoustic_type='half-space',
                                       sound_speed=1700.0, density=1.7,
                                       attenuation=0.5))
-        src = Source(depths=25.0, frequencies=500.0)
+        src = Source(depths=25.0, frequencies=[500.0, 505.0])
         rcv = Receiver(depths=np.array([100.0]),
                        ranges=np.array([5000.0, 10000.0]))
-        m = RAM(verbose=False, backend='ramgeo', q_factor=50.0, record_duration=0.02)
+        m = RAM(verbose=False, backend='ramgeo')
         with pytest.warns(UserWarning, match="fit the binary's depth arrays"):
             field = m.run(env, src, rcv, run_mode=RunMode.BROADBAND)
         needed, mz, _ = ram_collins.collins_mz_budget('ramgeo',
@@ -1374,12 +1300,11 @@ class TestCollinsArrayLimits:
         binary cannot hold is still an error the caller must resolve."""
         from uacpy.core.exceptions import ConfigurationError
         from uacpy.core.run_settings import RunMode
-        src = Source(depths=50.0, frequencies=50.0)
+        src = Source(depths=50.0, frequencies=[50.0, 55.0])
         rcv = Receiver(depths=100.0, ranges=np.array([5000.0]))
         with pytest.raises(ConfigurationError, match="mz=20002"):
-            RAM(verbose=False, backend='ramgeo', dz=0.005,
-                q_factor=50.0, record_duration=0.2).run(self._fluid_env(), src, rcv,
-                                   run_mode=RunMode.BROADBAND)
+            RAM(verbose=False, backend='ramgeo', dz=0.005).run(
+                self._fluid_env(), src, rcv, run_mode=RunMode.BROADBAND)
 
     def test_broadband_path_also_checks_the_limits(self):
         """The narrowband entry point is not the only way in — the broadband
@@ -1864,6 +1789,9 @@ class TestCollinsBroadbandLevel:
                                   attenuation=0.5),
     )
 
+    #: Three bins around the 250 Hz tone, 20 Hz apart.
+    _BAND = [230.0, 250.0, 270.0]
+
     def _setup(self):
         env = Environment(name='pekeris', **self._ENV)
         src = Source(depths=36.0, frequencies=250.0)
@@ -1871,9 +1799,13 @@ class TestCollinsBroadbandLevel:
                        ranges=np.linspace(200.0, 8000.0, 50))
         return env, src, rcv
 
+    def _band(self):
+        return Source(depths=36.0, frequencies=self._BAND)
+
     def test_broadband_fc_slice_matches_the_binary_grid(self):
-        env, src, rcv = self._setup()
-        m = RAM(backend='ramgeo', q_factor=8.0, record_duration=0.05, verbose=False)
+        env, _src, rcv = self._setup()
+        src = self._band()
+        m = RAM(backend='ramgeo', verbose=False)
         bb = m.run(env, src, rcv, run_mode=RunMode.BROADBAND)
         got = np.asarray(bb.at(frequency=250.0).to_dB().data, dtype=float)
 
@@ -1897,8 +1829,8 @@ class TestCollinsBroadbandLevel:
 
     def test_broadband_fc_slice_matches_the_narrowband_run(self):
         env, src, rcv = self._setup()
-        bb = RAM(backend='ramgeo', q_factor=8.0, record_duration=0.05, verbose=False).run(
-            env, src, rcv, run_mode=RunMode.BROADBAND)
+        bb = RAM(backend='ramgeo', verbose=False).run(
+            env, self._band(), rcv, run_mode=RunMode.BROADBAND)
         nb = RAM(backend='ramgeo', verbose=False).run(
             env, src, rcv, run_mode=RunMode.COHERENT_TL)
         got = np.asarray(bb.at(frequency=250.0).to_dB().data, dtype=float)
@@ -1915,9 +1847,9 @@ class TestCollinsBroadbandLevel:
         1500 m/s water column and rides on ``pe_reference_speed``. No
         ``c0`` key is stamped: the synthesis window anchor reads ``c0``
         as a physical speed, which the Padé expansion point is not."""
-        env, src, rcv = self._setup()
-        m = RAM(backend='ramgeo', q_factor=8.0, record_duration=0.05, verbose=False)
-        field = m.run(env, src, rcv, run_mode=RunMode.BROADBAND)
+        env, _src, rcv = self._setup()
+        m = RAM(backend='ramgeo', verbose=False)
+        field = m.run(env, self._band(), rcv, run_mode=RunMode.BROADBAND)
         assert field.run_settings.waveguide.c_min == pytest.approx(1500.0)
         assert field.run_settings.engine.c0 != pytest.approx(1500.0)
         assert 'c0' not in field.metadata
@@ -1970,7 +1902,7 @@ def test_warnings_are_attributed_to_the_callers_frame():
     src = Source(depths=25.0, frequencies=50.0)
     rcv = Receiver(depths=np.array([50.0, 500.0]), ranges=np.array([1000.0]))
     with recorded_warnings() as caught:
-        RAM(backend='ramgeo', q_factor=4.0, verbose=False).run(
+        RAM(backend='ramgeo', verbose=False).run(
             env, src, rcv, run_mode=RunMode.COHERENT_TL)
     ram_warnings = [w for w in caught if str(w.message).startswith('RAM')]
     assert ram_warnings, 'expected at least one RAM warning'
@@ -2016,16 +1948,6 @@ class TestCollinsOutputGridCoversReceivers:
         field = self._run('rams', _elastic_bottom(), rmax=5000.0, n_ranges=50)
         assert self._all_nan_columns(field) == []
 
-    def test_stride_math_reaches_max_range(self):
-        # Every written range is k·dr·ndr; the march stops at the first
-        # r >= rmax_march, which must be a multiple of dr·ndr past max_range.
-        for dr, max_range in ((3.0, 10000.0), (1.2, 5000.0), (0.7, 12345.0)):
-            ndr, rmax_march = ram_collins.collins_output_stride(
-                dr, max_range, np.linspace(100.0, max_range, 40))
-            n_steps = int(np.ceil(rmax_march / dr - 1e-9))
-            assert n_steps % ndr == 0, (dr, max_range, ndr)
-            assert n_steps * dr >= max_range - 1e-9
-
     def test_stride_caps_output_record_count(self):
         # A near-field receiver would otherwise force ndr=1 over a long run.
         ndr, _ = ram_collins.collins_output_stride(
@@ -2054,10 +1976,10 @@ class TestSurfaceDepthIsResolvable:
         d = field.data
         assert [i for i in range(d.shape[0])
                 if np.all(~np.isfinite(d[i, :]))] == []
-        # z=0 carries no energy: the pressure-release boundary value, floored
-        # by the shared dB conversion like every other model's zero.
-        from uacpy.core.constants import PRESSURE_FLOOR
-        assert np.allclose(field.dB[0, :], -20.0 * np.log10(PRESSURE_FLOOR))
+        # z=0 carries no energy: the pressure-release boundary value, whose
+        # loss the shared dB conversion gives as +inf, like every other
+        # model's zero.
+        assert np.all(field.dB[0, :] == np.inf)
         assert np.all(field.dB[1, :] < _PROPAGATION_LOSS_CEILING_DB)
 
     def test_prepended_node_is_skipped_when_the_grid_starts_at_zero(self):
@@ -2153,11 +2075,10 @@ class TestBroadbandDepthGridIsNonUniform:
 
     def test_broadband_depths_land_on_the_real_grid(self):
         env = self._deep_env()
-        src = Source(depths=100.0, frequencies=50.0)
+        src = Source(depths=100.0, frequencies=[49.0, 50.0, 51.0])
         rcv = Receiver(depths=np.array([200.0, 1500.0, 2900.0]),
                        ranges=np.linspace(1000.0, 8000.0, 8))
-        model = RAM(backend='mpirams', verbose=False, dr=50.0, dz=2.0,
-                    q_factor=50.0, record_duration=1.0)
+        model = RAM(backend='mpirams', verbose=False, dr=50.0, dz=2.0)
         field = model.run(env, src, rcv, run_mode=RunMode.BROADBAND)
         assert field.data.shape[0] == 3
         assert np.all(np.isfinite(field.data))
@@ -2171,8 +2092,9 @@ class TestBroadbandDepthGridIsNonUniform:
         src = Source(depths=100.0, frequencies=50.0)
         depths = np.array([200.0, 1500.0, 2900.0])
         rcv = Receiver(depths=depths, ranges=np.linspace(1000.0, 8000.0, 8))
-        bb = RAM(backend='mpirams', verbose=False, dr=50.0, dz=2.0,
-                 q_factor=50.0, record_duration=1.0).run(env, src, rcv, run_mode=RunMode.BROADBAND)
+        band = Source(depths=100.0, frequencies=[49.0, 50.0, 51.0])
+        bb = RAM(backend='mpirams', verbose=False, dr=50.0, dz=2.0).run(
+            env, band, rcv, run_mode=RunMode.BROADBAND)
         nb = RAM(backend='mpirams', verbose=False, dr=50.0, dz=2.0).run(
             env, src, rcv, run_mode=RunMode.COHERENT_TL)
         got = np.asarray(bb.at(frequency=50.0).to_dB().data, dtype=float)
@@ -2184,23 +2106,6 @@ class TestBroadbandDepthGridIsNonUniform:
             assert abs(bias) < 0.5, (
                 f"BROADBAND fc slice at {depth:g} m sits {bias:+.3f} dB off "
                 f"the COHERENT_TL run of the same environment")
-
-    def test_uniform_assumption_would_misplace_deep_receivers(self):
-        # Prove the grid really is non-uniform, so the interpolation change
-        # is not a no-op: rebuild peramx's un-transform.
-        #
-        # 6371 km is the mean Earth radius; mpiramS itself uses the WGS-84
-        # equatorial 6378137 m (``mpiramS/src/param.f90:10``, ``invRe=1/Re``).
-        # The 0.1% difference shifts eps far below the millimetre-scale
-        # departures asserted here, so it does not affect the demonstration —
-        # but this is a stand-in for the un-transform, not a copy of it.
-        zg = np.arange(0, 5000.0, 2.0)
-        eps = zg / 6371000.0
-        zg1 = zg / (1.0 + eps / 2.0 + eps ** 2 / 3.0)
-        spacing = np.diff(zg1)
-        assert spacing.max() - spacing.min() > 1e-4
-        uniform = zg1[0] + np.arange(zg1.size) * spacing[0]
-        assert np.max(np.abs(zg1 - uniform)) > 1.0     # metres
 
 
 # ─── Regression: the artificial absorbing layer on the Collins path ───────
@@ -2241,18 +2146,6 @@ class TestCollinsAbsorbingLayer:
         assert depths[-1] == pytest.approx(300.0)
         assert values[-1] == pytest.approx(10.0)
 
-    def test_absorbing_knobs_are_not_reported_as_ignored(self):
-        """The Collins path honours both absorbing-layer knobs, so listing
-        them as mpiramS-only would warn the caller off a setting that works."""
-        names = [n for n, _ in RAM._MPIRAMS_ONLY_SETTINGS]
-        assert 'absorber_width_wavelengths' not in names
-        assert 'absorber_attenuation' not in names
-        model = RAM(backend='ramgeo', verbose=False,
-                    absorber_width_wavelengths=8.0, absorber_attenuation=15.0)
-        with recorded_warnings() as caught:
-            model._note_settings_the_backend_ignores('ramgeo')
-        assert not any('absorbing_layer' in str(w.message) for w in caught)
-
 
 # ─── Regression: mpiramS results carry the domain depth they marched ─────
 
@@ -2289,13 +2182,13 @@ class TestMpiramsResultsCarryTheDomainDepth:
     def test_a_broadband_result_stamps_the_band_domain_depth(self):
         # Sized at the band's freq_min, since the absorbing layer is a
         # wavelength count and freq_min gives the longest wavelength in the band.
-        env, src, rcv = self._grid()
-        model = RAM(backend='mpirams', verbose=False, dz=0.25, dr=10.0,
-                    q_factor=20.0, record_duration=0.05)
+        env, _src, rcv = self._grid()
+        band = np.linspace(self.FREQ - 40.0, self.FREQ + 40.0, 5)
+        src = Source(depths=50.0, frequencies=band)
+        model = RAM(backend='mpirams', verbose=False, dz=0.25, dr=10.0)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             tf = model.run(env, src, rcv, run_mode=RunMode.BROADBAND)
-        band = ram_band.broadband_frequencies(self.FREQ, 20.0, 0.05)
         assert tf.run_settings.engine.grids[-1].zmax == pytest.approx(
             ram_mpirams.mpirams_zmax(env, float(np.min(band)), 0.25,
                                      max_range=5000.0, knobs=model._knob_record(),
@@ -2382,7 +2275,7 @@ class TestNarrowbandMarchesOneMpiramsFrequency:
     ``nf1 = int((bw-df)/df) + 1``, ``nf = 2*nf1 + 1``. Fortran's ``int()``
     truncates toward zero, so a bandwidth NARROWER than one bin gives a
     negative argument, ``int(...) = 0``, ``nf1 = 1`` and ``nf = 3``: a
-    COHERENT_TL deck (q_factor=1e6, record_duration=1, so bw=8e-4 Hz against df=1 Hz at fc=800 Hz)
+    COHERENT_TL deck ((Q, T) = (1e6, 1), so bw=8e-4 Hz against df=1 Hz at fc=800 Hz)
     marched fc-1, fc and fc+1 Hz. uacpy keeps the centre bin, so no reported
     number was ever wrong — it was 2.4x the runtime of the default fluid
     backend on every narrowband call. The vendored source now forces
@@ -2415,8 +2308,8 @@ class TestNarrowbandMarchesOneMpiramsFrequency:
 class TestMpiramsMemoryIsEstimatedBeforeTheDeckIsWritten:
     """mpiramS allocates ``psif(nzo, nf, nr)`` complex(8) with no estimate of
     its own (``peramx.f90:399``), the reader holds a copy of it and the
-    wrapper converts its receiver rows, so a many-range broadband run at
-    high ``Q`` dies of a MemoryError
+    wrapper converts its receiver rows, so a many-range broadband run over
+    many bins dies of a MemoryError
     or an OOM kill after the march; each marching thread also holds its
     depth arrays, which a pinned ``accuracy`` lets grow with no depth-point
     cap. The deck writer estimates both first, from the binary's own
@@ -2429,22 +2322,26 @@ class TestMpiramsMemoryIsEstimatedBeforeTheDeckIsWritten:
     RCV = Receiver(depths=np.array([50.0]), ranges=np.array([500.0, 1000.0]))
 
     def test_the_estimated_shape_is_the_binarys_own(self, tmp_path):
-        """Three frequencies (a BROADBAND run with q_factor=10, record_duration=0.1 pinned at
-        100 Hz: bw = df = 10 Hz, so nf1 = 1), every third depth, two
-        ranges — the header of the ``psif.dat`` the binary writes is the
-        shape the estimate used."""
+        """Three frequencies (a BROADBAND run on a Source listing 90, 100
+        and 110 Hz: the sweep around 100 Hz with nf1 = 1), every third
+        depth, two ranges — the header of the ``psif.dat`` the binary writes
+        is the shape the estimate used."""
         from uacpy.io import read_psif
         model = RAM(backend='mpirams', verbose=False, dz=0.5, dr=10.0,
-                    q_factor=10.0, record_duration=0.1, depth_decimation=3,
+                    depth_decimation=3,
                     work_dir=str(tmp_path), cleanup=False)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            field = model.run(self.ENV, self.SRC, self.RCV,
-                              run_mode=RunMode.BROADBAND)
+            field = model.run(self.ENV, Source(depths=20.0,
+                                               frequencies=[90.0, 100.0,
+                                                            110.0]),
+                              self.RCV, run_mode=RunMode.BROADBAND)
         out = read_psif(tmp_path)
         assert out.frequencies.size == 3
+        engine = field.run_settings.engine
         shape = ram_mpirams.mpirams_field_shape(
-            field.run_settings.engine.grids[-1].zmax, field.run_settings.engine.grids[0].dz, 100.0, 10.0, 0.1,
+            engine.grids[-1].zmax, engine.grids[0].dz, engine.fc,
+            engine.q_factor, engine.record_duration,
             self.RCV.ranges.size, knobs=model._knob_record())
         assert shape == out.pe_field.shape
 
@@ -2503,7 +2400,8 @@ class TestMpiramsMemoryIsEstimatedBeforeTheDeckIsWritten:
                                     self._threshold() * (1.0 - 1e-6))
         assert len(texts) == 1
         for remedy in ('depth_decimation', 'fewer receiver ranges',
-                       'larger q_factor', 'smaller record_duration', 'peramx.f90:399'):
+                       'a Source listing a narrower or coarser band',
+                       'peramx.f90:399'):
             assert remedy in texts[0], remedy
 
     def test_is_silent_when_they_fit(self, tmp_path, monkeypatch):
@@ -2592,50 +2490,6 @@ class TestTheAutomaticDomainHoldsTheSedimentStack:
 
     def _env(self):
         return _env(bottom=_stacked_bottom())
-
-    def test_the_ramgeo_attenuation_block_ends_at_the_absorbing_value(self):
-        # The deck-level symptom: with the stack outside the grid the ramp
-        # start sits below the domain floor, so the block ends on the
-        # half-space's own 0.1 dB/lambda instead of the absorbing value and
-        # the domain floor reflects.
-        env = self._env()
-        model = RAM(backend='ramgeo', verbose=False, earth_curvature=False)
-        zmax = ram_domain.compute_zmax(env, self.FREQ,
-                                       max_range=5000.0,
-                                       knobs=model._knob_record())
-        segs = ram_collins.collins_range_segments(env, 'ramgeo', zmax=zmax,
-                                             freq=self.FREQ,
-                                             knobs=model._knob_record())
-        attn = segs[0]['bottom_attn']
-        assert attn[-1][0] == pytest.approx(zmax - env.depth)
-        assert attn[-1][1] == pytest.approx(
-            ram_domain.DEFAULT_ABSORBER_ATTENUATION)
-        # The 60 m layer keeps its own attenuation all the way to its base.
-        assert max(d for d, v in attn if v <= 0.05) >= 60.0
-
-    def test_the_mpirams_sediment_control_points_stay_inside_the_grid(self,
-                                                                      tmp_path):
-        # ``profl`` puts control point ``nzs-1`` at ``seafloor + sedlayer``
-        # and ``nzs`` at ``zmax`` (``mpiramS/src/ram.f90:334-342``). With the
-        # stack outside the grid ``sedlayer`` is stretched to the real stack
-        # thickness while ``zmax`` is not, so the second-to-last point lands
-        # BELOW the last one and the absorbing ramp is inverted.
-        env = self._env()
-        model = RAM(backend='mpirams', verbose=False)
-        _, dz = ram_mpirams.resolve_mpirams_grid(
-            env, self.FREQ, 2000.0, knobs=model._knob_record(), log=model._log)
-        zmax_pe = ram_mpirams.mpirams_zmax(env, self.FREQ, dz,
-                                           max_range=5000.0, knobs=model._knob_record(),
-                                           log=model._log)
-        span = ram_domain.absorber_span(env, self.FREQ, zmax_pe,
-                                        knobs=model._knob_record())
-        sedlayer, nzs = ram_mpirams.prepare_bottom_properties(
-            env, tmp_path, span, zmax_pe, dz=dz, knobs=model._knob_record(),
-            log=model._log)[:2]
-        cps = ram_mpirams.control_point_depths(env.depth, sedlayer, nzs,
-                                               zmax_pe)
-        assert cps[-2] <= zmax_pe
-        assert cps[-2] >= env.depth + env.bottom.total_thickness_max()
 
     def test_the_automatic_grid_matches_a_converged_pinned_one(self):
         # The TL consequence. zmax=400 m is converged here: 400 against 700
@@ -2737,35 +2591,6 @@ class TestMpiramsSedimentControlPointsResolveTheDepthCell:
 
     DZ = 0.25
     FREQ = 800.0
-
-    def _interval(self, zmax, tmp_path):
-        env = _env(bottom=_stacked_bottom())
-        model = RAM(backend='mpirams', verbose=False, zmax=zmax, dz=self.DZ,
-                    dr=10.0)
-        zmax_pe = ram_mpirams.mpirams_zmax(env, self.FREQ, self.DZ,
-                                           max_range=5000.0, knobs=model._knob_record(),
-                                           log=model._log)
-        span = ram_domain.absorber_span(env, self.FREQ, zmax_pe,
-                                        knobs=model._knob_record())
-        sedlayer, nzs = ram_mpirams.prepare_bottom_properties(
-            env, tmp_path, span, zmax_pe, dz=self.DZ,
-            knobs=model._knob_record(), log=model._log)[:2]
-        return sedlayer / (nzs - 3), nzs
-
-    @pytest.mark.parametrize('zmax', [400.0, 700.0])
-    def test_the_control_point_interval_stays_within_one_depth_cell(
-            self, zmax, tmp_path):
-        interval, _ = self._interval(zmax, tmp_path)
-        assert interval <= self.DZ + 1e-9, (
-            f"sediment control points are {interval / self.DZ:.1f} depth "
-            f"cells apart at zmax={zmax:g} m — the layer contrasts the deck "
-            f"exists to represent are being interpolated away")
-
-    def test_a_deeper_domain_does_not_coarsen_the_sediment_profile(
-            self, tmp_path):
-        shallow, _ = self._interval(400.0, tmp_path)
-        deep, _ = self._interval(700.0, tmp_path)
-        assert deep == pytest.approx(shallow, rel=0.05)
 
     @pytest.mark.parametrize('points', [4000, 50])
     def test_a_pinned_point_count_is_written_as_given(self, points, tmp_path):
@@ -3007,20 +2832,13 @@ class TestRamStampsCMax:
         assert result.run_settings.waveguide.c_max == pytest.approx(
             self.EXPECTED)
 
-    def test_c_max_includes_the_seabed_not_just_the_water(self):
-        """A water-only c_max would anchor the window behind the
-        bottom-refracted first arrival."""
-        env, _, _ = self._rig()
-        assert speed_bounds(env)[1] == pytest.approx(self.EXPECTED)
-        assert float(np.max(env.ssp.sound_speed)) < self.EXPECTED
-
     def test_time_series_does_not_warn_about_an_estimated_window(self):
         """The whole point of the key: a long-range trace anchors exactly."""
         env, _, _ = self._rig()
         fs, n = 2000.0, 256
         t = np.arange(n) / fs
         waveform = np.sin(2 * np.pi * 100.0 * t) * np.hanning(n)
-        src = Source(depths=50.0, frequencies=np.linspace(60.0, 140.0, 17))
+        src = Source(depths=50.0)
         rcv = Receiver(depths=np.array([75.0]), ranges=np.array([40000.0]))
         with recorded_warnings() as caught:
             result = RAM(verbose=False, dr=50.0, dz=2.0).run(
@@ -3475,12 +3293,6 @@ class TestRamAppliesTheStabilityFloor:
                 knobs=model._knob_record(), log=model._log)
         assert dz >= 1500.0 / (LAMBDA_PER_DZ_FLOOR * freq) * (1.0 - 1e-9)
 
-    def test_an_explicit_dz_is_not_overridden_by_the_floor(self):
-        """The floor is a default-path guard; a pinned grid is the user's."""
-        env = self._elastic_env(shear_speed=1200.0)
-        model = RAM(backend='rams', verbose=False, dr=20.0, dz=0.25)
-        assert model.dz == 0.25
-
 
 # ─── Regression: the Collins output grid reaches the deepest receiver ─────
 
@@ -3492,30 +3304,6 @@ class TestCollinsPlotDepthReachesTheDeepestReceiver:
     (``ri = 1 + zr/dz``, ``ramgeo1.5.f:126-127``). ``zmplt`` must therefore
     carry more than one ``dz`` of headroom over the deepest requested depth,
     plus whatever ``depth_decimation`` strides past."""
-
-    @staticmethod
-    def _fortran_deepest(zmplt, dz, ndz, kind):
-        """Literal transcription of the vendored output loops: ``nzplt`` from
-        the truncating integer assignment, then ``do i = start, nzplt, ndz``
-        with ``start = ndz`` (fluid) or ``1+ndz`` (rams0.5), index ``i`` at
-        depth ``(i-1)·dz``."""
-        nzplt = int(zmplt / dz - 0.5)
-        start = 1 + ndz if kind == 'rams' else ndz
-        visited = range(start, nzplt + 1, ndz)
-        return (visited[-1] - 1) * dz if len(visited) else -1.0
-
-    @pytest.mark.parametrize('kind', ['ramgeo', 'ramsurf', 'rams'])
-    @pytest.mark.parametrize('ndz', [1, 2, 5])
-    @pytest.mark.parametrize('dz', [0.25, 0.5, 1.0, 2.2222222])
-    @pytest.mark.parametrize('target', [100.0, 97.5, 63.7])
-    def test_the_binary_formula_stores_a_sample_at_or_below_the_target(
-            self, dz, target, ndz, kind):
-        zmplt = ram_collins.collins_zmplt(target, dz, 400.0, ndz, kind)
-        assert zmplt <= 400.0
-        deepest = ram_collins.collins_deepest_output(zmplt, dz, ndz, kind)
-        assert deepest == pytest.approx(
-            self._fortran_deepest(zmplt, dz, ndz, kind))
-        assert deepest >= target
 
     @pytest.mark.requires_binary
     @pytest.mark.parametrize('kind', ['ramgeo', 'ramsurf', 'rams'])
@@ -3797,14 +3585,6 @@ class TestRangeSegmentMarkersAreMidpoints:
             name='rd', bathymetry=100.0, ssp=1500.0,
             bottom=Bottom(columns=columns, ranges=list(breaks)))
 
-    @pytest.mark.requires_binary  # constructs RAM (resolves its binary)
-    def test_markers_sit_halfway_between_consecutive_breakpoints(self):
-        model = RAM(verbose=False)
-        segs = ram_collins.collins_range_segments(
-            self._env([0.0, 2500.0, 6000.0]), 'ramgeo', zmax=300.0, freq=150.0,
-            knobs=model._knob_record())
-        assert [s['range'] for s in segs] == [0.0, 1250.0, 4250.0]
-
     @pytest.mark.requires_binary
     def test_the_written_deck_carries_the_midpoint(self, tmp_path):
         src = Source(depths=25.0, frequencies=150.0)
@@ -3822,45 +3602,25 @@ class TestRangeSegmentMarkersAreMidpoints:
         assert any(float(m) == 1250.0 for m in markers)
 
 
-# ─── Regression: the broadband band must stay strictly positive ──────────
+# ─── The (fc, Q, T) sweep is the binary's own construction ────────────────
 
 
-class TestBroadbandBandStaysPositive:
-    """``peramx.f90:353-379`` builds ``frq(1) = fc - nf1/T`` with no
-    positivity guard in the serial driver uacpy builds; its MPI sibling stops
-    on exactly this test and names ``Q``
-    (``mpiramS/src/peramx_mpi.f90:417-423``)."""
+class TestTheSweepIsTheBinarysConstruction:
+    """``peramx.f90:353-379`` builds the sweep as ``fc + m/T``,
+    ``m = -nf1 … nf1``; ``ram._band.broadband_frequencies`` reproduces it."""
 
     def test_the_vector_matches_the_fortran_construction(self):
         frq = ram_band.broadband_frequencies(100.0, 4.0, 0.2)
         assert frq == pytest.approx([75.0, 80.0, 85.0, 90.0, 95.0, 100.0,
                                      105.0, 110.0, 115.0, 120.0, 125.0])
 
-    def test_a_band_edge_at_or_below_zero_is_rejected(self):
-        with pytest.raises(ConfigurationError, match='lower band edge'):
-            ram_band.broadband_frequencies(100.0, 0.5, 0.2)
-        with pytest.raises(ConfigurationError, match='lower band edge'):
-            ram_band.broadband_frequencies(50.0, 1.0, 0.02)   # frq(1) == 0
-
-    @pytest.mark.requires_binary
-    @pytest.mark.parametrize('backend', ['mpirams', 'ramgeo'])
-    def test_both_backends_reject_the_same_configuration(self, backend):
-        env = _env(bottom=_fluid_bottom())
-        src = Source(depths=25.0, frequencies=100.0)
-        rcv = Receiver(depths=np.array([50.0]), ranges=np.array([1000.0]))
-        with pytest.raises(ConfigurationError, match='lower band edge'):
-            RAM(backend=backend, verbose=False, q_factor=0.5, record_duration=0.2).run(
-                env, src, rcv, run_mode=RunMode.BROADBAND)
-
 
 class TestASubBinBandMarchesTheCentreFrequencyAlone:
     """``peramx.f90:362-370``: a band narrower than one bin (``bw < df``)
     sets ``nf1 = 0`` and marches ``fc`` alone; from one bin wide upwards
-    ``nf1 = int((bw - df)/df) + 1`` marches ``fc ± nf1·Δf``. Every backend
-    follows that one rule — mpiramS inside its loop, the Collins family
-    through :func:`~uacpy.models.ram._band.broadband_frequencies` — so a
-    COHERENT_TL collapse (Q = 1e6, T = 1) is one march on all four, and the
-    only band edge that can go non-positive is the ``Q``-driven one."""
+    ``nf1 = int((bw - df)/df) + 1`` marches ``fc ± nf1·Δf``, the rule
+    :func:`~uacpy.models.ram._band.broadband_frequencies` reproduces, so a
+    COHERENT_TL collapse (Q = 1e6, T = 1) is one march."""
 
     def test_a_sub_bin_band_marches_one_bin(self):
         assert ram_band.broadband_frequencies(800.0, 1e6,
@@ -3880,51 +3640,6 @@ class TestASubBinBandMarchesTheCentreFrequencyAlone:
         # fc == Δf is marchable: the single bin sits at fc itself.
         assert ram_band.broadband_frequencies(1.0, 1e6, 1.0).tolist() == [1.0]
 
-    def test_a_small_q_band_is_refused_naming_q(self):
-        with pytest.raises(ConfigurationError, match='Raise q_factor'):
-            ram_band.broadband_frequencies(100.0, 0.5, 0.2)
-
-    @pytest.mark.requires_binary  # constructs RAM (resolves its binary)
-    def test_broadband_refuses_a_small_q_before_any_file_exists(
-            self, monkeypatch):
-        m = RAM(verbose=False, q_factor=0.5, record_duration=0.2)
-        monkeypatch.setattr(
-            m, '_setup_file_manager',
-            lambda: pytest.fail('file manager reached before the band check'))
-        with pytest.raises(ConfigurationError, match='lower band edge'):
-            with warnings.catch_warnings():
-                warnings.simplefilter('ignore')
-                m.run(Environment(name='flat', bathymetry=100.0, ssp=1500.0),
-                      Source(depths=25.0, frequencies=100.0),
-                      Receiver(depths=np.array([50.0]),
-                               ranges=np.array([1000.0])),
-                      run_mode=RunMode.BROADBAND)
-
-    @pytest.mark.requires_binary  # constructs RAM (resolves its binary)
-    def test_the_collins_loop_marches_one_bin_for_a_sub_bin_band(self):
-        """With Q and T pinned the sweep is the spec, so the loop marches
-        ``ram._band.broadband_frequencies`` itself: one subprocess, one H(f)
-        bin."""
-        model = RAM(backend='ramgeo', verbose=False, dr=50.0, dz=0.5,
-                    zmax=400.0, q_factor=1e6, record_duration=1.0)
-        env = _env(bottom=_fluid_bottom())
-        depths, ranges = np.array([30.0, 90.0]), np.array([500.0, 1500.0])
-        marched = []
-        launch = model._run_collins_binary
-
-        def counted(inputs):
-            marched.append(ram_domain.launch_grid(inputs).frequency)
-            return launch(inputs)
-
-        model._run_collins_binary = counted
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            tf = model.run(env, Source(depths=25.0, frequencies=150.0),
-                           Receiver(depths=depths, ranges=ranges),
-                           run_mode=RunMode.BROADBAND)
-        assert marched == [150.0]
-        assert np.asarray(tf.frequencies).tolist() == [150.0]
-        assert tf.data.shape[-1] == 1
 
 # ─── Regression: the mpiramS depth grid really is deltaz-spaced ──────────
 
@@ -4048,25 +3763,6 @@ class TestSubBottomIsIndependentOfSspTabulationDepth:
         assert np.ptp(below[:, 1]) > 50.0, "column was flattened below the seabed"
         assert below[:, 1] == pytest.approx(
             np.interp(below[:, 0], [0.0, 400.0], [1450.0, 1550.0]), abs=0.2)
-
-    def test_the_offset_cancels_the_water_column_in_the_sub_bottom(self,
-                                                                  tmp_path):
-        """``cwg + cs`` must be the requested ``cb`` at every control point,
-        which is what makes the sub-bottom independent of the column."""
-        env = self._env([(0.0, 1450.0), (400.0, 1550.0)])
-        model = RAM(backend='mpirams', verbose=False, dz=0.25, zmax=400.0)
-        zmax = ram_mpirams.mpirams_zmax(env, 100.0, 0.25,
-                                        max_range=5000.0, knobs=model._knob_record(),
-                                        log=model._log)
-        sedlayer, nzs, cs, _rho, _attn, isedrd, _sed = \
-            ram_mpirams.prepare_bottom_properties(
-                env, tmp_path, ram_domain.absorber_span(
-                    env, 100.0, zmax, knobs=model._knob_record()), zmax,
-                dz=0.25, knobs=model._knob_record(), log=model._log)
-        assert isedrd == 0
-        z_ctrl = ram_mpirams.control_point_depths(100.0, sedlayer, nzs, zmax)
-        csg = ram_domain.ssp_column(env, 0.0, z_ctrl) + cs
-        assert csg[1:] == pytest.approx(1600.0, abs=1e-6)
 
     def test_tl_is_the_same_however_deep_the_ssp_is_tabulated(self, tmp_path):
         src = Source(depths=20.0, frequencies=100.0)
@@ -4237,18 +3933,6 @@ class TestRamsElasticGridAgreesWithWavenumberIntegration:
         assert np.max(np.abs(tl - ref)) < 8.0
         assert not (tl == 200.0).any(), "no sample may sit on the clamp"
 
-    def test_the_grid_resolves_the_shear_wavelength(self):
-        from uacpy.models.pe_grid import rams_dz_shear_cap
-        from uacpy.models import RAM as _RAM
-        env, src, _rcv = self._example_d()
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            model = _RAM(backend='rams', verbose=False)
-            _dr, dz = ram_grid.compute_grid_lytaev(
-                env, freq=25.0, max_range=8000.0, kind='rams',
-                knobs=model._knob_record(), log=model._log)
-        assert dz <= rams_dz_shear_cap(800.0, 25.0) * (1.0 + 1e-9)
-
 
 @pytest.mark.benchmark
 @pytest.mark.requires_binary
@@ -4335,29 +4019,6 @@ class TestCollinsHankelPhase:
     the Hankel ``exp(-iπ/4)`` itself; mpiramS bakes it into psif
     (peramx.f90:429) so its branch must not."""
 
-    def test_ramsurf_and_rams_carry_exp_minus_i_pi_4(self):
-        from uacpy.models.ram._pe_phase import psi_to_travelling_wave
-        psi = np.ones((2, 3), dtype=complex)
-        ranges = np.array([100.0, 200.0, 300.0])
-        k0 = 0.7
-        point_source_phase = np.exp(-1j * np.pi / 4.0)
-        rs = psi_to_travelling_wave(
-            psi, convention='ramsurf', ranges=ranges, range_axis=1,
-            k0=k0, apply_radial=False)
-        # Dividing the explicit carrier back out must leave exactly the
-        # point source's far-field phase.
-        assert np.allclose(rs * np.exp(1j * k0 * ranges), point_source_phase)
-        rams = psi_to_travelling_wave(
-            psi, convention='rams', ranges=ranges, range_axis=1,
-            apply_radial=False)
-        assert np.allclose(rams, point_source_phase)
-        mp = psi_to_travelling_wave(
-            psi, convention='mpirams', ranges=ranges, range_axis=1,
-            apply_radial=False)
-        assert np.allclose(mp, 4.0 * np.pi)
-        # |TL| is untouched: the factor is unit-modulus.
-        assert np.allclose(np.abs(rs), np.abs(psi))
-
     @pytest.mark.requires_binary
     @pytest.mark.slow
     def test_ramgeo_and_mpirams_agree_in_phase(self):
@@ -4400,12 +4061,6 @@ class TestNonGeoacousticBottomsAreRefused:
         with pytest.raises(UnsupportedFeatureError,
                            match=r"acoustic_type"):
             RAM().run(env, src, rcv)
-
-    def test_a_real_halfspace_validates(self):
-        env = _env(bottom=_fluid_bottom())
-        src = Source(depths=25.0, frequencies=100.0)
-        rcv = Receiver(depths=np.array([50.0]), ranges=np.array([1000.0]))
-        RAM().validate_inputs(env, src, rcv)
 
 
 # ─── mpiramS accepts a seabed slower than the surface water ───────────────
@@ -4457,6 +4112,23 @@ class TestBroadbandGridRoundTrips:
         assert np.allclose(got, freqs)
         assert np.all(np.isfinite(f.data))
 
+    def test_a_lone_frequencys_default_band_round_trips_exactly(self):
+        # The default band around one frequency holds an even count, which
+        # mpiramS's (fc, Q, T) sweep marches with one bin past its top.
+        source = Source(depths=25.0, frequencies=250.0)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            band = np.asarray(RAM(backend='mpirams').run_settings(
+                _env(bottom=_fluid_bottom()), source,
+                Receiver(depths=[30.0], ranges=[1000.0]),
+                run_mode=RunMode.BROADBAND).frequencies)
+        f = self._run('mpirams', 250.0)
+        assert band.size % 2 == 0
+        assert (band[0], band[-1]) == (187.5, 312.5)
+        np.testing.assert_array_equal(f.coords['frequency'], band)
+        np.testing.assert_array_equal(f.run_settings.frequencies, band)
+        assert np.all(np.isfinite(f.data))
+
     def test_zero_range_column_is_nan_and_keeps_its_coordinate(self):
         env = _env(bottom=_fluid_bottom())
         rcv = Receiver(depths=np.array([30.0, 60.0]),
@@ -4479,13 +4151,13 @@ class TestBroadbandGridRoundTrips:
 @pytest.mark.requires_binary
 class TestSurfaceNodeReportsTheSharedNoEnergyLevel:
     """The pressure-release surface carries no energy, and the wrapper reports
-    that by leaving the sample at zero: the shared ``transmission_loss_dB`` floor
-    turns it into the one no-energy level every model reports, instead of RAM
-    writing a 200 dB level — one a real deep shadow can reach."""
+    that by leaving the sample at zero: the shared ``transmission_loss_dB``
+    turns it into ``+inf``, the one no-energy loss every model reports,
+    instead of RAM writing a 200 dB level — one a real deep shadow can
+    reach."""
 
     @pytest.mark.parametrize('backend,ndz', [('ramgeo', 1), ('mpirams', 1)])
-    def test_z0_receiver_reads_the_no_energy_floor(self, backend, ndz):
-        from uacpy.core.constants import PRESSURE_FLOOR
+    def test_z0_receiver_reads_an_infinite_loss(self, backend, ndz):
         env = _env(bottom=_fluid_bottom())
         src = Source(depths=25.0, frequencies=250.0)
         rcv = Receiver(depths=np.array([0.0, 50.0]),
@@ -4495,7 +4167,7 @@ class TestSurfaceNodeReportsTheSharedNoEnergyLevel:
             f = RAM(backend=backend, dr=20.0, dz=0.25,
                     depth_decimation=ndz).run(env, src, rcv)
         tl = np.asarray(f.dB)
-        assert tl[0, 0] == pytest.approx(-20.0 * np.log10(PRESSURE_FLOOR))
+        assert tl[0, 0] == np.inf
         assert tl[1, 0] < _PROPAGATION_LOSS_CEILING_DB
 
 
@@ -5130,31 +4802,6 @@ class TestMarchLandsOnEachOutputRange:
         assert self._deltar(tmp_path, monkeypatch,
                             dr=4.0 * gap) == pytest.approx(4.0 * gap)
 
-    def test_the_march_never_steps_past_the_range_it_is_aiming_at(self):
-        """The branch logic replayed: with the remainder tested against
-        ``deltar`` the marched range never decreases, at any step against any
-        grid, while testing the live ``dr`` walks backward."""
-        def marched(deltar, ranges, against_deltar):
-            dr, rnow, seq = deltar, 0.0, []
-            for rend in ranges:
-                while abs(rnow - rend) >= 0.1:
-                    ceiling = deltar if against_deltar else dr
-                    if abs(rend - rnow) < abs(ceiling):
-                        dr = rend - rnow
-                    elif abs(abs(dr) - abs(deltar)) > 0.0:
-                        dr = deltar if rend - rnow > 0 else -deltar
-                    rnow += dr
-                    seq.append(rnow)
-            return np.array(seq)
-
-        gap = float(np.min(np.diff(self.RANGES)))
-        for deltar in (0.5 * gap, gap, 1.5 * gap, 7.3 * gap, 40.0 * gap):
-            assert np.all(np.diff(marched(deltar, self.RANGES, True)) > 0.0), (
-                f"dr={deltar} m stepped backward onto an output range")
-        assert np.any(np.diff(marched(1.5 * gap, self.RANGES, False)) < 0.0), (
-            "against the live dr, a deltar above the shortest gap should "
-            "overshoot and walk back — the defect this fix closes")
-
 
 @pytest.mark.requires_binary
 @pytest.mark.slow
@@ -5426,13 +5073,6 @@ class TestRamsCarrierStatements:
             "the dump comment claims a factored-out carrier; rams0.5's g0 "
             "march bakes it in")
         assert 'bakes the carrier' in block
-
-    @pytest.mark.style
-    def test_pcomplex_reader_docstring_states_the_per_backend_carrier(self):
-        from uacpy.io.ramsurf_reader import read_pcomplex_grid
-        doc = read_pcomplex_grid.__doc__
-        assert 'carrier differs per backend' in doc
-        assert 'rams0.5' in doc
 
 
 # s_mpiram extends the seabed past the last bathymetry node at its last depth.

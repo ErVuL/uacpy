@@ -44,7 +44,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 # count if you want those.
 T_MAX = 0.18            # s — front at 270 m: past the array
 F_CENTER, F_MIN, F_MAX = 200.0, 50.0, 350.0
-FS = 8000.0             # ≥ 2× freq_max
+FS = 8000.0             # ≥ 2× F_MAX
 receiver = uacpy.Receiver(depths=np.linspace(1, 49, 32),
                           ranges=np.linspace(2, 200, 64))
 
@@ -52,7 +52,9 @@ env = uacpy.Environment(
     name='Pekeris (animation)', bathymetry=50.0, ssp=1500.0,
     bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
                                     attenuation=0.5))
-source = uacpy.Source(depths=25.0, frequencies=F_CENTER)   # mid-depth
+source = uacpy.Source(depths=25.0)   # mid-depth; the waveform gives the band
+# SPARC marches its own pulse over the band its Source lists (centre F_CENTER)
+pulse_band = uacpy.Source(depths=25.0, frequencies=[F_MIN, F_MAX])
 # SPARC refuses a half-space seabed; its run gets the same water over a rigid
 # floor, so its seafloor reflection is total where the others' is partial.
 rigid_floor_env = uacpy.Environment(
@@ -83,7 +85,7 @@ def run(name, model, waveform=None, run_env=env):
     # The notices print: receivers 2 m from the source see paths steeper than
     # RAM's and Kraken's windows keep, and echoes after Bellhop's 0.2 s window
     if waveform is None:
-        field = model.run(run_env, source, receiver,
+        field = model.run(run_env, pulse_band, receiver,
                           run_mode=uacpy.RunMode.TIME_SERIES,
                           output_duration=T_MAX)
     else:
@@ -98,13 +100,11 @@ def run(name, model, waveform=None, run_env=env):
     return field
 
 
-# Per-solver pins: SPARC's own pulse band; RAM's dr/dz for the upper band and
-# n_pade=6 (mpiramS's Padé root finder does not converge with 8 at dr = 1 m);
-# Bellhop's fan to ±89.9° keeps the direct path to receivers 2 m away
+# Per-solver pins: RAM's dr/dz for the upper band and n_pade=6 (mpiramS's Padé
+# root finder does not converge with 8 at dr = 1 m); Bellhop's fan to ±89.9°
+# keeps the direct path to receivers 2 m away
 fields = {
-    'SPARC': run('SPARC', uacpy.SPARC(n_time_samples=400, freq_min=F_MIN,
-                                      freq_max=F_MAX),
-                   run_env=rigid_floor_env),
+    'SPARC': run('SPARC', uacpy.SPARC(), run_env=rigid_floor_env),
     'Scooter': run('Scooter', uacpy.Scooter(), waveform),
     'RAM': run('RAM', uacpy.RAM(dr=1.0, dz=0.498753, c0=1500.0, n_pade=6),
                waveform),
