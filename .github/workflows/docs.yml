@@ -5,11 +5,13 @@ name: Docs
 # with no target (nitpicky), a broken page link (MyST) all fail the job. The
 # build imports uacpy but runs no engine, so no native binary is built here;
 # the Markdown and docstring examples run in the CI workflow's test suite.
-# A push to the main branch then publishes the site on GitHub Pages.
+# A pull request only builds its own head. A push to main or dev builds both
+# branches into one site on GitHub Pages: main at the root, dev under /dev/.
+# Python 3.13, because the docs extra needs Sphinx 9.2.
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, dev]
   pull_request:
   workflow_dispatch:
 
@@ -17,37 +19,72 @@ permissions:
   contents: read
 
 concurrency:
-  group: docs-${{ github.ref }}
+  group: docs-${{ github.event_name == 'pull_request' && github.ref || 'pages' }}
   cancel-in-progress: true
 
 jobs:
   build:
     name: Build the documentation site
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
-      - name: Install the package and the docs extra
-        run: pip install -e ".[docs]"
+      - name: Checkout the pull request
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v7
+        with:
+          path: pr
 
-      - name: Build (warnings are errors)
-        run: sphinx-build -W --keep-going -b html docs docs/_build/html
+      - name: Build the pull request (warnings are errors)
+        if: github.event_name == 'pull_request'
+        run: |
+          pip install -e "./pr[docs]"
+          sphinx-build -W --keep-going -b html pr/docs site
+
+      - name: Checkout main
+        if: github.event_name != 'pull_request'
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          path: main
+
+      - name: Checkout dev
+        if: github.event_name != 'pull_request'
+        uses: actions/checkout@v7
+        with:
+          ref: dev
+          path: dev
+
+      - name: Build dev under /dev/ (warnings are errors)
+        if: github.event_name != 'pull_request'
+        run: |
+          pip install -e "./dev[docs]"
+          sphinx-build -W --keep-going -b html dev/docs site/dev
+
+      # main has no Sphinx site until dev is merged into it: the root then
+      # forwards to /dev/.
+      - name: Build main at the root
+        if: github.event_name != 'pull_request'
+        run: |
+          if [ -f main/docs/conf.py ]; then
+            pip install -e "./main[docs]"
+            sphinx-build --keep-going -b html main/docs site
+          else
+            printf '<meta http-equiv="refresh" content="0; url=dev/">\n' > site/index.html
+          fi
 
       - name: Keep the built site
         uses: actions/upload-pages-artifact@v5
         with:
-          path: docs/_build/html
+          path: site
           retention-days: 14
 
   # Publishes the site on GitHub Pages (Settings > Pages > Source: GitHub
-  # Actions). A pull request only builds; a push to the main branch deploys.
+  # Actions; Settings > Environments > github-pages must allow the dev branch).
   deploy:
     name: Publish on GitHub Pages
     needs: build
