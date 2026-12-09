@@ -20,7 +20,7 @@ from uacpy.core.run_settings import Notice
 from uacpy.core.engine_defaults import SPARC_IMPLICITNESS
 from uacpy.core._validate import whole_count
 from uacpy.models._knobs import (
-    band_edges, is_real_number, positive_finite, whole_counts)
+    is_real_number, positive_finite, whole_counts)
 from uacpy.models._window import check_pinned_window
 from uacpy.models.sparc._pulse import _validate_pulse_type
 
@@ -53,8 +53,8 @@ SPARC_UNCONDITIONAL_IMPLICITNESS = 0.25
 #: (:func:`refuse_band_pass_overflow`).
 SPARC_C_HIGH_UNBOUNDED = 1.0e7
 
-#: Output samples per period at the band top ``freq_max`` that the default
-#: ``n_time_samples`` exceeds (:func:`default_n_time_samples`): Jensen et al.
+#: Output samples per period at the band top ``freq_max`` that the output
+#: grid's ``n_time_samples`` exceeds (:func:`default_n_time_samples`): Jensen et al.
 #: (*Computational Ocean Acoustics*, Sect. 8.2.1.3), "A more appropriate
 #: value of Δt is Δt = T/N < 1/(8 f max) which corresponds to more than eight
 #: samples per period."
@@ -142,26 +142,20 @@ _LOOPED_TIME_SERIES_MODES = {
 
 
 def check_knobs(*, c_low, c_high, output_mode, pulse_type, march_start,
-                freq_min, freq_max, courant_factor, max_launches, n_mesh,
+                courant_factor, max_launches, n_mesh,
                 rmax_factor, window_sound_speed, carrier_frequency=None,
                 consistent_mass=None,
-                implicitness=None, convection_velocity=None,
-                n_time_samples=None) -> None:
+                implicitness=None, convection_velocity=None) -> None:
     """Refuse a constructor knob no run could use: a pinned phase-speed
     bound that is not a positive finite speed or two with
     ``c_low >= c_high``, an unknown ``output_mode`` or
-    ``pulse_type``, a positive ``march_start``, a pulse-band edge no deck
-    can carry (:func:`~uacpy.models._knobs.band_edges`: a negative
-    ``freq_min``, a non-positive ``freq_max``, a value that is not finite,
-    a ``freq_min`` not below ``freq_max``),
+    ``pulse_type``, a positive ``march_start``,
     a non-positive ``courant_factor``, one past 1 under an ``implicitness``
     below :data:`SPARC_UNCONDITIONAL_IMPLICITNESS`, a pinned
     ``consistent_mass``, ``implicitness`` or ``convection_velocity`` that is
     not a finite number, a pinned ``max_launches`` below 1,
-    a pinned ``n_mesh`` count (one, or one per medium) or ``n_time_samples``
-    that is not a whole number of at least 0 (``int()`` would truncate 2.5
-    in silence; fewer than two samples is refused once the run resolves
-    the grid, :func:`resolve_n_time_samples`), an
+    a pinned ``n_mesh`` count (one, or one per medium) that is not a whole
+    number of at least 0 (``int()`` would truncate 2.5 in silence), an
     ``rmax_factor`` below 1, and a non-positive or non-finite
     ``window_sound_speed`` or ``carrier_frequency``.
 
@@ -200,7 +194,6 @@ def check_knobs(*, c_low, c_high, output_mode, pulse_type, march_start,
     if max_launches is not None:
         whole_count('SPARC: max_launches', max_launches, 1)
     whole_counts('SPARC', 'n_mesh', n_mesh, 0)
-    whole_counts('SPARC', 'n_time_samples', n_time_samples, 0)
     # sparc.f90:152-155 stops the run when the farthest receiver lies past
     # RMax = rmax_factor × that range.
     positive_finite('SPARC: rmax_factor', rmax_factor, optional=True)
@@ -238,16 +231,6 @@ def check_knobs(*, c_low, c_high, output_mode, pulse_type, march_start,
             f"the first step. Use march_start <= 0 (the default -0.1 s "
             f"pre-rolls the march before the pulse)."
         )
-    # The pulse band, by the rule every engine's band edges are read
-    # (band_edges). freq_min = 0 is a band's low edge and stays:
-    # sparc.f90:114 clamps kMin to 1e-20 for exactly that case, and
-    # doc/sparc.htm's own example deck reads "0.0 15.0".
-    band_edges(
-        'SPARC', freq_min, freq_max,
-        why=("The deck's pulse-band line carries the two as fMin fMax "
-             "(sparc.f90:107), and the wavenumber grid is sized from them: "
-             "kMin = 2 pi fMin / cHigh up to kMax = 2 pi fMax / cLow "
-             "(sparc.f90:111-116)"))
 
 
 def reject_halfspace_bottom(env: Environment) -> None:
@@ -382,9 +365,9 @@ def reject_oversized_snapshot(receiver, nk: int, n_time_samples: int, *,
             f"of {n_bytes / 1024 ** 3:.1f} GiB (n_time_samples={int(n_time_samples)} x "
             f"{n_depth} receiver depth(s) x Nk={int(nk)} x 8 B)."),
         remediation=(
-            "Reduce n_time_samples (the table scales with it one-for-one) or "
-            "receiver.depths; narrow the pulse band (freq_min/freq_max) or lower "
-            "rmax_factor, which both set Nk; or use "
+            "Shorten the record (run(output_duration=); the table scales "
+            "with its samples one-for-one) or reduce receiver.depths; narrow "
+            "the pulse band or lower rmax_factor, which both set Nk; or use "
             "SPARC(output_mode='R') or 'D', which stream one trace per run "
             "instead of holding the whole cube."))
 
@@ -568,64 +551,6 @@ def default_n_time_samples(freq_max: float, time_max: float) -> int:
                                               * float(freq_max)):
         n += 1
     return n
-
-
-def resolve_n_time_samples(freq_max, time_max, *, n_time_samples):
-    """``(n_time_samples, notice)``: the caller's ``n_time_samples``, or
-    :func:`default_n_time_samples` when it is ``None``, with a
-    ``(note, warning)`` when the resulting grid cannot resolve the pulse
-    band (``None`` otherwise).
-
-    ``n_time_samples < 2`` is refused: the deck writes the output times as the
-    ``0.0 time_max /`` pair that ``misc/subtabulate.f90:24`` expands only
-    for ``Nx >= 3``, and ``Nx = 1`` consumes the leading ``0.0`` alone —
-    the whole window is discarded and the binary returns a single-sample
-    p(t) at exit 0.
-
-    A pinned ``p(t)`` sampling is the caller's to choose, so the value is
-    kept verbatim. But a grid whose Nyquist sits below ``freq_max`` aliases
-    silently: the returned p(t) looks perfectly plausible at the wrong
-    frequency. Say so, and name the default count, which resolves it. ``SubTab``
-    expands ``0.0 time_max /`` inclusive of both endpoints, so the step is
-    ``time_max/(n_time_samples − 1)`` and the sample rate ``(n_time_samples − 1)/time_max``
-    — not ``n_time_samples/time_max``, which overstates it by ``n/(n−1)``.
-
-    The window is ``[0, time_max]`` — the *output* window the writer emits
-    (``oalib_writer``), not ``march_start``, which only sets where the
-    integration begins.
-    """
-    if n_time_samples is None:
-        n_time_samples = default_n_time_samples(freq_max, time_max)
-    if int(n_time_samples) < 2:
-        raise ConfigurationError(
-            f"SPARC: n_time_samples={n_time_samples} cannot express the "
-            f"[0, time_max] output window: the deck writes the times as a "
-            f"'0.0 time_max /' pair that misc/subtabulate.f90:24 expands "
-            f"only for Nx >= 3, and Nx = 1 reads the leading 0.0 alone — "
-            f"the run returns a single-sample p(t) at exit 0. Use "
-            f"n_time_samples >= 2."
-        )
-    window = float(time_max)
-    notice = None
-    if window > 0 and freq_max > 0:
-        fs = (int(n_time_samples) - 1) / window
-        if freq_max > 0.5 * fs:
-            n_needed = default_n_time_samples(freq_max, window)
-            notice = Notice(
-                f"output grid Nyquist {fs / 2:.1f} Hz below freq_max "
-                f"{freq_max:.0f} Hz",
-                f"SPARC TIME_SERIES: the output grid samples at "
-                f"{fs:.1f} Hz (Nyquist {fs / 2:.1f} Hz) over a "
-                f"{window:.2f} s window, below the {freq_max:.0f} Hz "
-                f"source band — p(t) will alias. Set n_time_samples>="
-                f"{n_needed} (more than eight samples per period at "
-                f"freq_max, Jensen et al. Sect. 8.2.1.3; the count an "
-                f"unset n_time_samples takes), lower freq_max, or shorten "
-                f"the window via run(output_duration=) / "
-                f"receiver.ranges.max().",
-                NumericsWarning,
-            )
-    return n_time_samples, notice
 
 
 #: The largest frequency index ``tslib/bandpassc.f90:16`` can hold:

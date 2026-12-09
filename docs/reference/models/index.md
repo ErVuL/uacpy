@@ -20,6 +20,18 @@ adds array covariance and reverberation.
 [Validation](validation.md) gives each engine's measured
 agreement with closed forms and published benchmarks.
 
+## Stating the band
+
+A run states its frequencies once. A `Source` listing them gives every mode
+its band: several frequencies run `BROADBAND` under `run_mode=None`, and one
+frequency on a broadband mode expands to the engine's default band. A pulse
+on `TIME_SERIES` is a `Source` without frequencies and
+`run(source_waveform=, sample_rate=)`, which `run_mode=None` runs on the band
+the waveform implies; SPARC's canned pulse alone runs `TIME_SERIES` on a
+Source band. Frequencies and a waveform together are refused
+(`run.band_stated_twice`): to hear several signals through one channel, run
+`BROADBAND` once and call `Field.synthesize_time_series` per signal.
+
 ## Capability matrix
 
 What each engine reads natively. An environment feature marked ✗ is

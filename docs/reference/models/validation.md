@@ -83,8 +83,8 @@ also elementary (`test_benchmarks_sparc.py`).
 
 | Check | Measured | Bound | Test |
 |---|---|---|---|
-| Snapshot field, Fourier-transformed and divided by the source spectrum, against the modal sum (30 cells) | common gain +0.02 dB; 0.17 dB median, 0.33 dB p90, 0.61 dB max | gain within 0.5 dB; median < 0.5, p90 < 0.8 dB | `test_benchmarks_sparc.py::test_sparc_deconvolved_spectrum_matches_the_rigid_guide_modal_sum` |
-| `p(t)` against the image sum of a unit point source, output modes R, D, S | gain 0.9946 (-0.05 dB), correlation 0.9981 | gain within 0.3 dB, correlation > 0.99 | `test_benchmarks_sparc.py::test_sparc_p_of_t_is_the_unit_source_image_sum` |
+| Snapshot field, Fourier-transformed and divided by the source spectrum, against the modal sum (30 cells) | common gain +0.02 dB; 0.16 dB median, 0.33 dB p90, 0.70 dB max | gain within 0.5 dB; median < 0.5, p90 < 0.8 dB | `test_benchmarks_sparc.py::test_sparc_deconvolved_spectrum_matches_the_rigid_guide_modal_sum` |
+| `p(t)` against the image sum of a unit point source, output modes R, D, S | gain 0.9948 (-0.05 dB), correlation 0.9981 | gain within 0.3 dB, correlation > 0.99 | `test_benchmarks_sparc.py::test_sparc_p_of_t_is_the_unit_source_image_sum` |
 
 ### 1.4 Ideal wedge (ASA benchmark Problem I)
 

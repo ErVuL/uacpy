@@ -191,10 +191,10 @@ def resolve_collins_band(env, source, receiver, kind: str, *,
     as a run lists it (the band's edges are its first and last bins); the
     ``(fc, Q, T)`` sweep :func:`_band.resolve_broadband_grid` derives from
     it is recorded, half-bandwidth ``fc/Q`` and frequency resolution
-    ``df = 1/T``, as mpiramS would march it. A non-uniform band is marched
-    as it is; the TIME_SERIES synthesis, which cannot use one, has refused
-    it before this
-    (:func:`~uacpy.models._band.refuse_a_band_not_uniform_ascending`).
+    ``df = 1/T``, as mpiramS would march it. A non-uniform band, which
+    only a BROADBAND Source can list, is marched as it is; a TIME_SERIES
+    band is the uniform grid the source waveform implies
+    (:func:`~uacpy.models._band.time_series_band`).
 
     ``rams_rotation_angle_deg`` may be a callable; when it is, ``theta`` is
     resolved per frequency by ``_stability.theta_for_freq`` — useful when the

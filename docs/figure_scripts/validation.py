@@ -121,10 +121,9 @@ def rigid_waveguide():
     f0 = sparc_cases._FC
     receiver = Receiver(depths=[35.0], ranges=np.arange(800.0, 1201.0, 5.0))
     trace = _run(SPARC(verbose=False, pulse_type='PN+N', output_mode='S',
-                       n_time_samples=2048, freq_min=5.0, freq_max=75.0,
-                       rmax_factor=7.0),
-                 env, Source(depths=sparc_cases._ZS, frequencies=f0), receiver,
-                 run_mode=RunMode.TIME_SERIES,
+                       carrier_frequency=f0, rmax_factor=7.0),
+                 env, Source(depths=sparc_cases._ZS, frequencies=[5.0, 75.0]),
+                 receiver, run_mode=RunMode.TIME_SERIES,
                  output_duration=sparc_cases._T_MAX)
     # The test's transform: SPARC writes its time axis in single precision,
     # which Field.to_transfer_function refuses as non-uniform.

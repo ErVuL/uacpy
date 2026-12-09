@@ -149,15 +149,18 @@ def carrier_frequency(source, mode, *,
     ``Bellhop(carrier_frequency=…)`` knob, when set; else a Source listing
     a band is traced at the band centre (the band's lowest frequency
     would map a [50, 350] band to fc = 50, the footgun
-    ``ram._band.resolve_broadband_grid`` avoids too), and a one-frequency
-    Source at its frequency. A single-frequency mode traces the source
-    frequency whatever ``carrier`` says."""
+    ``ram._band.resolve_broadband_grid`` avoids too; on TIME_SERIES the
+    band the source waveform implies, which stage 3 put on the Source),
+    and a one-frequency Source at its frequency. A single-frequency mode
+    traces the source frequency whatever ``carrier`` says."""
     freqs = np.atleast_1d(np.asarray(source.frequencies, dtype=float))
     if mode in BAND_MODES and carrier is not None:
         return float(carrier), 'Bellhop(carrier_frequency=…)'
     if mode in BAND_MODES and freqs.size > 1:
         return (float(0.5 * (freqs.min() + freqs.max())),
-                "the centre of the Source's frequencies")
+                "the centre of the band the source waveform implies"
+                if mode == RunMode.TIME_SERIES
+                else "the centre of the Source's frequencies")
     return float(freqs[0]), 'the source frequency'
 
 

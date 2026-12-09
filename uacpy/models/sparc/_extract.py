@@ -231,7 +231,7 @@ def warn_on_truncated_window(result, *, pinned_by: Optional[str] = None
         f"its peak over the last {100.0 * RECORD_TAIL_FRACTION:.0f}%"
         f" of the [0, {float(time[-1]):.4g}] s output window, so arrivals "
         f"past it are missing from the returned trace. {cause} (and keep "
-        f"n_time_samples / rmax_factor in step with the longer window).",
+        f"a pinned rmax_factor in step with the longer window).",
         NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP,
     )
 
@@ -329,8 +329,7 @@ def rts_to_pressure(
             f"so there is no time series to estimate the {frequency} Hz "
             f"tone from — the estimate needs at least two output times, "
             f"in increasing order.",
-            remediation="Re-run SPARC with more than one output time (a "
-                        "larger n_time_samples / shorter output interval).",
+            remediation="Re-run SPARC with more than one output time.",
         )
 
     positive_finite('rts_to_pressure: pulse_frequency (Hz)', pulse_frequency,
@@ -344,7 +343,7 @@ def rts_to_pressure(
         # ``level`` (see the docstring). uacpy generated the pulse, so s(t)
         # is known. The estimate is physical and
         # window/grid-independent once the output Nyquist clears the pulse band
-        # (the SPARC model sizes n_time_samples for this), but SPARC's discretised
+        # (the SPARC model sizes its output grid for this), but SPARC's discretised
         # pulse and band-pass leave a frequency-dependent bias of a few dB vs
         # Kraken/Scooter — it is not a calibrated replacement for them.
         # Use the RECTANGULAR DFT (no taper): a window breaks the convolution

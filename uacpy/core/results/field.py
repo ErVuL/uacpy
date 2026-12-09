@@ -3591,7 +3591,8 @@ class Field(Result):
         """Pass ``source_waveform`` through every cell's ``H(f)``: the received signals.
 
         Takes a broadband ``(depth, range, frequency)`` grid, or a slice of one;
-        the record is ``1/Δf`` long and circular. Array form:
+        the record is ``1/Δf`` long and circular; one ``BROADBAND`` run serves
+        several signals. Array form:
         :func:`~uacpy.acoustic_signal.synthesize_time_series`.
 
         Parameters

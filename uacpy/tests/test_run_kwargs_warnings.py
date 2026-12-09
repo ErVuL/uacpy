@@ -37,34 +37,16 @@ def test_sparc_time_series_takes_a_source_band_as_its_pulse_band(pekeris,
 
 
 @pytest.mark.requires_binary
-def test_sparc_with_a_pinned_band_refuses_a_source_band(pekeris, stop_at):
-    """``SPARC(freq_min=, freq_max=)`` pin the band, so a multi-frequency
-    Source contradicts them and the run is refused by the checking stage,
-    before its settings are resolved."""
-    from uacpy.core.exceptions import ConfigurationError
-    from uacpy.models import SPARC
-    model = SPARC(verbose=False, freq_min=50.0, freq_max=150.0)
-    stop_at(SPARC, 'settings')
-    env, _, receiver = pekeris
-    band = uacpy.Source(depths=50.0, frequencies=[90.0, 100.0, 110.0])
-    with pytest.raises(ConfigurationError) as excinfo:
-        model.run(env, band, receiver, run_mode=RunMode.TIME_SERIES)
-    assert excinfo.value.code == 'band_knob.beside_source_band'
-    assert excinfo.value.parameter == 'freq_min'
-
-
-@pytest.mark.requires_binary
 def test_bellhop_coherent_tl_lists_all_ignored_kwargs(pekeris, stop_at):
     from uacpy.models import Bellhop
     model = Bellhop(verbose=False)
     stop_at(Bellhop, 'project')
     env, source, receiver = pekeris
     with pytest.warns(UserWarning,
-                      match='ignoring source_waveform=, sample_rate='):
+                      match='ignoring sample_rate=, output_duration='):
         with pytest.raises(StageReached):
             model.run(env, source, receiver, run_mode=RunMode.COHERENT_TL,
-                      source_waveform=np.sin(np.linspace(0, 1, 64)),
-                      sample_rate=1000.0)
+                      sample_rate=1000.0, output_duration=1.0)
 
 
 @pytest.mark.requires_binary
@@ -74,13 +56,12 @@ def test_sparc_consumes_the_waveform_kwargs(pekeris, stop_at):
     from uacpy.models import SPARC
     model = SPARC(verbose=False)
     stop_at(SPARC, 'project')
-    env, source, receiver = pekeris
+    env, _, receiver = pekeris
     with recorded_warnings() as caught:
         with pytest.raises(StageReached):
-            model.run(env, source, receiver,
+            model.run(env, uacpy.Source(depths=50.0), receiver,
                       source_waveform=np.zeros(16), sample_rate=1000.0)
-    assert not any('ignoring source_waveform=' in str(w.message)
-                   for w in caught)
+    assert not any('ignoring' in str(w.message) for w in caught)
 
 
 # (model class name, stage the run stops at after the BROADBAND warn
@@ -118,10 +99,11 @@ def test_time_series_consumes_time_axis_kwargs_no_warning(pekeris,
     from uacpy.models import Scooter
     model = Scooter(verbose=False)
     stop_at(Scooter, 'project')
-    env, source, receiver = pekeris
+    env, _, receiver = pekeris
     with recorded_warnings() as caught:
         with pytest.raises(StageReached):
-            model.run(env, source, receiver, run_mode=RunMode.TIME_SERIES,
+            model.run(env, uacpy.Source(depths=50.0), receiver,
+                      run_mode=RunMode.TIME_SERIES,
                       source_waveform=np.sin(np.linspace(0, 20, 512)),
                       sample_rate=4000.0, output_duration=0.2)
     assert not any('ignoring' in str(w.message) for w in caught)
@@ -211,12 +193,13 @@ def test_a_reduced_t_start_on_a_run_names_where_it_belongs(pekeris):
     it."""
     from uacpy.core.exceptions import ConfigurationError
     from uacpy.models import Kraken
-    env, source, receiver = pekeris
+    env, _, receiver = pekeris
     with pytest.raises(ConfigurationError,
                        match=r"t_start must be a finite time in seconds after "
                              r"emission; got 'reduced'\.") as info:
         Kraken(verbose=False).run_settings(
-            env, source, receiver, run_mode=RunMode.TIME_SERIES,
+            env, uacpy.Source(depths=50.0), receiver,
+            run_mode=RunMode.TIME_SERIES,
             source_waveform=np.ones(40), sample_rate=400.0,
             t_start='reduced')
     assert ('Field.synthesize_time_series and Field.impulse_response'

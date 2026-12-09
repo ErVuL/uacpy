@@ -46,7 +46,7 @@ def record_section():
     """
     env, source = rigid_floor_channel()
     array = uacpy.Receiver(depths=50.0, ranges=np.linspace(200.0, 1200.0, 24))
-    p = SPARC(n_time_samples=2048).run(env, source, array, output_duration=1.0)
+    p = SPARC().run(env, source, array, output_duration=1.0)
 
     section = p.at(depth=50.0)
     gained = section.replace(data=section.data * np.sqrt(section.ranges)[:, None])

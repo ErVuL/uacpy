@@ -775,7 +775,7 @@ def test_a_multi_depth_time_series_traces_each_depth_once():
     rcv = Receiver(depths=[30.0], ranges=np.array([1000.0, 2000.0]))
     fs = 4000.0
     pulse = ricker_wavelet(np.arange(-0.02, 0.02, 1.0 / fs), 200.0)
-    source = Source(depths=[10.0, 60.0], frequencies=200.0)
+    source = Source(depths=[10.0, 60.0])
     model = Bellhop(verbose=False, backend='fortran')
     launches = []
     run_engine = model._run_engine
@@ -991,7 +991,9 @@ class TestBeamPatternReachesEveryPath:
 
     def _run(self, tmp_path, run_mode, **kwargs):
         model = Bellhop(verbose=False, work_dir=tmp_path, cleanup=False)
-        src = Source(depths=50.0, frequencies=200.0,
+        src = Source(depths=50.0,
+                     frequencies=(None if run_mode == RunMode.TIME_SERIES
+                                  else 200.0),
                      beam_pattern=self.PATTERN)
         result = model.run(self._env(), src, self._rcv(),
                            run_mode=run_mode, **kwargs)
@@ -1086,7 +1088,7 @@ def test_time_series_every_range_cell_carries_energy():
     from uacpy.core.source import Source
     from uacpy.core.receiver import Receiver
     env = Environment(name='ts', bathymetry=200.0, ssp=1500.0)
-    src = Source(depths=50.0, frequencies=500.0)
+    src = Source(depths=50.0)
     rcv = Receiver(depths=np.array([100.0]),
                    ranges=np.linspace(1000., 8000., 6))
     fs = 20000.0
@@ -1474,7 +1476,7 @@ class TestIrregularGridBroadband:
     def test_time_series_collapses_the_depth_axis(self):
         env, rcv = self._fixture()
         result = Bellhop(verbose=False, grid_type='I').run(
-            env, Source(depths=25.0, frequencies=200.0), rcv,
+            env, Source(depths=25.0), rcv,
             RunMode.TIME_SERIES, source_waveform=np.hanning(64),
             sample_rate=8000.0)
         assert list(result.coords) == ['range', 'time']
@@ -1602,8 +1604,10 @@ class TestBeamTypeCapabilities:
     @pytest.mark.parametrize('beam_type,run_mode', _UNSUPPORTED)
     def test_unsupported_pairs_are_refused(self, beam_type, run_mode):
         env, src, rcv = self._fixture()
-        kw = ({'source_waveform': np.hanning(64), 'sample_rate': 8000.0}
-              if run_mode == RunMode.TIME_SERIES else {})
+        kw = {}
+        if run_mode == RunMode.TIME_SERIES:
+            src = Source(depths=src.depths)
+            kw = {'source_waveform': np.hanning(64), 'sample_rate': 8000.0}
         with pytest.raises(ConfigurationError, match='influence.f90'):
             Bellhop(verbose=False, beam_type=beam_type).run(
                 env, src, rcv, run_mode, **kw)
@@ -2149,8 +2153,10 @@ class TestBroadbandEmptyCellsAndTheOrigin:
             warnings.simplefilter('ignore')
             return Bellhop(verbose=False, launch_angles_deg=(-20.0, 20.0),
                            work_dir=tmp_path, cleanup=False).run(
-                env, Source(depths=20.0, frequencies=200.0), rcv,
-                run_mode=mode, **kw)
+                env, Source(depths=20.0,
+                            frequencies=(None if mode == RunMode.TIME_SERIES
+                                         else 200.0)),
+                rcv, run_mode=mode, **kw)
 
     @staticmethod
     def _empty_off_origin(result):
@@ -2192,7 +2198,9 @@ class TestBroadbandEmptyCellsAndTheOrigin:
         types that record arrivals still never reach ``r = 0``
         (``influence.f90:373, :419, :528``), so its column is NaN there too."""
         env = Environment(name='bb-line-r0', bathymetry=100.0, ssp=1500.0)
-        src = Source(depths=25.0, frequencies=200.0, source_type='line')
+        src = Source(depths=25.0,
+                     frequencies=None if mode == RunMode.TIME_SERIES else 200.0,
+                     source_type='line')
         rcv = Receiver(depths=np.array([50.0]),
                        ranges=np.array([0.0, 1000.0, 2000.0]))
         with warnings.catch_warnings():
@@ -2256,25 +2264,27 @@ class TestBroadbandRestoresRequestedDepthAxis:
         assert np.isfinite(np.asarray(H.data)[0]).all()
 
     def test_time_series_masks_and_stamps_the_derived_band(self):
-        env, src, rcv = self._rig()
+        env, _, rcv = self._rig()
         fs = 2000.0
         t = np.arange(0, 0.05, 1 / fs)
         wf = np.sin(2 * np.pi * 200.0 * t) * np.hanning(t.size)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             ts = Bellhop(verbose=False).run(
-                env, src, rcv, run_mode=RunMode.TIME_SERIES,
+                env, Source(depths=25.0), rcv, run_mode=RunMode.TIME_SERIES,
                 source_waveform=wf, sample_rate=fs)
         np.testing.assert_array_equal(np.asarray(ts.coords['depth']),
                                       [50.0, 150.0])
         assert np.isnan(np.asarray(ts.data)[1]).all()
         assert np.isfinite(np.asarray(ts.data)[0]).all()
         # The frequency stamp is the waveform-derived band, like the
-        # IFFT-based engines'; fc stays on metadata['fc'].
+        # IFFT-based engines'; the rays are traced at its centre, stamped on
+        # metadata['fc'].
         freqs = np.atleast_1d(np.asarray(ts.frequencies, dtype=float))
         assert freqs.size > 1
         assert freqs[0] < 200.0 < freqs[-1]
-        assert ts.metadata['fc'] == 200.0
+        assert ts.metadata['fc'] == pytest.approx(
+            0.5 * (freqs[0] + freqs[-1]))
 
 
 class TestAutoBounceTriggersOnLayeringOnly:
@@ -3382,7 +3392,7 @@ class TestRayCentredBeamsFillEveryRequestedRangeColumn:
         receiver = Receiver(depths=[30.0, 60.0],
                             ranges=first_range + 100.0 * np.arange(5))
         band = (np.array([180.0, 200.0, 220.0])
-                if mode == RunMode.BROADBAND else 200.0)
+                if mode == RunMode.BROADBAND else None)
         call = ({} if mode == RunMode.BROADBAND else
                 dict(source_waveform=np.hanning(64) * np.sin(
                     2 * np.pi * 200.0 * np.arange(64) / 2000.0),
@@ -3531,7 +3541,7 @@ class TestEigenraysDeclareWhatTheirBeamTypeCannotDeliver:
 class TestTheTimeSeriesEchoNoticeIsSaidOnce:
     def test_a_window_that_drops_every_echo_is_reported_once_as_all(self):
         env = uacpy.Environment(name='once', bathymetry=300.0, ssp=1500.0)
-        source = Source(depths=150.0, frequencies=2e3)
+        source = Source(depths=150.0)
         receiver = Receiver(depths=[150.0], ranges=[1000.0])
         fs = 8e3
         t = np.arange(int(0.005 * fs)) / fs
@@ -3878,17 +3888,19 @@ class TestBroadbandOverALayeredBottomWarnsOfTheFcTable:
     a half-space bottom, or auto_bounce=False, takes no BOUNCE table."""
 
     def _warnings(self, env, auto_bounce=True, run_mode=RunMode.BROADBAND):
-        # run_settings says what run would, and launches nothing.
-        model = Bellhop(verbose=False, auto_bounce=auto_bounce)
+        # run_settings says what run would, and launches nothing. The
+        # TIME_SERIES carrier is pinned at the BROADBAND Source's 500 Hz.
+        time_series = run_mode == RunMode.TIME_SERIES
+        model = Bellhop(verbose=False, auto_bounce=auto_bounce,
+                        carrier_frequency=500.0 if time_series else None)
         with recorded_warnings() as caught:
             model.run_settings(
-                env, Source(depths=[10.0], frequencies=500.0),
+                env, Source(depths=[10.0],
+                            frequencies=None if time_series else 500.0),
                 Receiver(depths=[30.0], ranges=[500.0]),
                 run_mode,
-                source_waveform=(np.hanning(64) if run_mode
-                                 == RunMode.TIME_SERIES else None),
-                sample_rate=(8000.0 if run_mode == RunMode.TIME_SERIES
-                             else None))
+                source_waveform=np.hanning(64) if time_series else None,
+                sample_rate=8000.0 if time_series else None)
         return [str(w.message) for w in caught
                 if 'BOUNCE reflection table' in str(w.message)]
 
@@ -4178,8 +4190,10 @@ class TestPairedReceiverUnderTheSeabedHasNoTrace:
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             return Bellhop(verbose=False, grid_type='I', n_beams=300).run(
-                env, Source(depths=10.0, frequencies=500.0), rcv, run_mode,
-                **kw)
+                env, Source(depths=10.0,
+                            frequencies=(None if run_mode == RunMode.TIME_SERIES
+                                         else 500.0)),
+                rcv, run_mode, **kw)
 
     def test_time_series_is_no_data_where_tl_is(self):
         tl = self._run(RunMode.COHERENT_TL)
@@ -4208,7 +4222,7 @@ class TestEveryEngineOpensItsRecordWhereAsked:
         wf = np.hanning(t.size) * np.sin(2 * np.pi * 2e3 * t)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            return model.run(env, Source(depths=150.0, frequencies=2e3),
+            return model.run(env, Source(depths=150.0),
                              Receiver(depths=[150.0], ranges=[1000.0]),
                              run_mode=RunMode.TIME_SERIES, source_waveform=wf,
                              sample_rate=fs, **kw)
@@ -5206,7 +5220,7 @@ class TestSeparableAbsorptionScalesExactlyAcrossTheBand:
                 traces.append(np.asarray(Bellhop(
                     verbose=False, backend='fortran', launch_angles_deg=(-10, 10),
                     n_beams=401).run(
-                        env, Source(depths=2500.0, frequencies=40000.0),
+                        env, Source(depths=2500.0),
                         Receiver(depths=[2500.0], ranges=[1000.0]),
                         run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
                         sample_rate=fs, output_duration=0.02).data,
@@ -5349,21 +5363,3 @@ def test_a_band_is_traced_at_its_carrier_frequency(tmp_path):
         Bellhop(carrier_frequency=0.0)
     assert excinfo.value.code == 'knob.not_positive'
     assert excinfo.value.parameter == 'carrier_frequency'
-
-
-def test_a_time_series_on_a_source_band_says_it_gives_no_grid():
-    """Bellhop synthesises p(t) by delay-and-sum from one trace, so a Source
-    band gives it no synthesis grid, which one FallbackWarning says."""
-    from uacpy.core.exceptions import FallbackWarning
-    env = Environment(bathymetry=100.0, ssp=1500.0,
-                      bottom=BoundaryProperties(
-                          acoustic_type='half-space', sound_speed=1700.0,
-                          density=1.8, attenuation=0.5))
-    band = Source(depths=30.0, frequencies=np.arange(800.0, 1201.0, 20.0))
-    rcv = Receiver(depths=[50.0], ranges=[1000.0])
-    fs = 8000.0
-    pulse = np.hanning(64) * np.sin(2 * np.pi * 1000.0 * np.arange(64) / fs)
-    with pytest.warns(FallbackWarning, match='21 frequencies give it no '
-                                             'synthesis grid'):
-        Bellhop().run_settings(env, band, rcv, RunMode.TIME_SERIES,
-                               source_waveform=pulse, sample_rate=fs)

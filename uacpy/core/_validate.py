@@ -233,7 +233,7 @@ def require_whole_count(value, who: str, name: str, unit: str) -> int:
 
 def knob_in_label(label: str) -> Optional[str]:
     """The knob a label such as ``'SPARC: rmax_factor'``,
-    ``'OASP: freq_max (Hz)'`` or ``'Kraken: n_mesh (each count)'`` names —
+    ``'OASP: c_low (m/s)'`` or ``'Kraken: n_mesh (each count)'`` names —
     what stands between the ``'<engine>: '`` prefix and a ``' (…)'`` suffix
     (a unit, or a qualifier such as one entry of a per-medium sequence) when
     that is one identifier — else ``None``: the ``parameter`` of a knob
@@ -447,6 +447,22 @@ def require_frequency_bins(values, label: str, *, who: str) -> None:
             remediation="Pass each frequency once "
                         "(np.unique(frequencies) keeps them sorted).",
             code='frequencies.duplicated')
+
+
+def require_source_frequencies(source, who: str) -> np.ndarray:
+    """The frequencies (Hz) of ``source``, a
+    :class:`~uacpy.core.source.Source`, as a float64 1-D array, for a
+    reader outside a run that needs them (``who``): a Source without
+    frequencies is refused. Only a TIME_SERIES run takes one, whose band
+    the source waveform states."""
+    if source.frequencies is None:
+        raise ConfigurationError(
+            f"{who} needs the Source's frequencies, and this Source lists "
+            f"none: a Source without frequencies is the one a TIME_SERIES "
+            f"run takes beside a source waveform, which states the band.",
+            remediation="Pass Source(depths=..., frequencies=...).",
+            code='source.no_frequencies', parameter='frequencies')
+    return np.atleast_1d(np.asarray(source.frequencies, dtype=float))
 
 
 #: m/s below which a sound speed reads as km/s: the slowest medium a model

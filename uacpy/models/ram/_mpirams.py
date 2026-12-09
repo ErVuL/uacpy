@@ -740,10 +740,9 @@ def resolve_mpirams_band(env, source, receiver, *,
     freq, Q_bb, T_bb = resolve_broadband_grid(source, log=log)
     if Q_bb is None:
         # mpiramS's own rule: its loop marches the (fc, Q, T) sweep, bins
-        # at fc + m/T (peramx.f90:353-379). A TIME_SERIES band off one
-        # ladder was refused for its synthesis before this
-        # (models._band.refuse_a_band_not_uniform_ascending), so the run
-        # here is BROADBAND.
+        # at fc + m/T (peramx.f90:353-379). A TIME_SERIES band is the
+        # uniform grid the source waveform implies
+        # (models._band.time_series_band), so the run here is BROADBAND.
         spacings = np.diff(np.atleast_1d(
             np.asarray(source.frequencies, dtype=float)))
         raise ConfigurationError(

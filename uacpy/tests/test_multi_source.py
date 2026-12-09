@@ -335,7 +335,9 @@ def test_a_weight_the_declared_output_cannot_take_is_refused_before_a_launch(
                         lambda self, *a, **k: launched.append(1))
     kw = ({'source_waveform': np.hanning(40), 'sample_rate': 400.0}
           if mode == RunMode.TIME_SERIES else {})
-    source = uacpy.Source(depths=depths, frequencies=F0, weights=weights)
+    # A waveform states the band of a TIME_SERIES run on its own.
+    band = None if mode == RunMode.TIME_SERIES else F0
+    source = uacpy.Source(depths=depths, frequencies=band, weights=weights)
     for call in ('validate_inputs', 'run_settings', 'run'):
         with pytest.raises(ConfigurationError, match=match):
             getattr(cls(verbose=False), call)(
@@ -343,8 +345,7 @@ def test_a_weight_the_declared_output_cannot_take_is_refused_before_a_launch(
     assert launched == []
     if mode == RunMode.TIME_SERIES:
         cls(verbose=False).validate_inputs(
-            _env(), uacpy.Source(depths=depths, frequencies=F0,
-                                 weights=[-2.0] * len(depths)),
+            _env(), uacpy.Source(depths=depths, weights=[-2.0] * len(depths)),
             _receiver(), run_mode=mode, **kw)
 
 
@@ -702,8 +703,7 @@ def test_a_time_series_run_over_two_depths_returns_real_traces_per_depth():
     t = np.arange(n) / fs
     waveform = np.sin(2 * np.pi * F0 * t) * np.hanning(n)
     stack = _scooter().run(
-        env, uacpy.Source(depths=[30.0, 70.0],
-                          frequencies=np.linspace(60.0, 140.0, 17)), receiver,
+        env, uacpy.Source(depths=[30.0, 70.0]), receiver,
         run_mode=RunMode.TIME_SERIES,
         source_waveform=waveform, sample_rate=fs,
     )
@@ -723,10 +723,10 @@ def test_a_bellhop_time_series_pair_shares_one_padded_time_axis():
     and the longer plane is the single run untouched."""
     env, receiver, waveform, fs = _bellhop_time_series_setup()
     model = _bellhop()
-    stack = model.run(env, uacpy.Source(depths=[30.0, 70.0], frequencies=F0),
+    stack = model.run(env, uacpy.Source(depths=[30.0, 70.0]),
                       receiver, run_mode=RunMode.TIME_SERIES,
                       source_waveform=waveform, sample_rate=fs)
-    singles = [model.run(env, uacpy.Source(depths=z, frequencies=F0),
+    singles = [model.run(env, uacpy.Source(depths=z),
                          receiver, run_mode=RunMode.TIME_SERIES,
                          source_waveform=waveform, sample_rate=fs)
                for z in (30.0, 70.0)]
@@ -760,7 +760,7 @@ def test_a_window_that_ends_before_the_first_echo_names_its_arrival():
     echoes raises no window notice."""
     env, receiver, waveform, fs = _bellhop_time_series_setup()
     model = _bellhop()
-    source = uacpy.Source(depths=30.0, frequencies=F0)
+    source = uacpy.Source(depths=30.0)
     with pytest.warns(UserWarning,
                       match=r'\[0, 1\] s window.*earliest echo arrives at '
                             r'1\.3\d* s') as record:
@@ -784,12 +784,10 @@ def test_a_window_that_ends_before_the_first_echo_names_its_arrival():
 def test_a_complex_weight_on_a_time_domain_run_is_refused():
     env, receiver, waveform, fs = _bellhop_time_series_setup()
     with pytest.raises(ConfigurationError, match='complex weight cannot'):
-        _bellhop().run(env, uacpy.Source(depths=30.0, frequencies=F0,
-                                         weights=1j),
+        _bellhop().run(env, uacpy.Source(depths=30.0, weights=1j),
                        receiver, run_mode=RunMode.TIME_SERIES,
                        source_waveform=waveform, sample_rate=fs)
-    real = _bellhop().run(env, uacpy.Source(depths=30.0, frequencies=F0,
-                                            weights=-2.0),
+    real = _bellhop().run(env, uacpy.Source(depths=30.0, weights=-2.0),
                           receiver, run_mode=RunMode.TIME_SERIES,
                           source_waveform=waveform, sample_rate=fs)
     assert not real.is_complex
@@ -1594,28 +1592,26 @@ def test_a_bellhop_time_series_whose_depths_open_apart_runs_every_depth_at_one_s
     t = np.arange(100) / fs
     waveform = np.hanning(t.size) * np.sin(2 * np.pi * 200.0 * t)
     model = _bellhop()
-    starts = [model.run(env, uacpy.Source(depths=z, frequencies=200.0),
+    starts = [model.run(env, uacpy.Source(depths=z),
                         receiver, run_mode=RunMode.TIME_SERIES,
                         source_waveform=waveform,
                         sample_rate=fs).coords['time'][0]
               for z in (20.0, 70.0)]
     assert starts[0] != starts[1], "the depths no longer open apart"
-    field = model.run(env, uacpy.Source(depths=[20.0, 70.0],
-                                        frequencies=200.0),
+    field = model.run(env, uacpy.Source(depths=[20.0, 70.0]),
                       receiver, run_mode=RunMode.TIME_SERIES,
                       source_waveform=waveform, sample_rate=fs)
     t0 = min(starts)
     assert field.coords['time'][0] == t0
     assert any('t_start' in note for note in field.run_settings.notes)
     for plane, z in zip(field.data, (20.0, 70.0)):
-        single = model.run(env, uacpy.Source(depths=z, frequencies=200.0),
+        single = model.run(env, uacpy.Source(depths=z),
                            receiver, run_mode=RunMode.TIME_SERIES,
                            source_waveform=waveform, sample_rate=fs,
                            t_start=t0)
         n = single.coords['time'].size
         np.testing.assert_array_equal(plane[..., :n], single.data)
-    pinned = model.run(env, uacpy.Source(depths=[20.0, 70.0],
-                                         frequencies=200.0),
+    pinned = model.run(env, uacpy.Source(depths=[20.0, 70.0]),
                        receiver, run_mode=RunMode.TIME_SERIES,
                        source_waveform=waveform, sample_rate=fs,
                        t_start=0.5)

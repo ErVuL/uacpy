@@ -14,8 +14,7 @@ from uacpy.models._launch import (
     BinarySearch, Launch, openmp_thread_env, require_output, run_launch,
 )
 from uacpy.core._warn_frames import USER_FRAME_SKIP
-from uacpy.models._band import (
-    BAND_MODES, BandResolution, broadband_band)
+from uacpy.models._band import BAND_MODES
 from uacpy.models._notices import give_notice
 from uacpy.models._projection import ssp_from_the_surface
 from uacpy.core._validate import whole_count
@@ -564,19 +563,6 @@ class RAM(PropagationModel):
 
     # ── stages 1-2: the environment ─────────────────────────────────────
 
-    def _requested_frequencies(self, mode, source, time):
-        """The frequencies a RAM band run is asked for (Hz): the shared rule
-        (a multi-frequency Source, the grid a TIME_SERIES pulse implies, a
-        lone ``fc`` expanded to the default band every engine shares), and
-        on a TIME_SERIES run whose pulse is too short to imply a grid, the
-        band BROADBAND runs (:func:`~uacpy.models._band.broadband_band`).
-        RAM marches it as an ``(fc, Q, T)`` sweep derived from it
-        (:func:`_band.resolve_broadband_grid`), trimmed back to its bins."""
-        band = super()._requested_frequencies(mode, source, time)
-        if mode != RunMode.TIME_SERIES or band.frequencies is not None:
-            return band
-        return BandResolution(broadband_band(source).frequencies, band.notice)
-
     def _project_environment(self, env: Environment, *,
                              request=None) -> Environment:
         """The sea surface made pressure-release
@@ -917,9 +903,7 @@ class RAM(PropagationModel):
                     else self._assemble_collins)
         field = assemble(inputs, raw)
         if settings.run_mode == RunMode.TIME_SERIES:
-            field = finish_broadband(
-                self.model_name, field, settings,
-                record_knob=self._record_knob())
+            field = finish_broadband(self.model_name, field, settings)
         return field
 
     # ── the backend families' steps ─────────────────────────────────────

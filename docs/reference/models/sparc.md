@@ -27,7 +27,7 @@ env = uacpy.Environment(
 source = uacpy.Source(depths=25.0, frequencies=100.0)
 
 array = uacpy.Receiver(depths=50.0, ranges=np.linspace(200.0, 1200.0, 24))
-p = SPARC(n_time_samples=2048).run(env, source, array, output_duration=1.0)
+p = SPARC().run(env, source, array, output_duration=1.0)
 
 section = p.at(depth=50.0)
 gained = section.replace(data=section.data * np.sqrt(section.ranges)[:, None])
@@ -88,9 +88,16 @@ and $\Delta k = 2\pi/\mathrm{RMax}$ [1, §8.3.2].
 - **The record is an estimate.** A rigid floor rings long after the window
   ends; a trace still within 20 dB of its peak over the last 10 % warns,
   and a spectrum read from it depends on the window (2.9 dB median between
-  0.8 s and 2.4 s records). Set `run(output_duration=)`. The output rate is
-  $(n_{time} - 1)/t_{max}$ whatever the waveform's `sample_rate`, and
-  `march_start` moves no output time; `run(t_start=)` is not read.
+  0.8 s and 2.4 s records). Set `run(output_duration=)`. The output step is
+  $t_{max}/(n - 1)$, $n = \lfloor 8 f_{max} t_{max} \rfloor + 2$, whatever
+  the waveform's `sample_rate`, and `march_start` moves no output time;
+  `run(t_start=)` is not read.
+- **The band is stated once.** A canned pulse marches the band its Source
+  lists, from its lowest to its highest frequency, or on one frequency the
+  pulse's own support; a `source_waveform=`, beside a Source without
+  frequencies, the band its spectrum implies. The deck frequency, on which a
+  canned pulse is built, is that one frequency or the band's centre unless
+  `carrier_frequency=` is set.
 - **Cost grows as $f_{max}^3$** (the wavenumbers, each one's Courant steps
   and the mesh): 0.92 s at 160 Hz, 208.6 s at 991 Hz. `'R'` launches once
   per receiver depth and `'D'` once per range, `timeout` applying to each.
@@ -98,8 +105,8 @@ and $\Delta k = 2\pi/\mathrm{RMax}$ [1, §8.3.2].
   $k\,c_{high}/2\pi$ (`sparc.f90:398`), and `tslib/bandpassc.f90:16` indexes
   that edge as a 4-byte INTEGER that overflows at 1e9 on a long series,
   silencing the source; such a deck is refused.
-- **The mesh is sized at `freq_max`**, since `sparc.f90` never rescales it
-  with frequency. Off the explicit scheme stability depends on the step:
+- **The mesh is sized at the band's top**, since `sparc.f90` never rescales
+  it with frequency. Off the explicit scheme stability depends on the step:
   `consistent_mass=1` came back non-finite at `courant_factor=0.6` and
   finite at 0.57.
 - **A trace has no particle velocity.** `Field.particle_velocity` refuses a

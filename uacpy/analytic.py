@@ -50,7 +50,8 @@ from uacpy.core.acoustics.modal import (SAMPLES_PER_VERTICAL_WAVELENGTH,
                                         modal_field)
 from uacpy.core.constants import DEFAULT_SOUND_SPEED
 from uacpy.core.exceptions import ConfigurationError, ValidityWarning
-from uacpy.core._validate import require_positive_finite_scalar
+from uacpy.core._validate import (require_positive_finite_scalar,
+                                  require_source_frequencies)
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.results import Field, MediaTable, Modes, PhaseReference
 from uacpy.core.results._superposition import _stack_fields
@@ -76,6 +77,7 @@ _MODE_BLOCK_ELEMENTS = 2 ** 22
 
 
 def _check_source(source, who):
+    require_source_frequencies(source, who)
     if getattr(source, 'source_type', 'point') != 'point':
         raise ConfigurationError(
             f"{who}: the closed form is a point source; got "
@@ -193,7 +195,7 @@ def free_field(source, receiver, *, sound_speed=DEFAULT_SOUND_SPEED):
     ------
     ConfigurationError
         ``value.not_a_number``, ``value.not_finite``, ``value.not_positive``
-        (``sound_speed``); without a code, a source that is not a point source, carries a ``beam_pattern`` or weights other than 1.
+        (``sound_speed``), ``source.no_frequencies``; without a code, a source that is not a point source, carries a ``beam_pattern`` or weights other than 1.
 
     See Also
     --------
@@ -247,7 +249,7 @@ def lloyd_mirror(source, receiver, *, sound_speed=DEFAULT_SOUND_SPEED):
     ------
     ConfigurationError
         ``value.not_a_number``, ``value.not_finite``, ``value.not_positive``
-        (``sound_speed``); without a code, a source that is not a point source, carries a ``beam_pattern`` or weights other than 1.
+        (``sound_speed``), ``source.no_frequencies``; without a code, a source that is not a point source, carries a ``beam_pattern`` or weights other than 1.
 
     See Also
     --------
@@ -306,7 +308,7 @@ def ideal_waveguide(env, source, receiver):
     Raises
     ------
     ConfigurationError
-        Without a code: an environment the closed form does not describe
+        ``source.no_frequencies``. Without a code: an environment the closed form does not describe
         (range-dependent, not isovelocity, a surface other than vacuum, an absorption, altimetry, a non-zero roughness, a bottom other than rigid or vacuum, sediment layers), a
         source outside the water column, a source that is not a point source, carries a ``beam_pattern`` or weights other than 1.
 
@@ -513,7 +515,7 @@ def pekeris(env, source, receiver):
     Raises
     ------
     ConfigurationError
-        Without a code: an environment the closed form does not describe (range-dependent, not isovelocity, a surface other than vacuum, an absorption, altimetry, a non-zero roughness; a bottom other than a fluid half-space, layered or elastic, with an attenuation, or not faster than the water), a source outside the water
+        ``source.no_frequencies``. Without a code: an environment the closed form does not describe (range-dependent, not isovelocity, a surface other than vacuum, an absorption, altimetry, a non-zero roughness; a bottom other than a fluid half-space, layered or elastic, with an attenuation, or not faster than the water), a source outside the water
         column, a source that is not a point source, carries a ``beam_pattern`` or weights other than 1.
 
     See Also

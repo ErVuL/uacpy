@@ -1063,16 +1063,7 @@ class Kraken(PropagationModel):
         notices.append(partition_notice)
 
         if mode in BAND_MODES:
-            frequencies = settings.frequencies
-            if frequencies is None:
-                raise ConfigurationError(
-                    f"Kraken.run(run_mode={mode.name}): the source pulse "
-                    f"implies no frequency grid (it needs at least two "
-                    f"samples).",
-                    remediation="Pass a Source listing the frequencies to "
-                                "set the grid, or a source_waveform of two "
-                                "samples or more.")
-            frequencies = np.asarray(frequencies, dtype=float)
+            frequencies = np.asarray(settings.frequencies, dtype=float)
             self._log(f"Broadband: {len(frequencies)} frequencies, "
                       f"{frequencies[0]:.1f}-{frequencies[-1]:.1f} Hz")
             if env.is_range_dependent:

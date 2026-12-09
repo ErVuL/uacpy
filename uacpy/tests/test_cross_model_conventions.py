@@ -106,7 +106,7 @@ def sparc_field():
     rigid = Environment(name='conventions-rigid-floor', bathymetry=env.depth,
                         ssp=env.ssp,
                         bottom=BoundaryProperties(acoustic_type='rigid'))
-    return _run_quietly(lambda: SPARC(verbose=False, n_time_samples=256).run(
+    return _run_quietly(lambda: SPARC(verbose=False).run(
         rigid, Source(depths=50.0, frequencies=SPARC_FREQ), _receiver(),
         run_mode=RunMode.TIME_SERIES))
 

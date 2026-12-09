@@ -9,7 +9,6 @@ import functools
 import inspect
 import numbers
 import typing
-from typing import Optional
 
 import numpy as np
 
@@ -115,30 +114,6 @@ def non_negative_finite(name: str, value, *, optional: bool = False) -> None:
     if number < 0:
         raise ConfigurationError(refusal, code='knob.negative',
                                  parameter=knob_in_label(name))
-
-
-def band_edges(model_name: str, freq_min, freq_max, *, why: str,
-               unset_freq_min: Optional[float] = None) -> None:
-    """Refuse the pinned edges (Hz) of a band engine ``model_name`` writes
-    into its deck: a ``freq_min`` that is not a finite frequency of at least
-    0 (:func:`non_negative_finite`; 0 is a band's low edge), a ``freq_max``
-    that is not positive and finite (:func:`positive_finite`), and a
-    ``freq_min`` that is not below ``freq_max``. ``None`` passes: the edge
-    is unset. ``unset_freq_min`` is the low edge the deck carries when
-    ``freq_min`` is unset, held to a pinned ``freq_max`` too; ``why`` is the
-    engine's sentence on where its deck carries the pair, given without its
-    final stop."""
-    non_negative_finite(f'{model_name}: freq_min (Hz)', freq_min,
-                        optional=True)
-    positive_finite(f'{model_name}: freq_max (Hz)', freq_max, optional=True)
-    low = unset_freq_min if freq_min is None else freq_min
-    if low is not None and freq_max is not None and low >= freq_max:
-        raise ConfigurationError(
-            f"{model_name}: freq_min={low:g} Hz is not below "
-            f"freq_max={freq_max:g} Hz. {why}.",
-            remediation="Pass the low edge as freq_min and the high edge "
-                        "as freq_max.",
-            code='freq_min.not_below_freq_max', parameter='freq_min')
 
 
 def read_numeric_knobs(cls, args, kwargs):

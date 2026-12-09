@@ -17,7 +17,8 @@ from uacpy.core.deck_limits import (
 )
 from uacpy.core._validate import (
     require_frequency_bins, require_non_negative, require_real_array,
-    require_real_scalar, require_strictly_increasing,
+    require_real_scalar, require_source_frequencies,
+    require_strictly_increasing,
 )
 from uacpy.core._carrier import (
     DeepCopyMixin, RevalidateOnAssignMixin, carrier,
@@ -44,23 +45,26 @@ VALID_SOURCE_TYPES: frozenset = frozenset({'point', 'line', 'scaled'})
 # so ``inspect.signature`` / ``help()`` say what the block below says.
 @carrier(eq=False, init_annotations=dict(
     depths=Union[float, List[float], np.ndarray],
-    frequencies=Union[float, List[float], np.ndarray],
+    frequencies=Optional[Union[float, List[float], np.ndarray]],
     weights=Optional[Union[complex, List[complex], np.ndarray]],
     source_level_dB=Optional[float],
 ))
 class Source(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     """Acoustic sources at one or more depths, and the frequencies of the run.
 
-    Every depth holds a source of the same geometry and beam pattern.
-    ``frequencies`` is the only place a run's frequencies are given.
+    Every depth holds a source of the same geometry and beam pattern. A run
+    states its band once: the Source's ``frequencies``, or the source waveform
+    of a ``TIME_SERIES`` run beside a Source that lists none.
 
     Parameters
     ----------
     depths : float or array_like
         Source depths, m, positive down from the surface, strictly increasing.
-    frequencies : float or array_like
+    frequencies : float or array_like, optional
         Frequencies, Hz, positive, each once, in any order: one for a
-        single-frequency mode, several for a band.
+        single-frequency mode, several for a band. Default is None: the band a
+        ``TIME_SERIES`` run's ``source_waveform`` implies; refused elsewhere
+        (``source.no_frequencies``).
     source_type : {'point', 'line', 'scaled'}, optional
         A point (spherical spreading), an infinite coherent line (cylindrical),
         or a point without the cylindrical spreading factor; an engine's
@@ -80,8 +84,10 @@ class Source(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 
     Attributes
     ----------
-    depths, frequencies : ndarray
-        The axes as float64 arrays.
+    depths : ndarray
+        The depths as a float64 array.
+    frequencies : ndarray or None
+        The frequencies as a float64 array, None when the Source lists none.
     beam_pattern : ndarray, Path or None
         The ``(N, 2)`` table, a ``BeamPatternTable``'s included, or the path.
     weights : ndarray
@@ -114,10 +120,12 @@ class Source(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     >>> band = uacpy.Source(depths=50.0, frequencies=[90.0, 100.0, 110.0])
     >>> band.frequencies.tolist()
     [90.0, 100.0, 110.0]
+    >>> uacpy.Source(depths=50.0).n_frequencies
+    0
     """
 
     depths: np.ndarray
-    frequencies: np.ndarray
+    frequencies: Optional[np.ndarray] = None
     source_type: str = 'point'
     beam_pattern: Optional[Union[np.ndarray, str, Path]] = None
     weights: Optional[Union[complex, List[complex], np.ndarray]] = None
@@ -128,8 +136,10 @@ class Source(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     _XARRAY_FIELDS = {'depth': 'depths', 'frequency': 'frequencies'}
 
     def _coords(self):
-        return {'depth': (self.depths, 'm'),
-                'frequency': (self.frequencies, 'Hz')}
+        # A Source without frequencies has no frequency coordinate.
+        coords = {'depth': (self.depths, 'm'),
+                  'frequency': (self.frequencies, 'Hz')}
+        return {name: c for name, c in coords.items() if c[0] is not None}
 
     if TYPE_CHECKING:
         # The two roles of a dataclass field annotation, separated: the
@@ -144,7 +154,8 @@ class Source(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         def __init__(
             self,
             depths: Union[float, List[float], np.ndarray],
-            frequencies: Union[float, List[float], np.ndarray],
+            frequencies: Optional[Union[float, List[float],
+                                        np.ndarray]] = None,
             source_type: str = 'point',
             beam_pattern: Optional[Union[np.ndarray, str, Path]] = None,
             weights: Optional[Union[complex, List[complex],
@@ -162,10 +173,13 @@ class Source(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         object.__setattr__(self, 'depths', np.atleast_1d(require_real_array(
             self.depths, "source depths",
             hint="metres, positive down from surface")))
-        object.__setattr__(self, 'frequencies', np.atleast_1d(
-            require_real_array(self.frequencies, "source frequencies",
-                               hint="Hz")))
-        for name in ('depths', 'frequencies'):
+        axes = ('depths',)
+        if self.frequencies is not None:
+            object.__setattr__(self, 'frequencies', np.atleast_1d(
+                require_real_array(self.frequencies, "source frequencies",
+                                   hint="Hz")))
+            axes += ('frequencies',)
+        for name in axes:
             shape = getattr(self, name).shape
             if len(shape) != 1:
                 raise ConfigurationError(
@@ -176,9 +190,12 @@ class Source(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
             raise ConfigurationError(
                 "Source requires at least one depth; got an empty array."
             )
-        if self.frequencies.size == 0:
+        if self.frequencies is not None and self.frequencies.size == 0:
             raise ConfigurationError(
-                "Source requires at least one frequency; got an empty array."
+                "Source requires at least one frequency; got an empty array.",
+                remediation="Leave frequencies unset (None) for a "
+                            "TIME_SERIES run whose source_waveform states "
+                            "the band."
             )
 
         require_non_negative(
@@ -189,8 +206,9 @@ class Source(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         # depth, so a defined order keeps result rows unambiguous across models.
         require_strictly_increasing(self.depths, "source depths",
                                     min_step=DECK_DEPTH_RESOLUTION)
-        require_frequency_bins(self.frequencies, "source frequencies",
-                               who="Source: frequencies")
+        if self.frequencies is not None:
+            require_frequency_bins(self.frequencies, "source frequencies",
+                                   who="Source: frequencies")
 
         if self.source_type not in VALID_SOURCE_TYPES:
             raise ConfigurationError(
@@ -363,19 +381,22 @@ class Source(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
         Raises
         ------
         ConfigurationError
-            Without a code: no ``frequency`` for a source with several; a
+            ``source.no_frequencies``: no ``frequency`` for a source that lists
+            none. Without a code: no ``frequency`` for a source with several; a
             ``frequency`` or ``sound_speed`` not positive and finite.
         """
         angles = np.atleast_1d(np.asarray(angles_deg, dtype=float))
         if frequency is None:
-            if self.frequencies.size != 1:
+            frequencies = require_source_frequencies(
+                self, "Source.array_factor without frequency=")
+            if frequencies.size != 1:
                 raise ConfigurationError(
                     f"Source.array_factor: this source carries "
-                    f"{self.frequencies.size} frequencies, so the one the "
+                    f"{frequencies.size} frequencies, so the one the "
                     f"factor is formed at has to be named: "
                     f"array_factor(angles, frequency=...)."
                 )
-            frequency = float(self.frequencies[0])
+            frequency = float(frequencies[0])
         frequency = float(frequency)
         if not (np.isfinite(frequency) and frequency > 0.0):
             raise ConfigurationError(
@@ -482,13 +503,15 @@ class Source(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 
     @property
     def n_frequencies(self) -> int:
-        """Number of frequencies.
+        """Number of frequencies, 0 for a Source that lists none.
         """
-        return len(self.frequencies)
+        return 0 if self.frequencies is None else len(self.frequencies)
 
     def __repr__(self) -> str:
         bits = [axis(self.depths, 'depths', 'm'),
-                axis(self.frequencies, 'frequencies', 'Hz'), self.source_type]
+                ('no frequencies' if self.frequencies is None
+                 else axis(self.frequencies, 'frequencies', 'Hz')),
+                self.source_type]
         if not self.has_unit_weights:
             bits.append(axis(self.weights, 'weights'))
         if isinstance(self.beam_pattern, Path):

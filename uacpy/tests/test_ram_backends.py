@@ -2838,7 +2838,7 @@ class TestRamStampsCMax:
         fs, n = 2000.0, 256
         t = np.arange(n) / fs
         waveform = np.sin(2 * np.pi * 100.0 * t) * np.hanning(n)
-        src = Source(depths=50.0, frequencies=np.linspace(60.0, 140.0, 17))
+        src = Source(depths=50.0)
         rcv = Receiver(depths=np.array([75.0]), ranges=np.array([40000.0]))
         with recorded_warnings() as caught:
             result = RAM(verbose=False, dr=50.0, dz=2.0).run(

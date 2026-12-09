@@ -110,6 +110,14 @@ window: `n_wavenumbers`, `c_low`, `c_high`. Range dependence is collapsed.
   2000 m/s moved the reverberation 30.15 dB on one `.rhs`; lowering it to
   900 m/s changed nothing, since REVINT bounds its own reads of the mean
   field's wavenumbers (`oassun26.f:744-748`). Leave it to the mean field.
+- **OASP and OASSP sweep one FFT ladder.** The band a run asks for, a
+  Source's frequencies on `BROADBAND` or the waveform's band on
+  `TIME_SERIES`, sets its edges, and `NX` is the power of two whose bins are
+  as fine as its step (on `TIME_SERIES` one over the record); one frequency
+  on `BROADBAND` sweeps up to 2.5 `fc` in 2047 bins (`NX` = 4096). An `NX`
+  past 131 072 (`oases/src/compar.f:37-38`) is refused
+  (`time_samples.above_bound`): list fewer frequencies, or shorten
+  `output_duration`.
 - **OASSP holds at most 4096 wavenumbers**; a run predicted past it is
   refused before `oassp2` starts. For a point Source
   `realization` also sets the Fourier order `k/2` (`unoassp30.f:171`),

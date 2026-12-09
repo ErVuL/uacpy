@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import uacpy
 import warnings
+from typing import Optional
 from uacpy.core.boundary import BoundaryProperties
 from uacpy.core.deck_limits import SBP_ANGLE_RESOLUTION_DEG
 from uacpy.core.exceptions import ConfigurationError
@@ -40,6 +41,18 @@ class TestSource:
         output rows indexed by source depth stay unambiguous across models."""
         with pytest.raises(ConfigurationError, match="strictly increasing"):
             uacpy.Source(depths=[30.0, 10.0, 20.0], frequencies=100.0)
+
+    def test_a_source_without_frequencies_leaves_its_band_to_the_run(self):
+        """``frequencies`` left unset is ``None``: the band of a TIME_SERIES
+        run's waveform; a read of the Source's own frequency outside a run
+        is refused."""
+        source = uacpy.Source(depths=[10.0, 20.0])
+        assert source.frequencies is None
+        assert source.n_frequencies == 0
+        assert uacpy.Source.from_dict(source.to_dict()).frequencies is None
+        with pytest.raises(ConfigurationError) as excinfo:
+            source.array_factor([0.0])
+        assert excinfo.value.code == 'source.no_frequencies'
 
 
 @pytest.mark.parametrize("ctor,kwargs", [
@@ -235,8 +248,8 @@ _SPLIT_ANNOTATION_FIELDS = [
     (Source, 'depths', np.ndarray,
      'Union[float, List[float], np.ndarray]',
      dict(depths=50.0, frequencies=100.0)),
-    (Source, 'frequencies', np.ndarray,
-     'Union[float, List[float], np.ndarray]',
+    (Source, 'frequencies', Optional[np.ndarray],
+     'Optional[Union[float, List[float], np.ndarray]]',
      dict(depths=50.0, frequencies=[100.0, 200.0])),
     (uacpy.Receiver, 'depths', np.ndarray,
      'Union[float, List[float], np.ndarray]',
@@ -299,7 +312,8 @@ def test_a_normalized_field_is_annotated_as_what_the_attribute_holds(
     import typing
 
     declared = typing.get_type_hints(cls)[field]
-    assert declared is attribute_type, (
+    # ``==``: an Optional is a Union, equal but not always the same object.
+    assert declared == attribute_type, (
         f"{cls.__name__}.{field} is annotated {declared!r}, not "
         f"{attribute_type!r}: every downstream read of the attribute is "
         f"checked against the constructor's input type")

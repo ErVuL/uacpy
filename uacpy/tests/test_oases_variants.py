@@ -1778,10 +1778,9 @@ class TestOaspReceiverDepthAxis:
 
     @pytest.mark.requires_binary
     def test_field_depth_axis_is_the_requested_one(self, tmp_path):
-        oasp = OASP(verbose=False, n_time_samples=256, freq_max=125.0,
-                    work_dir=tmp_path, cleanup=False)
+        oasp = OASP(verbose=False, work_dir=tmp_path, cleanup=False)
         field = oasp.run(
-            _pekeris(), Source(depths=25.0, frequencies=50.0),
+            _pekeris(), Source(depths=25.0, frequencies=np.linspace(40.0, 60.0, 5)),
             Receiver(depths=self._DEPTHS,
                      ranges=np.linspace(1000, 5000, 5)),
             run_mode=RunMode.BROADBAND)
@@ -1831,9 +1830,8 @@ class TestOaspReceiverDepthAxis:
         """The header's ``|IR|`` is the only cross-check the file supports."""
         from uacpy.io._parsers import parse_oasp_trf
         from uacpy.core.exceptions import FileFormatError
-        OASP(verbose=False, n_time_samples=256, freq_max=125.0,
-             work_dir=tmp_path, cleanup=False).run(
-            _pekeris(), Source(depths=25.0, frequencies=50.0),
+        OASP(verbose=False, work_dir=tmp_path, cleanup=False).run(
+            _pekeris(), Source(depths=25.0, frequencies=np.linspace(40.0, 60.0, 5)),
             Receiver(depths=self._DEPTHS, ranges=np.linspace(1000, 3000, 3)),
             run_mode=RunMode.BROADBAND)
         trf = tmp_path / 'oasp_run.trf'
@@ -1855,9 +1853,10 @@ class TestOaspWavenumberBudget:
                           bottom=BoundaryProperties(
                               acoustic_type='half-space', sound_speed=1650.0,
                               density=1.9, attenuation=0.8))
-        source = Source(depths=100.0, frequencies=500.0)
-        oasp = OASP(verbose=False, n_time_samples=512, freq_max=1250.0,
-                    work_dir=tmp_path)
+        # A band up to 1250 Hz on 512 samples (FR2 1250 Hz once lifted).
+        source = Source(depths=100.0, frequencies=np.linspace(1200.0, 1245.0,
+                                                              10))
+        oasp = OASP(verbose=False, work_dir=tmp_path)
         with pytest.raises(ConfigurationError, match='past OASES'):
             oasp.run(env, source, Receiver(depths=[50.0], ranges=[20000.0]),
                      run_mode=RunMode.BROADBAND)
@@ -1868,9 +1867,9 @@ class TestOaspWavenumberBudget:
                           bottom=BoundaryProperties(
                               acoustic_type='half-space', sound_speed=1650.0,
                               density=1.9, attenuation=0.8))
-        field = OASP(verbose=False, n_time_samples=512, freq_max=1250.0,
-                     work_dir=tmp_path).run(
-            env, Source(depths=100.0, frequencies=500.0),
+        field = OASP(verbose=False, work_dir=tmp_path).run(
+            env, Source(depths=100.0,
+                        frequencies=np.linspace(1200.0, 1245.0, 10)),
             Receiver(depths=[50.0], ranges=[5000.0]),
             run_mode=RunMode.BROADBAND)
         data = np.asarray(field.data)
@@ -2350,8 +2349,9 @@ class TestOaspOptionLetterGuards:
     @staticmethod
     def _run(tmp_path, options, **kw):
         return OASP(verbose=False, options=options, work_dir=tmp_path,
-                    n_time_samples=256, freq_max=125.0, **kw).run(
-            _pekeris(), Source(depths=50.0, frequencies=50.0),
+                    **kw).run(
+            _pekeris(), Source(depths=50.0,
+                               frequencies=np.linspace(40.0, 60.0, 5)),
             Receiver(depths=np.linspace(10, 90, 3),
                      ranges=np.linspace(500, 2000, 4)),
             run_mode=RunMode.BROADBAND)

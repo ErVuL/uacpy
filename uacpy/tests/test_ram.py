@@ -6440,9 +6440,8 @@ class TestStageThreeNoticesComeFromRunAndRunSettingsOnly:
         once, not once per source depth."""
         said, _ = _notices(lambda: RAM(verbose=False).run(
             _pekeris_guide(), Source(depths=[30.0, 60.0], frequencies=100.0),
-            Receiver(depths=[20.0], ranges=[1000.0]),
-            source_waveform=np.hanning(40), sample_rate=400.0))
-        assert len([t for t in said if 'ignoring source_waveform' in t]) == 1
+            Receiver(depths=[20.0], ranges=[1000.0]), sample_rate=400.0))
+        assert len([t for t in said if 'ignoring sample_rate' in t]) == 1
 
 
 class TestRamsurfPutsTheSurfaceOnADepthNode:
@@ -6674,7 +6673,7 @@ class TestAWideBandSaysWhatItsAbsorberCosts:
         t = np.arange(-0.02, 0.02, 1.0 / fs)
         a = (np.pi * 200.0 * t) ** 2
         said, settings = _notices(lambda: RAM(verbose=False).run_settings(
-            _pekeris_guide(), Source(depths=50.0, frequencies=200.0),
+            _pekeris_guide(), Source(depths=50.0),
             Receiver(depths=[50.0], ranges=[1000.0]), RunMode.TIME_SERIES,
             source_waveform=(1 - 2 * a) * np.exp(-a), sample_rate=fs,
             output_duration=0.5))
@@ -6804,7 +6803,8 @@ class TestRAM:
                                                        source, bad):
         receiver = Receiver(depths=np.array([50.0]), ranges=np.array([1000.0]))
         with pytest.raises(ConfigurationError, match="output_duration"):
-            RAM(verbose=False).run(simple_env, source, receiver,
+            RAM(verbose=False).run(simple_env, Source(depths=source.depths),
+                                   receiver,
                                    run_mode=RunMode.TIME_SERIES,
                                    source_waveform=np.ones(64),
                                    sample_rate=1000.0, output_duration=bad)

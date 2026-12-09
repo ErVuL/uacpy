@@ -616,8 +616,8 @@ def _reject_wavenumber_overrun(name: str, process, scale: int) -> None:
         f"count grows with the highest frequency times the largest "
         f"receiver range.",
         remediation=(
-            "Shorten receiver.ranges, lower freq_max / the source "
-            "frequency, or pin n_wavenumbers <= "
+            "Shorten receiver.ranges, lower the source frequencies, or "
+            "pin n_wavenumbers <= "
             f"{_OASES_MAX_WAVENUMBERS} to integrate on a bounded grid."),
         code='wavenumbers.above_bound')
 

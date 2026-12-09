@@ -99,10 +99,7 @@ class TestScooterBroadband:
     def test_scooter_time_series_returns_time_series_field(self):
         """Scooter TIME_SERIES with a tonal waveform returns Field."""
         env = Environment(name="sc_ts", bathymetry=100.0, ssp=1500.0)
-        # Δf small enough that 1/Δf ≥ waveform duration (256/2000 = 0.128s)
-        # → no DFT-wraparound warning from synthesize_time_series.
-        frequencies = np.linspace(60.0, 140.0, 17)
-        source = Source(depths=50.0, frequencies=frequencies)
+        source = Source(depths=50.0)
         receiver = Receiver(
             depths=np.array([50.0]),
             ranges=np.array([2000.0]),
@@ -1820,7 +1817,7 @@ def test_a_run_of_many_wavenumber_samples_states_its_cost(ranges, said):
                                                             elastic=False))
     with recorded_warnings() as caught:
         settings = Scooter(verbose=False).run_settings(
-            env, Source(depths=50.0, frequencies=1000.0),
+            env, Source(depths=50.0),
             Receiver(depths=[50.0], ranges=ranges),
             run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
             sample_rate=fs, output_duration=0.5)

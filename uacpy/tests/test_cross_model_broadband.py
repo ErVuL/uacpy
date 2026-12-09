@@ -419,8 +419,8 @@ def test_sparc_pn_n_pulse_deconvolves_onto_kraken_broadband_at_0_dB():
       (RMax − r) arrives undamped — the margin pushes its first arrival
       (≈ 5.1 s) past the 4 s record instead of into it.
 
-    Measured over the 9 cells: common gain +0.00 dB, |ΔTL| median 0.19,
-    max 0.29 dB. The gain bound of ±0.5 dB is 12 times below the 6.02 dB a
+    Measured over the 9 cells: common gain +0.00 dB, |ΔTL| median 0.21,
+    max 0.30 dB. The gain bound of ±0.5 dB is 12 times below the 6.02 dB a
     half-pressure field reads; the per-cell bound of 1 dB is 3.4x the
     measured maximum.
     """
@@ -432,9 +432,8 @@ def test_sparc_pn_n_pulse_deconvolves_onto_kraken_broadband_at_0_dB():
     ranges = np.array([800.0, 1000.0, 1200.0])
     time_max = 4.0                       # bins at n/4 Hz — targets land exactly
     ts = SPARC(verbose=False, pulse_type='PN+N', output_mode='R',
-               n_time_samples=2048, freq_min=5.0, freq_max=75.0,
-               rmax_factor=7.0, timeout=600.0).run(
-        env, Source(depths=z_src, frequencies=fc),
+               carrier_frequency=fc, rmax_factor=7.0, timeout=600.0).run(
+        env, Source(depths=z_src, frequencies=[5.0, 75.0]),
         Receiver(depths=np.array([z_rcv]), ranges=ranges),
         run_mode=RunMode.TIME_SERIES, output_duration=time_max)
     times = np.asarray(ts.coords['time'], dtype=float)
@@ -521,7 +520,7 @@ def test_bellhop_at_its_default_window_is_silent():
     assert not _wrap_notices(lambda: tf.synthesize_time_series(source_waveform=pulse,
                                                                sample_rate=fs))
     assert not _wrap_notices(lambda: Bellhop(verbose=False).run(
-        env, src, rcv, run_mode=RunMode.TIME_SERIES,
+        env, Source(depths=src.depths), rcv, run_mode=RunMode.TIME_SERIES,
         source_waveform=pulse, sample_rate=fs))
 
 

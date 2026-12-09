@@ -35,9 +35,9 @@ def resolve_broadband_grid(source: Source, *, log):
     A non-uniform band comes back as its middle bin with ``Q`` / ``T``
     ``None``, since no ``(fc, Q, T)`` sweep describes it: the Collins
     backends march it bin by bin on ``BROADBAND``, mpiramS refuses it
-    (:func:`~uacpy.models.ram._mpirams.resolve_mpirams_band`), and a
-    ``TIME_SERIES`` run has refused it before this
-    (:func:`~uacpy.models._band.refuse_a_band_not_uniform_ascending`).
+    (:func:`~uacpy.models.ram._mpirams.resolve_mpirams_band`); a
+    ``TIME_SERIES`` band is the uniform grid the source waveform implies
+    (:func:`~uacpy.models._band.time_series_band`).
     """
     freqs = np.atleast_1d(np.asarray(source.frequencies, dtype=float))
     sweep = array_sweep(freqs)
@@ -131,10 +131,11 @@ def report_band_grid_cost(env: Environment, kind: str,
     )
     if grid.n_depth_points > ABSORBER_COST_NOTICE_POINTS and share > 0.5:
         give_notice(notices,
-            text + " Pass a Source listing a narrower band, or lower "
-            "absorber_width_wavelengths, to shrink it; a band narrower than "
-            "the pulse's support leaves part of its energy out, which the "
-            "synthesis states.",
+            text + " A narrower band (on TIME_SERIES, a BROADBAND run on a "
+            "Source listing it, then Field.synthesize_time_series per "
+            "signal), or a lower absorber_width_wavelengths, shrinks it; a "
+            "band narrower than the pulse's support leaves part of its "
+            "energy out, which the synthesis states.",
             NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
     else:

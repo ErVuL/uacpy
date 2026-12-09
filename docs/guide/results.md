@@ -133,7 +133,10 @@ A `BROADBAND` run on a `Source` listing a band returns the transfer function
 H(f) at every receiver. {py:meth}`~uacpy.Field.synthesize_time_series` convolves
 it with a source waveform and returns p(t) on a `time` axis;
 {py:meth}`~uacpy.Field.to_time_trace` does it for one cell, and
-{py:meth}`~uacpy.Field.impulse_response` without a waveform.
+{py:meth}`~uacpy.Field.impulse_response` without a waveform. One `BROADBAND`
+run serves every signal heard through that channel; a `TIME_SERIES` run
+hears one, from a `Source` without frequencies and
+`run(source_waveform=, sample_rate=)`.
 
 The frequency step Δf sets the record length, 1/Δf (here 2 s); `t_start=` places
 the record. A model's `TIME_SERIES` run with no `output_duration=` estimates the

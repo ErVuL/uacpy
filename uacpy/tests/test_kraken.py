@@ -269,16 +269,10 @@ class TestKrakenBroadband:
         n = 256
         t = np.arange(n) / fs
         waveform = np.sin(2 * np.pi * 100.0 * t) * np.hanning(n)
-        # The synthesis window is 1/Δf, anchored at r/c_max = 2000/1600 s
-        # (the default sand half-space is the fastest speed in this env), so
-        # it must hold the spread from that earliest possible arrival to the
-        # 1500 m/s direct arrival plus the 0.128 s waveform: 0.083 + 0.128 s.
-        # Δf = 2.5 Hz gives a 0.4 s window; the round trip stays wrap-free.
-        frequencies = np.linspace(60.0, 140.0, 33)
 
         kf = Kraken(verbose=False)
         result = kf.run(
-            env, Source(depths=50.0, frequencies=frequencies), receiver,
+            env, Source(depths=50.0), receiver,
             run_mode=RunMode.TIME_SERIES,
             source_waveform=waveform,
             sample_rate=fs,
@@ -291,9 +285,8 @@ class TestKrakenBroadband:
         assert np.all(np.isfinite(result.data))
         data = np.asarray(result.data)
         assert float(np.sum(data ** 2)) > 0.0, "silent trace returned"
-        # The 1/df = 0.2 s synthesis window is anchored so the estimated
-        # first arrival r/c sits at its centre (field.py _ifft_to_trace), so
-        # the time axis must straddle 2000/1500 s and the envelope peak —
+        # The record the run estimates from the inputs holds the arrivals,
+        # so the time axis must straddle 2000/1500 s and the envelope peak —
         # dominated by the direct arrival convolved with the 0.128 s
         # waveform — lands at or just after it. Catches a wrong sound speed,
         # a zero anchor, or a seconds/milliseconds axis error outright.
@@ -306,14 +299,14 @@ class TestKrakenBroadband:
 
 class TestATimeSeriesRunNamesItself:
     """A TIME_SERIES run synthesises its pulse through the Field synthesis
-    under the run's own name: its refusals and notices say ``Kraken.run``,
+    under the run's own name: its notices say ``Kraken.run``,
     the call the user made. A chosen record shorter than the range span is
     said in the run's one fold warning, with a remedy a run takes
     (``output_duration=`` of the record estimated from the inputs), which
     clears it; an unset record holds the span."""
 
     @staticmethod
-    def _run(frequencies=100.0, **kw):
+    def _run(**kw):
         env = Environment(
             bathymetry=100.0, ssp=1500.0,
             bottom=BoundaryProperties.from_preset('sand', elastic=False))
@@ -321,19 +314,12 @@ class TestATimeSeriesRunNamesItself:
         pulse = np.sin(2 * np.pi * 100.0 * np.arange(40) / fs) * np.hanning(40)
         with recorded_warnings() as record:
             Kraken(verbose=False).run(
-                env, Source(depths=50.0, frequencies=frequencies),
+                env, Source(depths=50.0),
                 Receiver(depths=[50.0], ranges=[2000.0, 4000.0]),
                 run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
                 sample_rate=fs, **kw)
         return [str(w.message) for w in record
                 if 'range span' in str(w.message)]
-
-    def test_a_named_band_quotes_its_record_as_one_over_its_step(self):
-        # The record is one period of the inverse FFT, 1/Δf = 0.2 s for a
-        # 5 Hz step, not the 0.1987 s its first and last samples span.
-        span = self._run(frequencies=np.arange(50.0, 151.0, 5.0))
-        assert len(span) == 1, span
-        assert 'halving the step doubles the 0.2 s record' in span[0], span[0]
 
     def test_the_range_span_is_said_in_the_runs_one_fold_warning(self):
         span = self._run(output_duration=0.5)
@@ -353,20 +339,6 @@ class TestATimeSeriesRunNamesItself:
 
     def test_an_unset_record_holds_the_span(self):
         assert self._run() == []
-
-    def test_a_record_shorter_than_the_pulse_is_refused_by_the_run(self):
-        # A band every 20 Hz makes a 0.05 s record for a 0.1 s pulse.
-        env = Environment(bathymetry=100.0, ssp=1500.0, bottom='sand')
-        fs = 1000.0
-        pulse = np.hanning(100) * np.sin(2 * np.pi * 100.0 * np.arange(100) / fs)
-        with pytest.raises(ConfigurationError,
-                           match=r"^Kraken\.run: the 0\.05 s record"):
-            Kraken(verbose=False).run(
-                env, Source(depths=50.0,
-                            frequencies=np.arange(40.0, 200.0, 20.0)),
-                Receiver(depths=[50.0], ranges=[2000.0]),
-                run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
-                sample_rate=fs)
 
 
 class TestABandBinFieldExeSummedToZeroIsNoEnergy:
@@ -700,7 +672,7 @@ class TestABinTheBinaryFindsNoModeAtIsNoData:
         with recorded_warnings() as record:
             ts = Kraken(verbose=False).run(
                 _halfspace_env(50.0, 1800.0, 0.5),
-                Source(depths=15.0, frequencies=np.arange(8.0, 40.5, 0.5)),
+                Source(depths=15.0),
                 Receiver(depths=np.array([25.0]),
                          ranges=np.array([1000.0])),
                 run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
@@ -2929,7 +2901,7 @@ class TestABandPastFieldExeRunsInBlocks:
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             engine = Kraken(verbose=False).run_settings(
-                self._ENV, self._SRC, self._RCV,
+                self._ENV, Source(depths=self._SRC.depths), self._RCV,
                 run_mode=RunMode.TIME_SERIES, source_waveform=waveform,
                 sample_rate=sample_rate).engine
         sizes = [launch.marched_frequencies.size for launch in engine.launches]
@@ -3511,12 +3483,12 @@ class TestModesPathKeepsTheFullEnvContext:
         with recorded_warnings() as caught:
             Kraken(verbose=False).run_settings(
                 env, source, receiver, run_mode=RunMode.MODES,
-                source_waveform=np.ones(8), sample_rate=1000.0)
+                sample_rate=1000.0)
         said = [str(w.message) for w in caught]
         reduced = [i for i, m in enumerate(said)
                    if 'normal modes are range-independent' in m]
         dropped = [i for i, m in enumerate(said)
-                   if 'ignoring source_waveform=' in m]
+                   if 'ignoring sample_rate=' in m]
         assert len(reduced) == 1 and len(dropped) == 1, said
         assert reduced[0] < dropped[0], said
 
@@ -6711,7 +6683,7 @@ class TestABandDecksFrequencyLineIsItsLowestBin:
         with warnings.catch_warnings(), pytest.raises(LaunchReached):
             warnings.simplefilter('ignore')
             model.run(make_pekeris(sound_speed=1800.0),
-                      Source(depths=50.0, frequencies=21.0), self.RECEIVER,
+                      Source(depths=50.0), self.RECEIVER,
                       run_mode=RunMode.TIME_SERIES, source_waveform=pulse,
                       sample_rate=fs)
         (deck,) = Path(calls[0][1]).glob('*.env')
@@ -6744,7 +6716,7 @@ class TestABandDecksFrequencyLineIsItsLowestBin:
             warnings.simplefilter('ignore')
             result = Kraken(backend='krakenc', timeout=120).run(
                 make_pekeris(sound_speed=1800.0),
-                Source(depths=50.0, frequencies=21.0), self.RECEIVER,
+                Source(depths=50.0), self.RECEIVER,
                 run_mode=RunMode.TIME_SERIES,
                 source_waveform=np.hanning(57) * np.sin(2 * np.pi * 21.0 * t),
                 sample_rate=fs)

@@ -22,6 +22,7 @@ from uacpy.io.at_codes import (
 from uacpy.core.exceptions import (
     ConfigurationError, FallbackWarning, UnsupportedFeatureError,
 )
+from uacpy.core._validate import require_source_frequencies
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.environment import Environment
 from uacpy.core.source import Source
@@ -884,6 +885,7 @@ def write_bellhop_env_file(
     Raises
     ------
     ConfigurationError
+        ``source.no_frequencies``,
         ``attenuation.above_ceiling`` (an attenuation over the AT solvers'
         54.6 dB/λ); without a code: an unknown or ``'b'`` beam type, Cerveny letters or
         option letters outside their sets, an unknown keyword, a multi-frequency
@@ -923,6 +925,7 @@ def write_bellhop_env_file(
     >>> lines[lines.index('200') - 1]           # RunType, then the beam count
     "'CG RR  '"
     """
+    require_source_frequencies(source, 'write_bellhop_env_file')
     run_type = BELLHOP_RUN_TYPE if run_type is None else run_type
     beam_type = BELLHOP_BEAM_TYPE if beam_type is None else beam_type
     n_beams = BELLHOP_N_BEAMS if n_beams is None else n_beams

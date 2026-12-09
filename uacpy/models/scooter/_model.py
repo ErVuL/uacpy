@@ -10,7 +10,7 @@ from typing import Dict, Optional, Sequence, Union
 import numpy as np
 
 from uacpy.core.exceptions import (
-    ConfigurationError, FallbackWarning, ModelExecutionError, NumericsWarning,
+    FallbackWarning, ModelExecutionError, NumericsWarning,
 )
 from uacpy.models._launch import (
     AT_RECEIVER_MOVED_NOTE, BinarySearch, attach_prt_tail, require_output,
@@ -382,14 +382,6 @@ class Scooter(PropagationModel):
         broadband = settings.run_mode in BAND_MODES
         deck_frequencies = settings.frequencies if broadband else None
         if broadband:
-            if deck_frequencies is None:
-                raise ConfigurationError(
-                    f"Scooter.run(run_mode={settings.run_mode.name}): the source "
-                    f"pulse implies no frequency grid (it needs at least two "
-                    f"samples).",
-                    remediation="Pass a Source listing the frequencies to "
-                                "set the grid, or a source_waveform of two "
-                                "samples or more.")
             self._log(f"Broadband: {len(deck_frequencies)} frequencies, "
                       f"{np.min(deck_frequencies):.1f}-"
                       f"{np.max(deck_frequencies):.1f} Hz")

@@ -1,5 +1,5 @@
 """Every uniformity test of an axis a transform or a deck sweep indexes
-(the OASES decks, RAM's band, a TIME_SERIES band, the synthesis axis) reads
+(the OASES decks, RAM's band, the synthesis axis) reads
 the one tolerance: an axis jittered between the default and a looser
 constant is refused at 1e-6 and accepted once the constant is loosened."""
 import warnings
@@ -63,14 +63,6 @@ def _ram_band():
         *_band_call(), run_mode=uacpy.RunMode.BROADBAND)
 
 
-def _time_series_band():
-    """An IFFT synthesis needs a uniform band; the pulse (0.05 s) fits the
-    band's 1/Δf = 0.1 s record."""
-    uacpy.Kraken(verbose=False).validate_inputs(
-        *_band_call(), run_mode=uacpy.RunMode.TIME_SERIES,
-        source_waveform=np.hanning(100), sample_rate=2000.0)
-
-
 def _synthesis_axis():
     from uacpy.acoustic_signal.channel import uniform_frequency_step
     uniform_frequency_step(_jittered(100.0, 10.0, 6))
@@ -79,8 +71,7 @@ def _synthesis_axis():
 SITES = {'frequency sweep': _freq_sweep, 'range axis': _range_axis,
          'linear sweep': _linear_sweep,
          'log sweep': _log_sweep, 'OASR angles': _angles,
-         'RAM band': _ram_band, 'TIME_SERIES band': _time_series_band,
-         'synthesis axis': _synthesis_axis}
+         'RAM band': _ram_band, 'synthesis axis': _synthesis_axis}
 #: Each site's refusal code.
 REFUSAL = {'frequency sweep': 'frequencies.not_equispaced',
            'range axis': 'receiver.ranges_not_uniform',
@@ -88,10 +79,9 @@ REFUSAL = {'frequency sweep': 'frequencies.not_equispaced',
            'log sweep': 'frequencies.not_log_spaced',
            'OASR angles': 'angles.not_uniform',
            'RAM band': 'frequencies.not_equispaced',
-           'TIME_SERIES band': 'frequencies.not_equispaced',
            'synthesis axis': 'frequencies.not_equispaced'}
 #: The sites reached through an engine's run, which builds the engine.
-_ENGINE_SITES = ('RAM band', 'TIME_SERIES band')
+_ENGINE_SITES = ('RAM band',)
 
 
 def _call(site, tmp_path):

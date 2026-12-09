@@ -115,25 +115,26 @@ for name, field in fields.items():
     print(f"  {name:18s} H{field.data.shape} over "
           f"{field.frequencies[0]:.0f}-{field.frequencies[-1]:.0f} Hz")
 
-# SPARC marches time directly: 4800 samples over 4 s is 1200 Hz, above twice
-# the 200 Hz top of the source band
+# SPARC marches time directly: its own pulse at 100 Hz over the 50-200 Hz band
+# its Source lists
 sparc_receiver = uacpy.Receiver(depths=np.array([50.0]),
                                 ranges=np.linspace(500, 5000, 5))
 rigid_floor_env = uacpy.Environment(
     name='Pekeris water, rigid floor (SPARC)', bathymetry=100, ssp=1500,
     bottom=uacpy.BoundaryProperties(acoustic_type='rigid'))
-sparc = uacpy.SPARC(n_time_samples=4800, freq_min=50.0, freq_max=200.0).run(
-    rigid_floor_env, source, sparc_receiver,
-    run_mode=uacpy.RunMode.TIME_SERIES, output_duration=4.0)
+sparc = uacpy.SPARC(carrier_frequency=100.0).run(
+    rigid_floor_env, uacpy.Source(depths=36, frequencies=[50.0, 200.0]),
+    sparc_receiver, run_mode=uacpy.RunMode.TIME_SERIES, output_duration=4.0)
 print(f"  SPARC              p{sparc.data.shape}, dt={sparc.dt * 1e3:.3f} ms "
       f"(rigid bottom — see the module docstring)")
 
 # Bellhop's other time-domain route: delay-and-sum of its arrivals against a
-# real source waveform.
+# real source waveform, which states the band (the Source lists none); the rays
+# are traced at the chirp's 100 Hz centre.
 fs, chirp_duration = 2000.0, 0.1
 _, chirp = lfm_chirp(50.0, 150.0, chirp_duration, sample_rate=fs)
-chirp_response = uacpy.Bellhop(backend='fortran').run(
-    env, source,
+chirp_response = uacpy.Bellhop(backend='fortran', carrier_frequency=100.0).run(
+    env, uacpy.Source(depths=36),
     uacpy.Receiver(depths=np.array([TARGET_DEPTH]),
                    ranges=np.array([TARGET_RANGE])),
     run_mode=uacpy.RunMode.TIME_SERIES, source_waveform=chirp, sample_rate=fs)

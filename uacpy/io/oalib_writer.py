@@ -80,7 +80,8 @@ from uacpy.io.at_codes import (
     parse_boundary_type, volume_attenuation_code, writes_alpha_per_ssp_row,
     writes_francois_garrison_letter,
 )
-from uacpy.core._validate import equally_spaced, require_attenuation_in_range
+from uacpy.core._validate import (
+    equally_spaced, require_attenuation_in_range, require_source_frequencies)
 from uacpy.io.input_checks import _collapsed_pair_index
 from uacpy.core.units import m_to_km
 from uacpy.io.refl_io import stage_reflection_file
@@ -1921,6 +1922,7 @@ def write_multi_profile_env(
     Raises
     ------
     ConfigurationError
+        ``source.no_frequencies``,
         ``attenuation.above_ceiling`` (a seabed, surface or constant water
         attenuation over the AT solvers' 54.6 dB/λ); without a code: a multi-frequency Source, a ``c_high`` count other than
         one or one per profile, a negative ``n_mesh``, profiles of unequal
@@ -1953,6 +1955,7 @@ def write_multi_profile_env(
     ...     print(open(path).read().count("'unnamed'"))     # one title per profile
     2
     """
+    require_source_frequencies(source, 'write_multi_profile_env')
     refuse_multi_frequency_source(
         'write_multi_profile_env', source,
         why="each profile block of this deck carries one frequency record "
@@ -2648,6 +2651,7 @@ def write_kraken_env_file(
     Raises
     ------
     ConfigurationError
+        ``source.no_frequencies``,
         ``attenuation.above_ceiling`` (an attenuation over the AT solvers'
         54.6 dB/λ); without a code: an unknown or ``'analytic'`` ``interp_ssp``,
         a range-dependent ``env.ssp``, more media or SSP rows than the engines
@@ -2682,6 +2686,7 @@ def write_kraken_env_file(
     >>> options['model'], float(env2.depth), source2.depths.tolist()
     ('kraken', 100.0, [50.0])
     """
+    require_source_frequencies(source, 'write_kraken_env_file')
     n_mesh = KRAKEN_N_MESH if n_mesh is None else n_mesh
     _write_kraken_family_env_file(
         filepath, env, source, receiver, who='write_kraken_env_file',
@@ -2731,6 +2736,7 @@ def write_scooter_env_file(
     Raises
     ------
     ConfigurationError
+        ``source.no_frequencies``,
         ``attenuation.above_ceiling`` (an attenuation over the AT solvers'
         54.6 dB/λ); without a code: an unknown or ``'analytic'`` ``interp_ssp``,
         a range-dependent ``env.ssp``, more media or SSP rows than the engines
@@ -2766,6 +2772,7 @@ def write_scooter_env_file(
     >>> options['model'], float(env2.depth), source2.depths.tolist()
     ('kraken', 100.0, [50.0])
     """
+    require_source_frequencies(source, 'write_scooter_env_file')
     n_mesh = SCOOTER_N_MESH if n_mesh is None else n_mesh
     _write_kraken_family_env_file(
         filepath, env, source, receiver, who='write_scooter_env_file',
@@ -2845,6 +2852,7 @@ def write_sparc_env_file(
     Raises
     ------
     ConfigurationError
+        ``source.no_frequencies``,
         ``attenuation.above_ceiling`` (an attenuation over the AT solvers'
         54.6 dB/λ); without a code: an unknown or ``'analytic'`` ``interp_ssp``,
         a range-dependent ``env.ssp``, more media or SSP rows than the engines
@@ -2884,6 +2892,7 @@ def write_sparc_env_file(
     >>> options['model'], options['n_time_samples']
     ('sparc', 101)
     """
+    require_source_frequencies(source, 'write_sparc_env_file')
     n_mesh = SPARC_N_MESH if n_mesh is None else n_mesh
     consistent_mass = (SPARC_CONSISTENT_MASS if consistent_mass is None
                        else consistent_mass)
@@ -3127,6 +3136,7 @@ def write_bounce_input_file(
     Raises
     ------
     ConfigurationError
+        ``source.no_frequencies``,
         ``attenuation.above_ceiling`` (a seabed, surface or constant water
         attenuation over the AT solvers' 54.6 dB/λ); without a code: a multi-frequency Source, an unknown ``interp_ssp`` or
         ``'analytic'``, a range-dependent ``env.ssp``, more media than the
@@ -3158,6 +3168,7 @@ def write_bounce_input_file(
     ...     print(open(path).read().splitlines()[2].split()[0])
     0
     """
+    require_source_frequencies(source, 'write_bounce_input_file')
     filepath = Path(filepath)
     n_mesh = BOUNCE_N_MESH if n_mesh is None else n_mesh
     refuse_multi_frequency_source(

@@ -37,6 +37,7 @@ Engine physics (benchmarks, cross-engine agreement) stays in each engine's
 own test file.
 """
 
+import dataclasses
 import importlib
 import importlib.resources
 import inspect
@@ -141,7 +142,7 @@ def test_the_knob_checks_read_numbers_by_the_one_rule(value, whole, real):
     ('Kraken', 'c_high'), ('Kraken', 'n_modes'), ('Scooter', 'rmax_factor'),
     ('SPARC', 'window_sound_speed'), ('Bounce', 'n_angles'), ('RAM', 'dr'),
     ('RAM', 'accuracy'), ('Bellhop', 'r_box'), ('OAST', 'range_max'),
-    ('OASN', 'white_noise_level_dB'), ('OASP', 'freq_max'),
+    ('OASN', 'white_noise_level_dB'), ('OASP', 'fc'),
     ('OASSP', 'rms_roughness'), ('OASS', 'correlation_length'),
     ('OASR', 'plot_angle_step')])
 def test_an_unset_numeric_knob_is_read_by_the_one_rule(cls_name, knob):
@@ -523,7 +524,8 @@ def test_run_settings_resolves_every_declared_mode_to_itself(key):
         kw = {}
         if mode == RunMode.TIME_SERIES:
             kw = dict(source_waveform=np.hanning(40), sample_rate=400.0)
-        assert model.run_settings(env, src, rcv, mode, **kw).run_mode is mode
+        assert model.run_settings(env, _mode_source(src, mode), rcv, mode,
+                                  **kw).run_mode is mode
 
 
 @pytest.mark.parametrize('key', _KEYS)
@@ -817,10 +819,9 @@ def test_a_time_series_and_every_snapshot_of_it_answer_coherence_alike(
     pulse = np.hanning(64) * np.sin(2 * np.pi * 100.0 * n / 800.0)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        trace = model.run(env, src, rcv, RunMode.TIME_SERIES,
-                          source_waveform=pulse, sample_rate=800.0,
-                          **({} if model._record_knob() is not None
-                             else dict(output_duration=1.0)))
+        trace = model.run(env, _mode_source(src, RunMode.TIME_SERIES), rcv,
+                          RunMode.TIME_SERIES, source_waveform=pulse,
+                          sample_rate=800.0, output_duration=1.0)
     declared = type(model).outputs[RunMode.TIME_SERIES].coherent
     assert declared is None
     t = float(trace.coords['time'][trace.coords['time'].size // 2])
@@ -865,7 +866,8 @@ def test_a_staged_engine_resolves_its_settings_before_launching(key):
         kw = {}
         if mode == RunMode.TIME_SERIES:
             kw = dict(source_waveform=np.hanning(40), sample_rate=400.0)
-        settings = model.run_settings(env, src, rcv, mode, **kw)
+        settings = model.run_settings(env, _mode_source(src, mode), rcv, mode,
+                                      **kw)
         assert isinstance(settings.engine, EngineSettings)
         assert settings.output == type(model).outputs[mode]
         assert (settings.waveguide.c_min, settings.waveguide.c_max) == \
@@ -888,7 +890,7 @@ def test_every_mode_resolves_through_the_staged_stage_3(key, stage_spy):
         before = len(seen)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            model.run_settings(env, src, rcv, mode, **kw)
+            model.run_settings(env, _mode_source(src, mode), rcv, mode, **kw)
         assert len(seen) > before, mode
 
 
@@ -906,19 +908,23 @@ _RERUN_TOLERANCE = {'bellhop': 1e-5}
 _RUNS = {}
 
 
-def _mode_kwargs(mode, model):
-    """The run keywords a mode needs: TIME_SERIES takes a pulse, and a
-    1 s record unless the engine's own knob fixes the record
-    (``_record_knob``: OASSP's example pins ``n_time_samples``), which
-    refuses an ``output_duration=`` beside it."""
+def _mode_kwargs(mode):
+    """The run keywords a mode needs: TIME_SERIES takes a pulse and a 1 s
+    record."""
     if mode != RunMode.TIME_SERIES:
         return {}
     n = np.arange(64)
-    record = ({} if model._record_knob() is not None
-              else dict(output_duration=1.0))
     return dict(source_waveform=np.hanning(64)
                 * np.sin(2 * np.pi * 100.0 * n / 800.0),
-                sample_rate=800.0, **record)
+                sample_rate=800.0, output_duration=1.0)
+
+
+def _mode_source(src, mode):
+    """``src`` for a run of ``mode``: on TIME_SERIES without its
+    frequencies, since the pulse of :func:`_mode_kwargs` states the band."""
+    if mode != RunMode.TIME_SERIES:
+        return src
+    return dataclasses.replace(src, frequencies=None)
 
 
 def _run(key, mode=None):
@@ -930,8 +936,8 @@ def _run(key, mode=None):
         env, src, rcv = _carriers(key)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            _RUNS[key, mode] = model.run(env, src, rcv, mode,
-                                         **_mode_kwargs(mode, model))
+            _RUNS[key, mode] = model.run(env, _mode_source(src, mode), rcv,
+                                         mode, **_mode_kwargs(mode))
     return _RUNS[key, mode]
 
 
@@ -1018,7 +1024,8 @@ def test_every_mode_stamps_the_settings_run_settings_resolves(key, mode):
     model = _engine(key)
     env, src, rcv = _carriers(key)
     stamped = _run(key, mode).run_settings
-    preview = model.run_settings(env, src, rcv, mode, **_mode_kwargs(mode, model))
+    preview = model.run_settings(env, _mode_source(src, mode), rcv, mode,
+                                 **_mode_kwargs(mode))
     assert stamped.notes[:len(preview.notes)] == preview.notes
     assert stamped._replace(notes=preview.notes) == preview
 
@@ -1076,12 +1083,12 @@ def test_a_two_depth_source_returns_one_field_over_the_single_depth_runs(key):
     depths, weights = [30.0, 70.0], [1.0, -1.0]
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        field = model.run(env, uacpy.Source(depths=depths, frequencies=100.0,
-                                            weights=weights), rcv, mode,
-                          **_mode_kwargs(mode, model))
-        singles = [model.run(env, uacpy.Source(depths=z, frequencies=100.0),
-                             rcv, mode, **_mode_kwargs(mode, model))
-                   for z in depths]
+        field = model.run(env, _mode_source(uacpy.Source(
+            depths=depths, frequencies=100.0, weights=weights), mode), rcv,
+            mode, **_mode_kwargs(mode))
+        singles = [model.run(env, _mode_source(uacpy.Source(
+            depths=z, frequencies=100.0), mode), rcv, mode,
+            **_mode_kwargs(mode)) for z in depths]
     assert isinstance(field, Field)
     assert list(field.coords)[0] == 'source_depth'
     np.testing.assert_array_equal(field.coords['source_depth'], depths)
@@ -1107,14 +1114,15 @@ def test_a_single_depth_weight_scales_the_unit_run(key):
     unit = _run(key)
     env, _, rcv = _carriers(key)
     w = -0.5 + 0.25j if unit.is_complex else -2.0
-    weighted = uacpy.Source(depths=50.0, frequencies=100.0, weights=w)
+    weighted = _mode_source(
+        uacpy.Source(depths=50.0, frequencies=100.0, weights=w), mode)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         if unit.unit == 'dB':
             with pytest.raises(uacpy.ConfigurationError, match='dB'):
-                model.run(env, weighted, rcv, mode, **_mode_kwargs(mode, model))
+                model.run(env, weighted, rcv, mode, **_mode_kwargs(mode))
             return
-        scaled = model.run(env, weighted, rcv, mode, **_mode_kwargs(mode, model))
+        scaled = model.run(env, weighted, rcv, mode, **_mode_kwargs(mode))
     assert _relative_error(scaled.data, w * unit.data) < \
         _RERUN_TOLERANCE.get(key, 1e-9)
     assert scaled.superposed_sources == {
@@ -1138,7 +1146,8 @@ def _mask_run(key):
         mode = model._default_run_mode()
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')
-            field = model.run(env, src, rcv, mode, **_mode_kwargs(mode, model))
+            field = model.run(env, _mode_source(src, mode), rcv, mode,
+                              **_mode_kwargs(mode))
         _MASK_RUNS[key] = field, [str(w.message) for w in caught]
     return _MASK_RUNS[key]
 
@@ -1221,7 +1230,8 @@ def test_an_unpinned_run_leaves_no_directory_behind(key, tmp_path):
     mode = model._default_run_mode()
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        model.run(env, src, rcv, mode, **_mode_kwargs(mode, model))
+        model.run(env, _mode_source(src, mode), rcv, mode,
+                  **_mode_kwargs(mode))
     assert list(tmp_path.iterdir()) == []
 
 
@@ -1233,7 +1243,8 @@ def test_a_pinned_run_that_keeps_its_files_leaves_the_deck(key, tmp_path):
     mode = model._default_run_mode()
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        model.run(env, src, rcv, mode, **_mode_kwargs(mode, model))
+        model.run(env, _mode_source(src, mode), rcv, mode,
+                  **_mode_kwargs(mode))
     assert any(path.is_file() for path in work.rglob('*'))
 
 
@@ -1338,8 +1349,9 @@ def test_run_parallel_returns_what_a_direct_run_returns(key):
     env, src, rcv = _carriers(key)
     mode = model._default_run_mode()
     direct = _run(key)
-    batch = run_parallel([Job(model, env, src, rcv, run_mode=mode,
-                              run_kwargs=_mode_kwargs(mode, model))], n_workers=1)
+    batch = run_parallel([Job(model, env, _mode_source(src, mode), rcv,
+                              run_mode=mode, run_kwargs=_mode_kwargs(mode))],
+                         n_workers=1)
     (result,) = batch.results
     assert type(result) is type(direct)
     assert result.run_settings == direct.run_settings

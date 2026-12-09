@@ -72,6 +72,14 @@ Academic Press, 1998, §11.3.1.
   engine's default band, on Bellhop, Kraken, Scooter and RAM 128 bins over
   $f_c(1 \pm 0.25)$; any other band is a `Source` listing it. A run marches
   the frequencies ascending, so a result's frequency axis ascends.
+- **A run states its band once.** `Source(depths)` lists no frequencies:
+  it is for `run(source_waveform=, sample_rate=)` on `TIME_SERIES` (its
+  default mode), whose band the waveform implies; any other mode, and any
+  reader that needs frequencies, refuses it (`source.no_frequencies`). A
+  Source listing frequencies beside a `source_waveform=` is refused
+  (`run.band_stated_twice`); to hear several signals through one channel,
+  run `BROADBAND` on the Source's band once and call
+  `Field.synthesize_time_series` per signal.
 - **`array_factor` against `steering_vectors`.** The factor is
   `sqrt(N) * conj(steering_vectors(z - z.mean(), θ, f, c)) @ w`:
   `steering_vectors` is the conjugate (replica) convention and measures

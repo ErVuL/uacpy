@@ -41,8 +41,8 @@ from uacpy.core.exceptions import (
 from uacpy.core._export import CarrierExport
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core._validate import (
-    equally_spaced, real_scalar_or_none, rounded_up, steps_are_uniform,
-    whole_count,
+    equally_spaced, real_scalar_or_none, require_source_frequencies,
+    rounded_up, steps_are_uniform, whole_count,
 )
 from uacpy.io.input_checks import _collapsed_pair_index
 from uacpy.core.units import m_to_km
@@ -2455,9 +2455,9 @@ def check_n_time_samples(who: str, n_time_samples) -> None:
     """Refuse a pinned FFT length OASP/OASSP would not take as given from
     ``who`` (a writer or an engine): not an integer of at least 2
     (:func:`~uacpy.core._validate.whole_count`), past the transform bound,
-    or not a power of two. ``None`` passes. The one rule: the writers call
-    it, and ``OASP`` / ``OASSP`` call it on the knob before a deck is
-    written.
+    or not a power of two. ``None`` passes. The writers call it; ``OASP``
+    derives a power of two and refuses one past the bound itself
+    (:func:`~uacpy.models.oases.oasp._oasp_sweep`).
 
     ``NT`` is not taken as given: both binaries round it up to the next power
     of two and then clamp it with ``NX = MIN0( NX, 2*NP )`` — 131072
@@ -2571,6 +2571,7 @@ def write_oast_input(
     Raises
     ------
     ConfigurationError
+        ``source.no_frequencies``,
         ``environment.range_dependent``, ``seabed.too_many_layers``,
         ``ssp.depths_merge``, ``roughness.negative``, ``receiver.depths_merge``,
         ``receiver.too_many_depths``, ``options.too_long``,
@@ -2614,6 +2615,7 @@ def write_oast_input(
     ...     print(open(path).read().splitlines()[1])
     K J T
     """
+    require_source_frequencies(source, 'write_oast_input')
     _refuse_range_dependent('write_oast_input', env)
     integration_offset = OAST_INTEGRATION_OFFSET if integration_offset is None else integration_offset
     range_min = OAST_RANGE_MIN if range_min is None else range_min
@@ -3260,6 +3262,7 @@ def write_oasn_input(
     Raises
     ------
     ConfigurationError
+        ``source.no_frequencies``,
         ``environment.range_dependent``, ``seabed.too_many_layers``,
         ``ssp.depths_merge``, ``roughness.negative``, ``receiver.depths_merge``,
         ``receiver.too_many_depths``, ``options.too_long``,
@@ -3304,6 +3307,7 @@ def write_oasn_input(
     ...     print(open(path).read().splitlines()[1])
     N J
     """
+    require_source_frequencies(source, 'write_oasn_input')
     _refuse_range_dependent('write_oasn_input', env)
     integration_offset = OASN_INTEGRATION_OFFSET if integration_offset is None else integration_offset
     filepath = Path(filepath)
@@ -3459,6 +3463,7 @@ def write_oasp_input(
     Raises
     ------
     ConfigurationError
+        ``source.no_frequencies``,
         ``environment.range_dependent``, ``seabed.too_many_layers``,
         ``ssp.depths_merge``, ``roughness.negative``, ``receiver.depths_merge``,
         ``receiver.too_many_depths``, ``options.too_long``,
@@ -3500,6 +3505,7 @@ def write_oasp_input(
     ...     print(open(path).read().splitlines()[1])
     K J
     """
+    require_source_frequencies(source, 'write_oasp_input')
     _refuse_range_dependent('write_oasp_input', env)
     integration_offset = OASP_INTEGRATION_OFFSET if integration_offset is None else integration_offset
     freq_min = OASP_FREQ_MIN if freq_min is None else freq_min
@@ -3919,6 +3925,7 @@ def write_oassp_input(
     Raises
     ------
     ConfigurationError
+        ``source.no_frequencies``,
         ``environment.range_dependent``, ``seabed.too_many_layers``,
         ``ssp.depths_merge``, ``roughness.negative``, ``receiver.depths_merge``,
         ``receiver.too_many_depths``, ``options.too_long``,
@@ -3972,6 +3979,7 @@ def write_oassp_input(
     >>> deck.getvalue().splitlines()[1]
     'K J s'
     """
+    require_source_frequencies(source, 'write_oassp_input')
     _refuse_range_dependent('write_oassp_input', env)
     spectral_exponent = OASSP_SPECTRAL_EXPONENT if spectral_exponent is None else spectral_exponent
     realization = OASSP_REALIZATION if realization is None else realization
@@ -4275,6 +4283,7 @@ def write_oasr_input(
     Raises
     ------
     ConfigurationError
+        ``source.no_frequencies``,
         ``environment.range_dependent``, ``roughness.negative``,
         ``roughness.below_resolution``, ``correlation_length.negative``,
         ``correlation_length.below_resolution``, ``choice.unknown``,
@@ -4312,6 +4321,7 @@ def write_oasr_input(
     ...     print(open(path).read().splitlines()[1])
     N T
     """
+    require_source_frequencies(source, 'write_oasr_input')
     _refuse_range_dependent('write_oasr_input', env)
     angle_type = OASR_ANGLE_TYPE if angle_type is None else angle_type
     reflection_type = OASR_REFLECTION_TYPE if reflection_type is None else reflection_type
@@ -4857,6 +4867,7 @@ def write_oass_input(
     Raises
     ------
     ConfigurationError
+        ``source.no_frequencies``,
         ``environment.range_dependent``, ``seabed.too_many_layers``,
         ``ssp.depths_merge``, ``roughness.negative``, ``receiver.depths_merge``,
         ``receiver.too_many_depths``, ``options.too_long``,
@@ -4902,6 +4913,7 @@ def write_oass_input(
     ...     print(open(path).read().splitlines()[1])
     r
     """
+    require_source_frequencies(source, 'write_oass_input')
     _refuse_range_dependent('write_oass_input', env)
     (chars, needs_range_block, r_min, r_max, nr, ssp_subset, _roughness_tail,
      surface_suffix) = _oass_deck_layout(

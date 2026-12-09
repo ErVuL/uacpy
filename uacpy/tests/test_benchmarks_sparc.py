@@ -85,7 +85,7 @@ def test_sparc_deconvolved_spectrum_matches_the_rigid_guide_modal_sum():
     pressure reads a 6.02 dB gain and fails.
 
     Measured over 2 depths x 3 ranges x 5 bins (30 cells): common gain
-    +0.02 dB; |Δ| median 0.17 dB, p90 0.33 dB, max 0.61 dB. The gain bound
+    +0.02 dB; |Δ| median 0.16 dB, p90 0.33 dB, max 0.70 dB. The gain bound
     of ±0.5 dB is 12 times below the 6.02 dB a half-pressure field reads;
     the spread bounds are about 3x and 2.4x the measured ones.
     """
@@ -95,9 +95,9 @@ def test_sparc_deconvolved_spectrum_matches_the_rigid_guide_modal_sum():
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         ts = SPARC(verbose=False, pulse_type='PN+N', output_mode='S',
-                   n_time_samples=2048, freq_min=5.0, freq_max=75.0,
-                   rmax_factor=7.0, timeout=600.0).run(
-            env, Source(depths=_ZS, frequencies=_FC),
+                   carrier_frequency=_FC, rmax_factor=7.0,
+                   timeout=600.0).run(
+            env, Source(depths=_ZS, frequencies=[5.0, 75.0]),
             Receiver(depths=_ZR, ranges=_RANGES), run_mode=RunMode.TIME_SERIES,
             output_duration=_T_MAX)
     times = np.asarray(ts.coords['time'], dtype=float)
@@ -167,10 +167,11 @@ def test_sparc_p_of_t_is_the_unit_source_image_sum(output_mode):
     ``s(t − R/c)/(2R)``) where Scooter forces with ``2/rhoSz``
     (``scooter.f90:662-663``); the wrapper applies the 2.
 
-    Measured (100 m guide, z_s = z_r = 50 m, r = 250 m, 'FN+N' 5-400 Hz):
-    least-squares gain 0.9946 (-0.05 dB), correlation 0.9981 on R, D and S;
-    the unscaled march reads 0.4973 (-6.07 dB). The ±0.3 dB gain bound sits
-    20 times inside that 6.02 dB.
+    Measured (100 m guide, z_s = z_r = 50 m, r = 250 m, 'FN+N' on the
+    5-277.5 Hz band the waveform implies, n_mesh = 533): least-squares gain
+    0.9948 (-0.05 dB), correlation 0.9981 on R, D and S (0.9891 and 0.9921
+    on the default mesh, 370 points); the unscaled march reads half of it.
+    The ±0.3 dB gain bound sits 20 times inside that 6.02 dB.
     """
     from uacpy.models import SPARC
     env = Environment(name='sparc-image-sum', bathymetry=_IMG_DEPTH,
@@ -179,10 +180,11 @@ def test_sparc_p_of_t_is_the_unit_source_image_sum(output_mode):
     waveform = _image_ricker(np.arange(int(0.1 * _IMG_FS)) / _IMG_FS)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        result = SPARC(verbose=False, pulse_type='FN+N', freq_min=5.0,
-                       freq_max=400.0, n_time_samples=2048,
+        # 533 points are 20 per wavelength at 400 Hz, finer than the
+        # default sized at the band's 277.5 Hz top.
+        result = SPARC(verbose=False, pulse_type='FN+N', n_mesh=533,
                        output_mode=output_mode).run(
-            env, Source(depths=_IMG_ZS, frequencies=_IMG_FP),
+            env, Source(depths=_IMG_ZS),
             Receiver(depths=[_IMG_ZR], ranges=[_IMG_RANGE]),
             run_mode=RunMode.TIME_SERIES, source_waveform=waveform,
             sample_rate=_IMG_FS, output_duration=0.4)

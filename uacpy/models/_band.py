@@ -9,9 +9,8 @@ from typing import NamedTuple, Optional, Tuple
 import numpy as np
 
 from uacpy.acoustic_signal._synthesis import (
-    record_lead, refuse_record_shorter_than_waveform, source_waveform_problem,
+    record_lead, source_waveform_problem,
 )
-from uacpy.core._validate import is_uniform_ascending
 from uacpy.core.exceptions import ConfigurationError
 from uacpy.core.run_settings import RunMode, TimeSettings
 from uacpy.models._budget import memory_budget
@@ -266,136 +265,40 @@ def source_with_ascending_band(source):
     solves each frequency on a mesh of its own, scaled by ``freq / freq0``
     (``Kraken/kraken.f90:75``), and needs no order. Nothing else of a
     Source is aligned with its frequencies (the weights follow the depths),
-    so the copy differs in that one field."""
+    so the copy differs in that one field. A Source that lists no
+    frequencies (a TIME_SERIES run's, whose waveform states the band) is
+    returned as it is."""
+    if source.frequencies is None:
+        return source
     frequencies = np.atleast_1d(np.asarray(source.frequencies, dtype=float))
     if frequencies.size < 2 or np.all(np.diff(frequencies) > 0.0):
         return source
     return dataclasses.replace(source, frequencies=np.sort(frequencies))
 
 
-#: The band knobs of an engine whose deck carries the band as its two edges
-#: (SPARC's pulse band, the sweep of OASP and of OASSP's mean field): its
-#: ``PropagationModel._BAND_KNOBS``.
-BAND_EDGE_KNOBS = ('freq_min', 'freq_max')
+def source_carrying_band(source, frequencies):
+    """The ``Source`` the engine of a run reads: ``source`` itself when it
+    lists its frequencies, else, for a TIME_SERIES run whose waveform
+    states the band, a copy listing the band resolved from the waveform
+    (``frequencies``, Hz; ``source`` itself when there is none, as on an
+    engine that derives its band in its own settings). Stage 3 of the run
+    protocol makes it once (:meth:`PropagationModel._resolve_settings
+    <uacpy.models.base.PropagationModel._resolve_settings>`), so the engine
+    reads the band where a Source listing it holds it."""
+    if source.frequencies is not None or frequencies is None:
+        return source
+    return dataclasses.replace(
+        source, frequencies=np.asarray(frequencies, dtype=float))
 
 
-def refuse_band_knobs_beside_a_source_band(model_name: str, source,
-                                           **knobs) -> None:
-    """Stage 2 of a run on an engine that has band knobs (its
-    ``PropagationModel._BAND_KNOBS``: the ``freq_min`` / ``freq_max`` of
-    SPARC, OASP and OASSP): refuse one of them set beside a ``Source``
-    listing several frequencies. Those frequencies are the band of the run, the one place a
-    band is given, so a knob that states the band too gives it twice; it is
-    refused whatever its value, one that agrees with the Source's band
-    included. ``knobs`` are the engine's band knobs by name, ``None`` when
-    unset; the refusal's ``parameter`` is the first one set. A mode that
-    takes one frequency has refused such a Source before this
-    (``spec.traits.single_frequency_modes``), so the rule needs no run
-    mode."""
-    n_frequencies = int(np.atleast_1d(source.frequencies).size)
-    pinned = {name: value for name, value in knobs.items()
-              if value is not None}
-    if n_frequencies < 2 or not pinned:
-        return
-    pins = ', '.join(f"{name}={value:g}" for name, value in pinned.items())
-    names = ' and '.join(knobs)
-    raise ConfigurationError(
-        f"{model_name}.run(): {model_name}({pins}) "
-        f"state{'s' if len(pinned) == 1 else ''} the band of the run, and "
-        f"the Source lists {n_frequencies} frequencies, which are the band "
-        f"itself; a band is given once.",
-        remediation=(f"Leave {names} unset to run the Source's "
-                     f"frequencies, or pass a one-frequency Source to run "
-                     f"the band the knobs describe."),
-        code='band_knob.beside_source_band', parameter=next(iter(pinned)))
-
-
-def refuse_a_band_not_uniform_ascending(mode, frequencies, *,
-                                        model_name: str) -> None:
-    """Stage 3 of a run in ``mode`` whose TIME_SERIES trace is synthesised
-    from the transfer function on the band: refuse a requested band
-    ``frequencies`` (Hz, ``None`` when the engine's settings choose it) of
-    two or more frequencies that is not uniform and ascending
-    (:func:`~uacpy.core._validate.is_uniform_ascending`, the test the
-    synthesis applies to its axis), before the engine resolves its own
-    settings on it. The inverse FFT places bin ``k`` at ``k·Δf``, so off
-    one ladder the frequencies land in the wrong bins. A run lists a
-    Source's band ascending (:func:`source_with_ascending_band`), so what
-    is refused here is an uneven band, in whatever order the Source gave
-    it. A band of fewer than two frequencies is left to the synthesis."""
-    freqs = frequencies
-    if mode != RunMode.TIME_SERIES or freqs is None:
-        return
-    f = np.atleast_1d(np.asarray(freqs, dtype=float))
-    if f.ndim != 1 or f.size < 2 or is_uniform_ascending(f):
-        return
-    spacings = np.diff(f)
-    raise ConfigurationError(
-        f"{model_name}.run(run_mode=TIME_SERIES): the band is not uniformly "
-        f"spaced (spacing runs from {spacings.min():.6g} Hz "
-        f"to {spacings.max():.6g} Hz). {model_name} synthesises the trace "
-        f"by an inverse FFT of the transfer function on the band, which "
-        f"places bin k at k·Δf.",
-        remediation="Pass a Source listing equispaced frequencies, or one "
-                    "frequency for the band the pulse implies.",
-        code='frequencies.not_equispaced', parameter='frequencies')
-
-
-def refuse_a_record_shorter_than_the_pulse(settings, *,
-                                           model_name: str) -> None:
-    """Stage 3 of a TIME_SERIES run whose trace is synthesised from the
-    transfer function on ``settings.frequencies``: the refusal that
-    synthesis gives a record ``1/Δf`` shorter than the pulse
-    (:func:`~uacpy.acoustic_signal._synthesis.refuse_record_shorter_than_waveform`,
-    the same function, so one rule), raised before the engine runs. A grid
-    that is not uniform has no one record
-    (:func:`refuse_a_band_not_uniform_ascending` refuses it first)."""
-    time, freqs = settings.time, settings.frequencies
-    if (settings.run_mode != RunMode.TIME_SERIES or time is None
-            or time.source_waveform is None or freqs is None):
-        return
-    f = np.atleast_1d(np.asarray(freqs, dtype=float))
-    if not is_uniform_ascending(f):
-        return
-    refuse_record_shorter_than_waveform(
-        float(f[1] - f[0]), np.asarray(time.source_waveform),
-        float(time.sample_rate), f"{model_name}.run")
-
-
-def refuse_a_record_stated_twice(model_name: str, output_duration,
-                                 setting: str, *, grid=None,
-                                 duration_route: str = ("output_duration= "
-                                                        "alone")) -> None:
-    """Stages 1-2 of a TIME_SERIES run whose trace is synthesised from the
-    transfer function (the base's stage-1 call check; the stage-2
-    ``_check_time_series_request`` of OASP and OASSP, for a pinned
-    ``n_time_samples``, OASSP's own or its mean field's): refuse
-    ``output_duration=`` (s) beside ``setting``, a setting that fixes the
-    band — a multi-element ``Source.frequencies``, OASP's and OASSP's
-    ``n_time_samples`` — and
-    with it the record the inverse FFT makes, ``1/Δf``:
-    ``output_duration=`` only zero-pads the pulse before the band is
-    sampled, so the two state one record. The spacing of a uniform
-    ``grid`` (Hz) gives that record in the message.
-    ``duration_route`` is the call that keeps ``output_duration=``, for
-    the remedy (a Source listing several frequencies needs a
-    single-frequency one beside it)."""
-    f = (None if grid is None
-         else np.atleast_1d(np.asarray(grid, dtype=float)))
-    record = (1.0 / float(f[1] - f[0])
-              if f is not None and is_uniform_ascending(f) else None)
-    head = (f"{model_name}.run(run_mode=TIME_SERIES): "
-            f"output_duration={float(output_duration):g} s and {setting} ")
-    keep_duration = (f"{duration_route} (the band is then derived from "
-                     f"the pulse on that record)")
-    whose = ("" if record is None
-             else f", whose record is 1/Δf = {record:.6g} s")
-    raise ConfigurationError(
-        f"{head}both set the record. The trace is the inverse FFT of the "
-        f"band {setting} fixes{whose}; output_duration= only zero-pads the "
-        f"pulse.",
-        remediation=(f"Pass one of the two: {setting} alone (the record is "
-                     f"its band's 1/Δf), or {keep_duration}."))
+#: The route a run notice names for computing the channel once and
+#: hearing several signals through it, or for choosing the grid: the band
+#: listed on a Source, then each signal synthesised from the transfer
+#: function.
+BROADBAND_THEN_SYNTHESIS = (
+    "a BROADBAND run on a Source listing the band, then "
+    "Field.synthesize_time_series(source_waveform=..., sample_rate=...) per "
+    "signal")
 
 
 def time_settings(kwargs, *, pads_pulse: bool) -> TimeSettings:
@@ -596,8 +499,7 @@ def arrivals_record_notice(model_name: str, record: ArrivalsRecord,
         f"Δf = {df:.4g} Hz — {f.size} model frequencies auto-derived over "
         f"{f.min():.2f}-{f.max():.2f} Hz, the band of the source waveform, "
         f"one solve each. Pass `output_duration=` to set the record, or "
-        f"a Source listing the frequencies to set the grid yourself and "
-        f"silence this. The "
+        f"choose the grid yourself with {BROADBAND_THEN_SYNTHESIS}. The "
         f"estimate is {ARRIVALS_RECORD_FACTOR:g} times the record that holds "
         f"the arrivals they bound, from {bound_from} to "
         f"{record.r_max:.0f} m at the slowest speed ({record.c_min:g} m/s) "
@@ -644,7 +546,6 @@ def time_series_band(source_waveform, sample_rate, *,
                      model_name: str,
                      record_chosen: bool = False,
                      record_estimated: bool = False,
-                     record_knob: Optional[str] = None,
                      solves_each_bin: bool = True) -> BandResolution:
     """The TIME_SERIES grid a pulse implies (:func:`_time_series_grid`):
     Δf = ``sample_rate / n_samples`` (= 1 / waveform duration), band edges
@@ -660,27 +561,20 @@ def time_series_band(source_waveform, sample_rate, *,
     ``record_estimated`` (that record was estimated from the inputs,
     :data:`ESTIMATED_RECORD_ORIGIN`) names it as the estimate and leaves the
     notice's head to the estimate's own notice it is appended to.
-    ``record_knob`` (the engine knob that fixes the record the run returns,
-    :meth:`~uacpy.models.base.PropagationModel._record_knob`: OASP's and
-    OASSP's ``n_time_samples``) is named in
-    place of the record this Δf would make, which is not the run's, and
-    no ``output_duration=`` remedy is named, which does not change such a
-    record. ``None`` frequencies, and no notice, for a pulse of fewer than
-    two samples or a non-positive rate. Raises
-    :class:`ConfigurationError` for a pulse with no usable band, and for one
-    whose band measurement would not fit in the host's free memory (weighed
-    from its length before it allocates, :func:`memory_budget`). A grid of
+    ``None`` frequencies, and no notice, without a pulse or a positive
+    rate. Raises :class:`ConfigurationError` for a pulse with no usable
+    band (fewer than two samples, all zero), and for one whose band
+    measurement would not fit in the host's free memory (weighed from its
+    length before it allocates, :func:`memory_budget`). A grid of
     more than :data:`_MANY_TIMESERIES_FREQS` frequencies on an engine that
     solves each one (``solves_each_bin``; False for Bellhop, whose
     delay-and-sum traces the rays once and only labels its trace with the
     grid) is returned, and its notice names the solves and the cheaper
     route: a recording passed as the pulse, or an ``output_duration=`` the
     pulse is padded to that is far longer than the channel needs."""
-    if source_waveform is None or sample_rate is None:
+    if source_waveform is None or sample_rate is None or sample_rate <= 0:
         return BandResolution(None)
     wf = np.asarray(source_waveform, dtype=float).ravel()
-    if wf.size < 2 or sample_rate <= 0:
-        return BandResolution(None)
     who = f"{model_name}.run(run_mode=TIME_SERIES)"
     n_fine = _fine_fft_length(wf)
     memory_notice = memory_budget(
@@ -690,16 +584,11 @@ def time_series_band(source_waveform, sample_rate, *,
                 f"waveform takes a {n_fine}-point FFT, about "
                 f"{_BAND_DERIVATION_BYTES_PER_POINT * n_fine / 1024 ** 3:.2g} "
                 f"GiB."),
-        remediation=("Compute the channel once and convolve: a TIME_SERIES "
-                     "run with a short pulse spanning the band (or a "
-                     "BROADBAND H(f) on a Source listing the band), then "
-                     "convolve the recording with its impulse response; or "
-                     "pass a Source listing the frequencies to set the "
-                     "grid."))
+        remediation=f"Compute the channel once: {BROADBAND_THEN_SYNTHESIS}.")
     threshold_dB = _TIME_SERIES_THRESHOLD_DB
     grid = _time_series_grid(wf, sample_rate, threshold_dB)
     if isinstance(grid, str):
-        raise ConfigurationError(f"{who}: {grid}.")
+        raise ConfigurationError(f"{who}: {grid.rstrip('.')}.")
     cost = ""
     if solves_each_bin and grid.frequencies.size > _MANY_TIMESERIES_FREQS:
         duration = wf.size / float(sample_rate)
@@ -719,20 +608,17 @@ def time_series_band(source_waveform, sample_rate, *,
             cost = (f" The {duration:.4g} s record (the source waveform "
                     f"zero-padded to {padded_to}) {derived}. A shorter "
                     f"output_duration= (the record needs to outlast the "
-                    f"channel's spread of arrivals, not more), or a "
-                    f"Source listing the frequencies, sets a smaller "
-                    f"grid.")
+                    f"channel's spread of arrivals, not more) sets a "
+                    f"smaller grid, as does {BROADBAND_THEN_SYNTHESIS} on "
+                    f"a coarser band.")
         else:
             padded = (f" ({signal / float(sample_rate):.4g} s of signal, "
                       f"which alone derives about {alone:.0f}, so no "
                       f"output_duration= brings it under)"
                       if record_chosen else "")
             cost = (f" The {duration:.4g} s source waveform{padded} "
-                    f"{derived}. Computing the channel once and convolving "
-                    f"costs fewer solves: a TIME_SERIES run with a short "
-                    f"pulse spanning the band (or a BROADBAND H(f) on a "
-                    f"Source listing the band), then the recording convolved "
-                    f"with its impulse response.")
+                    f"{derived}. Computing the channel once costs fewer "
+                    f"solves: {BROADBAND_THEN_SYNTHESIS}.")
     note = ""
     if grid.frequencies.size != grid.n_band:
         note = (f" (waveform Δf = {grid.df_waveform:.4g} Hz subdivided "
@@ -748,9 +634,10 @@ def time_series_band(source_waveform, sample_rate, *,
             f"spectrum falls slowly (a hard edge in the pulse), so the "
             f"band stops one -20 dB band-width beyond the -20 dB band, "
             f"leaving {100.0 * grid.energy_outside:.2g} % of the pulse's "
-            f"energy outside it. A Source listing frequencies over the "
-            f"full support includes it, at {n_full} solves instead of "
-            f"{grid.frequencies.size}.")
+            f"energy outside it. A BROADBAND run on a Source listing "
+            f"frequencies over the full support, then "
+            f"Field.synthesize_time_series per signal, includes it, at "
+            f"{n_full} solves instead of {grid.frequencies.size}.")
     # Name the record as well as the spacing. They are one number written
     # two ways — a synthesised trace is 1/Δf long — but the spacing alone
     # leaves the consequence to be derived: this Δf comes from the SOURCE
@@ -758,23 +645,13 @@ def time_series_band(source_waveform, sample_rate, *,
     # the early trace, where it reads as extra early arrivals rather than as
     # a mistake.
     record = (1.0 / grid.df_grid if grid.df_grid > 0 else float('inf'))
-    if record_knob is not None:
-        # The knob's record is the trace's; this Δf's is not.
-        record_text = (
-            f"The record the run returns is the one {record_knob} fixes, "
-            f"not this Δf's (the trace's time axis holds it); pass a "
-            f"Source listing the frequencies to set the grid yourself and "
-            f"silence this.")
-    else:
-        record_text = (
-            f"That Δf makes the record {record:.4g} s long, set by the "
-            f"pulse, not by the channel; the run warns if the response "
-            f"outlasts it. Pass `output_duration=` to buy a longer record, "
-            f"or a Source listing the frequencies to set the grid yourself "
-            f"and silence this.")
+    record_text = (
+        f"That Δf makes the record {record:.4g} s long, set by the "
+        f"pulse, not by the channel; the run warns if the response "
+        f"outlasts it. Pass `output_duration=` to buy a longer record, "
+        f"or choose the grid yourself with {BROADBAND_THEN_SYNTHESIS}.")
     notice = (
-        f"{model_name}.run(run_mode=TIME_SERIES): a one-frequency "
-        f"Source; auto-derived "
+        f"{model_name}.run(run_mode=TIME_SERIES): auto-derived "
         f"{grid.frequencies.size} freqs from "
         f"the source waveform ({grid.freq_min:.2f}-{grid.freq_max:.2f} Hz, "
         f"Δf={grid.df_grid:.4g} Hz, threshold {threshold_dB:.0f} dB)"
@@ -791,26 +668,22 @@ def time_series_band(source_waveform, sample_rate, *,
 
 
 def resolve_band(mode, source, time, *, model_name: str,
-                 solves_each_bin: bool = True,
-                 record_knob: Optional[str] = None) -> BandResolution:
+                 solves_each_bin: bool = True) -> BandResolution:
     """The frequency grid (Hz) a call asks for, by the base rules, once,
-    with its notice: for ``BROADBAND``,
-    :func:`broadband_band` of the source; for ``TIME_SERIES``, a multi-element
-    ``source.frequencies`` (it names the band), else
-    :func:`time_series_band` of the pulse of
-    the time settings ``time`` (``None`` without a usable pulse; its notice
-    names the solves of a large grid when the engine ``solves_each_bin``,
-    and states no record of its own when an engine knob pins the record,
-    ``record_knob``, the knob it names); in every other mode,
-    ``source.frequencies``."""
+    with its notice: for ``BROADBAND``, :func:`broadband_band` of the
+    source; for ``TIME_SERIES``, :func:`time_series_band` of the pulse of
+    the time settings ``time`` (its notice names the solves of a large grid
+    when the engine ``solves_each_bin``), or a multi-element
+    ``source.frequencies`` on a run without a pulse (SPARC's canned one),
+    else ``None``; in every other mode, ``source.frequencies``."""
     if mode == RunMode.BROADBAND:
         return broadband_band(source)
     if mode == RunMode.TIME_SERIES:
-        src_f = np.atleast_1d(np.asarray(source.frequencies, dtype=float))
-        if src_f.size > 1:
-            return BandResolution(src_f)
         if (time is None or time.source_waveform is None
                 or time.sample_rate is None):
+            if source.n_frequencies > 1:
+                return BandResolution(np.atleast_1d(np.asarray(
+                    source.frequencies, dtype=float)))
             return BandResolution(None)
         return time_series_band(time.source_waveform, time.sample_rate,
                                 model_name=model_name,
@@ -819,7 +692,6 @@ def resolve_band(mode, source, time, *, model_name: str,
                                 record_estimated=(
                                     time.output_duration_origin
                                     == ESTIMATED_RECORD_ORIGIN),
-                                record_knob=record_knob,
                                 solves_each_bin=solves_each_bin)
     return BandResolution(
         np.atleast_1d(np.asarray(source.frequencies, dtype=float)))

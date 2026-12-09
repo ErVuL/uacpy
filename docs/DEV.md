@@ -232,7 +232,7 @@ code (a hook added, removed or newly overridden fails it).
 | `_refuse_run_mode` | 1 | nothing: the generic `UnsupportedFeatureError` follows | SPARC |
 | `_normalise_env` | 1 | the environment as given | Kraken |
 | `_project_environment` | 1 | the collapse projection, one `FallbackWarning` per dropped feature (an override calls `super()`) | Bellhop, Kraken, RAM, Scooter |
-| `_check_time_series_request` | 2 | refuses a missing or unusable pulse pair (`_checks.require_timeseries_signal`) | OASP, OASSP, SPARC |
+| `_check_time_series_request` | 2 | refuses a missing or unusable pulse pair (`_checks.require_timeseries_signal`) | SPARC |
 | `_multi_frequency_refusal` | 2 | a `ConfigurationError` naming a remedy that gives the mode's product: `BROADBAND` / `TIME_SERIES` for a field, one run per frequency for `RAYS` / `EIGENRAYS`, the same plus `BROADBAND` / `TIME_SERIES` for `ARRIVALS`, one run per frequency and `Modes.dispersion` for `MODES` | Bounce, OAST |
 | `_validate_geometry` | 2 | beam pattern, multi-depth source, source depths, receiver grid; nothing on a REFLECTION run, which reads no geometry | Bellhop |
 | `_check_source_depths` | 2 | refuses a source below `_max_receiver_depth` | RAM |
@@ -240,8 +240,7 @@ code (a hook added, removed or newly overridden fails it).
 | `_source_below_domain_note` | 2 | `None`: no paragraph added to the source-depth refusal | — |
 | `_receiver_grid_is_paired` | 2 | `False`: the deck spans the depth-by-range product | Bellhop |
 | `_validate_engine` | 2 | nothing to refuse | Bellhop, Bounce, Kraken, OASN, OASP, OASR, OASS, OASSP, OAST, RAM, SPARC, Scooter |
-| `_requested_frequencies` | 3 | `_band.resolve_band` | OASP, OASSP, RAM, SPARC |
-| `_record_knob` | 3 | `None`: an unset `output_duration` gives an IFFT engine's TIME_SERIES record the estimate from the inputs (`_band.ArrivalsRecord.estimated_record`); an override names the knob of the engine that pins the record instead (OASP's and OASSP's `n_time_samples`, OASSP's also through its `mean_field`), which the band notice and the fold warning's remedy name | OASP, OASSP |
+| `_requested_frequencies` | 3 | `_band.resolve_band` | OASP, OASSP, SPARC |
 | `_resolve_engine_settings` | 3 | `None`: no settings of its own | every engine |
 | `_announce_engine_settings` | 3 | one warning per notice of `settings.engine.notices` | OASS, OASSP |
 | `_marched_frequencies` | 3 | `settings.frequencies` | OASP, OASSP, SPARC |
@@ -292,20 +291,18 @@ refused with the closest knob name (`refuse_unknown_knob` in
 
 Each engine validates its knobs in `_check_knobs`, which runs at construction
 and again in stage 2, using the shared validators in `models/_knobs.py`
-(`positive_finite`, `band_edges`) and `whole_count` in `core/_validate.py`
+(`positive_finite`, `non_negative_finite`) and `whole_count` in `core/_validate.py`
 (the deck writers hold their counts to it too), which raise
 `ConfigurationError` naming the knob and the value (an engine's count knob
 through `whole_counts` in `models/_knobs.py`). Every assignment of a count
 knob, a constructor parameter annotated `int` (`count_knob_names`), stores
 a whole number as its `int`, one per medium as a tuple
 (`PropagationModel.__setattr__`, `stored_count`), at construction and on
-reassignment alike, so `4.0` and `4` give one attribute and one run record. A knob that states the
-band of the run (the `freq_min` and `freq_max` of SPARC, OASP and OASSP) is
-named in the class's `_BAND_KNOBS`
-(`()` on the base, beside `_BINARY_PATH_KNOBS`); stage 2 refuses one set
-beside a `Source` listing several frequencies, whatever its value
-(`band_knob.beside_source_band`, `_band.refuse_band_knobs_beside_a_source_band`),
-so no engine's `_validate_engine` checks it.
+reassignment alike, so `4.0` and `4` give one attribute and one run record. No
+knob states the band or the record of a run: the band is the `Source`'s
+frequencies, or on TIME_SERIES the band a `source_waveform` implies beside a
+`Source` without frequencies (stage 1 refuses both at once,
+`run.band_stated_twice`), and the record is `run(output_duration=)`.
 
 The **host options** — `use_tmpfs`, `verbose`, `work_dir`, `cleanup`,
 `timeout` and the `collapse` policy (§2.6) — are declared once, as the
@@ -2044,8 +2041,7 @@ step is skipped.
    change a result (scratch, logging) is a host option (`_HOST_OPTIONS`; every
    host option but `collapse` stays out of the record, `_unrecorded_knobs`), and
    a binary path goes in the engine's `_BINARY_PATH_KNOBS`
-   (`test_the_record_states_every_knob_as_given`), and a knob that states the
-   band of the run in its `_BAND_KNOBS` (§2.3).
+   (`test_the_record_states_every_knob_as_given`).
 
    A new Settings field changes the form of the record a result carries:
    `test_the_run_settings_record_keeps_its_saved_form` reports it against
