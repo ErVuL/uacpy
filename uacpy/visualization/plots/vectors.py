@@ -483,12 +483,11 @@ def plot_vector_field(vf, ax=None, *, style: Optional[str] = None,
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> grid = {'depth': [10.0, 20.0], 'range': [100.0, 200.0]}
-    >>> vr = uacpy.Field(data=np.full((2, 2), 1e-3 + 0j), coords=grid,
-    ...                  kind='velocity_radial', unit='m/s')
-    >>> vz = uacpy.Field(data=np.full((2, 2), 5e-4j), coords=grid,
-    ...                  kind='velocity_vertical', unit='m/s')
-    >>> vf = uacpy.VectorField({'radial': vr, 'vertical': vz}, frame='cylindrical')
+    >>> source = uacpy.Source(depths=40.0, frequencies=50.0)
+    >>> receiver = uacpy.Receiver(depths=np.linspace(1.0, 200.0, 120),
+    ...                           ranges=np.linspace(20.0, 500.0, 300))
+    >>> vf = uacpy.analytic.lloyd_mirror(source, receiver).particle_velocity(
+    ...     uacpy.Environment(bathymetry=200.0, ssp=1500.0))
     >>> fig, axes = uacpy.plot.plot_vector_field(vf, phase_deg=[0.0, 90.0])
     >>> axes.shape
     (2,)
@@ -823,14 +822,11 @@ def plot_intensity(iv, ax=None, *, style: str = 'arrows',
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> grid = {'depth': [10.0, 20.0], 'range': [100.0, 200.0]}
-    >>> p = uacpy.Field(data=np.ones((2, 2), complex), coords=grid)
-    >>> vr = uacpy.Field(data=np.full((2, 2), 1e-3 + 0j), coords=grid,
-    ...                  kind='velocity_radial', unit='m/s')
-    >>> vz = uacpy.Field(data=np.full((2, 2), 5e-4j), coords=grid,
-    ...                  kind='velocity_vertical', unit='m/s')
-    >>> vf = uacpy.VectorField({'pressure': p, 'radial': vr, 'vertical': vz},
-    ...                        frame='cylindrical')
+    >>> source = uacpy.Source(depths=40.0, frequencies=50.0)
+    >>> receiver = uacpy.Receiver(depths=np.linspace(1.0, 200.0, 120),
+    ...                           ranges=np.linspace(20.0, 500.0, 300))
+    >>> vf = uacpy.analytic.lloyd_mirror(source, receiver).particle_velocity(
+    ...     uacpy.Environment(bathymetry=200.0, ssp=1500.0))
     >>> fig, ax = uacpy.plot.plot_intensity(vf.intensity())
     >>> type(ax).__name__
     'Axes'

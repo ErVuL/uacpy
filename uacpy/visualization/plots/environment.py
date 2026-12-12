@@ -1329,8 +1329,9 @@ def plot_absorption(coefficient, ax=None, *, frequencies=None, depths=None,
     Examples
     --------
     >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
     >>> import uacpy
-    >>> table = uacpy.Thorp().table([100.0, 1000.0, 10000.0])
+    >>> table = uacpy.Thorp().table(np.geomspace(100.0, 1e5, 50))
     >>> fig, ax = uacpy.plot.plot_absorption(table)
     >>> len(ax.lines), ax.get_xscale(), ax.get_yscale()
     (1, 'log', 'log')

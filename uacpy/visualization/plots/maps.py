@@ -260,10 +260,8 @@ def plot_bathymetry_map(
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> lats, lons = np.array([43.0, 43.5, 44.0]), np.array([7.0, 7.5, 8.0, 8.5])
-    >>> depth = np.array([[2500.0, 2400.0, 2000.0, 1500.0],
-    ...                   [2000.0, 1800.0, 1000.0, 500.0],
-    ...                   [800.0, 400.0, 100.0, np.nan]])
+    >>> lats, lons = np.linspace(43.0, 44.0, 60), np.linspace(7.0, 8.5, 90)
+    >>> depth = 1500.0 * np.hypot(lons - 8.5, lats[:, None] - 44.0)
     >>> fig, ax = uacpy.plot.plot_bathymetry_map(lats, lons, depth, basemap=False)
     >>> ax.get_xlabel(), ax.get_ylabel()
     ('Longitude (°E)', 'Latitude (°N)')
@@ -509,11 +507,9 @@ def plot_overview(
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> lats, lons = np.array([43.0, 43.5, 44.0]), np.array([7.0, 7.5, 8.0, 8.5])
-    >>> depth = np.array([[2500.0, 2400.0, 2000.0, 1500.0],
-    ...                   [2000.0, 1800.0, 1000.0, 500.0],
-    ...                   [800.0, 400.0, 100.0, np.nan]])
     >>> from uacpy.data import BathyGrid
+    >>> lats, lons = np.linspace(43.0, 44.0, 60), np.linspace(7.0, 8.5, 90)
+    >>> depth = 1500.0 * np.hypot(lons - 8.5, lats[:, None] - 44.0)
     >>> env = uacpy.Environment(bathymetry=[(0.0, 100.0), (10000.0, 200.0)],
     ...                         ssp=[(0.0, 1520.0), (200.0, 1495.0)], bottom='sand')
     >>> fig, axes = uacpy.plot.plot_overview(

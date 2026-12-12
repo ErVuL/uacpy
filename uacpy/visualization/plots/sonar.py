@@ -171,11 +171,11 @@ def plot_sonar_budget(ranges, *, echo_level_dB=None,
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
+    >>> ranges = np.linspace(500.0, 10000.0, 50)
     >>> fig, ax = uacpy.plot.plot_sonar_budget(
-    ...     np.array([1000.0, 2000.0, 4000.0]),
-    ...     echo_level_dB=np.array([120.0, 108.0, 96.0]),
-    ...     reverberation_level_dB=np.array([110.0, 100.0, 90.0]),
-    ...     noise_background_dB=80.0)
+    ...     ranges, echo_level_dB=230.0 - 40 * np.log10(ranges),
+    ...     reverberation_level_dB=190.0 - 30 * np.log10(ranges),
+    ...     noise_background_dB=75.0)
     >>> ax.get_xlabel(), len(ax.lines)
     ('Range (km)', 3)
     >>> plt.show()

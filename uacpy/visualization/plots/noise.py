@@ -262,10 +262,11 @@ def plot_source_level(frequencies, level_dB, ax=None, *, scaling='band',
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> fig, ax = uacpy.plot.plot_source_level(np.array([100.0, 125.0, 160.0]),
-    ...                                        np.array([170.0, 168.0, 165.0]))
+    >>> f = np.geomspace(30.0, 1200.0, 50)
+    >>> fig, ax = uacpy.plot.plot_source_level(
+    ...     f, uacpy.noise.ship_source_level_wales_heitmeyer(f), scaling='density')
     >>> ax.get_ylabel()
-    'Source level (dB re 1 µPa² m²)'
+    'Source level (dB re 1 µPa² m²/Hz)'
     >>> plt.show()
     """
     if scaling not in ('band', 'density'):

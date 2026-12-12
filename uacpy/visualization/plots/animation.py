@@ -186,13 +186,16 @@ def animate_field(
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> field = uacpy.Field(data=np.random.default_rng(0).normal(size=(2, 3, 4)),
-    ...                     coords={'depth': [10.0, 20.0], 'range': [100.0, 200.0, 300.0],
-    ...                             'time': np.arange(4) * 1e-3})
-    >>> animation = uacpy.plot.animate_field(field)
+    >>> source = uacpy.Source(depths=40.0, frequencies=np.arange(10.0, 501.0, 5.0))
+    >>> receiver = uacpy.Receiver(depths=np.linspace(1.0, 150.0, 40),
+    ...                           ranges=np.linspace(5.0, 200.0, 60))
+    >>> pulse = uacpy.acoustic_signal.ricker_wavelet(np.arange(400) / 2000.0, 150.0)
+    >>> field = uacpy.analytic.lloyd_mirror(source, receiver).synthesize_time_series(
+    ...     source_waveform=pulse, sample_rate=2000.0).window(time=(0.0, 0.1))
+    >>> animation = uacpy.plot.animate_field(field, frame_stride=20)
+    >>> animation.save('field.gif', writer='pillow')
     >>> type(animation).__name__
     'FuncAnimation'
-    >>> animation.save('field.gif', writer='pillow')
     >>> plt.show()
     """
     from matplotlib.animation import FuncAnimation
@@ -427,12 +430,15 @@ def plot_time_snapshots(
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> field = uacpy.Field(data=np.random.default_rng(0).normal(size=(2, 3, 4)),
-    ...                     coords={'depth': [10.0, 20.0], 'range': [100.0, 200.0, 300.0],
-    ...                             'time': np.arange(4) * 1e-3})
-    >>> fig, axes = uacpy.plot.plot_time_snapshots(field, [0.0, 0.002])
+    >>> source = uacpy.Source(depths=40.0, frequencies=np.arange(10.0, 501.0, 5.0))
+    >>> receiver = uacpy.Receiver(depths=np.linspace(1.0, 150.0, 40),
+    ...                           ranges=np.linspace(5.0, 200.0, 60))
+    >>> pulse = uacpy.acoustic_signal.ricker_wavelet(np.arange(400) / 2000.0, 150.0)
+    >>> field = uacpy.analytic.lloyd_mirror(source, receiver).synthesize_time_series(
+    ...     source_waveform=pulse, sample_rate=2000.0)
+    >>> fig, axes = uacpy.plot.plot_time_snapshots(field, [0.04, 0.08])
     >>> axes.shape, axes[0, 1].get_title()
-    ((1, 2), 't = 2 ms')
+    ((1, 2), 't = 80 ms')
     >>> plt.show()
     """
     # Accept a multi-depth Field (one row per source depth), a single

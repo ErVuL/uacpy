@@ -239,10 +239,11 @@ def plot_field(
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> grid = {'depth': [10.0, 50.0], 'range': [100.0, 200.0, 300.0]}
-    >>> tl = uacpy.Field(data=np.array([[60.0, 70.0, 80.0], [62.0, 72.0, 85.0]]),
-    ...                  coords=grid)
-    >>> fig, ax = uacpy.plot.plot_field(tl)
+    >>> source = uacpy.Source(depths=40.0, frequencies=250.0)
+    >>> receiver = uacpy.Receiver(depths=np.linspace(1.0, 200.0, 100),
+    ...                           ranges=np.linspace(20.0, 2000.0, 200))
+    >>> field = uacpy.analytic.lloyd_mirror(source, receiver)
+    >>> fig, ax = uacpy.plot.plot_field(field)
     >>> ax.get_xlabel(), ax.get_ylabel()
     ('Range (km)', 'Depth (m)')
     >>> plt.show()
@@ -1376,12 +1377,13 @@ def draw_contours(ax, field, levels, *, value=None, label=None,
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> grid = {'depth': [10.0, 50.0], 'range': [100.0, 200.0, 300.0]}
-    >>> tl = uacpy.Field(data=np.array([[60.0, 70.0, 80.0], [62.0, 72.0, 85.0]]),
-    ...                  coords=grid)
-    >>> fig, ax = uacpy.plot.plot_field(tl)
+    >>> source = uacpy.Source(depths=40.0, frequencies=250.0)
+    >>> receiver = uacpy.Receiver(depths=np.linspace(1.0, 200.0, 100),
+    ...                           ranges=np.linspace(20.0, 2000.0, 200))
+    >>> field = uacpy.analytic.lloyd_mirror(source, receiver)
+    >>> fig, ax = uacpy.plot.plot_field(field)
     >>> before = len(ax.collections)
-    >>> uacpy.plot.draw_contours(ax, tl, [70.0])
+    >>> uacpy.plot.draw_contours(ax, field, [60.0])
     >>> len(ax.collections) - before
     1
     >>> plt.show()
@@ -1502,12 +1504,16 @@ def plot_signal_excess(
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> se = uacpy.Field(data=np.array([[-5.0, 3.0], [-2.0, 1.0]]),
-    ...                  coords={'depth': [10.0, 50.0], 'range': [100.0, 200.0]},
-    ...                  kind='signal_excess', unit='dB')
+    >>> source = uacpy.Source(depths=40.0, frequencies=np.arange(200.0, 301.0, 5.0),
+    ...                       source_level_dB=130.0)
+    >>> receiver = uacpy.Receiver(depths=np.linspace(1.0, 200.0, 100),
+    ...                           ranges=np.linspace(20.0, 2000.0, 200))
+    >>> field = uacpy.analytic.lloyd_mirror(source, receiver).broadband_loss()
+    >>> se = uacpy.sonar.passive_signal_excess_field(
+    ...     field, noise_level_dB=60.0, detection_threshold_dB=10.0)
     >>> fig, ax = uacpy.plot.plot_signal_excess(se)
     >>> ax.get_title()
-    'Signal excess'
+    'Signal excess (passive) — Frequency = 200-300 Hz average'
     >>> plt.show()
     """
     if not isinstance(field, Field):
@@ -1659,12 +1665,17 @@ def plot_detection_probability(
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> pd = uacpy.Field(data=np.array([[0.1, 0.6, 0.95], [0.2, 0.5, 0.9]]),
-    ...                  coords={'depth': [10.0, 50.0], 'range': [100.0, 200.0, 300.0]},
-    ...                  kind='probability_of_detection', unit='1')
+    >>> source = uacpy.Source(depths=40.0, frequencies=np.arange(200.0, 301.0, 5.0),
+    ...                       source_level_dB=130.0)
+    >>> receiver = uacpy.Receiver(depths=np.linspace(1.0, 200.0, 100),
+    ...                           ranges=np.linspace(20.0, 2000.0, 200))
+    >>> field = uacpy.analytic.lloyd_mirror(source, receiver).broadband_loss()
+    >>> se = uacpy.sonar.passive_signal_excess_field(
+    ...     field, noise_level_dB=60.0, detection_threshold_dB=10.0)
+    >>> pd = uacpy.sonar.transition_probability_field(se, sigma_dB=8.0)
     >>> fig, ax = uacpy.plot.plot_detection_probability(pd)
     >>> ax.get_title()
-    'Detection probability'
+    'Detection probability (σ = 8 dB) — Frequency = 200-300 Hz average'
     >>> plt.show()
     """
     if not isinstance(field, Field):
@@ -1847,10 +1858,13 @@ def plot_track_exposure(
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> exposure = uacpy.Field(
-    ...     data=np.array([[150.0, 160.0], [140.0, 150.0], [135.0, 140.0]]),
-    ...     coords={'along': [-100.0, 0.0, 100.0], 'range': [50.0, 100.0]},
-    ...     kind='sound_exposure', unit='dB')
+    >>> source = uacpy.Source(depths=40.0, frequencies=np.arange(200.0, 301.0, 5.0))
+    >>> receiver = uacpy.Receiver(depths=[50.0], ranges=np.linspace(10.0, 2500.0, 500))
+    >>> level = uacpy.analytic.lloyd_mirror(source, receiver).broadband_loss()
+    >>> exposure = level.at_source_level(180.0).track_exposure(
+    ...     np.arange(-1000.0, 1001.0, 50.0), event_duration=1.0,
+    ...     closest_approach=np.linspace(10.0, 500.0, 50),
+    ...     along=np.linspace(-1000.0, 1000.0, 81))
     >>> fig, ax = uacpy.plot.plot_track_exposure(exposure)
     >>> ax.get_xlabel(), ax.get_ylabel()
     ('Along track (km)', 'Distance from track (km)')
@@ -2059,15 +2073,14 @@ def compare(
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> grid = {'depth': [10.0, 50.0], 'range': [100.0, 200.0, 300.0]}
-    >>> tl = uacpy.Field(data=np.array([[60.0, 70.0, 80.0], [62.0, 72.0, 85.0]]),
-    ...                  coords=grid)
-    >>> other = uacpy.Field(data=np.array([[61.0, 69.0, 82.0], [63.0, 70.0, 84.0]]),
-    ...                     coords=grid)
-    >>> fig, ax = uacpy.plot.compare([tl.at(depth=50.0), other.at(depth=50.0)],
-    ...                              labels=['A', 'B'])
+    >>> source = uacpy.Source(depths=40.0, frequencies=250.0)
+    >>> receiver = uacpy.Receiver(depths=[50.0], ranges=np.linspace(20.0, 2000.0, 200))
+    >>> mirror = uacpy.analytic.lloyd_mirror(source, receiver)
+    >>> free = uacpy.analytic.free_field(source, receiver)
+    >>> fig, ax = uacpy.plot.compare([mirror, free],
+    ...                              labels=['Lloyd mirror', 'Free field'])
     >>> len(ax.lines), ax.get_title()
-    (2, 'Depth = 50 m')
+    (2, 'Depth = 50 m, Frequency = 250 Hz, Source depth = 40 m')
     >>> plt.show()
     """
     fields, labels = _labelled_fields(
@@ -2277,11 +2290,12 @@ def compare_models(
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> grid = {'depth': [10.0, 50.0], 'range': [100.0, 200.0, 300.0]}
-    >>> tl = uacpy.Field(data=np.array([[60.0, 70.0, 80.0], [62.0, 72.0, 85.0]]),
-    ...                  coords=grid)
-    >>> other = uacpy.Field(data=tl.data + 1.0, coords=grid)
-    >>> fig, axes = uacpy.plot.compare_models({'A': tl, 'B': other})
+    >>> source = uacpy.Source(depths=40.0, frequencies=250.0)
+    >>> receiver = uacpy.Receiver(depths=np.linspace(1.0, 200.0, 100),
+    ...                           ranges=np.linspace(20.0, 2000.0, 200))
+    >>> fields = {'Lloyd mirror': uacpy.analytic.lloyd_mirror(source, receiver),
+    ...           'Free field': uacpy.analytic.free_field(source, receiver)}
+    >>> fig, axes = uacpy.plot.compare_models(fields)
     >>> axes.shape
     (1, 2)
     >>> plt.show()
@@ -2509,15 +2523,16 @@ def shared_colorbar(fig, axes, *, label=None, **colorbar_kw):
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> grid = {'depth': [10.0, 50.0], 'range': [100.0, 200.0, 300.0]}
-    >>> tl = uacpy.Field(data=np.array([[60.0, 70.0, 80.0], [62.0, 72.0, 85.0]]),
-    ...                  coords=grid)
-    >>> fig, axes = plt.subplots(1, 2)
-    >>> for ax, field in zip(axes, [tl, uacpy.Field(data=tl.data + 5.0, coords=grid)]):
+    >>> receiver = uacpy.Receiver(depths=np.linspace(1.0, 200.0, 100),
+    ...                           ranges=np.linspace(20.0, 2000.0, 200))
+    >>> fig, axes = plt.subplots(1, 2, sharey=True, figsize=(10, 4))
+    >>> for ax, depth in zip(axes, [20.0, 40.0]):
+    ...     field = uacpy.analytic.lloyd_mirror(
+    ...         uacpy.Source(depths=depth, frequencies=250.0), receiver)
     ...     _ = uacpy.plot.plot_field(field, ax=ax, show_colorbar=False)
     >>> bar = uacpy.plot.shared_colorbar(fig, axes, label='TL (dB)')
-    >>> type(bar).__name__, tuple(float(v) for v in bar.mappable.get_clim())
-    ('Colorbar', (60.0, 90.0))
+    >>> type(bar).__name__
+    'Colorbar'
     >>> plt.show()
     """
     panels = [ax for ax in np.atleast_1d(np.asarray(axes, dtype=object)).ravel()
@@ -2647,13 +2662,15 @@ def plot_field_difference(
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> grid = {'depth': [10.0, 50.0], 'range': [100.0, 200.0, 300.0]}
-    >>> tl = uacpy.Field(data=np.array([[60.0, 70.0, 80.0], [62.0, 72.0, 85.0]]),
-    ...                  coords=grid)
-    >>> other = uacpy.Field(data=tl.data + 2.0, coords=grid)
-    >>> fig, ax = uacpy.plot.plot_field_difference(uacpy.metrics.tl_difference(other, tl))
-    >>> tuple(float(v) for v in fig.axes[-1].get_ylim())
-    (-2.0, 2.0)
+    >>> source = uacpy.Source(depths=40.0, frequencies=250.0)
+    >>> receiver = uacpy.Receiver(depths=np.linspace(1.0, 200.0, 100),
+    ...                           ranges=np.linspace(20.0, 2000.0, 200))
+    >>> mirror = uacpy.analytic.lloyd_mirror(source, receiver)
+    >>> free = uacpy.analytic.free_field(source, receiver)
+    >>> fig, ax = uacpy.plot.plot_field_difference(
+    ...     uacpy.metrics.tl_difference(mirror, free))
+    >>> ax.get_xlabel(), len(fig.axes)
+    ('Range (km)', 2)
     >>> plt.show()
     """
     who = 'plot_field_difference'
@@ -2777,11 +2794,13 @@ def plot_field_statistics(
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> grid = {'depth': [10.0, 50.0], 'range': [100.0, 200.0, 300.0]}
-    >>> tl = uacpy.Field(data=np.array([[60.0, 70.0, 80.0], [62.0, 72.0, 85.0]]),
-    ...                  coords=grid)
-    >>> other = uacpy.Field(data=tl.data + 1.0, coords=grid)
-    >>> stats = uacpy.metrics.field_statistics([tl, other], ['A', 'B'], depth=50.0)
+    >>> source = uacpy.Source(depths=40.0, frequencies=250.0)
+    >>> receiver = uacpy.Receiver(depths=np.linspace(1.0, 200.0, 100),
+    ...                           ranges=np.linspace(20.0, 2000.0, 200))
+    >>> mirror = uacpy.analytic.lloyd_mirror(source, receiver)
+    >>> free = uacpy.analytic.free_field(source, receiver)
+    >>> stats = uacpy.metrics.field_statistics(
+    ...     [mirror, free], ['Lloyd mirror', 'Free field'], depth=50.0)
     >>> fig, axes = uacpy.plot.plot_field_statistics(stats)
     >>> axes.shape
     (2,)
@@ -2922,12 +2941,13 @@ def plot_source_depth_panels(field, *,
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> field = uacpy.Field(data=np.ones((2, 2, 3), dtype=complex),
-    ...                     coords={'source_depth': [10.0, 20.0], 'depth': [10.0, 50.0],
-    ...                             'range': [100.0, 200.0, 300.0]})
+    >>> source = uacpy.Source(depths=[20.0, 40.0], frequencies=250.0)
+    >>> receiver = uacpy.Receiver(depths=np.linspace(1.0, 200.0, 100),
+    ...                           ranges=np.linspace(20.0, 2000.0, 200))
+    >>> field = uacpy.analytic.lloyd_mirror(source, receiver)
     >>> fig, axes = uacpy.plot.plot_source_depth_panels(field)
     >>> axes.shape, axes[0, 1].get_title()
-    ((1, 2), 'Source depth = 20 m')
+    ((1, 2), 'Source depth = 40 m')
     >>> plt.show()
     """
     return _plot_source_depth_panels(
@@ -3137,9 +3157,10 @@ def plot_transfer_function(field, ax=None, *, title=None, label=None,
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> f = np.linspace(100.0, 400.0, 31)
-    >>> H = uacpy.Field(data=np.exp(-2j * np.pi * f * 0.01), coords={'frequency': f})
-    >>> fig, axes = uacpy.plot.plot_transfer_function(H)
+    >>> source = uacpy.Source(depths=40.0, frequencies=np.arange(50.0, 451.0, 5.0))
+    >>> receiver = uacpy.Receiver(depths=[50.0], ranges=[1000.0])
+    >>> fig, axes = uacpy.plot.plot_transfer_function(
+    ...     uacpy.analytic.lloyd_mirror(source, receiver))
     >>> axes.shape
     (2,)
     >>> plt.show()

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import matplotlib as mpl
 import numpy as np
-from matplotlib.ticker import MaxNLocator
+from matplotlib.ticker import MaxNLocator, NullLocator, ScalarFormatter
 from typing import Optional, Sequence, Tuple
 
 from uacpy.core.environment import Environment
@@ -1047,8 +1047,9 @@ def plot_wavenumber_sampling(
     --------
     >>> import matplotlib.pyplot as plt
     >>> import uacpy
-    >>> ws = uacpy.acoustics.wavenumber_sampling(100.0, c_low=1400.0, c_high=1e9,
-    ...                                          delta_k=1e-4)
+    >>> ws = uacpy.acoustics.wavenumber_sampling(
+    ...     100.0, c_low=1400.0, c_high=3000.0, delta_k=1e-4, rmax=20000.0,
+    ...     water_sound_speed=1500.0, seabed_sound_speed=1700.0)
     >>> fig, ax = uacpy.plot.plot_wavenumber_sampling(ws)
     >>> ax.get_xlabel()
     'Horizontal wavenumber $k_r$ (rad/m)'
@@ -1200,10 +1201,14 @@ def plot_greens_function(
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> gf = uacpy.GreensFunction(data=np.ones((1, 1, 2, 3), complex),
-    ...                           phase_speeds=[3000.0, 2000.0, 1500.0],
-    ...                           receiver_depths=[10.0, 20.0],
-    ...                           source_depths=[50.0], frequencies=100.0)
+    >>> speeds = np.linspace(1510.0, 6000.0, 300)
+    >>> depths = np.linspace(0.0, 100.0, 101)
+    >>> kz = 2 * np.pi * 100.0 * np.sqrt(1 / 1500.0 ** 2 - 1 / speeds ** 2)
+    >>> mirror = (np.exp(1j * kz * abs(depths[:, None] - 30.0))
+    ...           - np.exp(1j * kz * (depths[:, None] + 30.0))) / kz
+    >>> gf = uacpy.GreensFunction(data=mirror[None, None], phase_speeds=speeds,
+    ...                           receiver_depths=depths, source_depths=[30.0],
+    ...                           frequencies=100.0)
     >>> fig, ax = uacpy.plot.plot_greens_function(gf)
     >>> ax.get_ylabel()
     'Depth (m)'
@@ -1368,16 +1373,16 @@ def plot_mode_attenuation(
     Examples
     --------
     >>> import matplotlib.pyplot as plt
-    >>> import numpy as np
     >>> import uacpy
     >>> from uacpy.analytic import pekeris_modes
     >>> env = uacpy.Environment(
     ...     bathymetry=100.0, ssp=1500.0,
     ...     bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
     ...                                     attenuation=0.0))
-    >>> modes = pekeris_modes(env, 100.0)
-    >>> lossy = uacpy.Modes(k=modes.k + 1e-5j, phi=modes.phi, depths=modes.depths,
-    ...                     frequencies=100.0)
+    >>> sand = uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
+    ...                                 attenuation=0.5)
+    >>> lossy = pekeris_modes(env, 100.0).with_attenuation(
+    ...     0.0, sound_speed_z=1500.0, bottom=sand, seafloor_depth=100.0)
     >>> fig, ax = uacpy.plot.plot_mode_attenuation(lossy)
     >>> ax.get_xscale(), ax.get_yscale()
     ('log', 'log')
@@ -1408,6 +1413,14 @@ def plot_mode_attenuation(
                     transform=ax.get_xaxis_transform())
     ax.set_xscale('log')
     ax.set_yscale('log')
+    lo, hi = ax.get_xlim()
+    if hi < 10.0 * lo:
+        # Trapped modes span far less than a decade of phase speed: a few
+        # plain labels, where the log axis writes a mantissa at every
+        # minor tick and they overlap.
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=6))
+        ax.xaxis.set_major_formatter(ScalarFormatter())
+        ax.xaxis.set_minor_locator(NullLocator())
     ax.set_xlabel('Phase speed $c_p$ (m/s)')
     ax.set_ylabel('Modal attenuation $|\\mathrm{Im}\\,k_m|$ (1/m)')
     ax.grid(True, which='both', alpha=0.3)
@@ -1612,12 +1625,11 @@ def plot_dispersion(
     ...     bathymetry=100.0, ssp=1500.0,
     ...     bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
     ...                                     attenuation=0.0))
-    >>> modes = pekeris_modes(env, 100.0)
     >>> dispersion = uacpy.Modes.dispersion(
-    ...     [pekeris_modes(env, f) for f in (100.0, 120.0)])
+    ...     [pekeris_modes(env, f) for f in np.arange(40.0, 201.0, 10.0)])
     >>> fig, ax = uacpy.plot.plot_dispersion(dispersion)
     >>> ax.get_title()
-    'Modal dispersion (3 of 8 modes)'
+    'Modal dispersion (3 of 13 modes)'
     >>> plt.show()
     """
     if type(dispersion).__name__ != 'ModeDispersion':
@@ -1938,9 +1950,7 @@ def plot_reflection_coefficient(
     --------
     >>> import matplotlib.pyplot as plt
     >>> import uacpy
-    >>> table = uacpy.ReflectionCoefficient(angles_deg=[10.0, 20.0, 30.0],
-    ...                                     magnitude=[0.5, 0.1, 0.01],
-    ...                                     phase=[0.0, 0.0, 0.0])
+    >>> table = uacpy.acoustics.bottom_loss_curve('sand')
     >>> fig, ax = uacpy.plot.plot_reflection_coefficient(table, value='loss')
     >>> len(ax.lines), ax.get_ylabel()
     (1, 'Reflection loss (dB)')
@@ -2229,8 +2239,9 @@ def plot_covariance(
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> cov = uacpy.Covariance(covariance=np.ones((1, 4, 4), complex),
-    ...                        frequencies=100.0)
+    >>> n = np.arange(16)
+    >>> decay = np.exp(-abs(n - n[:, None]) / 4.0).astype(complex)
+    >>> cov = uacpy.Covariance(covariance=decay[None], frequencies=100.0)
     >>> fig, ax = uacpy.plot.plot_covariance(cov)
     >>> ax.get_xlabel(), len(fig.axes)
     ('Receiver j', 2)
@@ -2371,10 +2382,11 @@ def plot_replicas(
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> replicas = uacpy.Replicas(replicas=np.ones((1, 3, 2, 4), complex),
-    ...                           candidates={'depth': [10.0, 20.0, 30.0],
-    ...                                       'range': [1000.0, 2000.0]},
-    ...                           frequencies=100.0)
+    >>> source = uacpy.Source(depths=np.linspace(5.0, 195.0, 39), frequencies=250.0)
+    >>> receiver = uacpy.Receiver(depths=np.linspace(20.0, 180.0, 9),
+    ...                           ranges=np.linspace(20.0, 2000.0, 100))
+    >>> replicas = uacpy.sonar.replica_bank_from_field(
+    ...     uacpy.analytic.lloyd_mirror(source, receiver))
     >>> fig, ax = uacpy.plot.plot_replicas(replicas)
     >>> ax.get_xlabel(), ax.get_ylabel()
     ('Candidate range (km)', 'Candidate depth (m)')
@@ -2998,10 +3010,13 @@ def plot_beam_pattern(
     Examples
     --------
     >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
     >>> import uacpy
-    >>> fig, ax = uacpy.plot.plot_beam_pattern(polar=False)
-    >>> ax.get_xlabel(), ax.get_ylabel()
-    ('Launch angle (°)', 'Level (dB)')
+    >>> angles = np.linspace(-90.0, 90.0, 181)
+    >>> level = 20 * np.log10(np.maximum(np.cos(np.radians(angles)) ** 2, 1e-3))
+    >>> fig, ax = uacpy.plot.plot_beam_pattern(np.column_stack([angles, level]))
+    >>> type(ax).__name__
+    'PolarAxes'
     >>> plt.show()
     """
     table = _resolve_beam_pattern(pattern)
