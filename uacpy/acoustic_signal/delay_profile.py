@@ -37,8 +37,8 @@ from uacpy.core._warn_frames import USER_FRAME_SKIP
 #: ``k`` of ``1 / (k tau_rms)``. ``inverse_spread`` is what the underwater
 #: acoustics sources state (APL-UW TR 9407 sect. II.7.b p. II-32; Abraham
 #: sect. 8.8.1); the Rappaport correlation rules (*Wireless
-#: Communications*, 2nd ed., sect. 5.4.3, eqs 5.39-5.40, a radio-channel
-#: text) are options and not the default.
+#: Communications*, 2nd ed., sect. 5.4.2, a radio-channel text) are
+#: options and not the default.
 COHERENCE_BANDWIDTH_FACTORS = {'inverse_spread': 1.0,
                                'rappaport_0.5': 5.0,
                                'rappaport_0.9': 50.0}

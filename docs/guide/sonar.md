@@ -58,6 +58,7 @@ plot_signal_excess(se_field, env=shelf)
 
 ![The passive signal excess over the shelf, with its 0 dB contour](figures/sonar_signal_excess.png)
 
+<!-- figure-script: sonar.py -->
 ## Set a detection threshold
 
 The detection threshold follows from the false-alarm and detection
@@ -68,10 +69,12 @@ pfa = sonar.per_look_false_alarm(1e-3, 100)         # 100 beams per scan
 dt = sonar.detection_threshold_energy(0.5, pfa, bandwidth=100.0,
                                       integration_time=1.0)
 snr = sonar.square_law_snr(0.9, pfa, fluctuation='gaussian')
-roc = sonar.roc_curve(10.0)
+roc = sonar.roc_curve(3.0)
 print(round(dt, 2), round(snr, 2))
 roc.plot()
 ```
+
+![The receiver operating characteristic of a Gaussian detector of deflection 3](figures/sonar_roc.png)
 
 ## Estimate a target strength
 

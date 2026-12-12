@@ -1,7 +1,7 @@
 # NORDA PE Workshop I, Test Case 4c, 25 Hz: transmission loss from a coupled-mode solution.
 # 
 # Problem: Davis, J. A., White, D. and Cavanagh, R. C., "NORDA Parabolic Equation Workshop",
-# NORDA Technical Note 143 (1982), Test Case 4c, pp. 58-62. Deep water 3410 m deep to 150 km,
+# NORDA Technical Note 143 (1982), Test Case 4c. Deep water 3410 m deep to 150 km,
 # an upslope to 200 m between 150 and 200 km, a 200 m shelf to 250 km. Water sound speed
 # (m/s) at depth (m): 0 1539.3, 30 1539.8, 200 1534.2, 600 1502.4, 700 1495.4, 800 1491.8,
 # 1000 1488.0, 1100 1487.5, 1200 1487.9, 3410 1525.0, density 1.0. A 454 m fluid sediment

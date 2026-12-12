@@ -29,8 +29,9 @@ calls a naturally sparse channel, a few distinct arrivals separated by
 negligible reverberation, as Berger, Zhou, Preisig and Willett (2010)
 estimate it.
 
-1. D. G. Manolakis, V. K. Ingle, S. M. Kogon, *Statistical and Adaptive Signal Processing*.
-2. R. S. H. Istepanian, M. Stojanovic, *Underwater Acoustic Digital Signal Processing and Communication Systems*.
+[1] D. G. Manolakis, V. K. Ingle, S. M. Kogon, *Statistical and Adaptive Signal Processing*.
+
+[2] R. S. H. Istepanian, M. Stojanovic, *Underwater Acoustic Digital Signal Processing and Communication Systems*.
 
 ## API
 

@@ -29,16 +29,14 @@ ROW3 = (13.0, 4.2)
 
 
 def ber_curve():
-    """Measured QPSK error rates against Eb/N0; the page's theory curve draws
-    a figure of its own."""
+    """Measured QPSK error rates against Eb/N0, with the theory curve."""
     rng = np.random.default_rng(0)
     link = comms.simulate_link('qpsk', 6.0, rng=rng)
     print(link.ber)
     ebn0 = np.arange(0.0, 9.0, 2.0)
     measured = comms.ber_sweep('qpsk', ebn0, 20000, rng=rng)
-    measured.plot(label='QPSK measured')
-    fig = plt.gcf()
-    comms.ber_theory_curve('qpsk', ebn0).plot(label='QPSK theory')
+    fig, ax = measured.plot(label='QPSK measured')
+    comms.ber_theory_curve('qpsk', ebn0).plot(ax=ax, label='QPSK theory')
     return fig
 
 

@@ -44,11 +44,15 @@ by a half Hann window. `apply_impulse_response_blocks` uses
 overlap-and-add [3, §4.9.4]; its default transform length is uacpy's
 choice.
 
-1. F. B. Jensen, W. A. Kuperman, M. B. Porter, H. Schmidt, *Computational Ocean Acoustics*, 2nd ed., Springer, 2011.
-2. M. A. Ainslie, *Principles of Sonar Performance Modelling*, Springer, 2010.
-3. D. A. Abraham, *Underwater Acoustic Signal Processing*, Springer, 2019.
-4. J. Bonnel, A. Thode, D. Wright, R. Chapman, *JASA* 147(3), 1897-1926, 2020, after Le Touzé et al. (2009).
-5. S. M. Kay, *Fundamentals of Statistical Signal Processing*, Vol. III, Prentice Hall, 2013.
+[1] F. B. Jensen, W. A. Kuperman, M. B. Porter, H. Schmidt, *Computational Ocean Acoustics*, 2nd ed., Springer, 2011.
+
+[2] M. A. Ainslie, *Principles of Sonar Performance Modelling*, Springer, 2010.
+
+[3] D. A. Abraham, *Underwater Acoustic Signal Processing*, Springer, 2019.
+
+[4] J. Bonnel, A. Thode, D. Wright, R. Chapman, *JASA* 147(3), 1897-1926, 2020, after Le Touzé et al. (2009).
+
+[5] S. M. Kay, *Fundamentals of Statistical Signal Processing*, Vol. III, Prentice Hall, 2013.
 
 ## API
 

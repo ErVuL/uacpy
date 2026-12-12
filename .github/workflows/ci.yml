@@ -20,7 +20,7 @@ name: CI
 
 on:
   push:
-    branches: [main, master, dev]
+    branches: [main, master]
   pull_request:
   # Manual re-run. `pip install -e ".[dev]"` is unpinned, so every run resolves
   # the newest releases its caps allow — a red run caused by a dependency, not

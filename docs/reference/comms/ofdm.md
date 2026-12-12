@@ -21,8 +21,9 @@ slightly worse, since the estimate is biased toward zero and outer points
 fall inward. MMSE pays only with soft decisions or bias removal, which this
 receiver does not do.
 
-1. T. M. Schmidl, D. C. Cox, "Robust frequency and timing synchronization for OFDM", *IEEE Trans. Commun.* 45(12), 1613-1621, 1997.
-2. D. G. Manolakis, V. K. Ingle, S. M. Kogon, *Statistical and Adaptive Signal Processing*.
+[1] T. M. Schmidl, D. C. Cox, "Robust frequency and timing synchronization for OFDM", *IEEE Trans. Commun.* 45(12), 1613-1621, 1997.
+
+[2] D. G. Manolakis, V. K. Ingle, S. M. Kogon, *Statistical and Adaptive Signal Processing*.
 
 ## API
 

@@ -20,7 +20,7 @@ $P_b = e^{-\gamma}/2$ (§4.5-5). Orthogonal binary FSK detected by tone
 energy gives $P_b = e^{-\gamma/2}/2$ (§4.5-3, $M = 2$). Both match the
 package's demodulators in simulation.
 
-1. J. G. Proakis, M. Salehi, *Digital Communications*, 5th ed., McGraw-Hill, 2008.
+[1] J. G. Proakis, M. Salehi, *Digital Communications*, 5th ed., McGraw-Hill, 2008.
 
 ## API
 

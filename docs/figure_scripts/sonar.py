@@ -63,6 +63,18 @@ def signal_excess():
     return plt.gcf()
 
 
+def detection_threshold():
+    """The thresholds of one design, and the ROC of a Gaussian detector."""
+    pfa = sonar.per_look_false_alarm(1e-3, 100)         # 100 beams per scan
+    dt = sonar.detection_threshold_energy(0.5, pfa, bandwidth=100.0,
+                                          integration_time=1.0)
+    snr = sonar.square_law_snr(0.9, pfa, fluctuation='gaussian')
+    roc = sonar.roc_curve(3.0)
+    print(round(dt, 2), round(snr, 2))
+    roc.plot()
+    return plt.gcf()
+
+
 def matched_field():
     """The Bartlett ambiguity surface of a source at 62 m and 3.2 km."""
     env, source, _ = shallow_water()
@@ -153,6 +165,7 @@ def active_budget():
 
 FIGURES = {
     'sonar_signal_excess': signal_excess,
+    'sonar_roc': detection_threshold,
     'sonar_active_budget': active_budget,
     'sonar_matched_field': matched_field,
 }

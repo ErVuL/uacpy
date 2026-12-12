@@ -24,11 +24,11 @@ link = comms.simulate_link('qpsk', 6.0, rng=rng)
 print(link.ber)
 ebn0 = np.arange(0.0, 9.0, 2.0)
 measured = comms.ber_sweep('qpsk', ebn0, 20000, rng=rng)
-measured.plot(label='QPSK measured')
-comms.ber_theory_curve('qpsk', ebn0).plot(label='QPSK theory')
+fig, ax = measured.plot(label='QPSK measured')
+comms.ber_theory_curve('qpsk', ebn0).plot(ax=ax, label='QPSK theory')
 ```
 
-![The measured QPSK bit error rate against Eb/N0](figures/comms_ber.png)
+![The measured and theoretical QPSK bit error rates against Eb/N0](figures/comms_ber.png)
 
 ## Modulate bits to a passband and back
 
