@@ -11,25 +11,28 @@
 <!-- figure-script: reference.py -->
 ## Example
 
-A transmission-loss field beside the sound-speed profile, on axes the
-caller lays out.
+The transmission loss of a Pekeris waveguide beside its sound-speed
+profile, on axes the caller lays out.
 
 ```python
 import matplotlib.pyplot as plt
 import numpy as np
 import uacpy
 
-env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
-ranges = np.linspace(100.0, 5000.0, 50)
-depths = np.linspace(1.0, 99.0, 25)
-tl = uacpy.Field(data=np.tile(20 * np.log10(ranges), (depths.size, 1)),
-                 coords={'depth': depths, 'range': ranges})
+env = uacpy.Environment(
+    bathymetry=100.0, ssp=1500.0,
+    bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
+                                    attenuation=0.0))
+source = uacpy.Source(depths=30.0, frequencies=100.0)
+receiver = uacpy.Receiver(depths=np.linspace(1.0, 99.0, 50),
+                          ranges=np.linspace(100.0, 5000.0, 200))
+tl = uacpy.analytic.pekeris(env, source, receiver)
 
 # Each plotter draws into a new figure, or into the axes it is given.
 fig, (ax_ssp, ax_tl) = plt.subplots(1, 2, figsize=(10, 4),
                                     width_ratios=(1, 3))
 uacpy.plot.plot_ssp(env, ax=ax_ssp)
-tl.plot(ax=ax_tl, env=env, title='Spherical spreading')
+tl.plot(ax=ax_tl, env=env)
 fig.savefig('tl.png')
 print(ax_tl.get_xlabel(), '|', ax_tl.get_ylabel())
 ```

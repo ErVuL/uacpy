@@ -155,15 +155,18 @@ def environment():
 def plotting():
     """``reference/plotting.md``: a loss map beside the profile, on axes the
     caller lays out."""
-    env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
-    ranges = np.linspace(100.0, 5000.0, 50)
-    depths = np.linspace(1.0, 99.0, 25)
-    tl = uacpy.Field(data=np.tile(20 * np.log10(ranges), (depths.size, 1)),
-                     coords={'depth': depths, 'range': ranges})
+    env = uacpy.Environment(
+        bathymetry=100.0, ssp=1500.0,
+        bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
+                                        attenuation=0.0))
+    source = uacpy.Source(depths=30.0, frequencies=100.0)
+    receiver = uacpy.Receiver(depths=np.linspace(1.0, 99.0, 50),
+                              ranges=np.linspace(100.0, 5000.0, 200))
+    tl = uacpy.analytic.pekeris(env, source, receiver)
     fig, (ax_ssp, ax_tl) = plt.subplots(1, 2, figsize=(10, 4),
                                         width_ratios=(1, 3))
     uacpy.plot.plot_ssp(env, ax=ax_ssp)
-    tl.plot(ax=ax_tl, env=env, title='Spherical spreading')
+    tl.plot(ax=ax_tl, env=env)
     with tempfile.TemporaryDirectory() as scratch, contextlib.chdir(scratch):
         fig.savefig('tl.png')
     print(ax_tl.get_xlabel(), '|', ax_tl.get_ylabel())
