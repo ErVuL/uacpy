@@ -70,14 +70,15 @@ class BellhopSettings(EngineSettings):
         BROADBAND and TIME_SERIES syntheses are built from).
     fc : float
         The one frequency (Hz) the rays are traced at: the source frequency,
-        or on BROADBAND / TIME_SERIES ``Bellhop(carrier_frequency=…)`` when
+        or on BROADBAND / TIME_SERIES ``Bellhop(fc=…)`` when
         set, else the centre of a multi-frequency Source's band.
     fc_origin : str
         Where ``fc`` came from: the knob, the centre of the Source's
         frequencies, or the source frequency.
     beam_type, n_beams, launch_angles_deg
-        ``RunType(2:2)``, the beam count and the launch-angle limits (deg),
-        as written to the deck. ``n_beams`` 0 is the binary's automatic
+        The beam type (a word; the deck carries its ``RunType(2:2)``
+        letter), the beam count and the launch-angle limits (deg), as
+        written to the deck. ``n_beams`` 0 is the binary's automatic
         count (``angleMod.f90:38-51``: 50 rays on a RAYS run, else the
         larger of ``0.3·r_max·f/c0``, 300 and ``π / atan(D/(10·r_max))``),
         which the binary decides at run time and prints to its ``.prt``
@@ -106,14 +107,15 @@ class BellhopSettings(EngineSettings):
         altimetry).
     beam_width_type, beam_curvature, eps_multiplier, r_loop, n_image, ib_win
         The Cerveny beam values the deck's two extra beam lines carry for
-        ``beam_type`` 'C' or 'R' (two letters, a float, ``r_loop`` in
+        ``beam_type`` ``'cerveny'`` or ``'cerveny_raycentered'`` (two
+        letters, a float, ``r_loop`` in
         metres, two counts): the constructor's, or for ``None``
         :data:`~uacpy.io.bellhop_writer.CERVENY_DEFAULTS`. ``None`` for
         every other beam type, whose deck carries none of them.
     deck_ranges : ndarray or None
         The receiver ranges (m) the deck carries when they differ from the
         caller's: one extra range at each end for a beam type that never
-        fills the first (or, ``'C'``, the last) column.
+        fills the first (or, ``'cerveny'``, the last) column.
     range_trim : tuple of int or None
         ``(lo, hi)``: the slice of the deck's range axis that is the
         caller's.

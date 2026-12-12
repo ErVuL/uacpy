@@ -253,7 +253,7 @@ rm -rf uacpy
 - **[`docs/`](./docs/index.md) — the guided documentation.** Published at
   <https://ervul.github.io/uacpy/>: an entry page with a quick start; the API
   reference, generated from the docstrings, one page per class or family with a
-  worked example, the gotchas and the theory, among them one page per model and
+  worked example, the pitfalls and the theory, among them one page per model and
   a [validation page](./docs/reference/models/validation.md); and short guides to
   conventions, environments, sources and receivers, results, plotting, signal
   processing, arrays, communications, noise, sonar, external data, I/O,
@@ -310,7 +310,7 @@ each row's case in order (click for full size).
 ## 🧪 Testing
 
 UACPY uses **pytest**. The `test` extra installs it with `pytest-xdist`; the
-`dev` extra adds black, flake8, mypy and pytest-cov.
+`dev` extra adds flake8, mypy and pytest-cov.
 
 ``` bash
 pip install -e ".[test]"        # or ".[dev]"
@@ -421,8 +421,8 @@ distribution --- https://github.com/quiet-oceans/ramsurf
 
 ### ramgeo --- Collins RAM family (RAMGEO 1.5g, range-dependent layered fluid PE)
 
-Michael D. Collins (Naval Research Laboratory). **Public domain** — a U.S.
-Government work with no copyright or licence notice, vendored from the Acoustics
+Michael D. Collins (Naval Research Laboratory). The source carries no copyright
+or licence notice; uacpy takes it as a U.S. Government work. Vendored from the Acoustics
 Toolbox `RAM/` bundle (http://oalib.hlsresearch.com/Modes/AcousticsToolbox/),
 which redistributes Collins' original.
 
@@ -447,10 +447,10 @@ when redistributing or modifying UACPY or its outputs.
 | UACPY wrapper              | this repository                    | source + Python package                          | GPL-3.0                                          |
 | Acoustics Toolbox (Porter) | `uacpy/third_party/Acoustics-Toolbox/`   | vendored Fortran sources, **modified**           | GPL-3.0                                          |
 | bellhopcuda (Scripps MPL)  | `uacpy/third_party/bellhopcuda/`         | git submodule pinned to uacpy's fork (`ErVuL/bellhopcuda`): upstream `v1.5` + the Francois-Garrison fix in `MODIFICATIONS.md` | GPL-3.0                                       |
-| mpiramS (Dushaw)           | `uacpy/third_party/mpiramS/`             | vendored Fortran sources, **modified** (see `MODIFICATIONS.md`) | Creative Commons Attribution 4.0 International   |
+| mpiramS (Dushaw)           | `uacpy/third_party/mpiramS/`             | vendored Fortran sources, **modified** (see `MODIFICATIONS.md`) | CC BY 4.0, as its Zenodo record states |
 | ramsurf (Calvo / Quiet Oceans) | `uacpy/third_party/ramsurf/`         | vendored Fortran sources, **modified** (see `MODIFICATIONS.md`) | BSD-3-Clause |
-| ramgeo (Collins, NRL)      | `uacpy/third_party/ramgeo/`              | vendored Fortran source, **modified** (see `MODIFICATIONS.md`) | Public domain (U.S. Government work, no explicit licence) |
-| OASES (Schmidt, MIT)       | `uacpy/third_party/oases/` (gitignored)  | **optional** download at install time, **not redistributed**| Academic license --- see Henrik Schmidt's terms  |
+| ramgeo (Collins, NRL)      | `uacpy/third_party/ramgeo/`              | vendored Fortran source, **modified** (see `MODIFICATIONS.md`) | No licence or copyright notice in the source; taken as a U.S. Government work (author at NRL) |
+| OASES (Schmidt, MIT)       | `uacpy/third_party/oases/` (gitignored)  | **optional** download at install time, **not redistributed**| No licence file in the distribution (copyright H. Schmidt, MIT); academic use |
 
 ### Python dependencies
 

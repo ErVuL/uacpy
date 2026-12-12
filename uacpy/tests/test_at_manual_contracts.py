@@ -100,8 +100,9 @@ class TestTopOptInterpolationLetters:
     @pytest.mark.parametrize('spelling', ['c-linear', 'clin', 'bilinear', 'cubic'])
     def test_a_spelling_outside_the_canonical_names_is_refused(self, spelling):
         from uacpy.io.oalib_writer import resolve_ssp_topopt
-        with pytest.raises(ConfigurationError, match='not recognised'):
+        with pytest.raises(ConfigurationError) as excinfo:
             resolve_ssp_topopt(_measured_env(), spelling)
+        assert excinfo.value.code == 'choice.unknown'
 
     @pytest.mark.parametrize('model', ['Kraken', 'Scooter', 'SPARC'])
     def test_an_evaluate_ssp_deck_names_only_the_values_it_takes(self, model):
@@ -113,9 +114,9 @@ class TestTopOptInterpolationLetters:
             EVALUATE_SSP_INTERPS, reject_unsupported_ssp_interp)
         assert EVALUATE_SSP_INTERPS == ('linear', 'n2linear', 'pchip',
                                         'spline')
-        with pytest.raises(ConfigurationError,
-                           match="interp_ssp='cubic' not recognised") as info:
+        with pytest.raises(ConfigurationError) as info:
             reject_unsupported_ssp_interp(model, 'cubic')
+        assert info.value.code == 'choice.unknown'
         text = str(info.value)
         assert text.startswith(f"{model}: interp_ssp='cubic' not recognised")
         assert 'quad' not in text
@@ -128,8 +129,9 @@ class TestTopOptInterpolationLetters:
         # 'A' selects the hard-coded Munk curve in misc/munk.f90, which
         # ignores env.ssp entirely, so the writer refuses it.
         from uacpy.io.oalib_writer import resolve_ssp_topopt
-        with pytest.raises(ConfigurationError, match='analytic'):
+        with pytest.raises(ConfigurationError) as excinfo:
             resolve_ssp_topopt(_measured_env(), 'analytic')
+        assert excinfo.value.code == 'choice.unknown'
 
 
 class TestAttenuationUnitLetterIsW:
@@ -359,7 +361,7 @@ def _write_sparc(path):
         surface=BoundaryProperties(acoustic_type='vacuum'),
         bottom=BoundaryProperties(acoustic_type='rigid'))
     write_sparc_env_file(
-        path, env, src, rcv, interp_ssp='linear', output_mode='S', n_mesh=0, rmax=5000.0, c_low=1400.0,
+        path, env, src, rcv, interp_ssp='linear', output_mode='snapshot', n_mesh=0, rmax=5000.0, c_low=1400.0,
         c_high=2000.0, pulse_type='P', freq_min=50.0, freq_max=400.0,
         n_time_samples=100, time_max=2.0, march_start=-0.1, courant_factor=0.9)
     return path

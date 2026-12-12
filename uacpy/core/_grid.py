@@ -516,15 +516,23 @@ class _RangeProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
             f"{self._VALUE_LABEL}={extent(self._values, self._VALUE_UNIT)}"])
 
     def to_pairs(self) -> np.ndarray:
-        """``(N, 2)`` ``(range, value)`` array."""
+        """The ``(range, value)`` rows of the profile.
+
+        Returns
+        -------
+        ndarray, shape (N, 2)
+            Range, m, and the value at it.
+        """
         return np.column_stack([self.ranges, self._values])
 
     @property
     def n_ranges(self) -> int:
+        """The number of range nodes."""
         return int(self.ranges.size)
 
     @property
     def range_max(self) -> float:
+        """The largest range node (m)."""
         return float(np.max(self.ranges))
 
     @property
@@ -533,32 +541,87 @@ class _RangeProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 
         A structural test (node count), like ``SoundSpeedProfile`` /
         ``Bottom`` / ``Surface``: nodes with equal values still count.
-        :attr:`varies_with_range` asks whether the values differ."""
+        :attr:`varies_with_range` asks whether the values differ.
+        """
         return self.ranges.size > 1
 
     @property
     def varies_with_range(self) -> bool:
-        """True when the value changes with range: more than one node,
-        and not all at the same value."""
+        """True when the value changes with range.
+
+        That is more than one node, and not all at the same value.
+        """
         return self.ranges.size > 1 and bool(np.ptp(self._values) > 0)
 
     def at(self, *, range):
-        """Nearest value to ``range`` (m) — never fabricates. Float for a
-        scalar range, array for an array of ranges; every range must be
-        finite. See :meth:`eval` (interpolate) and :meth:`isel`
-        (positional)."""
+        """The stored value nearest ``range``, never interpolated.
+
+        :meth:`eval` interpolates, :meth:`isel` selects by position.
+
+        Parameters
+        ----------
+        range : float or array_like
+            Range, m, finite.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            A float for a scalar range, an array for an array of ranges.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: a range that is not finite.
+        """
         return self._query(range, 'nearest', f"{type(self).__name__}.at")
 
     def eval(self, *, range, method: str = 'linear'):
-        """Interpolated value at ``range`` (m). ``method`` is ``'linear'``
-        (default), ``'nearest'`` or ``'cubic'``; constant extrapolation past
-        the ends, and every range must be finite. The interpolating
-        counterpart of :meth:`at`."""
+        """The value interpolated at ``range``, the counterpart of :meth:`at`.
+
+        Held constant past the ends.
+
+        Parameters
+        ----------
+        range : float or array_like
+            Range, m, finite.
+        method : {'linear', 'nearest', 'cubic'}, optional
+            Interpolation scheme. Default is ``'linear'``.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            A float for a scalar range, an array for an array of ranges.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: an unknown ``method``, a range that is not
+            finite.
+        """
         return self._query(range, method, f"{type(self).__name__}.eval")
 
     def isel(self, *, range):
-        """Value at integer index ``range`` — the positional counterpart of
-        :meth:`at`."""
+        """The value at node index ``range``.
+
+        The positional counterpart of :meth:`at`.
+
+        Parameters
+        ----------
+        range : int or array_like of int
+            Node index.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            A float for a scalar index, an array for an array of indices.
+
+        Raises
+        ------
+        ConfigurationError
+            ``index.not_whole``: an index that is not a whole number.
+        IndexError
+            An index out of range.
+        """
         idx = require_whole_index(range, f"{type(self).__name__}.isel",
                                   'range')
         v = self._values
@@ -581,12 +644,25 @@ class _RangeProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     def plot(self, ax=None, **kwargs):
         """Plot the profile against range.
 
-        Depth-valued profiles (:class:`~uacpy.core.bathymetry.Bathymetry`)
-        point their axis downward; height-valued ones
-        (:class:`~uacpy.core.altimetry.Altimetry`) keep it upward. Draws
-        through :func:`uacpy.plot.plot_range_profile`, which takes the
-        remaining ``kwargs`` (``title=``, ``figsize=``, …) and holds their
-        defaults."""
+        Depth-valued profiles (:class:`~uacpy.Bathymetry`) point their axis
+        downward; height-valued ones (:class:`~uacpy.Altimetry`) keep it
+        upward.
+
+        Parameters
+        ----------
+        ax : matplotlib.axes.Axes, optional
+            Axes to draw into. Default is None: a new figure.
+        **kwargs
+            Keywords of :func:`uacpy.plot.plot_range_profile` (``title=``,
+            ``figsize=``, ...), which holds their defaults.
+
+        Returns
+        -------
+        fig : matplotlib.figure.Figure
+            The figure.
+        ax : matplotlib.axes.Axes
+            The axes.
+        """
         return plotter('plot_carrier')(self, ax=ax, **kwargs)
 
 
@@ -639,6 +715,12 @@ def resample_depth_range(values, depths, ranges, new_depths, new_ranges, *,
     --------
     resample_along_axis : One axis at a time.
     uacpy.Field.resample_to : The same on a Field, with its resolution check.
+
+    Notes
+    -----
+    A coherent field resamples faithfully only with samples under a quarter
+    wavelength apart on both axes, which this function cannot check. Take the
+    level first if the level is all you want.
 
     Examples
     --------

@@ -14,6 +14,7 @@ from uacpy.core.exceptions import (
     ConfigurationError, FallbackWarning, NumericsWarning,
     UnsupportedFeatureError,
 )
+from uacpy.io.at_codes import SPARC_OUTPUT_MODE_CODES, option_code
 from uacpy.io.oalib_writer import at_env_media, at_mesh_count
 from uacpy.models._budget import memory_budget
 from uacpy.core.run_settings import Notice
@@ -94,11 +95,11 @@ _MAX_MESH_POINTS = 17000
 #:     ``H0(kr) ~ sqrt(2/(pi·k·r))·e^{i(kr-pi/4)}``, so inverting it
 #:     weights each wavenumber sample by
 #:     ``dk·k·sqrt(2/(pi·k·r)) = dk·sqrt(2k/(pi·r))``. ``sparc.f90``'s 'D'
-#:     branch carries exactly that (``sqrt(2)·dk·sqrt(k)`` at ``:595``
+#:     (``'vertical'``) branch carries exactly that (``sqrt(2)·dk·sqrt(k)`` at ``:595``
 #:     times the ``1/sqrt(pi·Rr)`` write scale at ``:292``), so it needs no
 #:     correction and is the convention the other modes are brought onto.
-#:     The 'R' branch at ``:622-623`` applies ``sqrt(2)·dk·sqrt(k/r)`` and
-#:     no write scale, i.e. the same weight without the ``1/sqrt(pi)`` — so
+#:     The 'R' (``'horizontal'``) branch at ``:622-623`` applies
+#:     ``sqrt(2)·dk·sqrt(k/r)`` and no write scale, i.e. the same weight without the ``1/sqrt(pi)`` — so
 #:     it is ``sqrt(pi)`` hot and is divided back here.
 #: ``mask_reason``
 #:     Why ``r = 0`` columns are no-data. ``sparc.f90:622`` weights the
@@ -114,42 +115,43 @@ _MAX_MESH_POINTS = 17000
 #: the margin, ``SPARC._resolve_engine_settings``) and therefore one output
 #: time grid.
 _LOOPED_TIME_SERIES_MODES = {
-    'R': dict(
+    'horizontal': dict(
         loop_attr='depths', held_attr='ranges',
         loop_coord='depth', other_coord='range',
         run_tag='d', stack_axis=0,
         scale=1.0 / np.sqrt(np.pi),
         loop_axis_label='depths',
-        mode_label="horizontal-array mode (output_mode='R')",
+        mode_label="horizontal-array mode (output_mode='horizontal')",
         opening='Computing {n} depth(s) (SPARC horizontal array mode)...',
         step='  depth {i}/{n}: {value:.1f} m',
-        mask_reason=("output_mode='R''s 1/sqrt(r) cylindrical-spreading "
-                     "factor"),
+        mask_reason=("output_mode='horizontal''s 1/sqrt(r) "
+                     "cylindrical-spreading factor"),
     ),
-    'D': dict(
+    'vertical': dict(
         loop_attr='ranges', held_attr='depths',
         loop_coord='range', other_coord='depth',
         run_tag='r', stack_axis=1,
         scale=1.0,
         loop_axis_label='ranges',
-        mode_label="vertical-array mode (output_mode='D')",
+        mode_label="vertical-array mode (output_mode='vertical')",
         opening='Computing vertical array at {n} range(s)...',
         step='  range {i}/{n}: {value:.1f} m',
-        mask_reason=("output_mode='D''s 1/sqrt(r) cylindrical-spreading "
-                     "factor"),
+        mask_reason=("output_mode='vertical''s 1/sqrt(r) "
+                     "cylindrical-spreading factor"),
     ),
 }
 
 
 def check_knobs(*, c_low, c_high, output_mode, pulse_type, march_start,
                 courant_factor, max_launches, n_mesh,
-                rmax_factor, window_sound_speed, carrier_frequency=None,
+                rmax_factor, window_sound_speed, fc=None,
                 consistent_mass=None,
                 implicitness=None, convection_velocity=None) -> None:
     """Refuse a constructor knob no run could use: a pinned phase-speed
     bound that is not a positive finite speed or two with
-    ``c_low >= c_high``, an unknown ``output_mode`` or
-    ``pulse_type``, a positive ``march_start``,
+    ``c_low >= c_high``, an ``output_mode`` outside its words
+    (``choice.unknown``), an unknown ``pulse_type``, a positive
+    ``march_start``,
     a non-positive ``courant_factor``, one past 1 under an ``implicitness``
     below :data:`SPARC_UNCONDITIONAL_IMPLICITNESS`, a pinned
     ``consistent_mass``, ``implicitness`` or ``convection_velocity`` that is
@@ -157,7 +159,7 @@ def check_knobs(*, c_low, c_high, output_mode, pulse_type, march_start,
     a pinned ``n_mesh`` count (one, or one per medium) that is not a whole
     number of at least 0 (``int()`` would truncate 2.5 in silence), an
     ``rmax_factor`` below 1, and a non-positive or non-finite
-    ``window_sound_speed`` or ``carrier_frequency``.
+    ``window_sound_speed`` or ``fc``.
 
     Run at construction and again by every run (the attributes can be
     reassigned in between).
@@ -205,14 +207,8 @@ def check_knobs(*, c_low, c_high, output_mode, pulse_type, march_start,
             f"unset for an RMax that also clears the range alias.")
     positive_finite('SPARC: window_sound_speed (m/s)', window_sound_speed,
                     optional=True)
-    positive_finite('SPARC: carrier_frequency (Hz)', carrier_frequency,
-                    optional=True)
-    if output_mode not in ('R', 'D', 'S'):
-        raise ConfigurationError(
-            f"Invalid output_mode {output_mode!r}. Valid modes "
-            f"(sparc.f90 TopOpt(5:5)): 'R' RTS horizontal array, 'D' RTS "
-            f"vertical array, 'S' snapshot."
-        )
+    positive_finite('SPARC: fc (Hz)', fc, optional=True)
+    option_code('SPARC', 'output_mode', output_mode, SPARC_OUTPUT_MODE_CODES)
     if pulse_type is not None:
         _validate_pulse_type(pulse_type)
     # The march runs time = march_start + (i-1)·Δt from a field at rest
@@ -296,7 +292,7 @@ def resolve_run_bases(receiver, *, output_mode,
     the looped axis (:data:`_LOOPED_TIME_SERIES_MODES`), ``'model'``
     alone for a one-value axis or a snapshot — with the looped axis
     refused over ``max_launches``."""
-    if output_mode == 'S':
+    if output_mode == 'snapshot':
         return ('model',)
     spec = _LOOPED_TIME_SERIES_MODES[output_mode]
     n = int(np.atleast_1d(np.asarray(
@@ -314,8 +310,9 @@ def reject_oversized_loop_axis(n_runs: int, axis: str, mode_label: str, *,
     """Hold the axis the wrapper loops the binary over to the caller's
     ``max_launches`` cap, when one is pinned; ``None`` sets none.
 
-    ``output_mode='R'`` runs one SPARC subprocess per receiver depth and
-    ``'D'`` one per receiver range; ``'S'`` runs once and never calls this.
+    ``output_mode='horizontal'`` runs one SPARC subprocess per receiver
+    depth and ``'vertical'`` one per receiver range; ``'snapshot'`` runs
+    once and never calls this.
     """
     if max_launches is None or n_runs <= max_launches:
         return
@@ -329,7 +326,8 @@ def reject_oversized_loop_axis(n_runs: int, axis: str, mode_label: str, *,
         alternatives=[
             f"Reduce receiver.{axis} to at most {max_launches} entries",
             f"Raise the limit explicitly: SPARC(max_launches={n_runs})",
-            "SPARC(output_mode='S') computes the whole grid in one run",
+            "SPARC(output_mode='snapshot') computes the whole grid in one "
+            "run",
             "Bellhop, RAM, Kraken, Scooter, or OASN for dense 2D fields",
         ],
     )
@@ -338,11 +336,12 @@ def reject_oversized_loop_axis(n_runs: int, axis: str, mode_label: str, *,
 def reject_oversized_snapshot(receiver, nk: int, n_time_samples: int, *,
                               output_mode):
     """The :func:`~uacpy.models._budget.memory_budget` notice of the
-    wavenumber-domain table ``output_mode='S'`` materialises, or ``None``;
-    raises when the table is more than the host reports free.
+    wavenumber-domain table ``output_mode='snapshot'`` materialises, or
+    ``None``; raises when the table is more than the host reports free.
 
-    ``'R'`` / ``'D'`` are bounded by ``max_launches`` because the wrapper
-    loops the binary over them; ``'S'`` runs once and is bounded by the
+    ``'horizontal'`` / ``'vertical'`` are bounded by ``max_launches``
+    because the wrapper loops the binary over them; ``'snapshot'`` runs once
+    and is bounded by the
     ``Green(Itout, irz, ik)`` cube instead (``sparc.f90:580-591``), which
     the binary holds whole and ``read_grn_file`` reads back as a
     ``complex64`` array of the same shape. Its size is set by the
@@ -350,7 +349,7 @@ def reject_oversized_snapshot(receiver, nk: int, n_time_samples: int, *,
     pulse band — so it can reach tens of GB without any single knob
     looking unreasonable.
     """
-    if output_mode != 'S':
+    if output_mode != 'snapshot':
         return None
     n_depth = int(np.atleast_1d(np.asarray(receiver.depths)).size)
     n_bytes = 8 * int(n_time_samples) * n_depth * int(nk)
@@ -361,15 +360,15 @@ def reject_oversized_snapshot(receiver, nk: int, n_time_samples: int, *,
     return memory_budget(
         n_bytes, model_name='SPARC', what='snapshot table',
         detail=(
-            f"a snapshot (output_mode='S') holds a Green's-function table "
-            f"of {n_bytes / 1024 ** 3:.1f} GiB (n_time_samples={int(n_time_samples)} x "
+            f"a snapshot (output_mode='snapshot') holds a Green's-function "
+            f"table of {n_bytes / 1024 ** 3:.1f} GiB (n_time_samples={int(n_time_samples)} x "
             f"{n_depth} receiver depth(s) x Nk={int(nk)} x 8 B)."),
         remediation=(
             "Shorten the record (run(output_duration=); the table scales "
             "with its samples one-for-one) or reduce receiver.depths; narrow "
             "the pulse band or lower rmax_factor, which both set Nk; or use "
-            "SPARC(output_mode='R') or 'D', which stream one trace per run "
-            "instead of holding the whole cube."))
+            "SPARC(output_mode='horizontal') or 'vertical', which stream one "
+            "trace per run instead of holding the whole cube."))
 
 
 def resolve_rmax(r_ref: float, c_fast: float, time_max: float, *,
@@ -381,9 +380,10 @@ def resolve_rmax(r_ref: float, c_fast: float, time_max: float, *,
 
     ``RMax`` fixes SPARC's wavenumber step (``sparc.f90:116``:
     ``Nk = INT(1000·RMax_km·(kMax−kMin)/2π)`` ⇒ ``Δk ≈ 2π/RMax_m``).
-    The ``'R'`` / ``'D'`` modes synthesise range inline in ``EXTRACT``
+    The ``'horizontal'`` / ``'vertical'`` modes synthesise range inline in
+    ``EXTRACT``
     as a direct ``Δk`` sum over that grid (``sparc.f90:595,622``), and
-    the ``'S'`` snapshot is transformed in-tree by the same kind of
+    the ``'snapshot'`` is transformed in-tree by the same kind of
     direct DFT (``core.acoustics.hankel_transform``) — no FFT anywhere. A
     uniform-``Δk`` sum is periodic in range with period ``2π/Δk =
     RMax``, so the alias is a visible non-physical wave at the far range

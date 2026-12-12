@@ -212,8 +212,16 @@ class DeepCopyMixin:
     """``copy()`` shared by the carriers and the results."""
 
     def copy(self) -> Self:
-        """Deep copy: every field — nested carriers and arrays included — is
-        duplicated, with no aliasing back to the original instance."""
+        """Return a deep copy.
+
+        Every field, nested carriers and arrays included, is duplicated, with
+        no aliasing back to the original instance.
+
+        Returns
+        -------
+        object
+            The copy, of this class.
+        """
         return _copy.deepcopy(self)
 
 

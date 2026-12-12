@@ -20,7 +20,7 @@ replica vectors synthesized directly from a KRAKEN
 :func:`replica_bank`) or assembled from the coherent pressure of *any* model
 run (:func:`replica_bank_from_field`), a cross-spectral density matrix from
 array snapshots (:func:`csdm`), and the Bartlett / MVDR ambiguity-surface
-processors (:func:`bartlett`, :func:`mvdr`), which return the surface as an
+processors (:func:`mfp_bartlett`, :func:`mfp_mvdr`), which return the surface as an
 ambiguity :class:`~uacpy.core.results.Field`; :func:`ambiguity_field` builds
 the same Field from a surface any other processor computed. Self-contained — KRAKEN modes
 or a ``Field`` plus numpy, no OASES dependency.
@@ -93,11 +93,11 @@ from .matched_field import (
     replica_bank,
     replica_bank_from_field,
     csdm,
-    bartlett,
-    mvdr,
+    mfp_bartlett,
+    mfp_mvdr,
 )
 # The ambiguity Field of a surface your own processor computed, the Field
-# bartlett and mvdr return; built where that result lives.
+# mfp_bartlett and mfp_mvdr return; built where that result lives.
 from uacpy.core.results import ambiguity_field
 
 # Imported so each submodule is reachable as an attribute; not in __all__.
@@ -161,7 +161,7 @@ __all__ = [
     "replica_bank",
     "replica_bank_from_field",
     "csdm",
-    "bartlett",
-    "mvdr",
+    "mfp_bartlett",
+    "mfp_mvdr",
     "ambiguity_field",
 ]

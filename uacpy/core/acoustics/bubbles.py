@@ -110,7 +110,8 @@ def bubble_surface_loss(
     wind_speed_kn : float
         Wind speed 10 m above the surface, knots, non-negative.
     frequency : float or array_like
-        Frequency, Hz, above 0.
+        Frequency, Hz, above 0. The model applies from 10 to 100 kHz
+        (Ainslie, *Principles of Sonar Performance Modelling*, §8.1.1.2.2).
     grazing_deg : float or array_like
         Grazing angle of the surface-bounce path, degrees from the surface, 0
         to 90.
@@ -151,8 +152,7 @@ def bubble_surface_loss(
         raise ConfigurationError(
             f"bubble_surface_loss: frequency must be positive and finite "
             f"(Hz); got {frequency!r}. f**0.85 takes a negative frequency to "
-            f"a complex multiplier and a zero one to 1.0, i.e. no loss. The "
-            f"handbook fit is to 20-40 kHz data.")
+            f"a complex multiplier and a zero one to 1.0, i.e. no loss.")
     grazing = np.asarray(grazing_deg, dtype=float)
     if (not np.all(np.isfinite(grazing)) or np.any(grazing < 0.0)
             or np.any(grazing > 90.0)):
@@ -165,15 +165,16 @@ def bubble_surface_loss(
 
     sin_theta = np.sin(np.deg2rad(grazing))
     f = f_hz / 1000.0  # Convert to kHz
-    wind_ms = float(knots_to_mps(wind_speed_kn))    # the handbook's U, in m/s
+    wind_ms = float(knots_to_mps(wind_speed_kn))    # the model's wind, m/s
 
     # Grazing incidence is sin(theta) = 0, where SBL diverges and the
     # multiplier goes to its 0.0 limit; the division states that rather than
     # tripping a RuntimeWarning on the way there.
     with np.errstate(divide='ignore'):
-        # Eq. 28a at the wind speed, held at its 6 m/s value below the
-        # breaking-wave threshold and scaled there by eq. 28b (also Lurton,
-        # An Introduction to Underwater Acoustics, eq. 2.29).
+        # Lurton, An Introduction to Underwater Acoustics, eq. 2.29 (after
+        # APL-UW 1994): the law at the wind speed, held at its 6 m/s value
+        # below the breaking-wave threshold and scaled there by the
+        # exponential.
         sbl = 1.26e-3 * max(wind_ms, 6.0)**1.57 * f**0.85 / sin_theta
     if wind_ms < 6.0:
         sbl = sbl * np.exp(1.2 * (wind_ms - 6.0))
@@ -211,6 +212,11 @@ def bubble_sound_speed(
     See Also
     --------
     bubble_resonance : The frequency the result holds well below.
+
+    Notes
+    -----
+    The defaults describe one fixed gas. At depth, set ``gas_sound_speed`` and
+    ``gas_density_ratio`` from ``E_b = γ p_A`` and the gas density there.
 
     Examples
     --------

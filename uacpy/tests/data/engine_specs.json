@@ -42,7 +42,6 @@
    ]
   },
   "spec": {
-   "collapse": {},
    "modes": [
     "COHERENT_TL",
     "INCOHERENT_TL",
@@ -141,7 +140,6 @@
    ]
   },
   "spec": {
-   "collapse": {},
    "modes": [
     "REFLECTION"
    ],
@@ -226,7 +224,6 @@
    ]
   },
   "spec": {
-   "collapse": {},
    "modes": [
     "COHERENT_TL",
     "MODES",
@@ -275,7 +272,7 @@
      ],
      [
       "Inverse iteration failed to converge",
-      " [the binary zeroes this mode's shape and keeps its root, so the mode adds nothing to the field; docs/reference/models/kraken.md \u00a7Gotchas]"
+      " [the binary zeroes this mode's shape and keeps its root, so the mode adds nothing to the field]"
      ]
     ],
     "python_stacked_modes": [],
@@ -330,7 +327,6 @@
    ]
   },
   "spec": {
-   "collapse": {},
    "modes": [
     "COVARIANCE",
     "REPLICA"
@@ -410,7 +406,6 @@
    ]
   },
   "spec": {
-   "collapse": {},
    "modes": [
     "COHERENT_TL",
     "BROADBAND",
@@ -490,7 +485,6 @@
    ]
   },
   "spec": {
-   "collapse": {},
    "modes": [
     "REFLECTION"
    ],
@@ -571,7 +565,6 @@
    ]
   },
   "spec": {
-   "collapse": {},
    "modes": [
     "REVERBERATION",
     "COVARIANCE"
@@ -651,7 +644,6 @@
    ]
   },
   "spec": {
-   "collapse": {},
    "modes": [
     "BROADBAND",
     "TIME_SERIES"
@@ -729,7 +721,6 @@
    ]
   },
   "spec": {
-   "collapse": {},
    "modes": [
     "COHERENT_TL"
    ],
@@ -808,7 +799,6 @@
    ]
   },
   "spec": {
-   "collapse": {},
    "modes": [
     "COHERENT_TL",
     "BROADBAND",
@@ -892,7 +882,6 @@
    ]
   },
   "spec": {
-   "collapse": {},
    "modes": [
     "COHERENT_TL",
     "BROADBAND",
@@ -978,7 +967,6 @@
    ]
   },
   "spec": {
-   "collapse": {},
    "modes": [
     "TIME_SERIES"
    ],

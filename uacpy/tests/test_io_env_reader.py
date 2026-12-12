@@ -88,7 +88,7 @@ class TestReadEnvInvertsTheDeckWriters:
         rcv = uacpy.Receiver(depths=[10.0, 50.0, 90.0],
                              ranges=np.linspace(500.0, 5000.0, 10))
         path = tmp_path / 'b.env'
-        write_bellhop_env_file(path, env, src, rcv, beam_type='C',
+        write_bellhop_env_file(path, env, src, rcv, beam_type='cerveny',
                                source_type='X', n_beams=500,
                                launch_angles_deg=(-60.0, 60.0), r_loop=2000.0)
         got, gsrc, grcv, opt = read_env(path)
@@ -100,7 +100,8 @@ class TestReadEnvInvertsTheDeckWriters:
         np.testing.assert_allclose(grcv.depths, rcv.depths)
         assert gsrc.source_type == 'line'
         assert (opt['beam_type'], opt['source_type'], opt['n_beams'],
-                opt['launch_angles_deg']) == ('C', 'X', 500, (-60.0, 60.0))
+                opt['launch_angles_deg']) == ('cerveny', 'X', 500,
+                                              (-60.0, 60.0))
         assert opt['r_loop'] == pytest.approx(2000.0)
 
     @staticmethod
@@ -196,7 +197,7 @@ class TestReadEnvInvertsTheDeckWriters:
         first, second = tmp_path / 'a' / 's.env', tmp_path / 'b' / 's.env'
         first.parent.mkdir(), second.parent.mkdir()
         write_sparc_env_file(
-            first, env, src, rcv, output_mode='R', c_low=1400.0,
+            first, env, src, rcv, output_mode='horizontal', c_low=1400.0,
             c_high=1e7, pulse_type='P', freq_min=50.0, freq_max=150.0,
             n_time_samples=101, time_max=3.0, march_start=-0.1,
             courant_factor=0.999, **scheme)
@@ -209,7 +210,7 @@ class TestReadEnvInvertsTheDeckWriters:
         assert (opt['output_mode'], opt['pulse_type'], opt['freq_min'],
                 opt['freq_max'], opt['n_time_samples'], opt['time_max'],
                 opt['march_start'], opt['courant_factor']) == (
-            'R', 'P', 50.0, 150.0, 101, 3.0, -0.1, 0.999)
+            'horizontal', 'P', 50.0, 150.0, 101, 3.0, -0.1, 0.999)
         assert (opt['consistent_mass'], opt['implicitness'],
                 opt['convection_velocity']) == read_back
         write_sparc_env_file(second, env2, gsrc, grcv, **self._settings(opt))
@@ -233,7 +234,7 @@ class TestReadEnvInvertsTheDeckWriters:
                               bottom=BoundaryProperties(acoustic_type='rigid')),
             Source(depths=[20.0], frequencies=100.0),
             uacpy.Receiver(depths=[10.0, 50.0], ranges=[1000.0, 2000.0]),
-            output_mode='R', c_low=1400.0, c_high=1e7, pulse_type='P',
+            output_mode='horizontal', c_low=1400.0, c_high=1e7, pulse_type='P',
             freq_min=50.0, freq_max=150.0, n_time_samples=101, time_max=3.0,
             march_start=-0.1, courant_factor=0.999)
         text = path.read_text()
@@ -433,8 +434,21 @@ class TestReadEnvReadsDecksOtherToolsWrite:
                         "\n3\n1.0 3.0 /\n'Cc'\n11\n-10 10 /\n"
                         "5.0 120.0 4.0\n")
         *_, opt = read_env(path)
-        assert opt['beam_type'] == 'G'
+        assert opt['beam_type'] == 'hat'
         assert 'beam_width_type' not in opt
+
+    def test_a_ray_centred_gaussian_deck_is_refused(self, tmp_path):
+        """RunType(2) 'b' is kept by ReadRunType but stops PickEpsilon
+        (Bellhop/bellhop.f90:403), and no beam_type word writes it."""
+        from uacpy.core.exceptions import UnsupportedFeatureError
+        from uacpy.io import read_env
+        path = tmp_path / 'b.env'
+        path.write_text("'t'\n100.0\n1\n'CVW'\n0 0.0 100.0\n 0.0 1500.0 /\n"
+                        " 100.0 1500.0 /\n'V' 0.0\n1\n25.0 /\n2\n10.0 50.0 /"
+                        "\n3\n1.0 3.0 /\n'Cb'\n11\n-10 10 /\n"
+                        "5.0 120.0 4.0\n")
+        with pytest.raises(UnsupportedFeatureError, match="RunType.2. 'b'"):
+            read_env(path)
 
     def test_a_single_beam_deck_keeps_its_beam_index(self, tmp_path):
         """Under TopOpt(6) 'I' the NBeams record also carries the index of
@@ -833,7 +847,7 @@ class TestReadEnvReadsTheToolboxsOwnDecks:
     def test_a_sparc_deck_reads_its_ranges_and_time_settings(self):
         _, _, rcv, opt = self._read('iso.env')
         np.testing.assert_allclose(rcv.ranges, [50.0])
-        assert opt['model'] == 'sparc' and opt['output_mode'] == 'D'
+        assert opt['model'] == 'sparc' and opt['output_mode'] == 'vertical'
         assert (opt['pulse_type'], opt['freq_max'], opt['n_time_samples'],
                 opt['time_max']) == ('PN+B', 300.0, 501, 0.1)
 

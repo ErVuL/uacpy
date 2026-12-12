@@ -1850,8 +1850,7 @@ class VectorField(Result):
         Parameters
         ----------
         source_waveform : ndarray
-            The 1-D source pressure (Pa at 1 m) at ``sample_rate``; of a waveform
-            generator's ``(time, signal)`` pair, pass ``[1]``.
+            The 1-D source pressure (Pa at 1 m) at ``sample_rate``.
         sample_rate : float
             Rate (Hz) of the waveform and of every trace.
         t_start : float, 'reduced' or None, optional
@@ -2483,6 +2482,11 @@ class VectorField(Result):
             axes' turn, not the field), ``vector.not_a_spectrum`` (levels in dB,
             real values off a time axis, one instant, under two samples, a
             non-uniform time axis).
+
+        Notes
+        -----
+        For a recording on a sensor's axes, turn its x to the source with
+        :meth:`rotate_axes`, then take the ratio of the ``rfft`` of its traces.
         """
         who = 'VectorField.specific_impedance'
         self._require_velocity(who, 'the ratio p/v')

@@ -55,7 +55,7 @@ __all__ = list(_EXPORTS)
 
 
 if _typing.TYPE_CHECKING:
-    # Static mirror of ``_EXPORTS`` for PEP 561 consumers: a checker reads
+    # Static mirror of ``_EXPORTS`` for type checkers: a checker reads
     # these imports instead of inferring ``Any`` from ``__getattr__``. The
     # body never runs, so nothing is imported eagerly. Kept in step with the
     # table by ``tests/test_lazy_imports.py``.

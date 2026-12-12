@@ -51,17 +51,17 @@ from uacpy.core.exceptions import (
 )
 
 
-def deflection_coefficient(pd: float, pf: float) -> float:
+def deflection_coefficient(pd: float, pfa: float) -> float:
     """Return the Gaussian deflection ``d' = Φ⁻¹(P_D) - Φ⁻¹(P_F)`` of an operating point.
 
     The separation, in noise standard deviations, of the signal-absent and
-    signal-present decision statistics that achieves ``(pd, pf)``.
+    signal-present decision statistics that achieves ``(pd, pfa)``.
 
     Parameters
     ----------
     pd : float
-        Probability of detection, in (0, 1) and above ``pf``.
-    pf : float
+        Probability of detection, in (0, 1) and above ``pfa``.
+    pfa : float
         Probability of false alarm, in (0, 1).
 
     Returns
@@ -72,7 +72,7 @@ def deflection_coefficient(pd: float, pf: float) -> float:
     Raises
     ------
     ConfigurationError
-        ``probability.out_of_range`` (NaN included), ``operating_point.below_chance`` (``pd`` not above ``pf``), ``value.not_a_number`` (a bool, complex value or text).
+        ``probability.out_of_range`` (NaN included), ``operating_point.below_chance`` (``pd`` not above ``pfa``), ``value.not_a_number`` (a bool, complex value or text).
 
     See Also
     --------
@@ -85,21 +85,21 @@ def deflection_coefficient(pd: float, pf: float) -> float:
     >>> round(deflection_coefficient(0.5, 1e-4), 3)
     3.719
     """
-    pd, pf = require_operating_point(pd, pf, "deflection_coefficient")
-    return float(norm.ppf(pd) - norm.ppf(pf))
+    pd, pfa = require_operating_point(pd, pfa, "deflection_coefficient")
+    return float(norm.ppf(pd) - norm.ppf(pfa))
 
 
-def detection_index(pd: float, pf: float) -> float:
+def detection_index(pd: float, pfa: float) -> float:
     """Return Urick's detection index ``d = (d')²`` of an operating point.
 
     The square of :func:`deflection_coefficient`: a ``d`` goes back to ``P_D``
-    as ``probability_of_detection(np.sqrt(d), pf)``.
+    as ``probability_of_detection(np.sqrt(d), pfa)``.
 
     Parameters
     ----------
     pd : float
-        Probability of detection, in (0, 1) and above ``pf``.
-    pf : float
+        Probability of detection, in (0, 1) and above ``pfa``.
+    pfa : float
         Probability of false alarm, in (0, 1).
 
     Returns
@@ -110,7 +110,7 @@ def detection_index(pd: float, pf: float) -> float:
     Raises
     ------
     ConfigurationError
-        ``probability.out_of_range`` (NaN included), ``operating_point.below_chance`` (``pd`` not above ``pf``), ``value.not_a_number`` (a bool, complex value or text).
+        ``probability.out_of_range`` (NaN included), ``operating_point.below_chance`` (``pd`` not above ``pfa``), ``value.not_a_number`` (a bool, complex value or text).
 
     See Also
     --------
@@ -123,21 +123,21 @@ def detection_index(pd: float, pf: float) -> float:
     >>> round(detection_index(0.5, 1e-4), 2)
     13.83
     """
-    return deflection_coefficient(pd, pf) ** 2
+    return deflection_coefficient(pd, pfa) ** 2
 
 
-def probability_of_detection(deflection, pf):
+def probability_of_detection(deflection, pfa):
     """Return ``P_D = Q(Q⁻¹(P_F) - d')`` of a Gaussian detector.
 
     Unit-variance Gaussian statistics separated by the deflection ``d'``, the
-    threshold set by ``pf``: the inverse of :func:`deflection_coefficient`.
+    threshold set by ``pfa``: the inverse of :func:`deflection_coefficient`.
 
     Parameters
     ----------
     deflection : float or array_like
         Deflection ``d'``, finite; a detection index ``d`` goes in as
         ``np.sqrt(d)``.
-    pf : float or array_like
+    pfa : float or array_like
         Probability of false alarm, each in (0, 1); broadcasts against
         ``deflection``.
 
@@ -149,7 +149,7 @@ def probability_of_detection(deflection, pf):
     Raises
     ------
     ConfigurationError
-        ``probability.out_of_range`` (NaN included), ``value.not_a_number`` (a bool, complex value or text) (``pf``); without a code, a deflection not finite.
+        ``probability.out_of_range`` (NaN included), ``value.not_a_number`` (a bool, complex value or text) (``pfa``); without a code, a deflection not finite.
 
     See Also
     --------
@@ -164,9 +164,9 @@ def probability_of_detection(deflection, pf):
     """
     # A NaN false-alarm rate is refused with the out-of-range ones: it would
     # otherwise give a silent NaN P_D.
-    pf = require_probability(pf, 'probability_of_detection', 'pf')
+    pfa = require_probability(pfa, 'probability_of_detection', 'pfa')
     d = np.asarray(deflection, dtype=float)
-    # The guard above refuses a NaN ``pf`` because it would give a silent NaN
+    # The guard above refuses a NaN ``pfa`` because it would give a silent NaN
     # P_D; a NaN ``deflection`` gives that same silent NaN through the other
     # argument, so it is refused at the same door. ``inf`` and ``-inf`` return
     # a perfectly valid-looking probability — exactly 1.0 and 0.0 — which is
@@ -177,7 +177,7 @@ def probability_of_detection(deflection, pf):
         raise ConfigurationError(
             f"probability_of_detection: deflection must be finite; got "
             f"{np.unique(d[~np.isfinite(d)]).tolist()}.")
-    return norm.sf(norm.isf(pf) - d)
+    return norm.sf(norm.isf(pfa) - d)
 
 
 class RocCurve(PlottedResult, namedtuple("RocCurve", "pfa pd")):
@@ -267,12 +267,12 @@ def roc_curve(deflection: float, n_points: int = 200) -> RocCurve:
         raise ConfigurationError(
             f"roc_curve: deflection must be >= 0 and finite; got "
             f"{deflection!r}.")
-    pf = np.logspace(-6.0, np.log10(0.99), int(n_points))
-    pd = probability_of_detection(deflection, pf)
-    return RocCurve(pf, pd, deflection=deflection)
+    pfa = np.logspace(-6.0, np.log10(0.99), int(n_points))
+    pd = probability_of_detection(deflection, pfa)
+    return RocCurve(pfa, pd, deflection=deflection)
 
 
-def albersheim_snr(pd: float, pf: float, n_pulses: int = 1) -> float:
+def albersheim_snr(pd: float, pfa: float, n_pulses: int = 1) -> float:
     """Return the per-sample SNR (dB) a detector needs, by Albersheim's equation.
 
     The fit for ``n_pulses`` samples integrated non-coherently through an
@@ -281,8 +281,8 @@ def albersheim_snr(pd: float, pf: float, n_pulses: int = 1) -> float:
     Parameters
     ----------
     pd : float
-        Probability of detection, in (0, 1) and above ``pf``.
-    pf : float
+        Probability of detection, in (0, 1) and above ``pfa``.
+    pfa : float
         Probability of false alarm, in (0, 1).
     n_pulses : int, optional
         Samples integrated non-coherently, at least 1. Default is 1.
@@ -295,13 +295,13 @@ def albersheim_snr(pd: float, pf: float, n_pulses: int = 1) -> float:
     Raises
     ------
     ConfigurationError
-        ``probability.out_of_range`` (NaN included), ``operating_point.below_chance`` (``pd`` not above ``pf``), ``value.not_a_number`` (a bool, complex value or text), ``count.not_whole`` (``n_pulses``).
+        ``probability.out_of_range`` (NaN included), ``operating_point.below_chance`` (``pd`` not above ``pfa``), ``value.not_a_number`` (a bool, complex value or text), ``count.not_whole`` (``n_pulses``).
 
     Warns
     -----
     ValidityWarning
-        ``(pd, pf, n_pulses)`` outside ``0.1 <= pd <= 0.9``,
-        ``1e-7 <= pf <= 1e-3``, ``1 <= n_pulses <= 8096``.
+        ``(pd, pfa, n_pulses)`` outside ``0.1 <= pd <= 0.9``,
+        ``1e-7 <= pfa <= 1e-3``, ``1 <= n_pulses <= 8096``.
 
     See Also
     --------
@@ -313,20 +313,20 @@ def albersheim_snr(pd: float, pf: float, n_pulses: int = 1) -> float:
     >>> round(albersheim_snr(0.5, 1e-4), 2)
     9.4
     """
-    pd, pf = require_operating_point(pd, pf, "albersheim_snr")
+    pd, pfa = require_operating_point(pd, pfa, "albersheim_snr")
     # A count is used as given: 2.7 is refused, not truncated to 2.
     n = require_whole_count(n_pulses, "albersheim_snr", "n_pulses",
                             "samples")
-    if not (0.1 <= pd <= 0.9 and 1e-7 <= pf <= 1e-3 and n <= 8096):
+    if not (0.1 <= pd <= 0.9 and 1e-7 <= pfa <= 1e-3 and n <= 8096):
         warnings.warn(
-            f"albersheim_snr: (pd={pd:g}, pf={pf:g}, n_pulses={n}) is outside "
+            f"albersheim_snr: (pd={pd:g}, pfa={pfa:g}, n_pulses={n}) is outside "
             f"the envelope Albersheim's equation was fitted over — "
-            f"0.1 <= pd <= 0.9, 1e-7 <= pf <= 1e-3, 1 <= N <= 8096 "
+            f"0.1 <= pd <= 0.9, 1e-7 <= pfa <= 1e-3, 1 <= N <= 8096 "
             f"(Richards 2014) — so the ~0.2 dB accuracy bound does not apply "
             f"and the value is an extrapolation of an empirical fit.",
             ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
-    a = np.log(0.62 / pf)
+    a = np.log(0.62 / pfa)
     b = np.log(pd / (1.0 - pd))
     snr_dB = (
         -5.0 * np.log10(n)
@@ -351,7 +351,7 @@ _DT_APPROXIMATION_TOLERANCE_DB = 1.0
 _DT_LARGE_M_FALLBACK = 100.0
 
 
-def _exact_detection_threshold_dB(pd: float, pf: float, m: float) -> float:
+def _exact_detection_threshold_dB(pd: float, pfa: float, m: float) -> float:
     """Exact required per-cell SNR (dB) for the noise-normalised energy detector.
 
     ``M`` independent cells of unit-mean noise give ``T ~ Gamma(M, 1)`` under
@@ -367,7 +367,7 @@ def _exact_detection_threshold_dB(pd: float, pf: float, m: float) -> float:
     """
     with np.errstate(all="ignore"):
         try:
-            snr = gamma.isf(pf, m) / gamma.isf(pd, m) - 1.0
+            snr = gamma.isf(pfa, m) / gamma.isf(pd, m) - 1.0
         except (ValueError, ZeroDivisionError):
             return float("nan")
         return float(10.0 * np.log10(snr))
@@ -387,15 +387,15 @@ def _check_n_looks(n_looks, who: str) -> float:
     return n
 
 
-def per_look_false_alarm(pf_scan: float, n_looks: float) -> float:
-    """Return the per-look ``P_F`` that holds a scan's false-alarm probability at ``pf_scan``.
+def per_look_false_alarm(pfa_scan: float, n_looks: float) -> float:
+    """Return the per-look ``P_F`` that holds a scan's false-alarm probability at ``pfa_scan``.
 
-    ``1 - (1 - pf_scan)**(1/n_looks)``, the inverse of :func:`scan_false_alarm`:
+    ``1 - (1 - pfa_scan)**(1/n_looks)``, the inverse of :func:`scan_false_alarm`:
     the one to set a threshold from a required scan-level rate.
 
     Parameters
     ----------
-    pf_scan : float
+    pfa_scan : float
         False-alarm probability of the whole scan, in (0, 1).
     n_looks : float
         Independent looks in the scan (resolution cells of any kind), finite
@@ -422,24 +422,24 @@ def per_look_false_alarm(pf_scan: float, n_looks: float) -> float:
     >>> round(per_look_false_alarm(1e-3, 100), 8)
     1e-05
     """
-    pf = require_probability_scalar(pf_scan, "per_look_false_alarm",
-                                    "pf_scan")
+    pfa = require_probability_scalar(pfa_scan, "per_look_false_alarm",
+                                     "pfa_scan")
     n = _check_n_looks(n_looks, "per_look_false_alarm")
-    # log1p/expm1 rather than the literal formula: at pf=1e-12 over 1e5
-    # looks, ``1 - (1 - pf) ** (1/n)`` rounds to exactly 0.0, and
+    # log1p/expm1 rather than the literal formula: at pfa=1e-12 over 1e5
+    # looks, ``1 - (1 - pfa) ** (1/n)`` rounds to exactly 0.0, and
     # scan_false_alarm then raises on this function's own output.
-    return float(-np.expm1(np.log1p(-pf) / n))
+    return float(-np.expm1(np.log1p(-pfa) / n))
 
 
-def scan_false_alarm(pf_look: float, n_looks: float) -> float:
-    """Return the false-alarm probability of a max-over-looks scan, ``1 - (1 - pf_look)**n_looks``.
+def scan_false_alarm(pfa_look: float, n_looks: float) -> float:
+    """Return the false-alarm probability of a max-over-looks scan, ``1 - (1 - pfa_look)**n_looks``.
 
     The rate a scan achieves when each of ``n_looks`` independent looks is
-    thresholded at ``pf_look``; the inverse of :func:`per_look_false_alarm`.
+    thresholded at ``pfa_look``; the inverse of :func:`per_look_false_alarm`.
 
     Parameters
     ----------
-    pf_look : float
+    pfa_look : float
         False-alarm probability of one look, in (0, 1).
     n_looks : float
         Independent looks in the scan (resolution cells of any kind), finite
@@ -465,13 +465,13 @@ def scan_false_alarm(pf_look: float, n_looks: float) -> float:
     >>> round(scan_false_alarm(1e-5, 100), 6)
     0.001
     """
-    pf = require_probability_scalar(pf_look, "scan_false_alarm", "pf_look")
+    pfa = require_probability_scalar(pfa_look, "scan_false_alarm", "pfa_look")
     n = _check_n_looks(n_looks, "scan_false_alarm")
-    return float(-np.expm1(n * np.log1p(-pf)))      # see per_look_false_alarm
+    return float(-np.expm1(n * np.log1p(-pfa)))      # see per_look_false_alarm
 
 
 def detection_threshold_energy(
-    pd: float, pf: float, bandwidth: float, integration_time: float,
+    pd: float, pfa: float, bandwidth: float, integration_time: float,
     *, exact: bool = True,
 ) -> float:
     """Return the detection threshold (dB) of an incoherent energy detector.
@@ -482,8 +482,8 @@ def detection_threshold_energy(
     Parameters
     ----------
     pd : float
-        Probability of detection, in (0, 1) and above ``pf``.
-    pf : float
+        Probability of detection, in (0, 1) and above ``pfa``.
+    pfa : float
         Probability of false alarm, in (0, 1).
     bandwidth : float
         Processing bandwidth ``w``, Hz, above 0 and finite.
@@ -502,13 +502,13 @@ def detection_threshold_energy(
     Raises
     ------
     ConfigurationError
-        ``probability.out_of_range`` (NaN included), ``operating_point.below_chance`` (``pd`` not above ``pf``), ``value.not_a_number`` (a bool, complex value or text); without a code, a ``bandwidth`` or ``integration_time``
+        ``probability.out_of_range`` (NaN included), ``operating_point.below_chance`` (``pd`` not above ``pfa``), ``value.not_a_number`` (a bool, complex value or text); without a code, a ``bandwidth`` or ``integration_time``
         not above 0 or not finite.
 
     Warns
     -----
     NumericsWarning
-        The exact threshold does not resolve at ``(pd, pf, M)``: NaN.
+        The exact threshold does not resolve at ``(pd, pfa, M)``: NaN.
     ValidityWarning
         ``exact=False`` more than 1 dB from the exact threshold.
 
@@ -537,7 +537,7 @@ def detection_threshold_energy(
             f" must be > 0 and finite; got bandwidth={bandwidth!r}, "
             f"integration_time={integration_time!r}."
         )
-    d = detection_index(pd, pf)
+    d = detection_index(pd, pfa)
     m = float(bandwidth) * float(integration_time)
     # The envelope is policed against the exact threshold at *this* operating
     # point rather than against a bound fitted over the (Pd, Pf, M) space. Two
@@ -547,12 +547,12 @@ def detection_threshold_energy(
     # wrong one. Where the exact quantiles do not resolve, Abraham's stated
     # M = 100 (_DT_LARGE_M_FALLBACK) backs it up so the check never
     # disappears silently.
-    exact_dB = _exact_detection_threshold_dB(pd, pf, m)
+    exact_dB = _exact_detection_threshold_dB(pd, pfa, m)
     if exact:
         if not np.isfinite(exact_dB):
             warnings.warn(
                 f"detection_threshold_energy: the exact threshold did not "
-                f"resolve at pd={pd:g}, pf={pf:g}, M={m:g} (the Gamma "
+                f"resolve at pd={pd:g}, pfa={pfa:g}, M={m:g} (the Gamma "
                 f"quantiles give no positive SNR); returning NaN.",
                 NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP,
             )
@@ -579,7 +579,7 @@ def detection_threshold_energy(
         warnings.warn(
             f"detection_threshold_energy: DT = 5*log10(d/M) is Abraham's "
             f"large-M approximation (eq. 2.77) and at M = "
-            f"bandwidth*integration_time = {m:g} (pd={pd:g}, pf={pf:g}) "
+            f"bandwidth*integration_time = {m:g} (pd={pd:g}, pfa={pfa:g}) "
             f"{detail} — more than the "
             f"{_DT_APPROXIMATION_TOLERANCE_DB:g} dB it claims. The error is "
             f"optimistic at every operating point, so it reports signal "
@@ -630,7 +630,7 @@ def _signal_model(fluctuation, n_pulses, rice_ratio_dB, scintillation_index,
             raise ConfigurationError(
                 f"{who}: fluctuation='gamma' is implemented for one pulse "
                 f"only (n_pulses=1); Abraham prints no M > 1 formula "
-                f"(p.470); got n_pulses={m}.",
+                f"(§7.5.4); got n_pulses={m}.",
                 code='fluctuation.single_pulse_only', parameter='n_pulses')
         if scintillation_index is None:
             raise ConfigurationError(
@@ -689,7 +689,7 @@ def _noncentral_sf(x, dof, nc):
 
 def _gamma_fluctuating_pd(S, h, alpha) -> np.ndarray:
     """One-pulse ``P_D`` for a gamma-distributed signal intensity of shape
-    ``alpha = 1/SI`` (Abraham Eq. 7.231, p.469).
+    ``alpha = 1/SI`` (Abraham Eq. 7.231).
 
     Eq. 7.231 prints the CDF with the lower incomplete gamma; ``P_D`` is the
     sum ``sum_i NB(i; alpha, beta) * Gbar(i + 1, h)`` (the NB weights sum
@@ -718,27 +718,27 @@ def _gamma_fluctuating_pd(S, h, alpha) -> np.ndarray:
     return np.where(sure, 1.0, np.minimum(total, 1.0))
 
 
-def _square_law_pd(S, pf, model: _SignalModel) -> np.ndarray:
+def _square_law_pd(S, pfa, model: _SignalModel) -> np.ndarray:
     """``P_D`` of the square-law detector for linear SNR ``S`` and false-alarm
-    probability ``pf`` (float arrays that broadcast). ``S = inf`` detects
+    probability ``pfa`` (float arrays that broadcast). ``S = inf`` detects
     with certainty and is not evaluated."""
-    S, pf = np.broadcast_arrays(np.asarray(S, dtype=float),
-                                np.asarray(pf, dtype=float))
+    S, pfa = np.broadcast_arrays(np.asarray(S, dtype=float),
+                                 np.asarray(pfa, dtype=float))
     out = np.ones(S.shape)
     ok = np.isfinite(S)
     # A finite S near the float limit overflows the products below; the
     # overflowed values land where the models return 1.
     with np.errstate(over='ignore', invalid='ignore', divide='ignore'):
-        out[ok] = _square_law_pd_finite(S[ok], pf[ok], model)
+        out[ok] = _square_law_pd_finite(S[ok], pfa[ok], model)
     return out[()]
 
 
-def _square_law_pd_finite(s, pf, model: _SignalModel) -> np.ndarray:
+def _square_law_pd_finite(s, pfa, model: _SignalModel) -> np.ndarray:
     """:func:`_square_law_pd` on the entries where ``S`` is finite."""
     if s.size == 0:
         return s
     m = model.n_pulses
-    h = gamma.isf(pf, m)
+    h = gamma.isf(pfa, m)
     if model.fluctuation == 'deterministic':
         return _noncentral_sf(2.0 * h, 2 * m, 2.0 * m * s)
     if model.fluctuation == 'gaussian':
@@ -753,7 +753,7 @@ def _square_law_pd_finite(s, pf, model: _SignalModel) -> np.ndarray:
 
 
 def square_law_detection_probability(
-    snr_dB, pf, *, fluctuation, n_pulses=1, rice_ratio_dB=None,
+    snr_dB, pfa, *, fluctuation, n_pulses=1, rice_ratio_dB=None,
     scintillation_index=None,
 ) -> np.ndarray:
     """Return the detection probability of a square-law detector summing ``n_pulses`` samples.
@@ -764,8 +764,8 @@ def square_law_detection_probability(
     Parameters
     ----------
     snr_dB : float or array_like
-        SNR per sample, dB, finite; broadcasts against ``pf``.
-    pf : float or array_like
+        SNR per sample, dB, finite; broadcasts against ``pfa``.
+    pfa : float or array_like
         Probability of false alarm, each in (0, 1).
     fluctuation : {'deterministic', 'gaussian', 'rician', 'gamma'}
         Signal model, matched in any case; no default, it is a claim about the
@@ -793,7 +793,7 @@ def square_law_detection_probability(
         ``count.not_whole`` (``n_pulses``), ``fluctuation.parameter_missing``,
         ``fluctuation.single_pulse_only`` (``'gamma'`` with ``n_pulses > 1``),
         ``value.not_finite`` (``rice_ratio_dB``), ``value.not_positive``
-        (``scintillation_index``), ``probability.out_of_range`` (``pf``),
+        (``scintillation_index``), ``probability.out_of_range`` (``pfa``),
         ``value.not_finite`` and ``value.not_a_number`` (a bool, complex value or text) (``snr_dB``).
 
     Warns
@@ -806,6 +806,12 @@ def square_law_detection_probability(
     --------
     square_law_snr : Its inverse in ``snr_dB``.
     RocCurve : Holds ``P_D`` against ``P_F`` for a plot.
+
+    Notes
+    -----
+    ``'gaussian'`` and the fluctuating part of ``'rician'`` are independent
+    from sample to sample (Swerling 2); a signal that fluctuates slowly
+    across the samples is not modelled.
 
     Examples
     --------
@@ -821,11 +827,11 @@ def square_law_detection_probability(
                           scintillation_index, who)
     snr = require_real_array(snr_dB, f"{who}: snr_dB", parameter='snr_dB')
     require_finite(snr, f"{who}: snr_dB", parameter='snr_dB')
-    pf = require_probability(pf, who, 'pf')
-    snr, pf = np.broadcast_arrays(snr, pf)
+    pfa = require_probability(pfa, who, 'pfa')
+    snr, pfa = np.broadcast_arrays(snr, pfa)
     with np.errstate(over='ignore'):
         S = 10.0 ** (snr / 10.0)
-    return _square_law_pd(S, pf, model)
+    return _square_law_pd(S, pfa, model)
 
 
 def _solve_in_dB(f, low: float, high: float, *, who: str, what: str,
@@ -849,10 +855,10 @@ def _solve_in_dB(f, low: float, high: float, *, who: str, what: str,
 
 
 def square_law_snr(
-    pd, pf, *, fluctuation, n_pulses=1, rice_ratio_dB=None,
+    pd, pfa, *, fluctuation, n_pulses=1, rice_ratio_dB=None,
     scintillation_index=None,
 ) -> float:
-    """Return the SNR per sample (dB) a square-law detector needs for ``pd`` at ``pf``.
+    """Return the SNR per sample (dB) a square-law detector needs for ``pd`` at ``pfa``.
 
     The inverse of :func:`square_law_detection_probability`: closed form for
     ``'gaussian'``, root finding over -150 to 200 dB for the others.
@@ -860,8 +866,8 @@ def square_law_snr(
     Parameters
     ----------
     pd : float
-        Probability of detection, in (0, 1) and above ``pf``.
-    pf : float
+        Probability of detection, in (0, 1) and above ``pfa``.
+    pfa : float
         Probability of false alarm, in (0, 1).
     fluctuation : {'deterministic', 'gaussian', 'rician', 'gamma'}
         Signal model, matched in any case; no default, it is a claim about the
@@ -888,7 +894,7 @@ def square_law_snr(
         ``count.not_whole`` (``n_pulses``), ``fluctuation.parameter_missing``,
         ``fluctuation.single_pulse_only`` (``'gamma'`` with ``n_pulses > 1``),
         ``value.not_finite`` (``rice_ratio_dB``), ``value.not_positive``
-        (``scintillation_index``), ``probability.out_of_range`` (NaN included), ``operating_point.below_chance`` (``pd`` not above ``pf``), ``value.not_a_number`` (a bool, complex value or text).
+        (``scintillation_index``), ``probability.out_of_range`` (NaN included), ``operating_point.below_chance`` (``pd`` not above ``pfa``), ``value.not_a_number`` (a bool, complex value or text).
 
     Warns
     -----
@@ -910,32 +916,32 @@ def square_law_snr(
     9.4
     """
     who = 'square_law_snr'
-    pd, pf = require_operating_point(pd, pf, who)
+    pd, pfa = require_operating_point(pd, pfa, who)
     model = _signal_model(fluctuation, n_pulses, rice_ratio_dB,
                           scintillation_index, who)
     if model.fluctuation == 'gaussian':
-        snr = _exact_detection_threshold_dB(pd, pf, model.n_pulses)
+        snr = _exact_detection_threshold_dB(pd, pfa, model.n_pulses)
         if not np.isfinite(snr):
             warnings.warn(
                 f"{who}: the Gamma quantiles give no positive SNR at "
-                f"pd={pd:g}, pf={pf:g}, M={model.n_pulses}; returning NaN.",
+                f"pd={pd:g}, pfa={pfa:g}, M={model.n_pulses}; returning NaN.",
                 NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
             return float('nan')
         return float(snr)
 
     def excess(u):
-        return float(_square_law_pd(10.0 ** (u / 10.0), pf, model)) - pd
+        return float(_square_law_pd(10.0 ** (u / 10.0), pfa, model)) - pd
 
     return _solve_in_dB(
         excess, -150.0, 200.0, who=who,
-        what=f"pd={pd:g} at pf={pf:g} for "
+        what=f"pd={pd:g} at pfa={pfa:g} for "
              f"fluctuation={model.fluctuation!r}")
 
 
 # ---------------------------------------------------------------------------
 # Clutter tails. The squared envelope has unit mean; a threshold is in dB re
 # that mean, h = 10**(threshold_dB / 10) (Abraham, *Underwater Acoustic
-# Signal Processing*, Fig. 7.9, p.436).
+# Signal Processing*, Fig. 7.9).
 # ---------------------------------------------------------------------------
 
 #: Order from which the Stirling remainder of ln Gamma is its series: four
@@ -995,7 +1001,7 @@ def _k_uniform_log_false_alarm(h: np.ndarray, nu: float) -> np.ndarray:
 def _k_log_false_alarm(h, shape) -> np.ndarray:
     """``ln P_f`` of the K-distribution of unit mean intensity at the
     thresholds ``h`` (linear, re the mean) and shape ``alpha``, never above
-    0: Abraham Eq. 7.144, p.438, through the scaled Bessel function
+    0: Abraham Eq. 7.144, through the scaled Bessel function
     ``kve``, and where that Bessel value is not finite (``K_alpha``
     overflows at a large shape and a small threshold; ``kve`` is NaN past
     an argument of about 1e9) the uniform large-order expansion of
@@ -1069,15 +1075,15 @@ def k_distribution_false_alarm(threshold_dB, *, shape) -> np.ndarray:
     return np.exp(_k_log_false_alarm(h, alpha))[()]
 
 
-def k_distribution_threshold_dB(pf, *, shape) -> float:
-    """Return the threshold (dB re the mean intensity) K clutter exceeds with probability ``pf``.
+def k_distribution_threshold_dB(pfa, *, shape) -> float:
+    """Return the threshold (dB re the mean intensity) K clutter exceeds with probability ``pfa``.
 
     The inverse of :func:`k_distribution_false_alarm`, by root finding over
     -1000 to 1000 dB.
 
     Parameters
     ----------
-    pf : float
+    pfa : float
         Probability of false alarm, in (0, 1).
     shape : float
         Shape parameter of the K-distribution, above 0 and finite.
@@ -1086,18 +1092,18 @@ def k_distribution_threshold_dB(pf, *, shape) -> float:
     -------
     float
         Threshold, dB re the mean intensity; NaN when none in the window
-        reaches ``pf``.
+        reaches ``pfa``.
 
     Raises
     ------
     ConfigurationError
-        ``probability.out_of_range`` (NaN included), ``value.not_a_number`` (a bool, complex value or text) (``pf``), ``value.not_positive``, ``value.not_finite``
+        ``probability.out_of_range`` (NaN included), ``value.not_a_number`` (a bool, complex value or text) (``pfa``), ``value.not_positive``, ``value.not_finite``
         (``shape``).
 
     Warns
     -----
     NumericsWarning
-        No threshold in the window reaches ``pf``: NaN.
+        No threshold in the window reaches ``pfa``: NaN.
 
     See Also
     --------
@@ -1111,15 +1117,15 @@ def k_distribution_threshold_dB(pf, *, shape) -> float:
     """
     who = 'k_distribution_threshold_dB'
     alpha = require_positive_finite_scalar(shape, who, 'shape')
-    pf = require_probability_scalar(pf, who, 'pf')
-    ln_pf = float(np.log(pf))
+    pfa = require_probability_scalar(pfa, who, 'pfa')
+    ln_pf = float(np.log(pfa))
 
     def excess(t):
         return float(_k_log_false_alarm(
             np.asarray(10.0 ** (t / 10.0)), alpha)) - ln_pf
 
     return _solve_in_dB(excess, -1000.0, 1000.0, who=who,
-                        what=f"pf={pf:g} at shape={alpha:g}",
+                        what=f"pfa={pfa:g} at shape={alpha:g}",
                         quantity='threshold')
 
 
@@ -1170,14 +1176,14 @@ def lognormal_false_alarm(threshold_dB, *, sigma_dB) -> np.ndarray:
     return np.asarray(out, dtype=float)[()]
 
 
-def lognormal_threshold_dB(pf, *, sigma_dB) -> float:
-    """Return the threshold (dB re the mean) log-normal clutter exceeds with probability ``pf``.
+def lognormal_threshold_dB(pfa, *, sigma_dB) -> float:
+    """Return the threshold (dB re the mean) log-normal clutter exceeds with probability ``pfa``.
 
     The inverse of :func:`lognormal_false_alarm`, in closed form.
 
     Parameters
     ----------
-    pf : float
+    pfa : float
         Probability of false alarm, in (0, 1).
     sigma_dB : float
         Standard deviation of the intensity, dB, above 0 and finite.
@@ -1191,7 +1197,7 @@ def lognormal_threshold_dB(pf, *, sigma_dB) -> float:
     Raises
     ------
     ConfigurationError
-        ``probability.out_of_range`` (NaN included), ``value.not_a_number`` (a bool, complex value or text) (``pf``), ``value.not_positive``, ``value.not_finite``
+        ``probability.out_of_range`` (NaN included), ``value.not_a_number`` (a bool, complex value or text) (``pfa``), ``value.not_positive``, ``value.not_finite``
         (``sigma_dB``).
 
     See Also
@@ -1206,11 +1212,11 @@ def lognormal_threshold_dB(pf, *, sigma_dB) -> float:
     """
     who = 'lognormal_threshold_dB'
     sigma = require_positive_finite_scalar(sigma_dB, who, 'sigma_dB', ' dB')
-    pf = require_probability_scalar(pf, who, 'pf')
+    pfa = require_probability_scalar(pfa, who, 'pfa')
     s = np.float64(sigma) * np.log(10.0) / 10.0
     with np.errstate(over='ignore'):
         return float((10.0 / np.log(10.0))
-                     * (s * norm.isf(pf) - 0.5 * s * s))
+                     * (s * norm.isf(pfa) - 0.5 * s * s))
 
 
 def _mixture_parameters(weights, powers_dB, who: str):
@@ -1294,14 +1300,14 @@ def rayleigh_mixture_false_alarm(threshold_dB, *, weights,
     return np.asarray(out, dtype=float)[()]
 
 
-def rayleigh_mixture_threshold_dB(pf, *, weights, powers_dB) -> float:
-    """Return the threshold (dB re the mean) a Rayleigh mixture exceeds with probability ``pf``.
+def rayleigh_mixture_threshold_dB(pfa, *, weights, powers_dB) -> float:
+    """Return the threshold (dB re the mean) a Rayleigh mixture exceeds with probability ``pfa``.
 
     The inverse of :func:`rayleigh_mixture_false_alarm`, by root finding.
 
     Parameters
     ----------
-    pf : float
+    pfa : float
         Probability of false alarm, in (0, 1).
     weights : array_like
         Component weights, 1-D, non-negative and finite, summing to 1 within
@@ -1320,7 +1326,7 @@ def rayleigh_mixture_threshold_dB(pf, *, weights, powers_dB) -> float:
     ConfigurationError
         ``weights.shapes_differ`` (not 1-D of one length),
         ``weights.not_normalised``, ``value.negative`` (a weight),
-        ``value.not_finite``, ``value.not_a_number``, ``probability.out_of_range`` (NaN included), ``value.not_a_number`` (a bool, complex value or text) (``pf``).
+        ``value.not_finite``, ``value.not_a_number``, ``probability.out_of_range`` (NaN included), ``value.not_a_number`` (a bool, complex value or text) (``pfa``).
 
     See Also
     --------
@@ -1335,8 +1341,8 @@ def rayleigh_mixture_threshold_dB(pf, *, weights, powers_dB) -> float:
     """
     who = 'rayleigh_mixture_threshold_dB'
     w, ln_lam = _mixture_parameters(weights, powers_dB, who)
-    pf = require_probability_scalar(pf, who, 'pf')
-    ln_pf = float(np.log(pf))
+    pfa = require_probability_scalar(pfa, who, 'pfa')
+    ln_pf = float(np.log(pfa))
 
     def excess(u):
         # u = ln h: the root is found in log h so that thresholds hundreds of
@@ -1345,7 +1351,7 @@ def rayleigh_mixture_threshold_dB(pf, *, weights, powers_dB) -> float:
             return float(logsumexp(-np.exp(u - ln_lam), b=w)) - ln_pf
 
     # exp(-h/lam_min) <= P_f(h) <= exp(-h/lam_max), so the root lies in
-    # [-lam_min*ln(pf), -lam_max*ln(pf)]; the factors 1/2 and 2 keep the
+    # [-lam_min*ln(pfa), -lam_max*ln(pfa)]; the factors 1/2 and 2 keep the
     # signs strict when the components are (nearly) equal.
     ln_neg = np.log(-ln_pf)
     lo = np.log(0.5) + ln_lam.min() + ln_neg

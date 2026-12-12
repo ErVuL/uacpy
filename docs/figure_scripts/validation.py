@@ -120,8 +120,8 @@ def rigid_waveguide():
         bottom=uacpy.BoundaryProperties(acoustic_type='rigid'))
     f0 = sparc_cases._FC
     receiver = Receiver(depths=[35.0], ranges=np.arange(800.0, 1201.0, 5.0))
-    trace = _run(SPARC(verbose=False, pulse_type='PN+N', output_mode='S',
-                       carrier_frequency=f0, rmax_factor=7.0),
+    trace = _run(SPARC(verbose=False, pulse_type='PN+N', output_mode='snapshot',
+                       fc=f0, rmax_factor=7.0),
                  env, Source(depths=sparc_cases._ZS, frequencies=[5.0, 75.0]),
                  receiver, run_mode=RunMode.TIME_SERIES,
                  output_duration=sparc_cases._T_MAX)

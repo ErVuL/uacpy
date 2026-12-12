@@ -194,13 +194,13 @@ def test_a_reduced_t_start_on_a_run_names_where_it_belongs(pekeris):
     from uacpy.core.exceptions import ConfigurationError
     from uacpy.models import Kraken
     env, _, receiver = pekeris
-    with pytest.raises(ConfigurationError,
-                       match=r"t_start must be a finite time in seconds after "
-                             r"emission; got 'reduced'\.") as info:
+    with pytest.raises(ConfigurationError) as info:
         Kraken(verbose=False).run_settings(
             env, uacpy.Source(depths=50.0), receiver,
             run_mode=RunMode.TIME_SERIES,
             source_waveform=np.ones(40), sample_rate=400.0,
             t_start='reduced')
+    assert info.value.code == 'value.not_a_number'
+    assert info.value.parameter == 't_start'
     assert ('Field.synthesize_time_series and Field.impulse_response'
             in info.value.remediation)

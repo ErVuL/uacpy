@@ -12,6 +12,7 @@ import numpy as np
 from figure_scripts._common import shallow_water
 
 import uacpy
+from uacpy import acoustic_signal as sig
 from uacpy.acoustic_signal import analytic_signal, band_levels, lfm_chirp, make_bandlimited_noise, processing_gain_dB, pulse_compression, welch, synthesize_noise_from_psd
 from uacpy.models import Bellhop, RunMode
 from uacpy.plot import plot_band_levels, plot_psd, plot_waveform
@@ -30,6 +31,19 @@ def _dB(x, floor=-60.0):
 
 
 # ── 1. waveform catalogue ────────────────────────────────────────────────────
+
+
+def waveform():
+    """The LFM chirp of the page's five generators, against time."""
+    fs = 8000.0
+    lfm = sig.lfm_chirp(200.0, 1200.0, 0.10, sample_rate=fs)
+    hfm = sig.hfm_chirp(200.0, 1200.0, 0.10, sample_rate=fs)  # noqa: F841
+    burst = sig.tone_burst(400.0, 8, sample_rate=fs)  # noqa: F841
+    t = np.arange(lfm.size) / fs
+    ricker = sig.ricker_wavelet(t, 200.0)  # noqa: F841
+    chips = sig.m_sequence(6)                      # noqa: F841
+    plot_waveform(lfm, fs, time_unit='ms')
+    return plt.gcf()
 
 
 # ── 2. the two chirps in time-frequency ──────────────────────────────────────
@@ -52,7 +66,7 @@ def pulse_compression_gain():
     rng = np.random.default_rng(0)
     fs = 20_000.0
     freq_start, freq_end, T = 1000.0, 5000.0, 0.05
-    _, tx = lfm_chirp(freq_start, freq_end, T, sample_rate=fs)
+    tx = lfm_chirp(freq_start, freq_end, T, sample_rate=fs)
 
     arr = _bellhop_arrivals()
     # Each arrival's copy of the chirp, filtered by its volume absorption
@@ -63,8 +77,8 @@ def pulse_compression_gain():
     # The 0 dB-source record placed at SL = 180 dB re 1 µPa² m², in Pa,
     # plus noise at 72 dB re 1 µPa²/Hz over the chirp's band.
     clean = rx * 1e-6 * 10.0 ** (180.0 / 20.0)
-    _, noise = make_bandlimited_noise(3000.0, 4000.0, rx.size / fs, sample_rate=fs,
-                                      psd_level_dB=72.0, rng=rng)
+    noise = make_bandlimited_noise(3000.0, 4000.0, rx.size / fs, sample_rate=fs,
+                                   psd_level_dB=72.0, rng=rng)
     noisy = clean + noise
 
     lags, comp = pulse_compression(analytic_signal(noisy), analytic_signal(tx), fs)
@@ -114,6 +128,18 @@ def pulse_compression_gain():
 # ── 4. waveform resolution: the ambiguity surface ────────────────────────────
 
 
+def ambiguity():
+    """The delay-Doppler ambiguity surface of the compressed chirp."""
+    fs = 20_000.0
+    freq_start, freq_end, T = 1000.0, 5000.0, 0.05
+    tx = lfm_chirp(freq_start, freq_end, T, sample_rate=fs)
+    doppler = np.linspace(-300.0, 300.0, 121)
+    chi = sig.ambiguity_function(sig.analytic_signal(tx), fs,
+                                 doppler_shifts=doppler)
+    chi.plot(reference='peak', dynamic_range_dB=30.0)
+    return plt.gcf()
+
+
 # ── 5. the time-frequency resolution trade-off ───────────────────────────────
 
 
@@ -138,7 +164,7 @@ def spectra_and_bands():
     target = 1e-12 * 10.0 ** (level_dB / 10.0)          # Pa²/Hz
 
     fs = 25_000.0
-    _, x = synthesize_noise_from_psd(
+    x = synthesize_noise_from_psd(
         target, f_target, duration=30.0, sample_rate=fs, method='log',
         rng=rng)
     frequencies, power = welch(x, fs, nperseg=32768)
@@ -169,6 +195,8 @@ def spectra_and_bands():
 
 
 FIGURES = {
+    'signal_waveform': waveform,
     'signal_pulse_compression': pulse_compression_gain,
+    'signal_ambiguity': ambiguity,
     'signal_levels': spectra_and_bands,
 }

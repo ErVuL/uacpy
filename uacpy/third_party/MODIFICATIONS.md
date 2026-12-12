@@ -2447,6 +2447,13 @@ and is appended after `end program` (see `src/envdata.f90` above).
 +end subroutine wksqw
 ```
 
+### `mfiles/` -- not redistributed
+
+Upstream's `mfiles/` folder (nine MATLAB helper scripts and one figure) is
+left out of this copy. Its `sinc.m` carries a MathWorks copyright notice,
+which the CC BY 4.0 licence of the Zenodo record cannot cover, and uacpy
+builds, reads and cites nothing in the folder. The upstream archive holds it.
+
 ### `in.pe` / `ranges.dat` -- sample deck in the current input format
 
 The vendored sample deck is written in the format the rewritten

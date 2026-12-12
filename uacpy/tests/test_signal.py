@@ -102,8 +102,8 @@ class TestGenerators:
 
     def test_lfm_chirp_sweeps_fmin_to_fmax(self):
         fs, freq_start, freq_end, T = 20_000.0, 500.0, 1500.0, 0.2
-        t, s = lfm_chirp(freq_start=freq_start, freq_end=freq_end, duration=T, sample_rate=fs)
-        assert len(t) == len(s)
+        s = lfm_chirp(freq_start=freq_start, freq_end=freq_end, duration=T, sample_rate=fs)
+        t = np.arange(s.size) / fs
         f_inst = self._instantaneous_frequency(s, 1.0 / fs)
         tm = 0.5 * (t[:-1] + t[1:])
         # Hilbert edge ripple contaminates the ends, so fit the (linear)
@@ -117,22 +117,19 @@ class TestGenerators:
     @pytest.mark.parametrize("chirp", [lfm_chirp, hfm_chirp])
     @pytest.mark.parametrize("T,fs", [(0.29, 100.0), (0.007, 44100.0),
                                       (0.1, 8000.0)])
-    def test_chirp_time_axis_is_sampled_at_the_requested_rate(self, chirp,
-                                                              T, fs):
+    def test_chirp_is_sampled_at_the_requested_rate(self, chirp, T, fs):
         # 0.29 * 100 evaluates to 28.999999999999996: the sample count is
-        # round(T * fs) and the spacing is 1/fs (tone_burst's rule), so the
-        # waveform played back at sample_rate lasts T and sweeps at the
-        # requested rate.
-        t, s = chirp(5.0, 20.0, T, sample_rate=fs)
-        assert t.size == s.size == round(T * fs)
-        assert t[0] == 0.0
-        assert np.allclose(np.diff(t), 1.0 / fs, rtol=1e-12, atol=0.0)
+        # round(T * fs) (tone_burst's rule), so the waveform played back at
+        # sample_rate lasts T.
+        s = chirp(5.0, 20.0, T, sample_rate=fs)
+        assert s.size == round(T * fs)
 
     def test_hfm_chirp_frequency_is_hyperbolic_in_time(self):
         # HFM == linear *period* modulation: 1/f_inst(t) is linear in t,
         # running from 1/freq_min to 1/freq_max (Abraham §8.3.6's pulse).
         fs, freq_start, freq_end, T = 20_000.0, 500.0, 1500.0, 0.2
-        t, s = hfm_chirp(freq_start=freq_start, freq_end=freq_end, duration=T, sample_rate=fs)
+        s = hfm_chirp(freq_start=freq_start, freq_end=freq_end, duration=T, sample_rate=fs)
+        t = np.arange(s.size) / fs
         period = 1.0 / self._instantaneous_frequency(s, 1.0 / fs)
         tm = 0.5 * (t[:-1] + t[1:])
         interior = (tm > 0.1 * T) & (tm < 0.9 * T)
@@ -170,7 +167,7 @@ class TestGenerators:
     def test_tone_burst_peaks_at_requested_frequency(self):
         f = 1000.0
         fs = 48_000.0
-        t, s = tone_burst(frequency=f, n_cycles=20, sample_rate=fs)
+        s = tone_burst(frequency=f, n_cycles=20, sample_rate=fs)
         # FFT peak should sit at f within the resolution.
         S = np.fft.rfft(s)
         freqs = np.fft.rfftfreq(len(s), 1.0 / fs)
@@ -193,23 +190,17 @@ class TestGenerators:
         with pytest.warns(UserWarning, match='too narrow to taper'):
             call({})
 
-    def test_tone_burst_dt_equals_inverse_sample_rate(self):
-        """``tone_burst`` builds ``time`` so ``dt == 1 / sample_rate``
-        exactly, which keeps round-trip Fourier identities
-        (``np.fft.rfftfreq(N, dt)``) honest."""
+    def test_tone_burst_is_sampled_at_one_over_sample_rate(self):
+        """``tone_burst`` samples its phase at ``k / sample_rate`` from 0,
+        which keeps round-trip Fourier identities
+        (``np.fft.rfftfreq(N, 1 / sample_rate)``) honest."""
         fs = 48_000.0
-        t, s = tone_burst(frequency=1000.0, n_cycles=5, sample_rate=fs)
-        # Identical length.
-        assert len(s) == len(t)
-        # First sample sits at t=0 (no spurious offset).
-        assert t[0] == 0.0
-        # ``dt`` exact to float precision — no rescaling.
-        dt = t[1] - t[0]
-        assert dt == 1.0 / fs
-        # Uniform spacing across the whole vector (tolerant of the
-        # 1-ulp roundoff that ``np.diff`` introduces on a stride-built
-        # array).
-        np.testing.assert_allclose(np.diff(t), 1.0 / fs, rtol=1e-12, atol=0)
+        s = tone_burst(frequency=1000.0, n_cycles=5, sample_rate=fs,
+                       window='boxcar')
+        k = np.arange(s.size)
+        assert s.size == 240
+        np.testing.assert_allclose(s, np.sin(2 * np.pi * 1000.0 * k / fs),
+                                   rtol=0, atol=1e-12)
 
 
 class TestProcessing:
@@ -223,8 +214,8 @@ class TestProcessing:
         waveform.
         """
         fs, fc, bw = 48_000.0, 10_000.0, 10_000.0
-        _, y = make_bandlimited_noise(fc, bw, 8192 / fs, sample_rate=fs,
-                                      psd_level_dB=40.0)
+        y = make_bandlimited_noise(fc, bw, 8192 / fs, sample_rate=fs,
+                                   psd_level_dB=40.0)
 
         freqs = np.fft.rfftfreq(y.size, 1.0 / fs)
         power = np.abs(np.fft.rfft(y)) ** 2
@@ -243,13 +234,13 @@ class TestProcessing:
         """
         kw = dict(fc=10_000.0, bandwidth=10_000.0, duration=4096 / 48_000.0,
                   sample_rate=48_000.0, psd_level_dB=40.0)
-        first = make_bandlimited_noise(**kw, rng=np.random.default_rng(3))[1]
-        again = make_bandlimited_noise(**kw, rng=np.random.default_rng(3))[1]
-        other = make_bandlimited_noise(**kw, rng=np.random.default_rng(4))[1]
+        first = make_bandlimited_noise(**kw, rng=np.random.default_rng(3))
+        again = make_bandlimited_noise(**kw, rng=np.random.default_rng(3))
+        other = make_bandlimited_noise(**kw, rng=np.random.default_rng(4))
         assert np.array_equal(first, again)
         assert not np.array_equal(first, other)
 
-        block = make_bandlimited_noise(**kw, n_channels=4)[1]
+        block = make_bandlimited_noise(**kw, n_channels=4)
         assert block.shape == (4096, 4)
         corr = np.corrcoef(block.T)
         assert np.max(np.abs(corr[~np.eye(4, dtype=bool)])) < 0.2
@@ -264,29 +255,26 @@ class TestProcessing:
     def test_one_channel_is_one_dimensional_and_two_is_a_column_pair(self):
         kw = dict(fc=1000.0, bandwidth=500.0, duration=0.1,
                   sample_rate=10_000.0)
-        assert make_bandlimited_noise(**kw, n_channels=1)[1].shape == (1000,)
-        assert make_bandlimited_noise(**kw, n_channels=2)[1].shape == (1000, 2)
+        assert make_bandlimited_noise(**kw, n_channels=1).shape == (1000,)
+        assert make_bandlimited_noise(**kw, n_channels=2).shape == (1000, 2)
 
     def test_make_bandlimited_noise_runs(self):
-        # Returns (time, signal) like the other generators.
         fs, dur = 10_000.0, 0.1
-        t, n = make_bandlimited_noise(
+        n = make_bandlimited_noise(
             fc=1000.0, bandwidth=500.0,
             duration=dur, sample_rate=fs,
         )
-        assert len(n) > 0
-        assert n.shape == t.shape == (int(dur * fs),)
+        assert n.shape == (int(dur * fs),)
         assert np.all(np.isfinite(n))
-        assert t[0] == 0.0 and np.allclose(np.diff(t), 1.0 / fs)
 
     def test_without_a_level_the_noise_is_unit_rms(self):
         """``psd_level_dB=None`` is the unit-RMS contract, per channel."""
         kw = dict(fc=1000.0, bandwidth=200.0, duration=1.0,
                   sample_rate=8000.0)
         assert np.std(make_bandlimited_noise(
-            **kw, rng=np.random.default_rng(0))[1]) == pytest.approx(1.0)
+            **kw, rng=np.random.default_rng(0))) == pytest.approx(1.0)
         assert np.std(make_bandlimited_noise(
-            **kw, n_channels=3, rng=np.random.default_rng(0))[1],
+            **kw, n_channels=3, rng=np.random.default_rng(0)),
             axis=0) == pytest.approx(np.ones(3))
 
     def test_noise_generators_are_reproducible_from_a_seeded_rng(self):
@@ -297,23 +285,23 @@ class TestProcessing:
             synthesize_noise_from_psd)
         fs, dur = 10_000.0, 0.1
         kw = dict(fc=1000.0, bandwidth=500.0, duration=dur, sample_rate=fs)
-        a = make_bandlimited_noise(**kw, rng=np.random.default_rng(7))[1]
-        b = make_bandlimited_noise(**kw, rng=np.random.default_rng(7))[1]
-        c = make_bandlimited_noise(**kw, rng=np.random.default_rng(8))[1]
+        a = make_bandlimited_noise(**kw, rng=np.random.default_rng(7))
+        b = make_bandlimited_noise(**kw, rng=np.random.default_rng(7))
+        c = make_bandlimited_noise(**kw, rng=np.random.default_rng(8))
         assert np.array_equal(a, b) and not np.array_equal(a, c)
 
         lkw = dict(kw, psd_level_dB=80.0, n_channels=2)
         assert np.array_equal(
-            make_bandlimited_noise(**lkw, rng=np.random.default_rng(7))[1],
-            make_bandlimited_noise(**lkw, rng=np.random.default_rng(7))[1])
+            make_bandlimited_noise(**lkw, rng=np.random.default_rng(7)),
+            make_bandlimited_noise(**lkw, rng=np.random.default_rng(7)))
 
         f = np.logspace(1, 3, 32)
         pkw = dict(duration=0.05, nfft=1024, sample_rate=fs)
         assert np.array_equal(
             synthesize_noise_from_psd(1e-6 / (1 + (f / 100) ** 2), f, **pkw,
-                                      rng=np.random.default_rng(7))[1],
+                                      rng=np.random.default_rng(7)),
             synthesize_noise_from_psd(1e-6 / (1 + (f / 100) ** 2), f, **pkw,
-                                      rng=np.random.default_rng(7))[1])
+                                      rng=np.random.default_rng(7)))
 
     def test_a_top_frequency_on_nyquist_by_rounding_is_on_it(self):
         """``np.logspace(1, log10(24000), 500)[-1]`` is 24000.00000000002:
@@ -550,8 +538,8 @@ class TestBandLimitedNoiseLandsInTheRequestedBand:
 
     @staticmethod
     def _spectrum(fc, bw, fs, seed):
-        _t, n = make_bandlimited_noise(fc, bw, 2.0, sample_rate=fs,
-                                       rng=np.random.default_rng(seed))
+        n = make_bandlimited_noise(fc, bw, 2.0, sample_rate=fs,
+                                   rng=np.random.default_rng(seed))
         freqs = np.fft.rfftfreq(n.size, 1.0 / fs)
         power = np.abs(np.fft.rfft(n)) ** 2
         in_band = (freqs >= fc - bw / 2) & (freqs <= fc + bw / 2)
@@ -583,8 +571,8 @@ class TestBandLimitedNoiseLandsInTheRequestedBand:
         against a requested 40 dB and is internally self-consistent, so
         only a measured level catches it."""
         fs, fc, bw, level = self.FS, 100.0, 100.0, 40.0
-        _, y = make_bandlimited_noise(fc, bw, 2.0, sample_rate=fs, psd_level_dB=level,
-                                      rng=np.random.default_rng(0))
+        y = make_bandlimited_noise(fc, bw, 2.0, sample_rate=fs, psd_level_dB=level,
+                                   rng=np.random.default_rng(0))
         freqs = np.fft.rfftfreq(y.size, 1.0 / fs)
         psd = np.abs(np.fft.rfft(y)) ** 2 * 2.0 / (fs * y.size)
         in_band = (freqs >= fc - bw / 2) & (freqs <= fc + bw / 2)
@@ -632,13 +620,13 @@ class TestBandLimitedNoiseLandsInTheRequestedBand:
         f = np.logspace(1, 3, 32)
         for n in short[:10]:
             dur = n / fs
-            assert lfm_chirp(1000.0, 2000.0, dur, sample_rate=fs)[1].size == n
+            assert lfm_chirp(1000.0, 2000.0, dur, sample_rate=fs).size == n
             assert make_bandlimited_noise(5000.0, 1000.0, dur, sample_rate=fs,
                                           rng=np.random.default_rng(0)
-                                          )[1].size == n
+                                          ).size == n
             assert synthesize_noise_from_psd(
                 1e-6 / (1 + (f / 100) ** 2), f, duration=dur, nfft=1024,
-                sample_rate=fs, rng=np.random.default_rng(0))[1].size == n
+                sample_rate=fs, rng=np.random.default_rng(0)).size == n
 
     @pytest.mark.parametrize('fc,bw,fs', [(12_000.0, 5.0, 96_000.0),
                                           (12_002.9, 5.0, 96_000.0),
@@ -794,8 +782,8 @@ class TestWaveformDegenerateInputs:
             hfm_chirp(100.0, 500.0, 0.0, sample_rate=8000.0)
 
     def test_hfm_chirp_down_sweep_allowed(self):
-        t, s = hfm_chirp(2000.0, 100.0, 0.1, sample_rate=8000.0)
-        assert len(t) == len(s) > 0 and np.all(np.isfinite(s))
+        s = hfm_chirp(2000.0, 100.0, 0.1, sample_rate=8000.0)
+        assert s.size == 800 and np.all(np.isfinite(s))
 
     def test_chirps_raise_instead_of_returning_empty(self):
         from uacpy.core.exceptions import ConfigurationError
@@ -808,7 +796,8 @@ class TestWaveformDegenerateInputs:
             tone_burst(100.0, 0, sample_rate=8000.0)
 
     def test_lfm_equal_bounds_is_a_pure_tone(self):
-        t, s = lfm_chirp(500.0, 500.0, 0.1, sample_rate=8000.0)
+        s = lfm_chirp(500.0, 500.0, 0.1, sample_rate=8000.0)
+        t = np.arange(s.size) / 8000.0
         np.testing.assert_allclose(s, np.sin(2 * np.pi * 500.0 * t))
 
     def test_pulses_reject_degenerate_parameters(self):
@@ -867,18 +856,15 @@ class TestWaveformDegenerateInputs:
         assert sparc_pulse(tl, 100.0, "R")[0].shape == (4,)
 
 
-def test_synthesize_noise_returns_time_and_signal_like_its_siblings():
-    """``(time, signal)``, the time axis at the default rate
-    ``2*frequencies[-1]`` also when that is not an integer."""
+def test_synthesize_noise_sizes_its_record_at_the_default_rate():
+    """``round(duration*sample_rate)`` samples at the default rate
+    ``2*frequencies[-1]``, also when that is not an integer."""
     from uacpy.acoustic_signal.generate import synthesize_noise_from_psd
     f = np.array([1.0, 10.3])
-    out = synthesize_noise_from_psd(
+    x = synthesize_noise_from_psd(
         np.array([1e-6, 1e-6]), f, duration=0.5,
         rng=np.random.default_rng(0))
-    assert len(out) == 2
-    t, x = out
-    np.testing.assert_allclose(t, np.arange(x.size) / (2 * 10.3), rtol=1e-15)
-    assert x.size == int(round(0.5 * 2 * 10.3))
+    assert x.shape == (int(round(0.5 * 2 * 10.3)),)
 
 
 class TestSynthesizeNoiseNamesTheBandAboveNyquist:
@@ -893,7 +879,7 @@ class TestSynthesizeNoiseNamesTheBandAboveNyquist:
     def test_a_target_straddling_nyquist_warns_with_the_fraction_lost(self):
         from uacpy.acoustic_signal.generate import synthesize_noise_from_psd
         with pytest.warns(UserWarning, match=r"\(80 % of the band power\)"):
-            _, x = synthesize_noise_from_psd(
+            x = synthesize_noise_from_psd(
                 self.p, self.f, duration=4.0, sample_rate=8000.0,
                 rng=np.random.default_rng(0))
         assert np.var(x) == pytest.approx(1e-4 * 3990.0, rel=0.05)
@@ -1091,7 +1077,7 @@ class TestLfmChirpRefusesNegativeSweepBounds:
             lfm_chirp(freq_start, freq_end, 0.1, sample_rate=10000.0)
 
     def test_a_zero_start_frequency_is_accepted(self):
-        _t, s = lfm_chirp(0.0, 1000.0, 0.1, sample_rate=10000.0)
+        s = lfm_chirp(0.0, 1000.0, 0.1, sample_rate=10000.0)
         assert np.all(np.isfinite(s))
 
 
@@ -1109,7 +1095,7 @@ def test_the_nfft_given_is_the_nfft_used(nfft):
     Pxx, frequencies = _flat_psd()
     with _w.catch_warnings():
         _w.simplefilter('error')
-        _, x = synthesize_noise_from_psd(
+        x = synthesize_noise_from_psd(
             Pxx, frequencies, duration=0.05, nfft=nfft, sample_rate=4000.0,
             rng=np.random.default_rng(0))
     # The first chunk is one irfft of nfft//2 - 1 interior draws.
@@ -1123,7 +1109,7 @@ def test_the_nfft_given_is_the_nfft_used(nfft):
     first = np.fft.irfft(spectrum, nfft) * nfft
     head = min(x.size, nfft - nfft // 4)
     np.testing.assert_allclose(x[:head], first[:head], rtol=1e-12, atol=1e-18)
-    _, default = synthesize_noise_from_psd(
+    default = synthesize_noise_from_psd(
         Pxx, frequencies, duration=0.05, sample_rate=4000.0,
         rng=np.random.default_rng(0))
     assert not np.array_equal(x, default)
@@ -1289,10 +1275,10 @@ class TestBandlimitedNoiseMatchesTheRecordLengthExactly:
     ])
     @pytest.mark.parametrize('n_channels', [1, 4])
     def test_the_output_has_the_record_length(self, n, fs, n_channels):
-        _, out = make_bandlimited_noise(1000.0, 500.0, n / fs, sample_rate=fs,
-                                        psd_level_dB=40.0,
-                                        n_channels=n_channels,
-                                        rng=np.random.default_rng(0))
+        out = make_bandlimited_noise(1000.0, 500.0, n / fs, sample_rate=fs,
+                                     psd_level_dB=40.0,
+                                     n_channels=n_channels,
+                                     rng=np.random.default_rng(0))
         assert out.shape == ((n,) if n_channels == 1 else (n, n_channels))
 
     @pytest.mark.parametrize('n, fs', [(1001, 8000.0), (5008, 9600.0)])
@@ -1312,8 +1298,8 @@ class TestBandlimitedNoiseMatchesTheRecordLengthExactly:
         assert '20 sample(s)' in message
 
     def test_the_duration_taking_entry_point_sizes_by_duration(self):
-        _, noise = make_bandlimited_noise(1000.0, 500.0, 1.0, sample_rate=8000.0,
-                                          rng=np.random.default_rng(0))
+        noise = make_bandlimited_noise(1000.0, 500.0, 1.0, sample_rate=8000.0,
+                                       rng=np.random.default_rng(0))
         assert noise.size == int(1.0 * 8000.0)
 
 
@@ -1391,8 +1377,8 @@ class TestNyquistGuardsSplitGeneratorsFromAnalysers:
     def test_an_admitted_band_lands_where_it_was_asked_for(self, fc):
         """The negative half of the guard: below Nyquist the band is where the
         caller put it, so the guard is refusing folds and nothing else."""
-        _, x = make_bandlimited_noise(fc, 200.0, 1.0, sample_rate=self.FS,
-                                      rng=np.random.default_rng(0))
+        x = make_bandlimited_noise(fc, 200.0, 1.0, sample_rate=self.FS,
+                                   rng=np.random.default_rng(0))
         freqs = np.fft.rfftfreq(x.size, 1.0 / self.FS)
         peak = freqs[int(np.argmax(np.abs(np.fft.rfft(x))))]
         assert abs(peak - fc) < 150.0
@@ -2078,7 +2064,7 @@ class TestSignalResultsShareOneBehaviour:
         assert r['STFTResult'].units['coefficients'] == 'Pa'
         assert r['RadonResult'].units['moveout'] == 'm/s'
         assert r['FKResult'].units['power'] is None
-        assert r['NoiseComponents'].units['wind'] == 'dB re 1 µPa²/Hz'
+        assert r['NoiseComponents'].units['wind_dB'] == 'dB re 1 µPa²/Hz'
 
     def test_only_a_carrier_with_a_plotter_has_a_plot(self):
         r = _signal_results()
@@ -2121,8 +2107,9 @@ def test_the_round_trip_fixture_holds_every_result_tuple():
 
 
 class TestEveryResultTupleRoundTrips:
-    """Each signal result reads back from what ``to_dict``, ``np.savez`` and
-    ``to_xarray`` wrote, field for field, a ``None`` field included."""
+    """Each signal result reads back from what ``to_dict``, ``np.savez``,
+    ``to_xarray`` and ``to_netcdf`` wrote, field for field, a ``None`` field
+    included."""
 
     @pytest.mark.parametrize('name', _RESULT_NAMES)
     def test_the_dict_and_npz_round_trips(self, name, tmp_path):
@@ -2142,6 +2129,20 @@ class TestEveryResultTupleRoundTrips:
             ds = r.to_xarray()
         assert ds.attrs['uacpy_result_fields'] == ','.join(r._fields)
         _same_fields(r, type(r).from_xarray(ds))
+
+    @pytest.mark.parametrize('name', _RESULT_NAMES)
+    def test_the_netcdf_round_trip(self, name, tmp_path):
+        pytest.importorskip('xarray')
+        r = _signal_results()[name]
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            r.to_netcdf(tmp_path / 'r.nc', global_attrs={'title': 'run'})
+            in_memory = type(r).from_xarray(r.to_xarray())
+        back = type(r).from_netcdf(tmp_path / 'r.nc')
+        _same_fields(r, back)
+        # The attributes as the xarray route keeps them, Python scalars too.
+        assert repr({name: getattr(back, name) for name in r._attrs}) == \
+            repr({name: getattr(in_memory, name) for name in r._attrs})
 
 
 class TestASavedResultNamesWhatItLacks:
@@ -2233,7 +2234,7 @@ def test_an_exposure_names_the_first_non_finite_sample(name):
 
 @pytest.mark.parametrize('call', [
     lambda w: __import__('uacpy').acoustic_signal.tone_burst(
-        1000.0, 5, sample_rate=48000.0, window=w)[1],
+        1000.0, 5, sample_rate=48000.0, window=w),
     lambda w: __import__('uacpy').acoustic_signal.shading_taper(16, w),
     lambda w: __import__('uacpy').acoustic_signal.constant_q_transform(
         np.cos(2 * np.pi * 300.0 * np.arange(4096) / 8000.0), 8000.0,

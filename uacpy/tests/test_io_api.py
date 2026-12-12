@@ -191,13 +191,6 @@ class TestTheIoSurfaceIsTheFormatsAUserNames:
             for name in names:
                 assert getattr(module, name).__module__ == home, name
 
-    def test_no_deck_block_is_on_the_public_surface(self):
-        import uacpy.io
-        names = {n for ns in self._DECK_BLOCKS.values() for n in ns}
-        assert not names & set(uacpy.io.__all__)
-        for name in names:
-            assert not hasattr(uacpy.io, name), name
-
     def test_the_sparc_source_series_writer_is_public(self):
         """A companion file of a deck, as ``write_mpirams_inpe``'s four are: a user
         running SPARC on a deck of their own needs it beside the deck."""

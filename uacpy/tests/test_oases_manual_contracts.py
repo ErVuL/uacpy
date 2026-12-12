@@ -458,7 +458,6 @@ class TestXsmLayoutFollowsTheManual:
             (raw.astype(np.complex128) * REFERENCE_PRESSURE_WATER ** 2)
             .astype(np.complex64))
         assert cov.unit == 'Pa²/Hz'
-        assert 'unit' not in cov.metadata
         fig, _ = cov.plot()
         try:
             assert fig.axes[-1].get_ylabel() == '|C| (Pa²/Hz)'

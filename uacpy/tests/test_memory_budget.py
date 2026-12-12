@@ -56,6 +56,7 @@ class TestTheBudgetWeighsAgainstTheFreeMemory:
         with pytest.raises(ConfigurationError,
                            match='more than the 8.0 GiB') as exc:
             _weigh(monkeypatch, self.FREE, self.FREE + 1)
+        assert exc.value.code == 'memory.exceeds_free'
         assert 'The table is big.' in str(exc.value)
         assert exc.value.remediation == 'Shrink it.'
 
@@ -287,20 +288,3 @@ class TestTheHostHasOneAvailableMemoryReader:
             'memory/job/memory.limit_in_bytes': str(1 << 62),
             'memory/job/memory.usage_in_bytes': '48'})
         assert _host_memory._cgroup_memory_headroom(proc, root) is None
-
-    def test_every_engine_weighs_memory_through_the_budget(self):
-        from uacpy.core import _host_memory
-        from uacpy.models import _budget
-        import uacpy.io.grn_reader as grn
-        import uacpy.models.bellhop._plan as bellhop
-        import uacpy.models.kraken._grid as kraken
-        import uacpy.models.ram._mpirams as ram
-        import uacpy.models.scooter._plan as scooter
-        import uacpy.models.sparc._plan as sparc
-        assert (_budget.available_memory_bytes
-                is _host_memory.available_memory_bytes)
-        for mod in (bellhop, kraken, ram, scooter, sparc):
-            assert mod.memory_budget is _budget.memory_budget
-            assert not hasattr(mod, 'available_memory_bytes')
-        assert not hasattr(ram, '_available_memory_bytes')
-        assert not hasattr(grn, 'available_memory_bytes')

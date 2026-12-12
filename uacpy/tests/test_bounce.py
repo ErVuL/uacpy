@@ -87,11 +87,11 @@ class TestBareHalfspaceReferencePlane:
             _halfspace_env(), _src(), _rcv())
         lines = _deck(tmp_path)
         assert lines[2].strip() == '0', (
-            f"NMedia must be 0 for a bare half-space seabed; deck reads\n"
+            "NMedia must be 0 for a bare half-space seabed; deck reads\n"
             + "\n".join(lines))
         # Nothing between the top half-space row and the BotOpt line.
         assert lines[5].strip().startswith("'A'"), (
-            f"a medium block was written after the top half-space row:\n"
+            "a medium block was written after the top half-space row:\n"
             + "\n".join(lines))
 
     def test_normal_incidence_matches_the_plane_wave_impedance_ratio(
@@ -664,7 +664,7 @@ class TestSandOverGraniteEtalonNulls:
 
 class TestHalfspaceReflectionIsFrequencyInvariant:
     """A half-space has no length scale, so R(θ) carries no frequency
-    dependence (reference/models/bounce.md §Gotchas "has no length scale"):
+    dependence (reference/models/bounce.md §Pitfalls "has no length scale"):
     two runs at different frequencies must overlay.
     The angle grids differ (NkTab scales with ω), so both are interpolated
     onto one axis before comparing."""
@@ -684,7 +684,7 @@ class TestHalfspaceReflectionIsFrequencyInvariant:
 
 
 class TestAngleGridIsUniformInCosTheta:
-    """reference/models/bounce.md §Gotchas "uniform sweep in horizontal": the
+    """reference/models/bounce.md §Pitfalls "uniform sweep in horizontal": the
     grid comes from a uniform sweep in horizontal
     slowness, so it is uniform in cos θ — coarse at grazing, dense at normal
     incidence."""
@@ -746,8 +746,8 @@ class TestRmaxResolutionAndReceiverInertness:
 
 
 class TestGradientSSPAnchorsTheTopHalfspaceAtTheSeabed:
-    """reference/models/bounce.md §Gotchas "references the water speed at":
-    the critical angle uses the water speed at the seabed.
+    """The ``c_low`` of ``Bounce`` is measured against the water speed at
+    the seafloor: the critical angle uses the water speed at the seabed.
     The deck's top half-space row (the incident medium) must carry
     ``env.ssp.sound_speed_at(seafloor)``, not the surface speed."""
 
@@ -855,7 +855,7 @@ class TestRunWithBounceDerivesCLow:
         from uacpy.models import Bellhop
         from uacpy.core.run_settings import RunMode
         env, src, rcv = self._fixture(c_water)
-        model = Bellhop(verbose=False, beam_type='G', n_beams=2001,
+        model = Bellhop(verbose=False, beam_type='hat', n_beams=2001,
                         launch_angles_deg=(-80.0, 80.0), backend='fortran')
         reference = np.asarray(model.run(env, src, rcv,
                                          RunMode.COHERENT_TL).dB)
@@ -888,10 +888,9 @@ class TestBounceCLowDerivesFromTheEnvironment:
 
     @pytest.mark.parametrize('c_water', [1540.0, 1480.0, 1400.0])
     def test_ordinary_sea_water_resolves_to_the_1400_cap(self, c_water):
-        """The half of the change that must move nothing: ``min()`` pins the
-        resolved value at ``DEFAULT_C_MIN`` for every column that never drops
-        below it, so the wavenumber grid is bit-identical to the old fixed
-        default."""
+        """``min()`` pins the resolved value at ``DEFAULT_C_MIN`` for every
+        column that never drops below it, so the wavenumber grid is the one a
+        fixed ``DEFAULT_C_MIN`` gives, bit for bit."""
         model = Bounce(verbose=False, rmax=10000.0)
         env = _isothermal(c_water)
         c_low = resolve_c_low(env, c_low=model.c_low)
@@ -1151,12 +1150,11 @@ class TestBounceMeshFollowsItsOwnManual:
     time and accuracy. I have seen cases where 10 points/wavelength gave very
     poor accuracy in R( theta )."
 
-    The wrapper previously used 20 — the density AT's GENERIC automatic mesh
-    uses (``ReadEnvironmentMod.f90:103``), not BOUNCE's own recommendation, and
-    the docstring wrongly said the manual "states the same rule". 10/wavelength
-    is precisely the binary's acceptance floor (it sizes ``Nneeded`` at 20 and
-    rejects below ``Nneeded/2``), so the coarsest deck BOUNCE accepts is the
-    one its manual calls very poor.
+    20 is the density AT's GENERIC automatic mesh uses
+    (``ReadEnvironmentMod.f90:103``), not BOUNCE's own recommendation.
+    10/wavelength is precisely the binary's acceptance floor (it sizes
+    ``Nneeded`` at 20 and rejects below ``Nneeded/2``), so the coarsest deck
+    BOUNCE accepts is the one its manual calls very poor.
 
     Measured on a 20 m sediment layer over a half-space at 200 Hz against a
     converged 400/wavelength reference: max |dR| = 0.0049 at 20/wavelength,
@@ -1490,6 +1488,8 @@ class TestTheThreeEntryPointsRefuseAlike:
         "a 'precalc' seabed",
         'fewer than two tabulated angles',
         'c_high at or below the derived c_low',
+        "interp_ssp='analytic'",
+        'an unknown interp_ssp',
     ])
     def test_validate_inputs_run_settings_and_run_raise_the_same(
             self, label, tmp_path, monkeypatch):
@@ -1505,6 +1505,10 @@ class TestTheThreeEntryPointsRefuseAlike:
             model_kw = dict(c_low=1400.0, rmax=1.0)
         elif label == 'c_high at or below the derived c_low':
             model_kw = dict(c_high=1300.0)
+        elif label == "interp_ssp='analytic'":
+            model_kw = dict(interp_ssp='analytic')
+        elif label == 'an unknown interp_ssp':
+            model_kw = dict(interp_ssp='cubic')
         model = Bounce(verbose=False, **model_kw)
 
         def _spy(*a, **k):
@@ -1657,9 +1661,8 @@ class TestBounce:
         assert isinstance(result, ReflectionCoefficient)
         assert 'brc_file' in result.metadata
         assert result.metadata['brc_file'] is not None
-        # The angle count has one source, the table's n_angles; the metadata
-        # holds the file paths, described as Result.list_metadata shows.
-        assert 'n_points' not in result.metadata
+        # The metadata holds the file paths, described as
+        # Result.list_metadata shows.
         assert result.list_metadata()['brc_file'] == {
             'value_type': 'str', 'documented_type': 'str',
             'description': '.brc bottom-reflection-coefficient file written '
@@ -1782,22 +1785,75 @@ def test_bounce_rejects_a_reassigned_quad_interp_before_the_deck():
                            _guard_rcv())
 
 
-@pytest.mark.parametrize('law, said', [('constant', True), ('thorp', False)])
-def test_a_water_row_absorption_bounce_does_not_read_is_said(law, said):
-    """A law written into the water rows' alphaI (a constant here) does not
-    reach a BOUNCE deck, which holds no water rows: the run says it is not
-    used; a TopOpt(4) law (Thorp) reaches the sediment media and nothing is
-    said."""
-    absorption = (uacpy.ConstantAbsorption(value=0.5) if law == 'constant'
-                  else uacpy.Thorp())
+@pytest.mark.parametrize('law', ['constant', 'thorp', 'francois_garrison',
+                                 'biological'])
+def test_every_absorption_law_is_left_out_of_the_deck_and_said_once(
+        law, launch_spy, tmp_path):
+    """A BOUNCE deck omits the water column and every absorption law with
+    it: whatever the law, the deck carries no TopOpt(4) letter and the run
+    says once that the law is not used."""
+    from uacpy.core.exceptions import FallbackWarning
+    from uacpy.tests.conftest import LaunchReached
+    absorption = {
+        'constant': lambda: uacpy.ConstantAbsorption(value=0.5),
+        'thorp': uacpy.Thorp,
+        'francois_garrison': uacpy.FrancoisGarrison,
+        'biological': lambda: uacpy.Biological(
+            layers=[(10.0, 20.0, 1000.0, 5.0, 0.1)]),
+    }[law]()
     env = Environment(bathymetry=100.0, ssp=1500.0, absorption=absorption,
                       bottom=BoundaryProperties(sound_speed=1650.0,
                                                 density=1.9, attenuation=0.8))
-    with recorded_warnings() as caught:
-        Bounce(verbose=False, rmax=5000.0).run_settings(
-            env, Source(depths=50.0, frequencies=100.0),
-            Receiver(depths=[50.0], ranges=[1000.0]))
-    notices = [str(w.message) for w in caught
-               if 'env.absorption (ConstantAbsorption) is not used' in
-               str(w.message)]
-    assert bool(notices) is said
+    model = Bounce(verbose=False, rmax=5000.0, work_dir=tmp_path)
+    launch_spy(model)
+    with recorded_warnings() as caught, pytest.raises(LaunchReached):
+        model.run(env, Source(depths=50.0, frequencies=100.0),
+                  Receiver(depths=[50.0], ranges=[1000.0]))
+    notices = [w for w in caught if issubclass(w.category, FallbackWarning)
+               and 'env.absorption' in str(w.message)]
+    assert len(notices) == 1
+    assert 'is not used' in str(notices[0].message)
+    (deck,) = tmp_path.rglob('*.env')
+    # Title, frequency, NMedia, then TopOpt.
+    assert deck.read_text().splitlines()[3].strip("'")[3] == ' '
+
+
+@pytest.mark.parametrize('where', ['water', 'surface'])
+def test_the_attenuation_ceiling_reads_only_the_media_the_deck_writes(
+        where, launch_spy):
+    """A BOUNCE deck omits the water column and the surface, so an
+    attenuation past the Acoustics-Toolbox ceiling there (a constant water
+    absorption, a half-space sea surface) is refused by none of the three
+    entry points; the run reaches the launch."""
+    from uacpy.core.deck_limits import MAX_ATTENUATION
+    from uacpy.tests.conftest import LaunchReached
+    over = MAX_ATTENUATION + 5.0
+    src = Source(depths=50.0, frequencies=100.0)
+    rcv = Receiver(depths=[50.0], ranges=[1000.0])
+    model = Bounce(verbose=False, rmax=5000.0)
+    launched = launch_spy(model)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')   # the carriers warn past the ceiling
+        extra = ({'absorption': uacpy.ConstantAbsorption(value=over)}
+                 if where == 'water' else
+                 {'surface': BoundaryProperties(
+                     acoustic_type='half-space', sound_speed=1600.0,
+                     density=1.5, attenuation=over)})
+        env = Environment(bathymetry=100.0, ssp=1500.0,
+                          bottom=BoundaryProperties(
+                              sound_speed=1650.0, density=1.9,
+                              attenuation=0.8), **extra)
+        model.validate_inputs(env, src, rcv)
+        model.run_settings(env, src, rcv)
+        with pytest.raises(LaunchReached):
+            model.run(env, src, rcv)
+    assert len(launched) == 1
+
+
+def test_the_range_falls_back_to_10_km_with_no_receiver_range():
+    from uacpy.models.bounce import _plan as bounce_plan
+    rcv = uacpy.Receiver(depths=[50.0], ranges=[0.0])
+    rmax, origin = bounce_plan.resolve_rmax(
+        rcv, 100.0, 1400.0, n_angles=None, rmax=None, c_high=1e9)
+    assert rmax == 10_000.0
+    assert origin == 'the 10 km fallback (no receiver range)'

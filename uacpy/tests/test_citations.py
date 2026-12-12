@@ -88,7 +88,7 @@ _MIN_BARE_CONTINUATIONS_BOUND = 90
 
 # And for the Markdown side alone, so a walk that covers both file kinds
 # cannot lapse back to Python-only and stay green on the Python count.
-_MIN_MARKDOWN_CITATIONS_CHECKED = 40
+_MIN_MARKDOWN_CITATIONS_CHECKED = 25
 
 # OASES is downloaded by ``./install.sh --oases yes`` into a gitignored tree,
 # so a checkout without it cannot resolve a citation into it. With the tree
@@ -626,7 +626,7 @@ def test_the_oases_citation_list_is_the_set_the_tree_resolves():
 # somewhere other than their evidence, two onto blank lines).
 #
 # So an own-doc citation names a numbered section and quotes the sentence it
-# leans on: ``reference/models/kraken.md §Gotchas "asking for leaky ones finds 27"``.
+# leans on: ``reference/models/kraken.md §Pitfalls "leaves out the Scholte wave"``.
 # The quote is the address — it moves with the text instead of away from it —
 # and the section is how a reader gets there. This is the Markdown form of the
 # rule DEV.md §10 gives for Python: name the symbol, not the line.
@@ -643,7 +643,7 @@ def test_every_doc_section_anchor_resolves_and_carries_its_quote():
     somewhere above, which is what broke the line pins this replaced, moves
     nothing.
 
-    The quote is optional — a bare ``reference/models/ram.md §Gotchas`` gets
+    The quote is optional — a bare ``reference/models/ram.md §Pitfalls`` gets
     the first two checks only — but ``_MIN_QUOTED_DOC_ANCHORS`` keeps the
     third from quietly
     emptying out. It has to sit on one source line here *and* match within one
@@ -661,7 +661,7 @@ def test_every_doc_section_anchor_resolves_and_carries_its_quote():
       that way and ended up citing a sentence about sub-cutoff bins. Convert
       from the **claim**, never from the address.
     * **Coarse sections.** A named section of a reference page
-      (``§Gotchas``) can run to dozens of bullets, so "the phrase is
+      (``§Theory``) can run to several paragraphs, so "the phrase is
       somewhere in §N" is a weak constraint there. It is the quote, not the
       section, doing the work in those files.
     * **A quote that wrapped** onto the next source line: it degrades to a

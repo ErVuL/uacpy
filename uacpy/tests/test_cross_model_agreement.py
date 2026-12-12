@@ -565,7 +565,7 @@ def _sand_over_rock(basement: str, krakenc_tolerance_dB: float,
     KRAKENC's leg holds on a mesh that keeps every mode, not at every mesh.
     On this seabed its root search loses modes at some meshes, which the
     binary does not say and the run's lost-mode check warns of
-    (reference/models/kraken.md §Gotchas "KRAKENC can lose modes").
+    (:class:`Kraken`'s ``Warns``: "Modes lost on a krakenc solve").
     Measured on one build, on 37 meshes, every hundred points from 1000 to
     4000 and 1950, 1990, 1995, 2005, 2010 and 2050: over limestone it keeps
     the seven modes of the converged solution at 23 of them and two to six
@@ -589,7 +589,7 @@ def _sand_over_rock(basement: str, krakenc_tolerance_dB: float,
     jump is not resolved: 7.8 dB RMSE (median 6.2) from OAST over limestone
     and 6.6 dB (median 5.6) over chalk, with the grid it chooses. That
     limit is documented, not guarded:
-    reference/models/ram.md §Gotchas "jump in shear stiffness between two".
+    reference/models/ram.md §Pitfalls "jump in shear stiffness between two".
     """
     column = SeabedColumn(
         layers=[SedimentLayer.from_preset('sand', thickness=10.0)],

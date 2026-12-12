@@ -181,9 +181,9 @@ class TestSourceGeometryAndBeamPattern:
 
 
 class TestBeamPatternAnglesCarryTheSbpResolution:
-    """``write_source_beam_pattern`` prints the angle column at ``%12.6f``
-    and refuses a pair closer than 1e-6 deg; the carrier now refuses the
-    same pattern at construction rather than at write."""
+    """``write_source_beam_pattern`` prints the angle column at ``%12.6f`` and
+    refuses a pair closer than 1e-6 deg; the carrier refuses the same pattern
+    at construction, before any write."""
 
     def test_angles_closer_than_the_sbp_resolution_are_rejected(self):
         with pytest.raises(ConfigurationError,
@@ -236,12 +236,11 @@ class TestBeamPatternAnglesCarryTheSbpResolution:
 # ``Source``, ``Receiver`` and ``BoundaryProperties`` all take a wide input and
 # normalize it in ``__post_init__``, so the constructor parameter and the
 # attribute have different types. A dataclass writes one annotation for both
-# roles, and the wider of the two used to win: ``s.depths`` was declared
-# ``float | list[float] | ndarray``, so ``len(s.depths)``, ``s.depths.shape``
-# and ``for d in r.depths`` were reported as errors in downstream code that
-# runs correctly — on a package that ships ``py.typed`` and therefore has its
-# annotations believed. The field now declares what the attribute holds, and an
-# ``if TYPE_CHECKING:`` ``__init__`` carries the input union.
+# roles: declared with the wider one, ``s.depths`` would be ``float |
+# list[float] | ndarray``, and ``len(s.depths)``, ``s.depths.shape`` and ``for
+# d in r.depths`` would be reported as errors in downstream code that runs
+# correctly. The field declares what the attribute holds, and an ``if
+# TYPE_CHECKING:`` ``__init__`` carries the input union.
 #
 # (class, field, attribute type, constructor annotation, constructor kwargs)
 _SPLIT_ANNOTATION_FIELDS = [

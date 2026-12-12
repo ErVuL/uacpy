@@ -47,7 +47,7 @@ FREQ, C_REF = 200.0, 1500.0          # Hz, m/s
 N_EL, ARRAY_DEPTH = 24, 120.0        # elements at lambda/2 about this depth (m)
 TARGET_DEPTH = 60.0                  # m
 SL, NL = 120.0, 75.0                 # band-integrated: dB re 1 µPa² m², dB re 1 µPa²
-PD, PF = 0.5, 1e-4                   # Pf of the whole scan
+PD, PFA = 0.5, 1e-4                  # Pf of the whole scan
 BW_HZ, INT_S = 10.0, 10.0
 SIGMA_DB = 8.0
 
@@ -102,17 +102,17 @@ print(f"array gain: plane wave {ag_plane:.2f} dB, matched replica "
       f"{np.median(ag_matched):.2f} dB, realised at {TARGET_DEPTH:.0f} m "
       f"{np.median(ag_row):.1f} dB (median over range)")
 
-# Detection threshold holding the whole scan at PF
+# Detection threshold holding the whole scan at PFA
 n_looks = independent_beams(elements, angles, FREQ, sound_speed=C_REF,
                             weights=taper)
-dt = detection_threshold_energy(pd=PD, pf=per_look_false_alarm(PF, n_looks),
+dt = detection_threshold_energy(pd=PD, pfa=per_look_false_alarm(PFA, n_looks),
                                 bandwidth=BW_HZ, integration_time=INT_S)
 print(f"{n_looks:.1f} independent looks -> DT = {dt:.2f} dB")
 # The same operating point as a square-law detector over w·t samples, for a
 # steady signal and for the Gaussian one detection_threshold_energy assumes:
 # at Pd = 0.5 and many samples the two agree (Abraham).
 for fluctuation in ('deterministic', 'gaussian'):
-    snr = square_law_snr(PD, per_look_false_alarm(PF, n_looks),
+    snr = square_law_snr(PD, per_look_false_alarm(PFA, n_looks),
                          fluctuation=fluctuation,
                          n_pulses=round(BW_HZ * INT_S))
     print(f"  {fluctuation:>13} signal: {snr:.2f} dB")
@@ -156,7 +156,7 @@ axes[1].set(ylim=(-30, 2), title='2. The arrival fan at 5 km')
 plot_detection_probability(pd_map['realised'], ax=axes[2], env=env,
                            receiver=array_at_origin, contours=(0.5,),
                            title=f'3. Pd vs target position, realised AG '
-                                 f'(scan Pf = {PF:g})')
+                                 f'(scan Pf = {PFA:g})')
 draw_contours(axes[2], pd_map['constant'], [0.5], color='C3', ls='--',
               label='Pd = 0.5 if AG were constant')
 axes[2].legend(fontsize=7, loc='upper right', framealpha=0.85)

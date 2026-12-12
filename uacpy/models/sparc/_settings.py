@@ -21,16 +21,16 @@ class SparcSettings(EngineSettings):
         canned wavelet when the run was handed no waveform.
     pulse_type_origin : str
         Where ``pulse_type`` came from.
-    deck_frequency : float
-        The deck's header frequency (Hz), ``SPARC(carrier_frequency=…)``
+    fc : float
+        The deck's header frequency (Hz), ``SPARC(fc=…)``
         when set, else the centre of the Source's frequencies, or of the
         pulse band beside a Source without frequencies
-        (:func:`~uacpy.models.sparc._pulse.deck_frequency`): the
+        (:func:`~uacpy.models.sparc._pulse.resolve_fc`): the
         frequency the seabed and volume attenuation are converted at
         (``sparc.f90:96-97``) and the frequency ``F`` a canned pulse is
         built on (``sparc.f90:525``, ``tslib/cans.f90``).
-    deck_frequency_origin : str
-        Where ``deck_frequency`` came from: the knob, the centre of the
+    fc_origin : str
+        Where ``fc`` came from: the knob, the centre of the
         Source's frequencies, the source frequency, or the centre of the
         pulse band.
     freq_min, freq_max : float
@@ -83,11 +83,12 @@ class SparcSettings(EngineSettings):
         ``None`` ``'linear'``, the single-profile decks' rule
         (:func:`~uacpy.io.oalib_writer.single_profile_ssp_interp`).
     output_mode : str
-        ``'R'``, ``'D'`` or ``'S'``.
+        ``'horizontal'``, ``'vertical'`` or ``'snapshot'`` (the deck carries
+        its ``TopOpt(5:5)`` letter).
     run_bases : tuple of str
         The deck root of each binary launch, in launch order: one per
-        receiver depth (``'R'``), one per receiver range (``'D'``), or one
-        (``'S'``).
+        receiver depth (``'horizontal'``), one per receiver range
+        (``'vertical'``), or one (``'snapshot'``).
     march_start, courant_factor : float
         The deck's ``TSTART`` and Courant factor.
     consistent_mass, implicitness, convection_velocity : float
@@ -106,8 +107,8 @@ class SparcSettings(EngineSettings):
 
     pulse_type: str
     pulse_type_origin: str
-    deck_frequency: float
-    deck_frequency_origin: str
+    fc: float
+    fc_origin: str
     freq_min: float
     freq_max: float
     freq_min_origin: str

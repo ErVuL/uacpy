@@ -34,19 +34,19 @@ deep = uacpy.Environment(
 source = uacpy.Source(depths=18.0, frequencies=200.0)
 line = uacpy.Receiver(depths=[18.0], ranges=np.linspace(200.0, 2000.0, 120))
 mirror = analytic.lloyd_mirror(source, line, sound_speed=c)
-# Hat beams (beam_type='G', the default, spelled out for the contrast with
-# 'B') carry the geometric two-path sum.
-# Gaussian beams (beam_type='B') floor each beam's width at up to pi*lambda,
+# Hat beams (beam_type='hat', the default, spelled out for the contrast with
+# 'gaussian') carry the geometric two-path sum.
+# Gaussian beams (beam_type='gaussian') floor each beam's width at up to pi*lambda,
 # 23.6 m at 200 Hz from about 0.9 km, wider than the 18 m between the source
 # and its surface image, and read about 2 dB too much loss here
 # (docs/reference/models/bellhop.md, the beam types): the floor that keeps
 # a caustic finite costs accuracy elsewhere.
 beams = {
     'Bellhop, hat beams': uacpy.Bellhop(
-        backend='fortran', beam_type='G', n_beams=5001,
+        backend='fortran', beam_type='hat', n_beams=5001,
         launch_angles_deg=(-20.0, 20.0)).run(deep, source, line),
     'Bellhop, Gaussian beams': uacpy.Bellhop(
-        backend='fortran', beam_type='B', n_beams=5001,
+        backend='fortran', beam_type='gaussian', n_beams=5001,
         launch_angles_deg=(-20.0, 20.0)).run(deep, source, line),
 }
 

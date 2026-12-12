@@ -118,8 +118,7 @@ class TestFRF:
 
     def test_each_result_carries_only_its_own_methods_values(self):
         """The order and impulse response are lsfir-only and the coherence
-        welch-only: each result holds its own method's values, and ``FRF``
-        keeps none of them between runs."""
+        welch-only: each result holds its own method's values."""
         rng = np.random.default_rng(11)
         u = rng.standard_normal(4096)
         y = np.convolve(u, [1.0, 0.5, -0.3])[:u.size]
@@ -131,9 +130,6 @@ class TestFRF:
         assert welch.method == 'welch' and welch.estimator == 'H1'
         assert welch.order is None and welch.impulse_response is None
         assert welch.coherence.shape == welch.frequencies.shape
-        for stale in ('tf', 'coh', 'g', 'selected_order', 'info_rcond',
-                      'frequencies', 'Minfo', 'Vinfo'):
-            assert not hasattr(frf, stale)
 
 
 class TestFRFEstimators:

@@ -471,13 +471,11 @@ class TestSpeedBoundsFindThePhysicalExtremes:
     def test_it_always_returns_a_two_tuple_of_speeds(self):
         """The premise ``run_settings.waveguide`` is written against.
 
-        It used to guard its result with ``if bounds else None``, an arm no
-        environment can reach: there is one ``return`` here and it hands back
-        a 2-tuple, which is always truthy. The rigid bottom above is the
-        emptiest seabed on offer and the water column still fills both
-        slots, because an Environment always carries an SSP
-        (``ssp=None`` resolves to the isovelocity default).
-        """
+        There is one ``return`` here and it hands back a 2-tuple, so the result
+        needs no ``None`` guard. The rigid bottom above is the emptiest seabed
+        on offer and the water column still fills both slots, because an
+        Environment always carries an SSP (``ssp=None`` resolves to the
+        isovelocity default)."""
         for env in (
             Environment(name='bare', bathymetry=100.0),
             Environment(name='rigid', bathymetry=100.0, ssp=1500.0,
@@ -803,12 +801,10 @@ class TestTimeSeriesRequiresAPositiveFiniteSampleRate:
     belongs there rather than in six wrappers.
 
     The test is NaN-closed on purpose: written as ``sample_rate <= 0`` the
-    guard admits nan, which compares False against both bounds. Measured
-    before the fix on Bellhop, an accepted rate produced a ZeroDivisionError
-    at 0 Hz, a raw ValueError at -10 kHz with long delays, and — with short
-    delays — a 419-sample trace on a descending time axis, i.e. a
-    silently wrong answer at exit 0.
-    """
+    guard admits nan, which compares False against both bounds. Unguarded on
+    Bellhop, such a rate produces a ZeroDivisionError at 0 Hz, a raw ValueError
+    at -10 kHz with long delays, and — with short delays — a 419-sample trace
+    on a descending time axis, i.e. a silently wrong answer at exit 0."""
 
     @staticmethod
     def _check(model, waveform, rate):
@@ -920,7 +916,7 @@ class TestTheModeCapIsAWholeCountOnTheModel:
 
 @pytest.mark.requires_binary
 class TestIrregularReceiverGridIsCheckedPairwise:
-    """``grid_type='I'`` writes RunType(5:5)='I', where BELLHOP walks the
+    """``grid_type='irregular'`` writes RunType(5:5)='I', where BELLHOP walks the
     depth and range arrays together — receiver *i* is (depths[i], ranges[i]).
     Scoring the below-seafloor check on the Cartesian product therefore
     reports pairs the deck never evaluates: on the 50 m → 200 m slope below,
@@ -952,7 +948,7 @@ class TestIrregularReceiverGridIsCheckedPairwise:
         import warnings
         with warnings.catch_warnings():
             warnings.simplefilter('error')
-            self._check(Bellhop(grid_type='I', verbose=False), self._env(),
+            self._check(Bellhop(grid_type='irregular', verbose=False), self._env(),
                         self._receiver())
 
     def test_a_rectilinear_grid_logs_the_cross_term(self, capsys):
@@ -961,7 +957,7 @@ class TestIrregularReceiverGridIsCheckedPairwise:
         import warnings
         with warnings.catch_warnings():
             warnings.simplefilter('error')
-            self._check(Bellhop(grid_type='R', verbose='info'), self._env(),
+            self._check(Bellhop(grid_type='rectilinear', verbose='info'), self._env(),
                         self._receiver())
         assert 'below the local seafloor' in capsys.readouterr().out
 
@@ -969,7 +965,7 @@ class TestIrregularReceiverGridIsCheckedPairwise:
         deep = Receiver(depths=np.array([80.0, 100.0]),
                         ranges=np.array([1000.0, 5000.0]))
         with pytest.warns(UserWarning, match=r'range=1000\.0 m, depth=80\.0 m'):
-            self._check(Bellhop(grid_type='I', verbose=False), self._env(),
+            self._check(Bellhop(grid_type='irregular', verbose=False), self._env(),
                         deep)
 
     def test_a_non_bellhop_wrapper_spans_the_product(self):
@@ -1337,7 +1333,7 @@ class TestMissingVolumeAbsorptionIsAnnounced:
     def test_every_user_run_is_told_even_on_the_same_environment(self):
         """Once per RUN, not once per Environment: a second
         run on the same object, or on a copy of it, is a new run the user
-        asked for and is told again; nothing is written on the carrier."""
+        asked for and is told again."""
         env, src, rcv = self._triple(40e3, 1000.0)
         counts = []
         for target in (env, env, env.copy()):
@@ -1346,7 +1342,6 @@ class TestMissingVolumeAbsorptionIsAnnounced:
             counts.append(sum('absorption' in str(w.message)
                               for w in caught))
         assert counts == [1, 1, 1]
-        assert not hasattr(env, '_absorption_notice_given')
 
     def test_the_default_is_not_to_advise(self):
         """Off by default, so a wrapper added later cannot inherit advice it
@@ -1492,9 +1487,8 @@ class TestTheBoundaryCarriersAlwaysDeclareTheFieldsModelsRead:
         assert isinstance(column.layers, list)
 
     def test_the_readers_take_the_largest_roughness_off_the_carriers(self):
-        """The call sites, not just the carriers: each folded reader against
-        the value the old ``getattr(..., 0.0) or 0.0`` form would have
-        produced."""
+        """The call sites, not just the carriers: each reader against the value
+        a ``getattr(..., 0.0) or 0.0`` would produce."""
         from uacpy.models._projection import _bottom_roughness, _max_roughness
         layer = SedimentLayer(thickness=10.0, sound_speed=1600.0, density=1.6,
                               shear_speed=300.0, roughness=0.7)
@@ -2196,7 +2190,6 @@ class TestTheStagedPath:
                 phase_reference='travelling_wave', coherent=coherent)}
         result = _Declared().run(*_stub_triple(2))
         assert 'source_depth' in result.coords
-        assert 'coherent' not in result.metadata
         assert result.coherent is coherent
         if coherent is not None:
             # A plane inherits a declared answer; ``Field.replace`` decides
@@ -2451,21 +2444,23 @@ class TestOneKeywordRule:
         assert _FieldStub()._run_keywords_never_consumed() == frozenset()
 
     @pytest.mark.parametrize('value, refused', [
-        ('2.0', True), (True, True), (float('nan'), True), (0.0, True),
-        (0.5, False)])
+        ('2.0', 'value.not_a_number'), (True, 'value.not_a_number'),
+        (float('nan'), 'value.not_finite'), (0.0, 'value.not_positive'),
+        (0.5, None)])
     def test_output_duration_is_one_positive_finite_number(self, value,
                                                            refused):
-        """``output_duration`` is read by the knobs' one predicate
-        (``_knobs.is_positive_finite``): text and a bool are refused as a
-        NaN or a non-positive duration is, not cast."""
+        """``output_duration`` is read by the package's one rule for a
+        number (``real_scalar_or_none``): text and a bool are refused as a
+        NaN or a non-positive duration is, not cast, each with its code."""
         env, src, rcv = _stub_triple(1, frequencies=None)
         kw = dict(run_mode=RunMode.TIME_SERIES,
                   source_waveform=np.hanning(16), sample_rate=1000.0,
                   output_duration=value)
         if refused:
-            with pytest.raises(ConfigurationError,
-                               match='output_duration must be a positive'):
+            with pytest.raises(ConfigurationError) as excinfo:
                 _FieldStub().validate_inputs(env, src, rcv, **kw)
+            assert excinfo.value.code == refused
+            assert excinfo.value.parameter == 'output_duration'
         else:
             _FieldStub().validate_inputs(env, src, rcv, **kw)
 
@@ -2560,10 +2555,10 @@ def test_the_shared_multi_frequency_refusal_names_the_broadband_modes():
         SimpleNamespace(model_name='Kraken'), RunMode.COHERENT_TL, src)
     assert isinstance(exc, ConfigurationError)
     assert str(exc) == (
-        f"Kraken.run(run_mode=COHERENT_TL) takes a single source frequency; "
-        f"got 2: [90, 110] Hz. For broadband H(f) use "
-        f"RunMode.BROADBAND, and for time-domain p(t) use "
-        f"RunMode.TIME_SERIES.")
+        "Kraken.run(run_mode=COHERENT_TL) takes a single source frequency; "
+        "got 2: [90, 110] Hz. For broadband H(f) use "
+        "RunMode.BROADBAND, and for time-domain p(t) use "
+        "RunMode.TIME_SERIES.")
 
 
 @pytest.mark.parametrize('mode, remedy', [
@@ -3059,6 +3054,7 @@ def test_a_range_axis_starting_past_the_source_is_announced(first_range,
     ('COHERENT_TL', "'COHERENT_TL' is the name of RunMode.COHERENT_TL"),
     ('cohernt_tl', "run_mode='cohernt_tl' must be a RunMode member or its "
                    "string value"),
+    ('tl', f"Kraken runs {[m.value for m in uacpy.Kraken.spec.modes]}."),
 ])
 def test_a_run_mode_string_is_a_value_or_a_configuration_error(run_mode,
                                                                refusal):

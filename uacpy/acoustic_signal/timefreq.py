@@ -544,6 +544,12 @@ def wigner_ville(data, sample_rate: float, *, analytic: Optional[bool] = None,
     --------
     spectrogram : The cross-term-free, coarser panel.
 
+    Notes
+    -----
+    For complex baseband in ``(-fs/4, fs/4)``, shift it up by ``fs/4``
+    (``z * np.exp(2j * np.pi * (fs / 4) * t)``) and subtract ``fs/4`` from
+    the frequencies.
+
     Examples
     --------
     >>> import numpy as np
@@ -803,6 +809,11 @@ def cwt(data, sample_rate, *, frequencies=None, wavelet="morlet", w0=None,
     --------
     inverse_cwt : Back to the signal.
     spectrogram : The fixed-resolution panel.
+
+    Notes
+    -----
+    Treat about one wavelet width at each end as border, or zero-pad the
+    record.
 
     Examples
     --------

@@ -404,7 +404,7 @@ def test_a_seafloor_sensor_warns_and_the_n_mesh_named_silences_it(frequency):
 _BEAM_CASES = [
     pytest.param(beam_type, run_mode, frequency,
                  id=f"{beam_type}-{run_mode.name.lower()}-{frequency:g}")
-    for beam_type in ('G', 'B')
+    for beam_type in ('hat', 'gaussian')
     for run_mode in (RunMode.COHERENT_TL, RunMode.BROADBAND)
     for frequency in FREQUENCIES]
 
@@ -419,7 +419,7 @@ def _run_bellhop(beam_type, run_mode, frequency):
 @pytest.mark.parametrize('beam_type, run_mode, frequency', _BEAM_CASES)
 def test_bellhop_velocity_warns_of_its_vertical_part_its_radial_within_target(
         beam_type, run_mode, frequency):
-    # Hat beams ('G') and Gaussian ones ('B') alike carry the beam sum's
+    # Hat beams and Gaussian ones alike carry the beam sum's
     # error in the vertical structure into v_z (2.5 to 4.5 dB against
     # |v_ref|, measured), whatever the stencil spacing: no beam type is a
     # remedy for it, and the record says so in the one warning the

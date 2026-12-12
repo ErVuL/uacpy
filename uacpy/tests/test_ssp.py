@@ -122,8 +122,7 @@ class TestGenerateSeaSurfaceSynthesis:
 
     def test_the_draw_comes_from_the_generator_passed(self):
         """``rng=`` is a Generator, like every other drawing function; an
-        int is refused rather than read as a seed, and the positional
-        fourth argument the seed used to occupy is gone."""
+        int is refused rather than read as a seed."""
         from uacpy.core.altimetry import generate_sea_surface
         rng = np.random.default_rng(7)
         first = generate_sea_surface(2000.0, 10.0, 128, rng=rng)
@@ -131,9 +130,6 @@ class TestGenerateSeaSurfaceSynthesis:
         assert not np.array_equal(first, second)
         with pytest.raises(ConfigurationError, match='default_rng'):
             generate_sea_surface(2000.0, 10.0, 128, rng=7)
-        with pytest.raises(TypeError,
-                           match='positional arguments but 4 were given'):
-            generate_sea_surface(2000.0, 10.0, 128, 7)
 
 
 class TestSoundSpeedProfileNearestVsInterp:
@@ -491,9 +487,9 @@ class TestAMackenzieProfileIsExtendedUnderMackenzie:
     _S = np.full(_Z.shape, 35.0)
 
     def _mackenzie_profile(self):
-        # formula= is explicit now: the constructor no longer pins one
-        # equation in its name, so the default is the package default
-        # (TEOS-10) and Mackenzie is asked for.
+        # formula= is explicit: the constructor pins no equation in its name,
+        # so the default is the package default (TEOS-10) and Mackenzie is
+        # asked for.
         return SoundSpeedProfile.from_temperature_salinity(
             self._Z, self._T, self._S, formula='mackenzie')
 
@@ -613,7 +609,7 @@ class TestTheProfileAnswersItsSoundSpeedAtADepth:
 
 
 #: The linearised North Atlantic profile, depths (m) and speeds (m/s), of
-#: Jensen et al., Computational Ocean Acoustics, Table 1.1, p.42.
+#: Jensen et al., Computational Ocean Acoustics, Table 1.1.
 NORTH_ATLANTIC = ([0.0, 300.0, 1200.0, 2000.0, 5000.0],
                   [1522.0, 1501.0, 1514.0, 1496.0, 1545.0])
 

@@ -50,7 +50,7 @@ def launch_receiver(inputs):
     (:data:`_LOOPED_TIME_SERIES_MODES`), or the whole receiver for a
     snapshot (``value`` ``None``)."""
     engine = inputs.settings.engine
-    if engine.output_mode == 'S':
+    if engine.output_mode == 'snapshot':
         return inputs.receiver, None
     spec = _LOOPED_TIME_SERIES_MODES[engine.output_mode]
     value = float(np.atleast_1d(np.asarray(
@@ -106,7 +106,8 @@ def require_deck_time_grid(rts_data, deck_time, work_dir, run_base, *,
 
 
 def stack_traces(inputs, runs, *, band, model_name, provenance):
-    """The received time series for ``output_mode='R'`` and ``'D'``, on
+    """The received time series for ``output_mode='horizontal'`` and
+    ``'vertical'``, on
     the marched pulse band ``band``.
 
     ``sparc.f90`` writes one slice per run — one receiver depth in
@@ -133,7 +134,8 @@ def stack_traces(inputs, runs, *, band, model_name, provenance):
     # uniform-spacing contract.
     time = _output_times(engine.time_max, engine.n_time_samples)
     # rts_data.pressure is (nt, n_other) here; want (n_other, nt). The
-    # ``scale`` divides out the sqrt(pi) the 'R' branch is hot by.
+    # ``scale`` divides out the sqrt(pi) the horizontal ('R') branch is hot
+    # by.
     traces = [np.asarray(rts_data.pressure).T * spec['scale']
               for rts_data in runs]
 
@@ -272,7 +274,7 @@ def rts_to_pressure(
 
     The canned pulse is shaped by its own characteristic frequency ``F``,
     the deck frequency of the SPARC run (``sparc.f90:525``; a SPARC
-    result's ``run_settings.engine.deck_frequency``), which the ``.rts``
+    result's ``run_settings.engine.fc``), which the ``.rts``
     does not record: pass it as ``pulse_frequency``. ``None`` takes
     ``frequency``, right only when projecting at ``F`` — elsewhere the
     record is divided by another pulse's spectrum (measured on a 50 Hz
@@ -284,19 +286,21 @@ def rts_to_pressure(
     that :class:`uacpy.models.SPARC` returns: the binary's field is
     ``rho(z_s)/2`` times the field of a unit point source
     (:func:`scale_to_unit_source_level`, ``sparc.f90:434-456``,
-    :529-535), and a horizontal-array (``output_mode='R'``) file is
-    ``sqrt(pi)`` (4.97 dB) hotter than a vertical-array (``'D'``) one —
-    ``'D'`` writes ``1/sqrt(pi*r)`` (``sparc.f90:292``), ``'R'``
-    ``sqrt(k/r)`` with no ``1/sqrt(pi)`` (:622-623). The ``.rts`` records
-    neither the output mode nor the source density, so name them:
-    ``output_mode=`` (the run's ``'R'`` or ``'D'``) divides an ``'R'``
-    file by ``sqrt(pi)``, and ``source_density=`` (g/cm³, the density at
+    :529-535), and a horizontal-array (``output_mode='horizontal'``) file
+    is ``sqrt(pi)`` (4.97 dB) hotter than a vertical-array
+    (``'vertical'``) one — the vertical array writes ``1/sqrt(pi*r)``
+    (``sparc.f90:292``), the horizontal ``sqrt(k/r)`` with no
+    ``1/sqrt(pi)`` (:622-623). The ``.rts`` records neither the output
+    mode nor the source density, so name them: ``output_mode=`` (the run's
+    ``'horizontal'`` or ``'vertical'``) divides a ``'horizontal'`` file by
+    ``sqrt(pi)``, and ``source_density=`` (g/cm³, the density at
     the source depth: ``env.water_density`` for a source in the water)
     multiplies by ``2 / source_density``. With both, the value is at the
     level ``SPARC.run`` returns, through the same two factors it applies;
     each left ``None`` leaves its factor out, and with both ``None`` the
     value is in the file's own convention (measured on a 100 m rigid guide,
-    50 Hz, 'PN+B': 'R' − 'D' = 4.97 dB without ``output_mode``).
+    50 Hz, 'PN+B': horizontal − vertical = 4.97 dB without
+    ``output_mode``).
 
     A post-processing utility for a ``.rts`` read by
     :func:`uacpy.io.read_rts_file`;
@@ -339,8 +343,8 @@ def rts_to_pressure(
         # Deconvolve the known source spectrum (convolution theorem): the range
         # time-series r(t) = s(t) ⊛ h(t), so rfft(r)/rfft(s) = h(w0) — the CW
         # transfer function in the .rts file's level convention (rho(z_s)/2 ×
-        # the unit-source field, sqrt(pi) higher on an 'R' file) times
-        # ``level`` (see the docstring). uacpy generated the pulse, so s(t)
+        # the unit-source field, sqrt(pi) higher on a horizontal-array file)
+        # times ``level`` (see the docstring). uacpy generated the pulse, so s(t)
         # is known. The estimate is physical and
         # window/grid-independent once the output Nyquist clears the pulse band
         # (the SPARC model sizes its output grid for this), but SPARC's discretised
@@ -399,7 +403,7 @@ def _package_level_factor(output_mode: Optional[str],
                           source_density: Optional[float]) -> float:
     """The factor :func:`rts_to_pressure` applies for its ``output_mode``
     and ``source_density``: the looped mode's ``scale`` (``1/sqrt(pi)`` for
-    ``'R'``, :data:`~uacpy.models.sparc._plan._LOOPED_TIME_SERIES_MODES`,
+    ``'horizontal'``, :data:`~uacpy.models.sparc._plan._LOOPED_TIME_SERIES_MODES`,
     the one :func:`stack_traces` applies) times :func:`unit_source_gain`
     (the one :func:`scale_to_unit_source_level` applies), each only when
     its argument is set."""
@@ -408,11 +412,12 @@ def _package_level_factor(output_mode: Optional[str],
         if output_mode not in _LOOPED_TIME_SERIES_MODES:
             raise ConfigurationError(
                 f"rts_to_pressure: output_mode={output_mode!r} is not a "
-                f"mode that writes a .rts; SPARC writes one with 'R' "
-                f"(horizontal array) or 'D' (vertical array), and a "
-                f"snapshot ('S') writes a .grn instead (sparc.f90:328-337).",
+                f"mode that writes a .rts; SPARC writes one with "
+                f"'horizontal' (horizontal array) or 'vertical' (vertical "
+                f"array), and a 'snapshot' writes a .grn instead "
+                f"(sparc.f90:328-337).",
                 remediation="Pass the output_mode of the run that wrote "
-                            "the file, 'R' or 'D'.")
+                            "the file, 'horizontal' or 'vertical'.")
         factor *= _LOOPED_TIME_SERIES_MODES[output_mode]['scale']
     if source_density is not None:
         positive_finite('rts_to_pressure: source_density (g/cm³)',

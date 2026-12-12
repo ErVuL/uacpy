@@ -1283,13 +1283,13 @@ class TestConstructionNeverAliasesTheCallersObjects:
 
 
 class TestBottomDelegatedWritesReachTheHalfspaces:
-    """``bottom.sound_speed = 1610`` used to land in ``__dict__`` where
-    nothing reads it: ``halfspace_at`` — and every writer and model behind
-    it — reads ``columns``, so the attribute echoed 1610 back while every
-    engine kept the stored half-spaces. The write now follows
-    ``Surface.__setattr__``'s contract: it is validated, propagates to
-    every column's half-space, and warns on a multi-column bottom that the
-    broadcast flattens range dependence."""
+    """``bottom.sound_speed = 1610`` is a write to every column:
+    ``halfspace_at`` — and every writer and model behind it — reads
+    ``columns``, so an attribute left in ``__dict__`` would echo 1610 back
+    while every engine kept the stored half-spaces. The write follows
+    ``Surface.__setattr__``'s contract: it is validated, propagates to every
+    column's half-space, and warns on a multi-column bottom that the broadcast
+    flattens range dependence."""
 
     def test_a_write_lands_where_halfspace_at_reads(self):
         b = Bottom.from_halfspace(_hs())

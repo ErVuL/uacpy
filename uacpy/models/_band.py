@@ -67,11 +67,12 @@ _TIME_SERIES_CORE_DB = -20.0
 _BAND_OVERSAMPLING = 16
 
 #: Peak bytes the band derivation holds per point of its zero-padded FFT
-#: (:func:`_fine_fft_length`): measured 16.8-17.0 B on 16 000-64 000-sample
-#: noise records and 21.2 B on a short pulse in a long record, with the
-#: record's own arrays; rounded up, it is what the derivation is weighed at
-#: before it allocates (:func:`time_series_band`).
-_BAND_DERIVATION_BYTES_PER_POINT = 24
+#: (:func:`_fine_fft_length`): measured 16.8-17.5 B on 16 000-1 000 000-sample
+#: noise records and 28.0 B on a 64-sample pulse zero-padded to a record of
+#: 1e7 and 2e7 samples, the record and its zero-padding counted; the larger
+#: is what the derivation is weighed at before the pad and the FFT allocate
+#: (:func:`weigh_band_measurement`).
+_BAND_DERIVATION_BYTES_PER_POINT = 28
 
 #: Model frequencies past which the notice of a grid derived from the pulse
 #: names its cost, one solve each. The derivation is sized for a pulse:
@@ -124,11 +125,12 @@ class _TimeSeriesGrid(NamedTuple):
                 or self.freq_max_origin.startswith('the -20 dB'))
 
 
-def _fine_fft_length(wf: np.ndarray) -> int:
+def _fine_fft_length(wf: np.ndarray, n: Optional[int] = None) -> int:
     """Length of the zero-padded FFT the band of the pulse ``wf`` is
     measured on: :data:`_BAND_OVERSAMPLING` times the pulse up to its last
-    non-zero sample, in whole records (0 for an all-zero pulse)."""
-    n = wf.size
+    non-zero sample, in whole records of ``n`` samples, the record ``wf`` is
+    zero-padded to (``wf.size`` when ``None``; 0 for an all-zero pulse)."""
+    n = wf.size if n is None else max(int(n), wf.size)
     nonzero = np.flatnonzero(wf)
     if nonzero.size == 0:
         return 0
@@ -301,14 +303,18 @@ BROADBAND_THEN_SYNTHESIS = (
     "signal")
 
 
-def time_settings(kwargs, *, pads_pulse: bool) -> TimeSettings:
+def time_settings(kwargs, *, pads_pulse: bool,
+                  model_name: str) -> TimeSettings:
     """The TIME_SERIES request of a checked call's keywords ``kwargs``. The
     pulse is stored as the synthesis uses it (real, float64, zero-padded to
     ``output_duration`` when ``pads_pulse``, the engine's
     ``spec.traits.pads_pulse_to_output_duration``) when it is a usable
     pulse, the float64 1-D array :func:`_real_pulse` admits. A pulse the
     engine will refuse is stored as ``None`` and the refusal is the
-    engine's (``PropagationModel._check_time_series_request``)."""
+    engine's (``PropagationModel._check_time_series_request``). Raises
+    :class:`ConfigurationError` before the pad for a padded record whose
+    band measurement would not fit in the host's free memory
+    (:func:`weigh_band_measurement`, naming ``model_name``)."""
     sample_rate = kwargs['sample_rate']
     output_duration = kwargs['output_duration']
     pulse = None
@@ -317,6 +323,8 @@ def time_settings(kwargs, *, pads_pulse: bool) -> TimeSettings:
         if problem is None:
             pulse = np.asarray(clean, dtype=float).ravel()
             if is_positive_finite(sample_rate) and pads_pulse:
+                weigh_band_measurement(pulse, float(sample_rate),
+                                       output_duration, model_name=model_name)
                 pulse = np.asarray(pad_waveform_to_duration(
                     pulse, float(sample_rate), output_duration),
                     dtype=float)
@@ -353,6 +361,44 @@ def pad_waveform_to_duration(source_waveform, sample_rate, output_duration):
         return source_waveform
     pad = np.zeros(n_needed - wf.size, dtype=wf.dtype)
     return np.concatenate([wf, pad])
+
+
+def weigh_band_measurement(source_waveform, sample_rate, output_duration, *,
+                           model_name: str):
+    """The :func:`memory_budget` notice of measuring the band of the pulse
+    ``source_waveform`` zero-padded to ``output_duration`` (s, ``None`` for
+    the pulse as given) at ``sample_rate`` (Hz), or ``None``: weighed from
+    the lengths alone, so before the pad and the FFT allocate.
+
+    Raises
+    ------
+    ConfigurationError
+        ``memory.exceeds_free``: the measurement is more than the host
+        reports free; its ``parameter`` is ``output_duration`` for a padded
+        record, else ``source_waveform``.
+    """
+    wf = np.asarray(source_waveform, dtype=float).ravel()
+    n = wf.size
+    if output_duration is not None:
+        n = max(n, int(np.ceil(float(output_duration) * float(sample_rate))))
+    n_fine = _fine_fft_length(wf, n)
+    padded = (f" (the {wf.size}-sample pulse zero-padded to the "
+              f"{n / float(sample_rate):.4g} s record)" if n > wf.size else "")
+    remediation = (
+        f"Shorten output_duration= (the record needs to outlast the "
+        f"channel's spread of arrivals, not more), or compute the channel "
+        f"once: {BROADBAND_THEN_SYNTHESIS}." if padded else
+        f"Compute the channel once: {BROADBAND_THEN_SYNTHESIS}.")
+    return memory_budget(
+        _BAND_DERIVATION_BYTES_PER_POINT * n_fine,
+        model_name=f"{model_name}.run(run_mode=TIME_SERIES)",
+        what='TIME_SERIES band measurement',
+        detail=(f"measuring the band of the {n}-sample source "
+                f"waveform{padded} takes a {n_fine}-point FFT, about "
+                f"{_BAND_DERIVATION_BYTES_PER_POINT * n_fine / 1024 ** 3:.2g} "
+                f"GiB."),
+        remediation=remediation,
+        parameter='output_duration' if padded else 'source_waveform')
 
 
 #: The record a TIME_SERIES run on an IFFT engine uses when
@@ -563,9 +609,10 @@ def time_series_band(source_waveform, sample_rate, *,
     notice's head to the estimate's own notice it is appended to.
     ``None`` frequencies, and no notice, without a pulse or a positive
     rate. Raises :class:`ConfigurationError` for a pulse with no usable
-    band (fewer than two samples, all zero), and for one whose band
-    measurement would not fit in the host's free memory (weighed from its
-    length before it allocates, :func:`memory_budget`). A grid of
+    band (``source_waveform.no_band``: fewer than two samples, all zero),
+    and for one whose band measurement would not fit in the host's free
+    memory (``memory.exceeds_free``, weighed from its length before it
+    allocates, :func:`memory_budget`). A grid of
     more than :data:`_MANY_TIMESERIES_FREQS` frequencies on an engine that
     solves each one (``solves_each_bin``; False for Bellhop, whose
     delay-and-sum traces the rays once and only labels its trace with the
@@ -576,19 +623,14 @@ def time_series_band(source_waveform, sample_rate, *,
         return BandResolution(None)
     wf = np.asarray(source_waveform, dtype=float).ravel()
     who = f"{model_name}.run(run_mode=TIME_SERIES)"
-    n_fine = _fine_fft_length(wf)
-    memory_notice = memory_budget(
-        _BAND_DERIVATION_BYTES_PER_POINT * n_fine, model_name=who,
-        what='TIME_SERIES band measurement',
-        detail=(f"measuring the band of the {wf.size}-sample source "
-                f"waveform takes a {n_fine}-point FFT, about "
-                f"{_BAND_DERIVATION_BYTES_PER_POINT * n_fine / 1024 ** 3:.2g} "
-                f"GiB."),
-        remediation=f"Compute the channel once: {BROADBAND_THEN_SYNTHESIS}.")
+    memory_notice = weigh_band_measurement(wf, sample_rate, None,
+                                           model_name=model_name)
     threshold_dB = _TIME_SERIES_THRESHOLD_DB
     grid = _time_series_grid(wf, sample_rate, threshold_dB)
     if isinstance(grid, str):
-        raise ConfigurationError(f"{who}: {grid.rstrip('.')}.")
+        raise ConfigurationError(f"{who}: {grid.rstrip('.')}.",
+                                 code='source_waveform.no_band',
+                                 parameter='source_waveform')
     cost = ""
     if solves_each_bin and grid.frequencies.size > _MANY_TIMESERIES_FREQS:
         duration = wf.size / float(sample_rate)

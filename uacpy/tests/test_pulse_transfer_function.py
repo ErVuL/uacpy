@@ -212,14 +212,12 @@ class TestAPulseOnlyInterferesWithWhatItOverlaps:
         """Energy where a well-sized record would be empty is named.
 
         The measure is the FAR HALF of the record from the window, not the
-        whole complement of it — energy just outside the window is what a
-        cut exists to remove. What lands in the far half is ambiguous: this
+        whole complement of it — energy just outside the window is what a cut
+        exists to remove. What lands in the far half is ambiguous: this
         fixture's second path sits at 0.451 of a 70 ms record and has NOT
         folded, and the warning says so, offering both readings rather than
-        asserting one. Matching on the far-half phrase rather than on
-        'folded' is deliberate: the old name and the old match both claimed
-        a fold this fixture does not contain.
-        """
+        asserting one. Matching on the far-half phrase rather than on 'folded'
+        is deliberate: this fixture contains no fold."""
         coarse = np.linspace(F0, F0 + 100.0, 8)          # record 70 ms
         field = _two_path_field(gap=0.030, amps=(1.0, 1.0), freqs=coarse)
         with pytest.warns(UserWarning, match='furthest from the window'):
@@ -462,7 +460,7 @@ class TestABandStartingOnTheRoundingBoundaryIsPlacedWhole:
     def level(self, df):
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            return float(self.two_paths(df).sound_exposure_level(source_waveform=tone_burst(500.0, 5, sample_rate=RATE)[1],
+            return float(self.two_paths(df).sound_exposure_level(source_waveform=tone_burst(500.0, 5, sample_rate=RATE),
                                                                  sample_rate=RATE).dB[0, 0])
 
     def test_a_grid_on_the_rounding_boundary_gives_its_neighbours_level(self):
@@ -539,7 +537,7 @@ class TestOneSignalAtOneReceiver:
 
     def test_the_pulse_arrives_at_the_geometric_travel_time(self):
         field = self.spreading_field()
-        waveform = lfm_chirp(300.0, 900.0, 0.020, sample_rate=self.RATE)[1]
+        waveform = lfm_chirp(300.0, 900.0, 0.020, sample_rate=self.RATE)
         out = self.trace(field, depth=50.0, range=500.0,
                          source_waveform=waveform, sample_rate=self.RATE)
         pressure = np.asarray(out.data).real
@@ -556,7 +554,7 @@ class TestOneSignalAtOneReceiver:
 
     def test_the_amplitude_follows_one_over_range(self):
         field = self.spreading_field()
-        waveform = tone_burst(500.0, 5, sample_rate=self.RATE)[1]
+        waveform = tone_burst(500.0, 5, sample_rate=self.RATE)
         near = self.trace(field, depth=50.0, range=100.0,
                           source_waveform=waveform, sample_rate=self.RATE)
         far = self.trace(field, depth=50.0, range=500.0,
@@ -568,7 +566,7 @@ class TestOneSignalAtOneReceiver:
     def test_the_cell_it_used_is_recorded(self):
         field = self.spreading_field()
         out = self.trace(field, depth=50.0, range=500.0,
-                         source_waveform=tone_burst(500.0, 5, sample_rate=self.RATE)[1],
+                         source_waveform=tone_burst(500.0, 5, sample_rate=self.RATE),
                          sample_rate=self.RATE)
         assert out.pinned['depth'] == 50.0
         assert out.pinned['range'] == 500.0
@@ -584,7 +582,7 @@ class TestOneSignalAtOneReceiver:
         with pytest.warns(UserWarning, match="lies outside the 'range' axis"):
             out = field.to_time_trace(
                 depth=50.0, range=5000.0, window=None,
-                source_waveform=tone_burst(500.0, 5, sample_rate=self.RATE)[1],
+                source_waveform=tone_burst(500.0, 5, sample_rate=self.RATE),
                 sample_rate=self.RATE)
         assert out.pinned['range'] == 500.0
 
@@ -598,7 +596,7 @@ class TestOneSignalAtOneReceiver:
         with recorded_warnings() as caught:
             field.to_time_trace(
                 depth=50.0, range=300.0, window=None,
-                source_waveform=tone_burst(500.0, 5, sample_rate=self.RATE)[1],
+                source_waveform=tone_burst(500.0, 5, sample_rate=self.RATE),
                 sample_rate=self.RATE)
         assert not [w for w in caught
                     if 'lies outside' in str(w.message)]
@@ -607,7 +605,7 @@ class TestOneSignalAtOneReceiver:
         with recorded_warnings() as caught:
             field.to_time_trace(
                 depth=50.0, range=range_m, window=None,
-                source_waveform=tone_burst(500.0, 5, sample_rate=self.RATE)[1],
+                source_waveform=tone_burst(500.0, 5, sample_rate=self.RATE),
                 sample_rate=self.RATE)
         return [w for w in caught if 'lies outside' in str(w.message)]
 
@@ -639,14 +637,7 @@ class TestOneSignalAtOneReceiver:
         with pytest.raises(TypeError, match="sample_rate"):
             field.to_time_trace(
                 depth=50.0, range=500.0,
-                source_waveform=tone_burst(500.0, 5, sample_rate=self.RATE)[1])
-
-    def test_the_generators_time_signal_pair_is_refused(self):
-        field = self.spreading_field()
-        with pytest.raises(ConfigurationError, match="1-D signal"):
-            field.to_time_trace(depth=50.0, range=500.0,
-                                source_waveform=tone_burst(500.0, 5, sample_rate=self.RATE),
-                                sample_rate=self.RATE)
+                source_waveform=tone_burst(500.0, 5, sample_rate=self.RATE))
 
 
 # ── A channel statistic is one receiver's, like the channel itself ──────────
@@ -674,7 +665,7 @@ class TestChannelStatisticsAreOneReceivers:
         lambda a, **kw: a.channel_regime(1000.0, **kw),
     ])
     def test_several_cells_need_a_receiver(self, call):
-        with pytest.raises(ConfigurationError, match="receiver"):
+        with pytest.raises(ConfigurationError, match=r"at\(depth="):
             call(_two_cell_arrivals())
 
     def test_a_chosen_cell_is_that_receivers_channel(self):
@@ -789,7 +780,7 @@ def test_the_truncate_response_table_reproduces(gap, none, hann):
     configuration it records: two paths (1, 0.7), 25 Hz-4 kHz at 1 Hz, a
     rectangular 20-cycle 1 kHz burst, the gate centred on the first path."""
     fs = 48000.0
-    _, burst = tone_burst(1000.0, 20, sample_rate=fs, window='boxcar')
+    burst = tone_burst(1000.0, 20, sample_rate=fs, window='boxcar')
     duration = burst.size / fs
     f = np.arange(25.0, 4000.0, 1.0)
     H = np.exp(-2j * np.pi * f * 0.1) + 0.7 * np.exp(-2j * np.pi * f * (0.1 + gap))

@@ -68,10 +68,9 @@ def test_the_regression_reproduces_the_class_means_it_was_fitted_to():
 
 
 def test_the_class_mean_table_is_kept_as_data():
-    """Not deleted with the interpolation it used to feed: these are the class
-    means the regressions were fitted to, carrying the clayey-silt *median*
-    that Table II's footnote recommends for that one class, and the rows
-    ``uacpy.data.graw_local`` inverts for ρ → ϕ."""
+    """These are the class means the regressions were fitted to, carrying the
+    clayey-silt *median* that Table II's footnote recommends for that one
+    class, and the rows ``uacpy.data.graw_local`` inverts for ρ → ϕ."""
     from uacpy.core.sediment import _HB_TABLE
     assert _HB_TABLE[0] == (0.92, 2.034, 1.201)         # coarse sand
     assert _HB_TABLE[-2] == (7.13, 1.484, 1.006)        # clayey silt, median
@@ -323,11 +322,11 @@ def test_auto_splits_on_a_real_sediment_change():
 
 
 def test_auto_places_the_transition_at_the_observed_boundary():
-    """Regression: the nearest-node ``Bottom`` must rebuild a sediment change
-    within one probe step of where the probe observed it. The former midpoint
-    collapse anchored a two-run transect at its endpoints only, so the
-    reconstructed boundary landed at mid-transect — hundreds of km off a real
-    NSIDC ice edge / Diesing lithology boundary near one end."""
+    """The nearest-node ``Bottom`` rebuilds a sediment change within one probe
+    step of where the probe observed it. A midpoint collapse would anchor a
+    two-run transect at its endpoints only, so the reconstructed boundary would
+    land at mid-transect — hundreds of km off a real NSIDC ice edge / Diesing
+    lithology boundary near one end."""
     probe_n = 200
     boundary_lat = 40.2                   # a fifth of the way along, not midway
     bottom = sediment.range_dependent_bottom_along(
@@ -367,10 +366,10 @@ def test_auto_keys_on_geoacoustics_without_a_grain_size():
 
 
 def test_deck41_rock_routes_to_limestone_material(monkeypatch):
-    """A 'rock' lithology cell carries the class sentinel through the phi
-    index and comes back as the limestone material preset (~3000 m/s), the
-    same route the EMODnet substrate path uses — never the coarse-sand
-    clamp (~1813 m/s) a phi of -5 used to produce."""
+    """A 'rock' lithology cell carries the class sentinel through the phi index
+    and comes back as the limestone material preset (~3000 m/s), the same route
+    the EMODnet substrate path uses — never the coarse-sand clamp (~1813 m/s) a
+    phi of -5 would produce."""
     from uacpy.data import SeabedSample, sediment_db
     from uacpy.data.sources import SOURCES, DataProvenance
     sentinel = sediment_db._phi_from_lithology('rock')
@@ -425,7 +424,7 @@ def test_deck41_gravel_classes_take_the_gravel_preset(tmp_path, monkeypatch):
 
 def test_sediment_csv_row_with_an_unreadable_longitude_raises(tmp_path):
     """The three sample lists are appended together, so a malformed longitude
-    can no longer leave them at different lengths — that desync escaped as an
+    cannot leave them at different lengths — a desync that would escape as an
     untyped 'operands could not be broadcast together' from the KD-tree build,
     in the very file the docstring tells users to hand-write."""
     from uacpy.core.exceptions import DataFetchError
@@ -914,9 +913,9 @@ class TestEachQuantityIsReportedAgainstItsOwnSource:
         Not on the hill clay at 9.43 ϕ: the paper's own hill regression gives
         1.374 against the measured 1.414, while the terrace fit, held at the
         edge of its 1-9 ϕ domain, lands 0.033 away by coincidence. That row
-        read "nearer" only while uacpy scaled both by an uncited 1.03 water
-        (0.0345 vs 0.0386); at the paper's numbers it is not, and the test
-        states the paper rather than the old scale."""
+        reads "nearer" only if both are scaled by an uncited 1.03 water (0.0345
+        vs 0.0386); at the paper's numbers it is not, and the test states the
+        paper."""
         from uacpy.core.sediment import GRAIN_SIZE_ENVIRONMENTS, _HB_T_REF_RHOW
         measured = [('abyssal-plain', 9.53, 1.352, True),
                     ('abyssal-hill', 9.43, 1.414, False),
@@ -1006,12 +1005,12 @@ class TestEachQuantityIsReportedAgainstItsOwnSource:
                     == _HB_T_EVALUATED_RANGE)
 
     def test_the_attenuation_is_one_function_not_two_copies(self):
-        """TR 9407 reproduces Hamilton (1972), so uacpy evaluates it once. Two
-        copies used to differ by the tie at a branch join — ``<`` against
-        ``<=`` — returning different values from identical coefficients at
-        exactly 2.6, 4.5 and 6.0 ϕ. There is nothing left to differ: the two
-        models' k_p is the same object, and the join belongs to the branch
-        above it, as ``ReadEnvironmentBell.f90:509-518`` reads it."""
+        """TR 9407 reproduces Hamilton (1972), so uacpy evaluates it once: two
+        copies could differ by the tie at a branch join — ``<`` against ``<=``
+        — and return different values from identical coefficients at exactly
+        2.6, 4.5 and 6.0 ϕ. The two models' k_p is the same object, and the
+        join belongs to the branch above it, as
+        ``ReadEnvironmentBell.f90:509-518`` reads it."""
         from uacpy.core.sediment import hamilton_attenuation
         water = dict(water_sound_speed=1500.0, water_density=1.0)
         for phi in np.linspace(-1.0, 9.0, 1001):
@@ -1169,8 +1168,8 @@ class TestTheScatteringModelReadsTheSedimentRelations:
                        - hamilton_attenuation(join - 1e-9)) > 1e-4
 
 
-#: Ainslie, *Principles of Sonar Performance Modelling* (2010) Table 4.17,
-#: p. 176 -- "Default HF geo-acoustic parameters (10-100 kHz)", the APL-UW set:
+#: Ainslie, *Principles of Sonar Performance Modelling* (2010) Table 4.17
+#: -- "Default HF geo-acoustic parameters (10-100 kHz)", the APL-UW set:
 #: M_z, c_HF/c_w, rho_HF/rho_w, alpha_HF (dB/lambda).
 _AINSLIE_HF_TABLE = [
     (-1.0, 1.3370, 2.492, 0.91), (-0.5, 1.3067, 2.401, 0.89),
@@ -1185,7 +1184,7 @@ _AINSLIE_HF_TABLE = [
     (8.0, 0.9824, 1.146, 0.09), (8.5, 0.9812, 1.145, 0.08),
     (9.0, 0.9800, 1.145, 0.08),
 ]
-#: His Table 4.18, p. 178 -- "Default MF geo-acoustic parameters (1-10 kHz)",
+#: His Table 4.18 -- "Default MF geo-acoustic parameters (1-10 kHz)",
 #: the bulk set, which is Bachman (1985): a DIFFERENT fit to the same kind of
 #: data, published three years after the regressions ``'hamilton'`` evaluates.
 _AINSLIE_MF_TABLE = [
@@ -1424,12 +1423,11 @@ class TestTheDefaultModelHasOneHome:
 class TestTheDocumentedNumbersAreTheComputedOnes:
     """The figures the sediment docs quote, recomputed from the code.
 
-    Each was once written from memory or against an older default water and
-    went stale: Ainslie's Table 4.18 named as Hamilton & Bachman's when it is
-    Bachman (1985), the continental-terrace floor quoted at its out-of-range
-    vertex rather than at the 9 ϕ end the inverse actually holds at, and a
-    sample count attached to the wrong number.
-    """
+    Each is the kind of figure that goes wrong when written from memory:
+    Ainslie's Table 4.18 named as Hamilton & Bachman's when it is Bachman
+    (1985), the continental-terrace floor quoted at its out-of-range vertex
+    rather than at the 9 ϕ end the inverse actually holds at, and a sample
+    count attached to the wrong number."""
 
     #: Ainslie (2010) Table 4.18 at 9 ϕ: Bachman's (1985) bulk density ratio.
     AINSLIE_418_DENSITY_9PHI = 1.353

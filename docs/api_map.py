@@ -13,6 +13,10 @@ and its rules. A rule is ``(namespace, names)`` with explicit names, or
 the namespace whose defining module starts with one of the space-separated
 prefixes (``uacpy.`` dropped). ``assignment()`` reports a name no page takes
 or two pages take; the docs gate requires it to report nothing.
+
+``SHARED`` lists the members public classes inherit from a private base they
+share (the export protocol, the deep copy): the page ``SHARED_PAGE`` documents
+each once, and ``shared_problems()`` reports one no group takes.
 """
 
 from __future__ import annotations
@@ -82,6 +86,8 @@ PAGES = {
     'reference/results/modes': ('Modes', [
         ('uacpy', ['Modes', 'MediaTable']),
         ('uacpy.core.results', ['ModeDispersion', 'ExcitationPattern'])]),
+    # No public name: its entries are the members of SHARED.
+    'reference/saving': ('Saving, exporting and copying', []),
     'reference/metrics': ('Field comparison metrics', [
         ('uacpy.metrics', 'module:core.results.metrics')]),
     'reference/analytic': ('Analytic solutions', [
@@ -211,6 +217,7 @@ GROUPS = (
     ('Propagation models', 'reference/models/'),
     ('Propagation models', 'reference/parallel'),
     ('Results', 'reference/results/'),
+    ('Results', 'reference/saving'),
     ('Results', 'reference/metrics'),
     ('Results', 'reference/analytic'),
     ('Acoustics', 'reference/acoustics/'),
@@ -224,6 +231,56 @@ GROUPS = (
     ('Plotting and errors', 'reference/exceptions'),
 )
 
+# The guide a reference page links at the top of its summary. A key is a page
+# or, ending in ``/``, every page under it; the longest key that matches wins.
+GUIDES = {
+    'reference/environment': 'guide/environment',
+    'reference/seabed': 'guide/environment',
+    'reference/absorption': 'guide/environment',
+    'reference/source_receiver': 'guide/source-receiver',
+    'reference/materials_units': 'guide/utilities',
+    'reference/parallel': 'guide/utilities',
+    'reference/results/': 'guide/results',
+    'reference/saving': 'guide/results',
+    'reference/metrics': 'guide/utilities',
+    'reference/acoustics/': 'guide/utilities',
+    'reference/signal/': 'guide/signal',
+    'reference/signal/beamforming': 'guide/arrays',
+    'reference/comms/': 'guide/comms',
+    'reference/noise': 'guide/noise',
+    'reference/sonar/': 'guide/sonar',
+    'reference/io/': 'guide/io',
+    'reference/data/': 'guide/data',
+    'reference/plotting': 'guide/plotting',
+}
+
+# The members public classes inherit from a private base many of them share,
+# by group: SHARED_PAGE documents each once, under a heading per group, in
+# this order, and the summary of a class that inherits one links it. A member
+# a class inherits from another private base (``_RangeProfile``: Bathymetry
+# and Altimetry) is documented with the class.
+SHARED_PAGE = 'reference/saving'
+_EXPORT = 'uacpy.core._export.'
+_TUPLE = 'uacpy.acoustic_signal._results.'
+SHARED = (
+    ('Dictionaries and npz files', [
+        _EXPORT + 'CarrierExport.to_dict', _EXPORT + 'CarrierExport.from_dict',
+        _TUPLE + 'ResultTuple.to_dict', _TUPLE + 'ResultTuple.from_dict',
+        'uacpy.core._records.FrozenRecord.to_dict']),
+    ('NetCDF files', [
+        _EXPORT + 'Exportable.to_netcdf', _EXPORT + 'Exportable.from_netcdf',
+        _EXPORT + 'CarrierExport.from_netcdf']),
+    ('xarray', [
+        _EXPORT + 'Exportable.to_xarray', _EXPORT + 'Exportable.from_xarray',
+        _EXPORT + 'CarrierExport.to_xarray',
+        _EXPORT + 'CarrierExport.from_xarray',
+        _TUPLE + 'ResultTuple.to_xarray', _TUPLE + 'ResultTuple.from_xarray']),
+    ('Tables, values and units', [
+        _EXPORT + 'Exportable.to_dataframe', _EXPORT + 'Exportable.values',
+        _TUPLE + 'ResultTuple.units']),
+    ('Copying', ['uacpy.core._carrier.DeepCopyMixin.copy']),
+    ('Plotting', [_TUPLE + 'PlottedResult.plot']),
+)
 
 
 def _exported(namespace):
@@ -299,16 +356,64 @@ def assignment():
 
 
 def entries(page: str) -> list:
-    """Canonical names on ``page``, in the order of its rules."""
+    """Canonical names on ``page``, in alphabetical order of the name, case
+    ignored: the order of the page and of its side bar, where a reader looks
+    a name up."""
     page_of, _ = assignment()
     names = public_names()
+    out = {dotted for rule in PAGES[page][1] for dotted, obj in names.items()
+           if page_of.get(dotted) == page and _selects(rule, dotted, obj)}
+    return sorted(out, key=lambda d: (d.rpartition('.')[2].casefold(), d))
+
+
+def shared_member(dotted: str):
+    """``(base, attribute)`` of a ``SHARED`` entry."""
+    module, base, attr = dotted.rsplit('.', 2)
+    return getattr(importlib.import_module(module), base), attr
+
+
+def _owner(cls, attr):
+    """The class of ``cls``'s MRO that defines ``attr``, or None."""
+    return next((c for c in cls.__mro__ if attr in vars(c)), None)
+
+
+def shared_of(cls) -> list:
+    """The ``SHARED`` entries ``cls`` inherits, in their order."""
     out = []
-    for rule in PAGES[page][1]:
-        for dotted, obj in names.items():
-            if page_of.get(dotted) == page and _selects(rule, dotted, obj) \
-                    and dotted not in out:
+    for _, members in SHARED:
+        for dotted in members:
+            base, attr = shared_member(dotted)
+            if base is not cls and _owner(cls, attr) is base:
                 out.append(dotted)
     return out
+
+
+def shared_problems() -> list:
+    """A line for each ``SHARED`` entry that names no member, and for each
+    public method or property a documented class inherits from a base of
+    ``SHARED`` that no group takes."""
+    listed = [dotted for _, members in SHARED for dotted in members]
+    problems = [f'{dotted}: no such member' for dotted in listed
+                if shared_member(dotted)[1]
+                not in vars(shared_member(dotted)[0])]
+    bases = {shared_member(dotted)[0] for dotted in listed}
+    names = public_names()
+    missing = set()
+    for dotted in assignment()[0]:
+        cls = names[dotted]
+        if not inspect.isclass(cls):
+            continue
+        for attr in dir(cls):
+            owner = _owner(cls, attr)
+            if attr.startswith('_') or owner not in bases or owner is cls:
+                continue
+            value = vars(owner)[attr]
+            member = f'{owner.__module__}.{owner.__qualname__}.{attr}'
+            if (inspect.isroutine(value) or isinstance(value, property)) \
+                    and member not in listed:
+                missing.add(member)
+    return problems + [f'{member}: in no group of SHARED'
+                       for member in sorted(missing)]
 
 
 def kind(obj) -> str:
@@ -324,8 +429,10 @@ def kind(obj) -> str:
 if __name__ == '__main__':
     page_of, problems = assignment()
     print(f'{len(page_of)} names on {len(set(page_of.values()))} pages')
-    for line in problems:
+    for line in problems + shared_problems():
         print('  ', line)
-    empty = sorted(set(PAGES) - set(page_of.values()))
+    print(f'{sum(len(members) for _, members in SHARED)} shared members '
+          f'on {SHARED_PAGE}')
+    empty = sorted(set(PAGES) - set(page_of.values()) - {SHARED_PAGE})
     if empty:
         print('pages with no entry:', empty)

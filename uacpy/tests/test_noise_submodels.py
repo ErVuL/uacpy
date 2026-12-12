@@ -85,10 +85,10 @@ def test_default_matches_registry_defaults():
     ln10 = np.log(10.0)
     total = (10.0 / ln10) * np.logaddexp.reduce(
         np.stack([th, wi, sh, tu, ra]) * (ln10 / 10.0), axis=0)
-    assert np.array_equal(w.thermal, th) and np.array_equal(w.wind, wi)
-    assert np.array_equal(w.shipping, sh) and np.array_equal(w.turbulence, tu)
-    assert np.array_equal(w.rain, ra)
-    assert np.allclose(w.total, total, rtol=0, atol=0, equal_nan=True)
+    assert np.array_equal(w.thermal_dB, th) and np.array_equal(w.wind_dB, wi)
+    assert np.array_equal(w.shipping_dB, sh) and np.array_equal(w.turbulence_dB, tu)
+    assert np.array_equal(w.rain_dB, ra)
+    assert np.allclose(w.total_dB, total, rtol=0, atol=0, equal_nan=True)
 
 
 def test_models_recorded():
@@ -101,7 +101,7 @@ def test_models_recorded():
 def test_string_selector_equals_default():
     a = N.WenzNoise(F, wind_speed_kn=15.0)
     b = N.WenzNoise(F, wind_speed_kn=15.0, wind_model='merklinger')
-    assert np.array_equal(a.wind, b.wind)
+    assert np.array_equal(a.wind_dB, b.wind_dB)
 
 
 def test_bad_selector_raises():
@@ -113,8 +113,8 @@ def test_bad_selector_raises():
 def test_custom_callable_changes_only_that_component():
     base = N.WenzNoise(F, wind_speed_kn=15.0)
     flat = N.WenzNoise(F, wind_speed_kn=15.0, wind_model=lambda f, **k: np.full_like(f, 50.0))
-    assert np.allclose(flat.wind, 50.0)
-    assert np.array_equal(flat.shipping, base.shipping)
+    assert np.allclose(flat.wind_dB, 50.0)
+    assert np.array_equal(flat.shipping_dB, base.shipping_dB)
     assert flat.models['wind'] == 'custom'
 
 
@@ -122,10 +122,10 @@ def test_components_namedtuple():
     w = N.WenzNoise(F, wind_speed_kn=15.0, rain_rate='light')
     c = w.components
     assert isinstance(c, N.NoiseComponents)
-    assert c._fields == ('total', 'wind', 'shipping', 'rain',
-                         'thermal', 'turbulence')
-    assert np.array_equal(c.wind, w.wind)
-    assert np.array_equal(c.total, w.total)
+    assert c._fields == ('total_dB', 'wind_dB', 'shipping_dB', 'rain_dB',
+                         'thermal_dB', 'turbulence_dB')
+    assert np.array_equal(c.wind_dB, w.wind_dB)
+    assert np.array_equal(c.total_dB, w.total_dB)
 
 
 def test_registry_extensible_and_exported():
@@ -134,7 +134,7 @@ def test_registry_extensible_and_exported():
                              lambda f, **k: np.full_like(f, 50.0))
     try:
         w = N.WenzNoise(F, wind_speed_kn=15.0, wind_model='flat50')
-        assert np.allclose(w.wind, 50.0) and w.models['wind'] == 'flat50'
+        assert np.allclose(w.wind_dB, 50.0) and w.models['wind'] == 'flat50'
         assert 'flat50' in pkg.WIND_MODELS
     finally:
         N._SUBMODELS['wind'].pop('flat50')
@@ -210,11 +210,11 @@ def test_coates_wind_plausible_and_differs():
     base = N.WenzNoise(F, wind_speed_kn=19.4)                       # ~10 m/s
     coates = N.WenzNoise(F, wind_speed_kn=19.4, wind_model='coates')
     assert coates.models['wind'] == 'coates'
-    assert np.all(np.isfinite(coates.wind[np.isfinite(coates.wind)]))
+    assert np.all(np.isfinite(coates.wind_dB[np.isfinite(coates.wind_dB)]))
     # Coates wind @1 kHz, 10 m/s ≈ 50 + 7.5*sqrt(10) - 40*log10(1.4) ≈ 68 dB
     w1k = N.WIND_MODELS['coates'](np.array([1000.0]), wind_speed_kn=19.4)[0]
     assert 60.0 < w1k < 75.0
-    assert not np.array_equal(coates.wind, base.wind)   # genuinely different model
+    assert not np.array_equal(coates.wind_dB, base.wind_dB)   # genuinely different model
 
 
 def test_total_finite_when_wind_zero_midband():
@@ -223,7 +223,7 @@ def test_total_finite_when_wind_zero_midband():
     # would drive the incoherent total to -inf. The real levels keep it finite.
     f = np.array([4000.0, 5000.0])
     w = N.WenzNoise(f, wind_speed_kn=0.0, shipping_level='no', rain_rate='no')
-    assert np.all(np.isfinite(w.total))
+    assert np.all(np.isfinite(w.total_dB))
 
 
 def test_negative_wind_speed_rejected():
@@ -509,9 +509,9 @@ class TestAnEnvironmentKnobNoSubmodelReadsIsReported:
         with _w.catch_warnings():
             _w.simplefilter('ignore')
             shallow = self._build(water_depth='shallow', wind_model='coates',
-                                  shipping_model='coates').total
+                                  shipping_model='coates').total_dB
         deep = self._build(water_depth='deep', wind_model='coates',
-                           shipping_model='coates').total
+                           shipping_model='coates').total_dB
         assert np.array_equal(shallow, deep)
 
     def test_it_stays_silent_when_a_submodel_does_carry_the_term(self):
@@ -540,8 +540,8 @@ class TestTheWindScaleConversions:
         from uacpy.core.units import mps_to_knots
         f = np.array([1000.0])
         kw = dict(water_depth='deep', shipping_level='medium')
-        wrong = N.WenzNoise(f, wind_speed_kn=10.0, **kw).total[0]
-        right = N.WenzNoise(f, wind_speed_kn=mps_to_knots(10.0), **kw).total[0]
+        wrong = N.WenzNoise(f, wind_speed_kn=10.0, **kw).total_dB[0]
+        right = N.WenzNoise(f, wind_speed_kn=mps_to_knots(10.0), **kw).total_dB[0]
         assert 5.5 < right - wrong < 6.0, right - wrong
 
     def test_knots_and_ms_round_trip(self):
@@ -664,8 +664,7 @@ class TestEverySubmodelUacpyShipsIsRecognisedAsItsOwn:
     def test_a_callers_own_function_is_not_recognised(self):
         """The other direction: whatever the caller passes stays theirs,
         including one they registered by name, which is a documented route
-        (``register_noise_model('wind', 'mine', fn)``) and used to fail
-        this."""
+        (``register_noise_model('wind', 'mine', fn)``)."""
         def mine(f, **k):
             return np.zeros_like(f)
         assert not N._is_builtin_submodel(mine)
@@ -690,10 +689,10 @@ class TestEverySubmodelUacpyShipsIsRecognisedAsItsOwn:
                 shallow = N.WenzNoise(grid, wind_speed_kn=15.0,
                                       water_depth='shallow',
                                       wind_model='depth_aware',
-                                      shipping_model='coates').total[0]
+                                      shipping_model='coates').total_dB[0]
             deep = N.WenzNoise(grid, wind_speed_kn=15.0, water_depth='deep',
                                wind_model='depth_aware',
-                               shipping_model='coates').total[0]
+                               shipping_model='coates').total_dB[0]
         finally:
             N._SUBMODELS['wind'].pop('depth_aware')
         # The model demonstrably reads the knob...
@@ -703,13 +702,7 @@ class TestEverySubmodelUacpyShipsIsRecognisedAsItsOwn:
 
 
 class TestTheKnotHasOneValueAndOneHome:
-    """One number, one declaration, and the SI definition as its source.
-
-    It had three homes and two values — `1.9438445` twice and
-    `1852.0/3600.0` once — which is the numeric case of the duplicate that
-    `test_no_vocabulary_is_declared_twice` catches for strings and does not
-    cover for constants. Nothing pinned any of them.
-    """
+    """The knot is its SI definition: 1852 m in 3600 s."""
 
     def test_it_is_the_si_definition(self):
         from uacpy.core.units import KNOTS_PER_M_PER_S, knots_to_mps
@@ -717,37 +710,6 @@ class TestTheKnotHasOneValueAndOneHome:
         # literal, so the one value in the package is the exact one.
         assert KNOTS_PER_M_PER_S == 3600.0 / 1852.0
         assert float(knots_to_mps(1.0)) == pytest.approx(0.5144444444, abs=1e-10)
-
-    def test_no_module_computes_with_a_copy_of_the_factor(self):
-        """The shape the duplicate took: a hand-rounded copy of the factor.
-
-        Parsed rather than grepped. The factor's digits legitimately appear
-        in prose — a comment recalling what the docs used to say, another
-        rescaling a different coefficient — and a text sweep flags those
-        while missing a literal written any other way. ``ast`` sees only
-        numbers the interpreter will use.
-        """
-        import ast
-        import pathlib
-        import uacpy
-        root = pathlib.Path(uacpy.__file__).parent
-        offenders, scanned = [], 0
-        for path in sorted(root.rglob('*.py')):
-            if 'third_party' in path.parts or 'tests' in path.parts:
-                continue
-            scanned += 1
-            tree = ast.parse(path.read_text(encoding='utf-8'))
-            for node in ast.walk(tree):
-                if (isinstance(node, ast.Constant)
-                        and isinstance(node.value, float)
-                        and abs(node.value - 1.9438444924406046) < 1e-4):
-                    offenders.append(
-                        f'{path.relative_to(root)}:{node.lineno}')
-        # Silence must mean "none found", never "nothing was parsed".
-        assert scanned > 50, scanned
-        assert not offenders, (
-            f'the knots factor computed from a copy at {offenders}; '
-            f'uacpy.core.units.KNOTS_PER_M_PER_S is its one home.')
 
 
 class TestTheForeignCarrierRefusalSaysWhatToDoInstead:

@@ -23,10 +23,9 @@ lossy bottom); it must land outside the bound, or the bound would only show
 that the engine produces a plausible waveguide field.
 
 The models' own pages say when to reach for each one
-([model index](index.md)); this page says how close each gets. Under its
-validation table, the repository README draws one plot per benchmark, the
-row's engines over the reference, from these tests' own cases
-(`docs/figure_scripts/validation.py`).
+([model index](index.md)); this page says how close each gets. The plot
+under a benchmark's table draws its engines over the reference, from these
+tests' own cases (`docs/figure_scripts/validation.py`).
 
 ---
 
@@ -52,7 +51,9 @@ A 100 m guide at 50 Hz, absolute TL in dB re 1 m.
 | OASP, broadband bin at 49.922 Hz | 0.0068 dB median, 0.023 dB p90 | median < 0.1, p90 < 0.3 dB | `test_benchmarks_oases.py::test_oasp_broadband_bin_matches_pekeris_modal_sum_at_the_bin_frequency` |
 | RAM TL | 0.52 dB median | median < 1.5 dB | `test_benchmarks_analytic.py::test_ram_tl_matches_pekeris_modal_sum` |
 | Kraken complex pressure against `Modes.modal_pressure_field` | one sign and phase: `field.exe`'s prefactor is the negative of the modal sum's, and the reader removes it | misfit < 1e-3 of the grid's peak | `test_benchmarks_analytic.py::test_a_kraken_pressure_field_equals_the_modal_sum_in_phase` |
-| RAM TL every 25 m over 1–10 km | 0.48 dB median, 1.88 dB p90; window medians 0.24 / 0.59 / 0.80 dB over 1–4 / 4–7 / 7–10 km — the error grows with range ([RAM](ram.md#gotchas)) | median < 1.0, p90 < 2.5 dB | `test_benchmarks_analytic.py::test_ram_tl_on_a_dense_range_axis_matches_pekeris_modal_sum` |
+| RAM TL every 25 m over 1–10 km | 0.48 dB median, 1.88 dB p90; window medians 0.24 / 0.59 / 0.80 dB over 1–4 / 4–7 / 7–10 km — the error grows with range ([RAM](ram.md#pitfalls)) | median < 1.0, p90 < 2.5 dB | `test_benchmarks_analytic.py::test_ram_tl_on_a_dense_range_axis_matches_pekeris_modal_sum` |
+
+![Kraken, Scooter, OAST and RAM over the Pekeris modal sum](../../models/figures/validation_pekeris.png)
 
 RAM's level and field shape are pinned per backend in
 `test_benchmarks_ram_level.py`, against the same modal sum:
@@ -75,6 +76,8 @@ modal sum is closed-form.
 | The reference at an exact mode cutoff | 1.4e-6 dB from a guide a hair shallower | < 1e-4 dB | `test_benchmarks_analytic.py::test_a_waveguide_exactly_at_a_cutoff_does_not_generate_the_cutoff_mode` |
 | The exact (Hankel) modal sum against the far-field form | meet far from the source, also for complex (lossy) mode shapes, and part near it; an unknown form is refused | relative 1e-3 far, 1e-2 near | `test_benchmarks_analytic.py::TestTheExactModalSumIsTheAsymptoticOnesLimit::test_the_forms_meet_far_from_the_source`, `test_benchmarks_analytic.py::TestTheExactModalSumIsTheAsymptoticOnesLimit::test_the_forms_meet_for_complex_mode_shapes`, `test_benchmarks_analytic.py::TestTheExactModalSumIsTheAsymptoticOnesLimit::test_the_forms_part_near_the_source`, `test_benchmarks_analytic.py::TestTheExactModalSumIsTheAsymptoticOnesLimit::test_an_unknown_form_is_refused` |
 
+![Kraken and RAM over the pressure-release modal sum](../../models/figures/validation_ideal_waveguide.png)
+
 ### 1.3 Rigid-bottom waveguide (SPARC)
 
 SPARC runs only vacuum or rigid bottoms, so its reference is the isovelocity
@@ -85,6 +88,8 @@ also elementary (`test_benchmarks_sparc.py`).
 |---|---|---|---|
 | Snapshot field, Fourier-transformed and divided by the source spectrum, against the modal sum (30 cells) | common gain +0.02 dB; 0.16 dB median, 0.33 dB p90, 0.70 dB max | gain within 0.5 dB; median < 0.5, p90 < 0.8 dB | `test_benchmarks_sparc.py::test_sparc_deconvolved_spectrum_matches_the_rigid_guide_modal_sum` |
 | `p(t)` against the image sum of a unit point source, output modes R, D, S | gain 0.9948 (-0.05 dB), correlation 0.9981 | gain within 0.3 dB, correlation > 0.99 | `test_benchmarks_sparc.py::test_sparc_p_of_t_is_the_unit_source_image_sum` |
+
+![SPARC's deconvolved spectrum over the rigid-bottom modal sum](../../models/figures/validation_rigid_waveguide.png)
 
 ### 1.4 Ideal wedge (ASA benchmark Problem I)
 
@@ -103,6 +108,8 @@ from the one-way series; `test_benchmarks_analytic.py::test_bellhop_ideal_wedge_
 | Bellhop, 6 receivers | shape to about 0.4 dB | median < 1.5, max < 2.5 dB, std < 0.7 dB | `test_benchmarks_analytic.py::test_bellhop_ideal_wedge_matches_analytic` |
 | Bellhop line source, 4000 beams, pressure-release bottom | 0.47 / 1.683 dB at 30 m, 0.384 / 1.62 dB at 150 m (median / p90) | (0.9, 2.5) and (0.8, 2.4) | `test_benchmarks_published.py::test_bellhop_follows_the_ideal_wedge_at_both_published_receivers` |
 | Bellhop line source, 4000 beams, rigid bottom | 0.504 / 1.648 dB at 30 m, 1.119 / 3.143 dB at 150 m | (0.9, 2.5) and (1.6, 4.0) | `test_benchmarks_published.py::test_bellhop_follows_the_ideal_wedge_at_both_published_receivers` |
+
+![Bellhop line source over the ideal-wedge series](../../models/figures/validation_ideal_wedge.png)
 
 Over a rigid bottom Bellhop sits 0.504 dB from the rigid series and 4.0 dB
 from the pressure-release one, and the two series are 3.85 dB apart, so the
@@ -134,6 +141,8 @@ The Rayleigh coefficient of a fluid half-space (Brekhovskikh & Lysanov).
 | OASR reflection magnitude | about 1e-6 | `atol=1e-3` | `test_benchmarks_analytic.py::test_oasr_reflection_matches_rayleigh` |
 | Bounce reflects the seabed, not the water above it | water depth leaves `R` unchanged | 0.02 in magnitude, 5° in phase | `test_benchmarks_analytic.py::TestBounceReflectsTheSeabedNotTheOcean::test_reflection_coefficient_is_independent_of_water_depth` |
 | Bounce at a water speed other than 1500 m/s | Rayleigh | median magnitude error < 0.03, phase < 10° | `test_benchmarks_analytic.py::TestBounceReflectsTheSeabedNotTheOcean::test_matches_rayleigh_at_a_water_speed_other_than_1500` |
+
+![Bounce and OASR reflection over the Rayleigh coefficient](../../models/figures/validation_rayleigh.png)
 
 ### 1.7 Ocean-physics formulas
 
@@ -241,6 +250,8 @@ beams leaving the wedge.
 | Kraken adiabatic | 2.221 / 2.502 dB, nulls 1.16 / 1.89 km | 3.3 dB | 5.742 dB or more | `test_benchmarks_published.py::test_kraken_mode_sums_follow_the_asa_wedge_within_their_method_error` |
 | Bellhop, default fan | 1.834 / 2.141 dB, nulls 1.14 / 1.86 km plus a spurious one at 1.56 km | 2.6 dB | 5.473 / 5.726 dB | `test_benchmarks_published.py::test_bellhop_follows_the_asa_wedge_within_a_ray_models_error_at_25_hz` |
 
+![RAM, Bellhop and Kraken over COUPLE07 in the ASA wedge](../../models/figures/validation_asa_wedge.png)
+
 RAM on its automatic grid lands at 0.298 / 0.674 dB in 8.9 s instead of 2.6 s,
 so the test pins the grid
 (`test_benchmarks_published.py::test_ram_matches_the_coupled_mode_reference_in_the_asa_wedge`).
@@ -261,6 +272,8 @@ seven deep nulls over a 63-113 dB field
 | Kraken | 0.067 / 0.555 dB | 0.2 / 1.1 dB | `test_benchmarks_published.py::test_wave_engines_match_the_pe_workshop_3b_reference` |
 | Scooter | 0.192 / 1.12 dB | 0.4 / 1.8 dB | `test_benchmarks_published.py::test_wave_engines_match_the_pe_workshop_3b_reference` |
 | Bellhop | 4.41 dB median, -0.77 dB mean | pinned between 3.0 and 7.0 dB; mid-column within 1.0 dB of Kraken | `test_benchmarks_published.py::test_bellhop_loses_the_near_bed_field_of_pe_workshop_3b` |
+
+![Kraken, RAM, Scooter and Bellhop over COUPLE07 in Test Case 3b](../../models/figures/validation_pe_workshop_3b.png)
 
 RAM and Kraken put six of the table's seven deep nulls on its sample and the
 6.95 km one 10 m short; Scooter's 6.95 km null lands 50 m short and moves with
@@ -292,6 +305,8 @@ The measure is the mean TL offset from the two-way reference over
 | Kraken coupled, density 2.5 | +2.83 dB | (1.7, 4.0) | -1.96 dB | `test_benchmarks_published.py::test_one_way_engines_lose_more_to_the_corrugation_than_the_two_way_reference` |
 | RAM mpirams, density 1.5 | +0.69 dB | (-0.1, 1.5) | -0.99 dB | `test_benchmarks_published.py::test_the_pe_offset_beyond_the_corrugation_grows_with_the_bottom_density` |
 
+![Kraken coupled and two RAM backends over the two-way COUPLE07 field](../../models/figures/validation_corrugated_seafloor.png)
+
 Why the one-way engines differ is in §5.
 
 ### 3.4 Bucker fluid waveguide, 100 Hz
@@ -313,6 +328,8 @@ Scooter with `c_high=1e9` through uacpy on water of density 1.0,
 | RAM `zmax=2000` | 0.0776 / 0.594 dB | 0.3 / 1.2 dB | `test_benchmarks_published.py::test_engines_reproduce_the_bucker_waveguide` |
 | RAM at its defaults (automatic domain, zmax 1688.9 m) | 0.1188 dB median | < 0.3 dB | `test_benchmarks_published.py::test_ram_default_domain_reaches_the_bucker_continuous_spectrum` |
 | Kraken trapped modes only (`c_high` at 1505 m/s) | 1.574 / 8.667 dB | pinned between 0.8 and 2.5 dB median, p90 > 4.0 | `test_benchmarks_published.py::test_a_trapped_mode_sum_misses_the_bucker_continuous_spectrum` |
+
+![OAST, Kraken and RAM over the Bucker wavenumber-integration table](../../models/figures/validation_bucker_waveguide.png)
 
 Scooter at its defaults is not scored: its default `c_high` is unbounded, so
 it is the run that generated the table
@@ -354,6 +371,8 @@ against the table the slope / shelf RMS read 0.640 / 0.332 dB instead of the
 | Kraken adiabatic | 0.101 / 0.425 and 0.153 / 0.584 dB | 1.253 / 1.409 dB | 0.4, 1.0, 1.8, 2.0 | `test_benchmarks_published.py::test_engines_follow_pe_workshop_4c_up_the_slope_and_onto_the_shelf` |
 | Kraken coupled (automatic decomposition) | — | shelf 22.069 dB RMS, mean -21.761 dB | expected failure (strict) | `test_benchmarks_published.py::test_kraken_coupled_modes_keep_the_pe_workshop_4c_shelf_level` |
 
+![Kraken and RAM over COUPLE07 in Test Case 4c](../../models/figures/validation_pe_workshop_4c.png)
+
 Null control: the slope removed, 4.422-4.456 dB RMS over the slope and
 3.154-3.172 dB over the shelf
 (`test_benchmarks_published.py::test_engines_follow_pe_workshop_4c_up_the_slope_and_onto_the_shelf`).
@@ -378,6 +397,8 @@ of its environment, with lossless water. Reference: Scooter with
 |---|---|---|---|
 | OAST (at 3500 Hz with `n_wavenumbers=65536`, the most OASES holds) | 0.0272 / 0.1174, 0.0277 / 0.1199, 0.0381 / 0.1782 dB | 0.08 / 0.3, 0.08 / 0.3, 0.1 / 0.4 dB | `test_benchmarks_published.py::test_two_wavenumber_integration_codes_agree_on_problem_xi` |
 | Bellhop at its defaults | 0.401 / 1.5743, 0.1027 / 0.3393, 0.0302 / 0.1043 dB | 0.7 / 2.1, 0.25 / 0.7, 0.1 / 0.35 dB | `test_benchmarks_published.py::test_bellhop_follows_problem_xi_where_the_water_spans_many_wavelengths` |
+
+![Bellhop over the wavenumber-integration table in Problem XI at 3500 Hz](../../models/figures/validation_problem_xi.png)
 
 Bellhop's error falls as the frequency rises, and neither 5000 beams nor
 Gaussian beams move a median by 0.001 dB
@@ -433,7 +454,7 @@ shows up as a failing test rather than a silently better number.
   +5.31 dB, under a decibel of spread
   (`test_benchmarks_published.py::test_one_way_engines_lose_more_to_the_corrugation_than_the_two_way_reference`,
   `test_benchmarks_published.py::test_the_pe_offset_beyond_the_corrugation_grows_with_the_bottom_density`;
-  [RAM gotchas](ram.md#gotchas)).
+  [RAM](ram.md)).
 - **Kraken coupled modes on Test Case 4c.** At its automatic decomposition
   `Kraken(mode_coupling='coupled')` puts the shelf 22.069 dB RMS from the
   reference, the field gaining energy; the test is a strict expected failure
@@ -441,11 +462,11 @@ shows up as a failing test rather than a silently better number.
   `field.exe`'s projection amplifies modes at and above the half-space speed;
   a run with `mode_coupling='adiabatic'` on the same track, and a RAM run,
   show it
-  ([Kraken](kraken.md#gotchas)).
+  ([Kraken](kraken.md#pitfalls)).
 - **The coupled method's own error.** Where the projection behaves, what is
   left is pressure matching itself: COUPLE07 run with the same one-way
   pressure matching sits 4.1 dB below its single-scatter reference on the 4c
-  shelf at 150 m ([Kraken](kraken.md#gotchas)),
+  shelf at 150 m (`benchmarks/pe_workshop_4c_25hz_couple07.txt`),
   and on the corrugation it is 1.13 dB above its two-way solution, where
   Kraken's coupled run lands at +2.83 dB at its automatic decomposition and
   +4.02 dB with the 209 profiles the quarter-wavelength criterion asks for
@@ -460,7 +481,7 @@ shows up as a failing test rather than a silently better number.
   sit between, at 0.1235 / 1.755 dB
   (`test_benchmarks_published.py::test_a_trapped_mode_sum_misses_the_bucker_continuous_spectrum`,
   `test_benchmarks_published.py::test_engines_reproduce_the_bucker_waveguide`;
-  [Kraken](kraken.md#gotchas)).
+  [Kraken](kraken.md#pitfalls)).
 
 ---
 

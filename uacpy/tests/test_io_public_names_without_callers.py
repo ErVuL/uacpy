@@ -1,46 +1,33 @@
-"""Public ``uacpy.io`` capabilities that nothing in the package calls.
+"""Public ``uacpy.io`` readers and writers that no uacpy model calls.
 
-READ THIS BEFORE PROPOSING ANY OF THESE NAMES FOR REMOVAL.
+``uacpy.io`` has one public reader per format, so the ASCII ``.moa`` parser
+and the elastic-component extraction are not names of their own:
+``read_modes`` reads a ``.moa`` and takes ``component=``.
 
-Eight public names here are kept on the maintainer's decision although
-nothing in the package calls them. ``uacpy.io`` has one public reader per
-format, so the ASCII ``.moa`` parser and the elastic-component extraction are
-not names of their own: ``read_modes`` reads a ``.moa`` and takes
-``component=``. Five of the eight — ``read_boundary_3d``, ``write_bty_3d``,
-``read_ssp_3d``, ``read_flp3d`` and ``write_field3dflp`` — are the BELLHOP3D
-and FIELD3D file layer. **They are deliberately retained for planned 3-D
-support and are not dead code.** They are unreachable from the 2-D public
-API *by design*: no uacpy model runs ``bellhop3d`` or ``field3d`` yet
-(Bellhop's RunType position 6 is hardwired to the 2-D blank and
-``Bellhop(dimension='3D')`` raises), so a call-graph sweep finds no
-caller and never will until 3-D is wired up. Zero callers is the expected
-state, not evidence of rot: they are the foundation the 3-D work starts
-from, and the 2-D entry points that refuse 3-D input name them in their own
-error messages as what a future implementer builds on.
+Five of the names — ``read_boundary_3d``, ``write_bty_3d``, ``read_ssp_3d``,
+``read_flp3d`` and ``write_field3dflp`` — are the BELLHOP3D and FIELD3D file
+layer, kept for planned 3-D support: no uacpy model runs ``bellhop3d`` or
+``field3d`` (Bellhop's RunType position 6 is the 2-D blank and
+``Bellhop(dimension='3D')`` raises), and the 2-D entry points that refuse 3-D
+input name them in their error messages.
 
-The other three names, and the two capabilities ``read_modes`` took over,
-are capability, not groundwork, and are usable today:
+The others are usable today:
 
 * ``read_shd_asc`` and ``read_tl_line`` read the ASCII variants of formats
   the package otherwise reads only in binary; the ASCII mode file ``.moa``
   reads through ``read_modes`` (one public reader per format family, which
   returns the ``Modes`` carrier for either file).
 * ``read_modes(component=)`` extracts one component of the
-  stress-displacement vector of an elastic-medium mode set — a regime with
-  little other support here.
-* ``write_reflection_coefficient`` closes a round-trip hole: the package
-  could read a ``.brc``/``.trc`` reflection table and not write one.
+  stress-displacement vector of an elastic-medium mode set.
+* ``write_reflection_coefficient`` writes the ``.brc``/``.trc`` reflection
+  table the package reads.
 
 The ``.moa`` parser and the component extraction are private
 (``_read_modes_asc_payload``, ``_get_component``) behind ``read_modes``;
 their tests below drive the parsers directly and ``read_modes`` end to end.
 
-Each test below either exercises the function on a fixture or asserts a
-property of the restoration that a re-deletion, or a revert to the
-pre-deletion code, would break. The behaviours pinned here that the
-pre-deletion versions got *wrong* are called out in the tests that pin them,
-so restoring the old body is caught as well as deleting the new one.
-"""
+Each test below exercises the function on a fixture, or asserts a property of
+it against the vendored source that reads or writes the same file."""
 
 import inspect
 import io
@@ -251,9 +238,9 @@ class TestThreeDSoundSpeedFile:
 
     def test_the_horizontal_axes_are_metres_and_the_depth_axis_is_too(
             self, tmp_path):
-        """``sspMod.f90:621-622`` scales x and y from km and leaves z alone.
-        The pre-deletion reader returned the raw km for x and y, against the
-        package's metres-unless-suffixed rule — the fix carried in here."""
+        """``sspMod.f90:621-622`` scales x and y from km and leaves z alone;
+        the reader returns x and y in metres, by the package's
+        metres-unless-suffixed rule."""
         ssp = read_ssp_3d(_write_lines(tmp_path / 'u.ssp', self.DECK))
         assert np.array_equal(ssp.x, [0.0, 1000.0])
         assert np.array_equal(ssp.y, [0.0, 2000.0])
@@ -366,11 +353,10 @@ class TestThreeDFieldParameterDeck:
 
     def test_element_node_indices_start_at_one(self, tmp_path):
         """``field3d.f90:207`` reads them into a Fortran array indexed from 1
-        and then does ``x( Node( 1, iElt ) )``. The pre-deletion writer
-        numbered from 0, addressing ``x(0)`` on the first row of triangles and
-        one past ``x(NNodes)`` on the last — the fix carried in here, and the
-        shipped deck ``tests/3DAtlantic/lant.flp`` numbers its 397 nodes
-        1..397."""
+        and then does ``x( Node( 1, iElt ) )``, so the writer numbers from 1:
+        numbered from 0 it would address ``x(0)`` on the first row of triangles
+        and one past ``x(NNodes)`` on the last. The shipped deck
+        ``tests/3DAtlantic/lant.flp`` numbers its 397 nodes 1..397."""
         deck = self._deck(tmp_path)
         assert deck.elements.shape == (12, 3)
         assert deck.elements.min() == 1
@@ -697,7 +683,6 @@ class TestAsciiModeFile:
         assert modes.depths.tolist() == [0.0, 50.0, 100.0]
         assert modes.frequencies.tolist() == [100.0]
         assert modes.metadata['title'] == 'KRAKEN PEKERIS'
-        assert 'bottom_halfspace' not in modes.metadata
 
     def test_read_modes_component_passes_acoustic_rows_through(self, tmp_path):
         """``component=`` selects inside an elastic block only; on an

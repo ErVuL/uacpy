@@ -1,11 +1,11 @@
 """Three readers that walked their data one record at a time now stride it.
 
-Each fix replaces a per-record loop (or a per-value list scan) with a bulk
-read, so every test here is an equivalence test: the same crafted file is read
-by the reader and by a reference implementation of the loop the fix removed,
-and the two arrays must agree bit for bit. The reference readers below are
-that removed code, kept verbatim so a future rewrite is measured against what
-the loop actually did rather than against a rounded expectation.
+Each reader makes a bulk read where a per-record loop (or a per-value list
+scan) would do, so every test here is an equivalence test: the same crafted
+file is read by the reader and by a reference implementation of the loop, and
+the two arrays must agree bit for bit. The reference readers below are those
+loops, so a rewrite is measured against what a record-by-record read does
+rather than against a rounded expectation.
 
 Two of the three had a trap the obvious bulk read walks into:
 

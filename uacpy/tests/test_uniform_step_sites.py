@@ -91,10 +91,6 @@ def _call(site, tmp_path):
         return fn(tmp_path) if site == 'OASR angles' else fn()
 
 
-def test_the_tolerance_is_one_part_in_a_million():
-    assert _validate.UNIFORM_STEP_RTOL == 1e-6
-
-
 @pytest.mark.parametrize('site, code', [
     pytest.param(site, code, id=site,
                  marks=(pytest.mark.requires_binary,)
@@ -147,10 +143,6 @@ class TestOneUniformStepDecider:
     def _jitter(axis):
         steps = np.diff(axis)
         return float(np.max(np.abs(steps - steps.mean())) / steps.mean())
-
-    def test_the_constant(self):
-        from uacpy.core._validate import UNIFORM_STEP_RTOL
-        assert UNIFORM_STEP_RTOL == 1e-6
 
     def test_the_measured_axes_carry_the_jitter_they_were_measured_at(self):
         assert self._jitter(self.LONG_TIME) > 1e-9

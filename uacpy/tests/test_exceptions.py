@@ -152,7 +152,7 @@ class TestWarningClasses:
                                              salinity=35.0, depth=10.0),
          'ValidityWarning'),
         (lambda: uacpy.Receiver(depths=[10.0]), 'FallbackWarning'),
-        (lambda: uacpy.sonar.albersheim_snr(pd=0.99, pf=1e-6),
+        (lambda: uacpy.sonar.albersheim_snr(pd=0.99, pfa=1e-6),
          'ValidityWarning'),
         (lambda: uacpy.comms.awgn(np.zeros(16), 10.0), 'ValidityWarning'),
         (lambda: uacpy.data.pelagic_lithology(100.0, 0.0),
@@ -292,22 +292,6 @@ class TestUnsupportedOperations:
         with pytest.raises(UnsupportedFeatureError,
                            match='does not support: ray path computation'):
             kraken.compute_rays(env, source, receiver)
-
-
-class TestFieldErrors:
-    """Result classes refuse operations that don't apply to their shape."""
-
-    def test_rays_has_no_sel(self):
-        from uacpy.core.results import Rays
-        r = Rays(rays=[], model='Bellhop')
-        with pytest.raises(AttributeError, match="has no attribute 'at'"):
-            r.at(range=1000, depth=50)
-
-    def test_rays_has_no_to_dB(self):
-        from uacpy.core.results import Rays
-        r = Rays(rays=[], model='Bellhop')
-        with pytest.raises(AttributeError, match="has no attribute 'to_dB'"):
-            r.to_dB()
 
 
 class TestErrorMessages:
@@ -776,9 +760,9 @@ class TestATransectReportsAnUnreadableCacheAsItself:
     ])
     def test_a_corrupt_cache_keeps_its_message_and_remediation(
             self, sediment_cache, csv, fragment):
-        """Asserting the *type* alone would pass against the bug — the wrong
-        diagnosis was a ``DataFetchError`` too. The message and the How-to-fix
-        line are the things that were destroyed, so they are what is pinned."""
+        """Asserting the *type* alone would not tell a wrong diagnosis from the
+        right one — both are a ``DataFetchError``. The message and the
+        How-to-fix line carry the diagnosis, so they are what is pinned."""
         sediment_cache(csv)
         with pytest.raises(
                 DataFetchError,
@@ -803,9 +787,9 @@ class TestATransectReportsAnUnreadableCacheAsItself:
 
     def test_an_uncovered_transect_keeps_the_coverage_diagnosis(
             self, sediment_cache):
-        """The other half of the split, and what stops the fix from being
-        "re-raise everything": with a readable cache holding one sample an
-        ocean away, no waypoint is covered and the transect says so."""
+        """The other half of the split, which a "re-raise everything" rule
+        would fail: with a readable cache holding one sample an ocean away, no
+        waypoint is covered and the transect says so."""
         sediment_cache('latitude,longitude,mean_phi\n-40.0,-30.0,5.5\n')
         with pytest.raises(
                 DataFetchError,
@@ -1071,8 +1055,8 @@ class TestOasesReadersRaiseTheirOwnErrorType:
 
 
 class TestTypedErrorsReplaceBareOnes:
-    """Cases that used to surface as a numpy/Python error naming none of the
-    arguments, or as a plausible-looking number."""
+    """Cases that would otherwise surface as a numpy/Python error naming none
+    of the arguments, or as a plausible-looking number."""
 
     def test_zero_energy_replica_raises_instead_of_returning_nan(self):
         with pytest.raises(ConfigurationError, match="energy"):

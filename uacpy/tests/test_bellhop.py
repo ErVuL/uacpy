@@ -175,14 +175,15 @@ class TestBellhopRunModes:
         return env, rcv
 
     @pytest.mark.requires_binary
-    @pytest.mark.parametrize('beam_type,written', [('G', False),
-                                                   ('S', True)])
+    @pytest.mark.parametrize('beam_type,written', [
+        ('hat', False), ('simple_gaussian', True)])
     def test_a_line_source_r0_column_is_nan_where_no_beam_loop_reaches_it(
             self, beam_type, written):
         """A line source's factor has no ``1/sqrt(r)``
         (``influence.f90:784``), so its ``r = 0`` column is a value exactly
-        when the beam type's receiver loop reaches it: ``'S'`` starts at
-        ``ir = 1`` (``:672``), ``'G'`` at the first receiver right of the
+        when the beam type's receiver loop reaches it: ``'simple_gaussian'``
+        starts at ``ir = 1`` (``:672``), ``'hat'`` at the first receiver right
+        of the
         ray start (``:419``) and never evaluates ``r = 0``."""
         env, rcv = self._origin_rig()
         field = Bellhop(verbose=False, beam_type=beam_type).run(
@@ -228,8 +229,8 @@ class TestBellhopRunModes:
 
     @pytest.mark.requires_binary
     @pytest.mark.parametrize('source_type,beam_type,announced', [
-        ('point', 'G', True), ('point', 'S', True),
-        ('line', 'G', True), ('line', 'S', False)])
+        ('point', 'hat', True), ('point', 'simple_gaussian', True),
+        ('line', 'hat', True), ('line', 'simple_gaussian', False)])
     def test_the_r0_notice_follows_whether_bellhop_writes_r0(
             self, source_type, beam_type, announced):
         env, rcv = self._origin_rig()
@@ -417,14 +418,15 @@ class TestBellhopRunModes:
         assert first == pytest.approx(3000.0 / 1500.0, abs=0.01)
 
     @pytest.mark.requires_binary
-    @pytest.mark.parametrize('grid_type,n_depth_blocks', [('R', 3), ('I', 1)])
+    @pytest.mark.parametrize('grid_type,n_depth_blocks',
+                             [('rectilinear', 3), ('irregular', 1)])
     def test_arrivals_honour_the_receiver_grid_type(self, setup_env,
                                                     setup_source, grid_type,
                                                     n_depth_blocks):
         """The ``.arr`` header reports the full ``Pos%NRz``
         (``ReadEnvironmentBell.f90:591``) but its body carries only
-        ``NRz_per_range`` depth blocks — ``Pos%NRz`` for ``'R'`` and 1 for
-        ``'I'`` (``bellhop.f90:202-206,329``, ``ArrMod.f90:101-102``). Nothing
+        ``NRz_per_range`` depth blocks — ``Pos%NRz`` for ``'rectilinear'`` and
+        1 for ``'irregular'`` (``bellhop.f90:202-206,329``, ``ArrMod.f90:101-102``). Nothing
         in the file distinguishes them, so the run has to tell the reader
         which it wrote; unpassed, an irregular run cannot be parsed at all."""
         receiver = Receiver(depths=[50.0, 100.0, 150.0],
@@ -466,12 +468,11 @@ class TestRunWithBounceConstructorPlumbing:
 
     @pytest.mark.parametrize('law', ['thorp', 'francois_garrison'])
     def test_bounce_sees_env_absorption(self, monkeypatch, law):
-        """A TopOpt(4) law (Thorp), which AT adds to the sediment media
-        BOUNCE tabulates, flows through Bellhop's BOUNCE route into the deck
-        the Bounce launch writes, with the knobs the call passed; a law the
-        water rows carry (Francois-Garrison on one frequency) does not —
-        a BOUNCE deck holds no water rows, and Bellhop's own deck applies
-        it."""
+        """No absorption law reaches the Bounce launch of Bellhop's BOUNCE
+        route, a TopOpt(4) law (Thorp) or one the water rows carry
+        (Francois-Garrison on one frequency): a BOUNCE deck omits the water
+        column, and Bellhop's own deck applies the law. The launch gets the
+        knobs the call passed."""
         from uacpy.models import bounce as bounce_mod
         from uacpy.core.absorption import FrancoisGarrison, Thorp
 
@@ -498,10 +499,7 @@ class TestRunWithBounceConstructorPlumbing:
                 env=env, source=source, receiver=receiver,
                 c_low=1450.0, c_high=20000.0, rmax=42000.0,
             )
-        if law == 'thorp':
-            assert isinstance(captured.get('absorption'), Thorp)
-        else:
-            assert captured['absorption'] is None
+        assert captured['absorption'] is None
         assert captured['knobs'] == (1450.0, 20000.0, 42000.0)
 
 
@@ -884,18 +882,38 @@ class TestConstructorValidation:
 
     def test_invalid_beam_type_raises(self):
         # Unknown letters silently map to geometric-hat in the Fortran reader.
-        with pytest.raises(ConfigurationError,
-                           match="is not a known beam type"):
+        with pytest.raises(ConfigurationError) as excinfo:
             Bellhop(beam_type='Q')
+        assert excinfo.value.code == 'choice.unknown'
 
-    @pytest.mark.parametrize('bt', ['B', 'R', 'C', 'g', 'G', 'S'])
+    @pytest.mark.parametrize('bt', [
+        'gaussian', 'cerveny_raycentered', 'cerveny', 'hat_raycentered', 'hat',
+        'simple_gaussian'])
     def test_valid_beam_types_ok(self, bt):
         assert Bellhop(beam_type=bt).beam_type == bt
 
     def test_invalid_grid_type_raises(self):
-        with pytest.raises(ConfigurationError,
-                           match=r"grid_type='Q'\) is not valid"):
+        with pytest.raises(ConfigurationError) as excinfo:
             Bellhop(grid_type='Q')
+        assert excinfo.value.code == 'choice.unknown'
+
+    @pytest.mark.parametrize('bad, fragment', [
+        ('cubic', 'not recognised'),
+        ('analytic', 'Munk'),
+    ])
+    def test_an_interp_ssp_outside_its_set_is_refused(self, bad, fragment):
+        """Accepted, it would pass the previews and stop only the deck
+        writer, inside ``run``. ``'analytic'`` names the reason: the AT
+        'A' profile is the Munk curve of ``misc/munk.f90``."""
+        with pytest.raises(ConfigurationError, match=fragment) as excinfo:
+            Bellhop(interp_ssp=bad)
+        assert excinfo.value.code == 'choice.unknown'
+        assert excinfo.value.parameter == 'interp_ssp'
+
+    @pytest.mark.parametrize('name', [
+        None, 'linear', 'n2linear', 'pchip', 'spline', 'quad', 'Spline'])
+    def test_every_interp_ssp_the_deck_writes_constructs(self, name):
+        assert Bellhop(interp_ssp=name).interp_ssp == name
 
     def test_launch_angles_wrong_length_raises(self):
         with pytest.raises(ConfigurationError,
@@ -1317,24 +1335,12 @@ class TestMeshDepthCoversBathymetry:
 class TestRayCenteredGaussianRejected:
     """``bellhop.f90:403`` — ``PickEpsilon`` calls ``ERROUT`` for ``'b'``, and
     ``bellhopcuda/src/runtype.hpp:54`` leaves ``'b'`` out of ``IsRayCen()`` so
-    the ports silently run the Cartesian beam instead."""
-
-    def test_constructor_rejects_b(self):
-        with pytest.raises(ConfigurationError, match="not implemented"):
-            Bellhop(beam_type='b')
-
-    def test_writer_rejects_b(self, tmp_path):
-        from uacpy.io.bellhop_writer import write_bellhop_env_file
-        with pytest.raises(ConfigurationError, match="not implemented"):
-            write_bellhop_env_file(
-                tmp_path / 'b.env',
-                Environment(bathymetry=100.0, ssp=1500.0),
-                Source(depths=25.0, frequencies=100.0),
-                Receiver(depths=50.0, ranges=1000.0), beam_type='b')
+    the ports silently run the Cartesian beam instead. No ``beam_type`` word
+    writes ``'b'``."""
 
     @pytest.mark.requires_binary
     def test_solver_aborts_on_b(self, tmp_path):
-        """Ground truth for the rejection: patch 'b' into an otherwise valid
+        """Ground truth for leaving 'b' out: patch it into an otherwise valid
         .env and watch the Fortran binary abort."""
         import subprocess
         from uacpy.io.bellhop_writer import write_bellhop_env_file
@@ -1343,7 +1349,8 @@ class TestRayCenteredGaussianRejected:
             path, Environment(bathymetry=100.0, ssp=1500.0),
             Source(depths=25.0, frequencies=100.0),
             Receiver(depths=np.array([50.0]),
-                     ranges=np.linspace(100.0, 2000.0, 5)), beam_type='B')
+                     ranges=np.linspace(100.0, 2000.0, 5)),
+            beam_type='gaussian')
         deck = path.read_text()
         assert deck.count("'CB ") == 1, deck
         path.write_text(deck.replace("'CB ", "'Cb "))
@@ -1356,32 +1363,37 @@ class TestRayCenteredGaussianRejected:
 
 
 class TestBeamShapeValidation:
-    """``component`` is ``P``/``V``/``H`` (``influence.f90:120-130``); an
+    """``component`` is ``'pressure'`` / ``'vertical'`` / ``'horizontal'``,
+    the deck's ``P``/``V``/``H`` (``influence.f90:120-130``), where an
     unknown letter falls through to pressure. An unknown ``beam_width_type``
     leaves ``epsilonOpt`` at zero (``bellhop.f90:372-390``). Both are silent,
-    so they are rejected up front. Which beam types honour a ``V``/``H``
-    component — only the ray-centred Cerveny one — is a separate contract,
-    tested by ``TestBellhopComponentIsRayCentredOnly`` in this file."""
+    so they are rejected up front. Which beam types honour a vertical or
+    horizontal component — only the ray-centred Cerveny one — is a separate
+    contract, tested by ``TestBellhopComponentIsRayCentredOnly`` in this
+    file."""
 
-    @pytest.mark.parametrize('component', ['P', 'V', 'H'])
+    @pytest.mark.parametrize('component',
+                             ['pressure', 'vertical', 'horizontal'])
     def test_valid_components_ok(self, component):
         with warnings.catch_warnings():
-            # 'C' reads no Component, so V/H warn that the letter is inert.
+            # 'cerveny' reads no Component, so the other two warn that the
+            # value is inert.
             warnings.simplefilter('ignore', UserWarning)
-            model = Bellhop(beam_type='C', component=component)
+            model = Bellhop(beam_type='cerveny', component=component)
         assert model.component == component
 
     def test_displacement_component_rejected(self):
-        with pytest.raises(ConfigurationError, match='component'):
-            Bellhop(beam_type='C', component='D')
+        with pytest.raises(ConfigurationError) as excinfo:
+            Bellhop(beam_type='cerveny', component='D')
+        assert excinfo.value.code == 'choice.unknown'
 
     def test_invalid_beam_width_type_rejected(self):
         with pytest.raises(ConfigurationError, match='beam_width_type'):
-            Bellhop(beam_type='C', beam_width_type='Q')
+            Bellhop(beam_type='cerveny', beam_width_type='Q')
 
     def test_invalid_beam_curvature_rejected(self):
         with pytest.raises(ConfigurationError, match='beam_curvature'):
-            Bellhop(beam_type='C', beam_curvature='Q')
+            Bellhop(beam_type='cerveny', beam_curvature='Q')
 
     def test_negative_n_beams_rejected(self):
         with pytest.raises(ConfigurationError, match='n_beams'):
@@ -1457,7 +1469,7 @@ class TestIrregularGridBroadband:
 
     def test_broadband_collapses_the_depth_axis(self):
         env, rcv = self._fixture()
-        result = Bellhop(verbose=False, grid_type='I').run(
+        result = Bellhop(verbose=False, grid_type='irregular').run(
             env, Source(depths=25.0, frequencies=[150.0, 200.0, 250.0]),
             rcv, RunMode.BROADBAND)
         assert list(result.coords) == ['range', 'frequency']
@@ -1467,7 +1479,7 @@ class TestIrregularGridBroadband:
 
     def test_rectilinear_broadband_keeps_its_depth_axis(self):
         env, rcv = self._fixture()
-        result = Bellhop(verbose=False, grid_type='R').run(
+        result = Bellhop(verbose=False, grid_type='rectilinear').run(
             env, Source(depths=25.0, frequencies=[150.0, 200.0, 250.0]),
             rcv, RunMode.BROADBAND)
         assert list(result.coords) == ['depth', 'range', 'frequency']
@@ -1475,7 +1487,7 @@ class TestIrregularGridBroadband:
 
     def test_time_series_collapses_the_depth_axis(self):
         env, rcv = self._fixture()
-        result = Bellhop(verbose=False, grid_type='I').run(
+        result = Bellhop(verbose=False, grid_type='irregular').run(
             env, Source(depths=25.0), rcv,
             RunMode.TIME_SERIES, source_waveform=np.hanning(64),
             sample_rate=8000.0)
@@ -1491,7 +1503,7 @@ class TestIrregularGridBroadband:
         rcv = Receiver(depths=[10.0, 20.0, 30.0], ranges=[100.0, 200.0])
         with pytest.raises(ConfigurationError,
                            match=r"sorts both lists.*monotone diagonal"):
-            Bellhop(verbose=False, grid_type='I', work_dir=tmp_path).run(
+            Bellhop(verbose=False, grid_type='irregular', work_dir=tmp_path).run(
                 env, src, rcv, RunMode.COHERENT_TL)
 
     def test_the_writer_refuses_a_mismatched_irregular_grid(self, tmp_path):
@@ -1503,7 +1515,7 @@ class TestIrregularGridBroadband:
             write_bellhop_env_file(
                 tmp_path / 'b.env', env, Source(depths=25.0, frequencies=200.0),
                 Receiver(depths=[50.0, 100.0, 150.0], ranges=[1000.0, 2000.0]),
-                grid_type='I')
+                grid_type='irregular')
 
 
 class TestBeamPatternMustSpanTheLaunchFan:
@@ -1538,7 +1550,7 @@ class TestBeamPatternMustSpanTheLaunchFan:
                        ranges=[50.0, 100.0, 200.0, 400.0, 800.0, 1600.0])
         src = Source(depths=25.0, frequencies=200.0,
                      beam_pattern=self._lobe(span_deg))
-        return Bellhop(beam_type='G', n_beams=501, launch_angles_deg=fan,
+        return Bellhop(beam_type='hat', n_beams=501, launch_angles_deg=fan,
                        backend='fortran').compute_field(self._env(), src, rcv)
 
     def test_a_pattern_narrower_than_the_fan_is_refused(self):
@@ -1576,13 +1588,13 @@ class TestBeamPatternMustSpanTheLaunchFan:
 
 class TestBeamTypeCapabilities:
     """``Bellhop/influence.f90`` implements a different set of ``RunType(1:1)``
-    letters per influence routine, and uacpy used to write any pairing. The
-    unsupported ones are not merely unsupported: the arrivals/eigenray pairs
-    write ``U( iz, ir )`` into the ``U(1,1)`` dummy ``bellhop.f90:216``
-    allocated for them (glibc aborts, exit -6), and ``beam_type='S'`` with an
+    letters per influence routine, so uacpy gates the pairing. The unsupported
+    ones are not merely unsupported: the arrivals/eigenray pairs write ``U( iz,
+    ir )`` into the ``U(1,1)`` dummy ``bellhop.f90:216`` allocated for them
+    (glibc aborts, exit -6), and ``beam_type='simple_gaussian'`` with an
     incoherent run returns a field that was measured 70 % NaN. The C++/CUDA
-    ports implemented some of the missing branches, so an ungated pair made the
-    *answer* depend on which binaries ``install.sh`` built."""
+    ports implement some of the missing branches, so an ungated pair would make
+    the *answer* depend on which binaries ``install.sh`` built."""
 
     @staticmethod
     def _fixture():
@@ -1592,13 +1604,17 @@ class TestBeamTypeCapabilities:
 
     # (beam_type, run_mode) pairs whose influence routine has no such branch.
     _UNSUPPORTED = [
-        ('S', RunMode.INCOHERENT_TL), ('S', RunMode.SEMICOHERENT_TL),
-        ('S', RunMode.ARRIVALS), ('S', RunMode.BROADBAND),
-        ('S', RunMode.TIME_SERIES),
-        ('C', RunMode.EIGENRAYS), ('C', RunMode.ARRIVALS),
-        ('C', RunMode.BROADBAND), ('C', RunMode.TIME_SERIES),
-        ('R', RunMode.EIGENRAYS), ('R', RunMode.ARRIVALS),
-        ('R', RunMode.BROADBAND), ('R', RunMode.TIME_SERIES),
+        ('simple_gaussian', RunMode.INCOHERENT_TL),
+        ('simple_gaussian', RunMode.SEMICOHERENT_TL),
+        ('simple_gaussian', RunMode.ARRIVALS),
+        ('simple_gaussian', RunMode.BROADBAND),
+        ('simple_gaussian', RunMode.TIME_SERIES),
+        ('cerveny', RunMode.EIGENRAYS), ('cerveny', RunMode.ARRIVALS),
+        ('cerveny', RunMode.BROADBAND), ('cerveny', RunMode.TIME_SERIES),
+        ('cerveny_raycentered', RunMode.EIGENRAYS),
+        ('cerveny_raycentered', RunMode.ARRIVALS),
+        ('cerveny_raycentered', RunMode.BROADBAND),
+        ('cerveny_raycentered', RunMode.TIME_SERIES),
     ]
 
     @pytest.mark.parametrize('beam_type,run_mode', _UNSUPPORTED)
@@ -1612,7 +1628,9 @@ class TestBeamTypeCapabilities:
             Bellhop(verbose=False, beam_type=beam_type).run(
                 env, src, rcv, run_mode, **kw)
 
-    @pytest.mark.parametrize('beam_type', ['G', 'B', 'g', 'S', 'C', 'R'])
+    @pytest.mark.parametrize('beam_type', [
+        'hat', 'gaussian', 'hat_raycentered', 'simple_gaussian', 'cerveny',
+        'cerveny_raycentered'])
     def test_rays_is_safe_for_every_beam_type(self, beam_type):
         """``bellhop.f90:288`` writes the trajectory and returns before the
         influence dispatch, so no routine is entered at all."""
@@ -1621,9 +1639,10 @@ class TestBeamTypeCapabilities:
             env, src, rcv, RunMode.RAYS)
         assert isinstance(result, Rays)
 
-    @pytest.mark.parametrize('beam_type', ['G', 'B', 'g'])
+    @pytest.mark.parametrize('beam_type', ['hat', 'gaussian', 'hat_raycentered'])
     def test_incoherent_runs_where_the_branch_exists(self, beam_type):
-        """The geometric beams implement ``'I'``; so do both Cerveny
+        """The geometric beams implement ``'I'`` (incoherent); so do both
+        Cerveny
         routines (``influence.f90:137-140`` and :279-283), but their level
         falls with the beam count, so those pairs are refused (see
         ``TestCervenyBeamsRefuseTheMagnitudeSumModes``)."""
@@ -1636,7 +1655,7 @@ class TestBeamTypeCapabilities:
         """``InfluenceSGB`` has a ``'E'`` branch and a coherent ``CASE
         DEFAULT``; the gate must not take those away."""
         env, src, rcv = self._fixture()
-        model = Bellhop(verbose=False, beam_type='S')
+        model = Bellhop(verbose=False, beam_type='simple_gaussian')
         assert isinstance(model.run(env, src, rcv, RunMode.COHERENT_TL), Field)
         assert isinstance(model.run(env, src, rcv, RunMode.EIGENRAYS), Rays)
 
@@ -1676,7 +1695,9 @@ class TestReceiverGridMatchesTheBeamType:
         return (Environment(name='grid', bathymetry=100.0, ssp=1500.0),
                 Source(depths=25.0, frequencies=200.0))
 
-    @pytest.mark.parametrize('beam_type', ['g', 'S', 'C', 'R'])
+    @pytest.mark.parametrize('beam_type', [
+        'hat_raycentered', 'simple_gaussian', 'cerveny',
+        'cerveny_raycentered'])
     def test_irregular_grid_is_refused(self, beam_type):
         """``bellhop.f90:202-204`` pins ``NRz_per_range`` to 1 for
         ``RunType(5:5)=='I'`` and only ``InfluenceGeoHatCart`` (:461-465) and
@@ -1686,19 +1707,22 @@ class TestReceiverGridMatchesTheBeamType:
         rcv = Receiver(depths=[10.0, 30.0, 50.0, 70.0],
                        ranges=[500.0, 1400.0, 2300.0, 3200.0])
         with pytest.raises(ConfigurationError, match='NRz_per_range'):
-            Bellhop(verbose=False, beam_type=beam_type, grid_type='I').run(
+            Bellhop(verbose=False, beam_type=beam_type,
+                    grid_type='irregular').run(
                 env, src, rcv, RunMode.COHERENT_TL)
 
-    @pytest.mark.parametrize('beam_type', ['G', 'B'])
+    @pytest.mark.parametrize('beam_type', ['hat', 'gaussian'])
     def test_irregular_grid_is_allowed_where_implemented(self, beam_type):
         env, src = self._env_src()
         rcv = Receiver(depths=[10.0, 30.0, 50.0, 70.0],
                        ranges=[500.0, 1400.0, 2300.0, 3200.0])
         result = Bellhop(verbose=False, beam_type=beam_type,
-                         grid_type='I').run(env, src, rcv, RunMode.COHERENT_TL)
+                         grid_type='irregular').run(env, src, rcv,
+                                                    RunMode.COHERENT_TL)
         assert np.asarray(result.dB).shape == (4,)
 
-    @pytest.mark.parametrize('beam_type', ['g', 'C', 'R'])
+    @pytest.mark.parametrize('beam_type', [
+        'hat_raycentered', 'cerveny', 'cerveny_raycentered'])
     def test_non_uniform_ranges_are_refused(self, beam_type):
         """These form the range index as
         ``INT( ( r - Pos%Rr(1) ) / Pos%Delta_r ) + 1`` (``influence.f90:92``,
@@ -1711,11 +1735,12 @@ class TestReceiverGridMatchesTheBeamType:
             Bellhop(verbose=False, beam_type=beam_type).run(
                 env, src, rcv, RunMode.COHERENT_TL)
 
-    @pytest.mark.parametrize('beam_type', ['G', 'B', 'S'])
+    @pytest.mark.parametrize('beam_type', ['hat', 'gaussian', 'simple_gaussian'])
     def test_arbitrary_range_spacing_is_allowed_where_implemented(self,
                                                                  beam_type):
         """``doc/bellhop.htm``'s list is wrong twice: it includes
-        ``CervenyRayCen`` and omits ``S``. ``InfluenceSGB`` (:683) compares
+        ``CervenyRayCen`` and omits ``S`` (``'simple_gaussian'``).
+        ``InfluenceSGB`` (:683) compares
         ``rB > Pos%Rr( ir )`` directly and never touches ``Delta_r``."""
         env, src = self._env_src()
         rcv = Receiver(depths=50.0,
@@ -1724,7 +1749,8 @@ class TestReceiverGridMatchesTheBeamType:
             env, src, rcv, RunMode.COHERENT_TL)
         assert np.isfinite(np.asarray(result.dB)).all()
 
-    @pytest.mark.parametrize('beam_type', ['g', 'C', 'R'])
+    @pytest.mark.parametrize('beam_type', [
+        'hat_raycentered', 'cerveny', 'cerveny_raycentered'])
     def test_uniform_ranges_accepted(self, beam_type):
         env, src = self._env_src()
         rcv = Receiver(depths=50.0, ranges=np.linspace(500.0, 5000.0, 10))
@@ -2014,18 +2040,20 @@ class TestSourceMustBeInsideTheMedium:
 
 
 class TestSingleReceiverRangeBeamTypes:
-    """``g``/``C``/``R`` clamp the receiver index to ``Pos%NRr``
+    """``'hat_raycentered'`` / ``'cerveny'`` / ``'cerveny_raycentered'``
+    clamp the receiver index to ``Pos%NRr``
     (``influence.f90:339,351``), so with one range ``irA == irB`` at every
     step and ``:354`` skips the whole ray — the run exits 0 with a field of
     exact zeros (a loss of +inf, no energy), zero eigenrays and zero
-    arrivals. ``G``/``B`` walk the index with a
+    arrivals. ``'hat'`` / ``'gaussian'`` walk the index with a
     bracket test and are unaffected."""
 
     @staticmethod
     def _env():
         return make_pekeris(sound_speed=1600.0)
 
-    @pytest.mark.parametrize('beam_type', ['g', 'C', 'R'])
+    @pytest.mark.parametrize('beam_type', [
+        'hat_raycentered', 'cerveny', 'cerveny_raycentered'])
     def test_single_range_is_refused(self, beam_type):
         with pytest.raises(ConfigurationError, match='single receiver range'):
             Bellhop(beam_type=beam_type).run(
@@ -2033,7 +2061,7 @@ class TestSingleReceiverRangeBeamTypes:
                 Receiver(depths=[50.0], ranges=[1000.0]),
                 run_mode=RunMode.COHERENT_TL)
 
-    @pytest.mark.parametrize('beam_type', ['G', 'B'])
+    @pytest.mark.parametrize('beam_type', ['hat', 'gaussian'])
     def test_bracket_testing_beam_types_accept_one_range(self, beam_type):
         # The discriminating counterpart: these index by bracket, not by
         # division, so one range is legitimate for them.
@@ -2043,7 +2071,8 @@ class TestSingleReceiverRangeBeamTypes:
             run_mode=RunMode.COHERENT_TL).dB)
         assert np.all(np.isfinite(tl))
 
-    @pytest.mark.parametrize('beam_type', ['g', 'C', 'R'])
+    @pytest.mark.parametrize('beam_type', [
+        'hat_raycentered', 'cerveny', 'cerveny_raycentered'])
     def test_several_equally_spaced_ranges_work(self, beam_type):
         tl = np.squeeze(Bellhop(beam_type=beam_type).run(
             self._env(), Source(depths=25.0, frequencies=200.0),
@@ -2086,13 +2115,12 @@ class TestSolverWarningsReachTheCaller:
 class TestSubSeafloorReceiversAreMasked:
     """BELLHOP clamps a receiver below the bottom boundary onto it
     (``misc/SourceReceiverPositions.f90:136-139``): the ``.shd`` then carries
-    the clamped depth axis with the boundary row repeated, so uacpy used to
-    return a constant TL plateau under the requested depths. The wrapper now
+    the clamped depth axis with the boundary row repeated, which read as it is
+    would be a constant TL plateau under the requested depths. The wrapper
     restores the requested depth axis and NaNs every cell below the local
     seafloor — the same below-domain convention as Scooter, SPARC and RAM.
-    Kraken and the OASES models still return their physical transmitted
-    field; this mask is Bellhop's, whose ray tracer evaluates nothing in the
-    sediment."""
+    Kraken and the OASES models return their physical transmitted field; this
+    mask is Bellhop's, whose ray tracer evaluates nothing in the sediment."""
 
     @staticmethod
     def _run(depths):
@@ -2127,7 +2155,8 @@ class TestBroadbandEmptyCellsAndTheOrigin:
     """A cell whose arrival list is empty is Bellhop's empty sum: ``H = 0``
     and a silent trace, its TL ``+inf`` (no energy), as COHERENT_TL
     reports a cell no beam reached. Only ``r = 0`` is NaN: the beam types
-    that record arrivals ('G', 'B', 'g') never evaluate it
+    that record arrivals ('hat', 'gaussian', 'hat_raycentered') never
+    evaluate it
     (``influence.f90:373, :419, :528``)."""
 
     def test_an_empty_arrival_list_is_the_empty_sum(self):
@@ -2236,10 +2265,10 @@ class TestBroadbandEmptyCellsAndTheOrigin:
 
 class TestBroadbandRestoresRequestedDepthAxis:
     """BELLHOP clamps a below-bottom receiver onto the boundary
-    (misc/SourceReceiverPositions.f90:136-139); the broadband routes used to
-    return the clamped axis with the boundary field relabelled as the asked
-    depth. The requested axis is restored with NaN there, matching run()'s
-    TL-mode masking."""
+    (misc/SourceReceiverPositions.f90:136-139). On the broadband routes too the
+    requested axis is restored with NaN there, matching run()'s TL-mode
+    masking, not returned as the clamped axis with the boundary field
+    relabelled as the asked depth."""
 
     @staticmethod
     def _rig():
@@ -2379,7 +2408,7 @@ class TestTLModeRelationships:
 
 class TestBeamShiftRunTypePosition7:
     """``beam_shift=True`` writes 'S' into RunType position 7
-    (reference/models/bellhop.md §Gotchas "displacement but `beam_shift`");
+    (reference/models/bellhop.md §Pitfalls "only with `beam_shift=True`");
     ``ReadEnvironmentBell.f90:159`` copies that
     position into ``Beam%Type(4:4)``, which is what enables the
     beam-displacement correction on boundary reflections. Deck-token test —
@@ -2409,20 +2438,21 @@ class TestBeamShiftRunTypePosition7:
 
 
 class TestCervenyKnobsOnNonCervenyBeams:
-    """The Cerveny beam knobs exist in the deck only for ``beam_type`` 'C' /
-    'R' (``ReadEnvironmentBell.f90`` reads the two extra lines for those
+    """The Cerveny beam knobs exist in the deck only for ``beam_type``
+    'cerveny' / 'cerveny_raycentered' (``ReadEnvironmentBell.f90`` reads the
+    two extra lines for those
     alone). On any other beam type a non-default knob warns at construction
     (the ``Bellhop`` docstring, the Cerveny knobs) and the writer
     emits no Cerveny rows at all."""
 
     def test_non_cerveny_beam_warns_on_a_set_knob(self):
         with pytest.warns(UserWarning, match='Cerveny'):
-            Bellhop(beam_type='B', beam_width_type='M')
+            Bellhop(beam_type='gaussian', beam_width_type='M')
 
     def test_cerveny_beam_accepts_the_knob_silently(self):
         with warnings.catch_warnings():
             warnings.simplefilter('error', UserWarning)
-            model = Bellhop(beam_type='C', beam_width_type='M')
+            model = Bellhop(beam_type='cerveny', beam_width_type='M')
         assert model.beam_width_type == 'M'
 
     def test_deck_omits_the_cerveny_rows_for_non_cerveny_beams(self, tmp_path):
@@ -2431,8 +2461,8 @@ class TestCervenyKnobsOnNonCervenyBeams:
                   Source(depths=25.0, frequencies=100.0),
                   Receiver(depths=np.array([50.0]),
                            ranges=np.linspace(100.0, 2000.0, 5)))
-        for beam_type, path in (('C', tmp_path / 'cerveny.env'),
-                                ('G', tmp_path / 'hat.env')):
+        for beam_type, path in (('cerveny', tmp_path / 'cerveny.env'),
+                                ('hat', tmp_path / 'hat.env')):
             write_bellhop_env_file(path, *common, beam_type=beam_type,
                                    beam_width_type='M', beam_curvature='D')
         # The first Cerveny row opens with the quoted width+curvature pair.
@@ -2447,23 +2477,23 @@ class TestCervenyKnobsOnNonCervenyBeams:
         refused."""
         with pytest.raises(ConfigurationError,
                            match=f'Bellhop: {knob} must be an integer'):
-            Bellhop(beam_type='C', **{knob: value})
+            Bellhop(beam_type='cerveny', **{knob: value})
 
     @pytest.mark.parametrize('knob', ['n_image', 'ib_win'])
     def test_a_whole_count_is_kept_as_an_int(self, knob):
-        model = Bellhop(beam_type='C', **{knob: np.int64(0)})
+        model = Bellhop(beam_type='cerveny', **{knob: np.int64(0)})
         assert getattr(model, knob) == 0
         assert type(getattr(model, knob)) is int
 
 
 class TestAGaussianBeamBandWarnsPastHalfOfFc:
-    """reference/models/bellhop.md §Gotchas "bins do not": a
-    Gaussian beam (``'B'``) takes its width from the one trace at fc, so its
-    bins drift away from fc (measured +1.41 /
+    """reference/models/bellhop.md §Pitfalls "bins do not": a
+    Gaussian beam (``'gaussian'``) takes its width from the one trace at fc,
+    so its bins drift away from fc (measured +1.41 /
     -0.88 dB of mean energy at +/-50 % on a 30 m sand guide); the hat beams
-    of the default ``'G'`` carry no frequency in their width and match a
-    trace at each frequency to 0.05 dB at +/-95 %. So only a ``'B'`` band
-    reaching past 50 % of fc warns, at run time, whichever way the band was
+    of the default ``'hat'`` carry no frequency in their width and match a
+    trace at each frequency to 0.05 dB at +/-95 %. So only a ``'gaussian'``
+    band reaching past 50 % of fc warns, at run time, whichever way the band was
     given; a band at 50 % exactly stays silent."""
 
     @staticmethod
@@ -2475,23 +2505,26 @@ class TestAGaussianBeamBandWarnsPastHalfOfFc:
                                          model_name='Bellhop')
 
     @pytest.mark.parametrize('beam_type, band, warns', [
-        ('B', (499.0, 1000.0), True), ('B', (1000.0, 1501.0), True),
-        ('B', (500.0, 1500.0), False), ('G', (50.0, 1950.0), False)])
+        ('gaussian', (499.0, 1000.0), True),
+        ('gaussian', (1000.0, 1501.0), True),
+        ('gaussian', (500.0, 1500.0), False),
+        ('hat', (50.0, 1950.0), False)])
     def test_only_a_gaussian_band_past_half_of_fc_is_named(
             self, beam_type, band, warns):
         text = self._notice(beam_type, np.array(band))
         assert (text is not None) is warns
         if warns:
-            assert "beam_type='B'" in text and '+1.41' in text
+            assert "beam_type='gaussian'" in text and '+1.41' in text
 
     def test_a_time_series_band_is_held_to_the_same_rule(self):
-        assert self._notice('B', np.array([400.0, 1600.0]),
+        assert self._notice('gaussian', np.array([400.0, 1600.0]),
                             mode=RunMode.TIME_SERIES) is not None
-        assert self._notice('B', np.array([400.0, 1600.0]),
+        assert self._notice('gaussian', np.array([400.0, 1600.0]),
                             mode=RunMode.COHERENT_TL) is None
 
     @pytest.mark.requires_binary
-    @pytest.mark.parametrize('beam_type, warns', [('B', True), ('G', False)])
+    @pytest.mark.parametrize('beam_type, warns',
+                             [('gaussian', True), ('hat', False)])
     def test_a_run_over_a_wide_band_says_it_for_gaussian_beams_only(
             self, beam_type, warns):
         env = uacpy.Environment(bathymetry=30.0, ssp=1500.0, bottom='sand')
@@ -2636,23 +2669,23 @@ class TestBackendAutoSelectionPriority:
 @pytest.mark.requires_binary
 def test_gaussian_beams_picket_the_arrivals_and_hat_beams_do_not():
     """reference/models/bellhop.md §Example "resolved into a picket":
-    with ``beam_type='B'`` every physical path
+    with ``beam_type='gaussian'`` every physical path
     resolves into a picket of neighbouring beams inside the beam window
-    (2639 entries against 61 in the doc's 4000-beam example), while 'G'
+    (2639 entries against 61 in the doc's 4000-beam example), while 'hat'
     returns one arrival per path — which is why the user guide prescribes
-    'G' for arrivals. Pinned as a count ratio so the fan size stays free."""
+    'hat' for arrivals. Pinned as a count ratio so the fan size stays free."""
     env = Environment(name='picket', bathymetry=100.0, ssp=1500.0)
     src = Source(depths=25.0, frequencies=200.0)
     rcv = Receiver(depths=[60.0], ranges=[3000.0])
     counts = {}
-    for beam_type in ('B', 'G'):
+    for beam_type in ('gaussian', 'hat'):
         arr = Bellhop(verbose=False, beam_type=beam_type, n_beams=800,
                       launch_angles_deg=(-45.0, 45.0)).run(env, src, rcv,
                                                run_mode=RunMode.ARRIVALS)
         counts[beam_type] = int(arr.by_receiver[0][0][0]['n_arrivals'])
-    assert counts['G'] >= 1
-    assert counts['B'] > 2 * counts['G'], (
-        f"'B' should picket each path across the beam window: {counts}")
+    assert counts['hat'] >= 1
+    assert counts['gaussian'] > 2 * counts['hat'], (
+        f"'gaussian' should picket each path across the beam window: {counts}")
 
 
 class TestBellhopStatesNoRayValidityThreshold:
@@ -2843,40 +2876,43 @@ class TestBellhopConstructorGuards:
 
 class TestBellhopComponentIsRayCentredOnly:
     """``Beam%Component`` has one use site in the solver: ``influence.f90:120``
-    inside ``InfluenceCervenyRayCen`` (``beam_type='R'``).
-    ``InfluenceCervenyCart`` (``'C'``) never reads it, while the writer still
-    emits the letter and the .prt echoes it back. Where it *is* honoured the
+    inside ``InfluenceCervenyRayCen`` (``beam_type='cerveny_raycentered'``).
+    ``InfluenceCervenyCart`` (``'cerveny'``) never reads it, while the writer
+    still emits the letter and the .prt echoes it back. Where it *is* honoured the
     .shd holds the vertical or horizontal component of the pressure gradient
     (Pa/m), assembled beam by beam from each ray's derivatives, which is
     neither a pressure nor a Field's radial or vertical particle velocity."""
 
-    @pytest.mark.parametrize('beam_type', ['C', 'G', 'B'])
-    @pytest.mark.parametrize('component', ['V', 'H'])
+    @pytest.mark.parametrize('beam_type', ['cerveny', 'hat', 'gaussian'])
+    @pytest.mark.parametrize('component', ['vertical', 'horizontal'])
     def test_an_inert_component_letter_warns(self, beam_type, component):
         with pytest.warns(UserWarning, match='ignored for beam_type'):
             Bellhop(beam_type=beam_type, component=component, verbose=False)
 
-    @pytest.mark.parametrize('component', ['V', 'H'])
+    @pytest.mark.parametrize('component', ['vertical', 'horizontal'])
     def test_a_honoured_velocity_component_is_refused(self, component):
         with pytest.raises(UnsupportedFeatureError,
                            match='component of the pressure gradient') as excinfo:
-            Bellhop(beam_type='R', component=component, verbose=False)
+            Bellhop(beam_type='cerveny_raycentered', component=component,
+                    verbose=False)
         assert excinfo.value.code == 'feature.unsupported'
         assert 'Field.particle_velocity(env)' in str(excinfo.value)
 
-    @pytest.mark.parametrize('beam_type', ['C', 'R', 'G'])
+    @pytest.mark.parametrize('beam_type',
+                             ['cerveny', 'cerveny_raycentered', 'hat'])
     def test_pressure_is_silent_everywhere(self, beam_type):
         with recorded_warnings() as caught:
-            Bellhop(beam_type=beam_type, component='P', verbose=False)
+            Bellhop(beam_type=beam_type, component='pressure', verbose=False)
         assert not [w for w in caught if 'component' in str(w.message)]
 
     def test_an_inert_component_is_said_by_the_constructor_alone(self):
-        """The constructor says the letter is ignored; the run hands the
+        """The constructor says the value is ignored; the run hands the
         deck writer no component off the Cerveny beams, so its own
         unused-knob warning does not repeat it."""
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            model = Bellhop(beam_type='G', component='V', verbose=False)
+            model = Bellhop(beam_type='hat', component='vertical',
+                            verbose=False)
         with recorded_warnings() as caught:
             model.run(make_pekeris(), Source(depths=50.0, frequencies=100.0),
                       Receiver(depths=[30.0], ranges=[1000.0]))
@@ -3161,16 +3197,15 @@ class TestBellhopReportsAFanThatCannotReachAReceiver:
 class TestFanMissReportEqualsTheDenseAngleGrid:
     """The report carries three numbers, and only the first is extremal.
 
-    The guard no longer materialises ``degrees(arctan2(zr - zs, rr))`` over the
-    whole (source depth, receiver depth, range) grid — 1.5 GiB at
-    20 x 500 x 10000. The four corner angles bound that grid exactly, so they
-    decide WHETHER anything is outside; they do not decide HOW MANY pairs are
-    (a count is not an extremal quantity) nor WHICH angle is steepest among the
-    misses (a corner only when the fan spans the horizontal). A fan that
-    excludes zero, which ``launch_angles_deg=(17, 74)`` is and ``Bellhop.__init__``
+    The guard does not materialise ``degrees(arctan2(zr - zs, rr))`` over the
+    whole (source depth, receiver depth, range) grid — 1.5 GiB at 20 x 500 x
+    10000. The four corner angles bound that grid exactly, so they decide
+    WHETHER anything is outside; they do not decide HOW MANY pairs are (a count
+    is not an extremal quantity) nor WHICH angle is steepest among the misses
+    (a corner only when the fan spans the horizontal). A fan that excludes
+    zero, which ``launch_angles_deg=(17, 74)`` is and ``Bellhop.__init__``
     accepts, is where a corner-only shortcut names the wrong angle, so it is
-    the case pinned hardest here.
-    """
+    the case pinned hardest here."""
 
     @staticmethod
     def _dense(zs, zr, rr, lo, hi):
@@ -3326,8 +3361,8 @@ class TestTheDefaultBroadbandGridReportsWhatItFolds:
 @pytest.mark.requires_binary
 class TestRayCentredBeamsFillEveryRequestedRangeColumn:
     """influence.f90 clamps the range index to 1 and steps from irA + 1 for
-    'C', 'R' and 'g' ('C' also returns before the last range), so without help
-    the first (and last) requested column comes back NaN with no notice. The
+    'cerveny', 'cerveny_raycentered' and 'hat_raycentered' ('cerveny' also
+    returns before the last range), so without help the first (and last) requested column comes back NaN with no notice. The
     wrapper writes one extra range at each end and trims them off."""
 
     def _run(self, beam_type, ranges, **kw):
@@ -3338,7 +3373,8 @@ class TestRayCentredBeamsFillEveryRequestedRangeColumn:
                        **kw).run(env, source, receiver,
                                  run_mode=RunMode.COHERENT_TL)
 
-    @pytest.mark.parametrize('beam_type', ['C', 'R', 'g'])
+    @pytest.mark.parametrize('beam_type', [
+        'cerveny', 'cerveny_raycentered', 'hat_raycentered'])
     def test_first_and_last_columns_are_finite(self, beam_type):
         ranges = np.linspace(400.0, 1200.0, 5)
         field = self._run(beam_type, ranges)
@@ -3353,19 +3389,24 @@ class TestRayCentredBeamsFillEveryRequestedRangeColumn:
         # One ray box for both: the default (a factor on the farthest
         # receiver) differs between the two axes, and a ray-centred beam's
         # last column reads ray points past it.
-        a = np.asarray(self._run('R', ranges, r_box=1500.0).data)
-        b = np.asarray(self._run('R', np.linspace(200.0, 1400.0, 7),
+        a = np.asarray(self._run('cerveny_raycentered', ranges,
+                                 r_box=1500.0).data)
+        b = np.asarray(self._run('cerveny_raycentered',
+                                 np.linspace(200.0, 1400.0, 7),
                                  r_box=1500.0).data)
         np.testing.assert_allclose(a, b[:, 1:-1], rtol=1e-5, atol=1e-9)
 
     def test_a_first_range_within_one_step_of_the_source_is_declared(self):
-        msgs = warning_messages(lambda: self._run('R', np.linspace(100.0, 500.0, 5)),
-                         "never fills the first receiver-range column")
+        msgs = warning_messages(
+            lambda: self._run('cerveny_raycentered',
+                              np.linspace(100.0, 500.0, 5)),
+            "never fills the first receiver-range column")
         assert len(msgs) == 1, msgs
         assert 'the 100 m column comes back NaN' in msgs[0], msgs[0]
 
     @pytest.mark.parametrize('beam_type, first_nan', [
-        ('C', True), ('R', True), ('g', True), ('G', False), ('B', False)])
+        ('cerveny', True), ('cerveny_raycentered', True),
+        ('hat_raycentered', True), ('hat', False), ('gaussian', False)])
     def test_an_unpadded_first_column_is_nan_where_bellhop_never_evaluates(
             self, beam_type, first_nan):
         """100 m with a 100 m step cannot be padded ahead of: the ray-centred
@@ -3381,11 +3422,12 @@ class TestRayCentredBeamsFillEveryRequestedRangeColumn:
 
     @pytest.mark.parametrize('mode', [RunMode.BROADBAND, RunMode.TIME_SERIES])
     @pytest.mark.parametrize('beam_type, first_range, first_nan', [
-        ('g', 100.0, True), ('g', 400.0, False), ('G', 100.0, False)])
+        ('hat_raycentered', 100.0, True), ('hat_raycentered', 400.0, False),
+        ('hat', 100.0, False)])
     def test_a_synthesised_result_follows_the_same_rule(
             self, mode, beam_type, first_range, first_nan):
-        """BROADBAND and TIME_SERIES are built from the ARRIVALS run ('g' is
-        the ray-centred beam with an arrivals branch), whose unevaluated
+        """BROADBAND and TIME_SERIES are built from the ARRIVALS run
+        ('hat_raycentered' is the ray-centred beam with an arrivals branch), whose unevaluated
         first column holds no arrivals: it is NaN, not H = 0, on the
         unpadded route only."""
         env = uacpy.Environment(name='pad', bathymetry=100.0, ssp=1500.0)
@@ -3410,7 +3452,7 @@ class TestRayCentredBeamsFillEveryRequestedRangeColumn:
     def test_an_arrivals_run_says_the_column_holds_no_arrivals(self):
         env = uacpy.Environment(name='pad', bathymetry=100.0, ssp=1500.0)
         msgs = warning_messages(
-            lambda: Bellhop(verbose=False, beam_type='g', n_beams=200).run(
+            lambda: Bellhop(verbose=False, beam_type='hat_raycentered', n_beams=200).run(
                 env, Source(depths=50.0, frequencies=200.0),
                 Receiver(depths=[30.0, 60.0],
                          ranges=np.linspace(100.0, 500.0, 5)),
@@ -3446,30 +3488,31 @@ class TestEigenraysDeclareWhatTheirBeamTypeCannotDeliver:
                            n_beams=300).run(env, source, receiver,
                                             run_mode=RunMode.EIGENRAYS)
 
-    # --- 'g' skips the first receiver-range column -----------------------
+    # --- 'hat_raycentered' skips the first receiver-range column ---------
 
     def test_the_ray_centred_beam_says_it_returns_no_rays_at_the_first_range(self):
         env, source, receiver = self._rig()
         msgs = warning_messages(
-            lambda: Bellhop(verbose=False, beam_type='g', n_beams=300).run(
+            lambda: Bellhop(verbose=False, beam_type='hat_raycentered',
+                            n_beams=300).run(
                 env, source, receiver, run_mode=RunMode.EIGENRAYS),
             "no rays at receiver.ranges[0]")
         assert len(msgs) == 1, msgs
         # The remedy has to be in the message, not just the diagnosis.
-        assert "beam_type='G'" in msgs[0], msgs[0]
+        assert "beam_type='hat'" in msgs[0], msgs[0]
 
     def test_that_warning_describes_a_real_hole(self):
-        # The claim the warning makes, measured: 'g' returns nothing at the
-        # first range where 'G' returns a full set. If the Fortran ever
+        # The claim the warning makes, measured: 'hat_raycentered' returns
+        # nothing at the first range where 'hat' returns a full set. If the Fortran ever
         # starts filling column 1, this fails and the warning comes out.
         def ends_at_first_range(beam_type):
             rays = self._eigenrays(beam_type).rays
             ends = np.array([np.asarray(r['r'], float)[-1] for r in rays])
             return int(np.sum(np.abs(ends - self.RANGES[0]) < 1.0))
-        assert ends_at_first_range('g') == 0
-        assert ends_at_first_range('G') > 0
+        assert ends_at_first_range('hat_raycentered') == 0
+        assert ends_at_first_range('hat') > 0
 
-    @pytest.mark.parametrize('beam_type', ['G', 'B'])
+    @pytest.mark.parametrize('beam_type', ['hat', 'gaussian'])
     def test_the_bracket_walking_beams_are_quiet(self, beam_type):
         env, source, receiver = self._rig()
         assert warning_messages(
@@ -3483,16 +3526,18 @@ class TestEigenraysDeclareWhatTheirBeamTypeCannotDeliver:
         # the eigenray warning.
         env, source, receiver = self._rig(depths=(30.0, 60.0))
         assert warning_messages(
-            lambda: Bellhop(verbose=False, beam_type='g', n_beams=200).run(
+            lambda: Bellhop(verbose=False, beam_type='hat_raycentered',
+                            n_beams=200).run(
                 env, source, receiver, run_mode=RunMode.COHERENT_TL),
             "no rays at receiver.ranges[0]") == []
 
-    # --- 'S' writes every ray at every receiver depth --------------------
+    # --- 'simple_gaussian' writes every ray at every receiver depth ------
 
     def test_the_simple_gaussian_beam_says_its_eigenrays_are_unscreened(self):
         env, source, receiver = self._rig()
         msgs = warning_messages(
-            lambda: Bellhop(verbose=False, beam_type='S', n_beams=300).run(
+            lambda: Bellhop(verbose=False, beam_type='simple_gaussian',
+                            n_beams=300).run(
                 env, source, receiver, run_mode=RunMode.EIGENRAYS),
             "not screened for passing near a receiver")
         assert len(msgs) == 1, msgs
@@ -3500,7 +3545,7 @@ class TestEigenraysDeclareWhatTheirBeamTypeCannotDeliver:
 
     def test_that_warning_describes_a_real_defect(self):
         # influence.f90:698-699 has the proximity test commented out, so the
-        # written set is dominated by rays that miss. Measured against 'G',
+        # written set is dominated by rays that miss. Measured against 'hat',
         # whose ApplyContribution is reached only inside `n < RadiusMax`.
         def miss_profile(beam_type):
             rays = self._eigenrays(beam_type).rays
@@ -3509,15 +3554,16 @@ class TestEigenraysDeclareWhatTheirBeamTypeCannotDeliver:
                          for rr in self.RANGES)
                      for ray in rays]
             return len(rays), float(np.median(worst))
-        n_sgb, miss_sgb = miss_profile('S')
-        n_hat, miss_hat = miss_profile('G')
+        n_sgb, miss_sgb = miss_profile('simple_gaussian')
+        n_hat, miss_hat = miss_profile('hat')
         assert n_sgb > 3 * n_hat, (n_sgb, n_hat)
         assert miss_sgb > 3 * miss_hat, (miss_sgb, miss_hat)
 
     def test_a_simple_gaussian_tl_run_is_quiet(self):
         env, source, receiver = self._rig()
         assert warning_messages(
-            lambda: Bellhop(verbose=False, beam_type='S', n_beams=300).run(
+            lambda: Bellhop(verbose=False, beam_type='simple_gaussian',
+                            n_beams=300).run(
                 env, source, receiver, run_mode=RunMode.COHERENT_TL),
             "not screened for passing near a receiver") == []
 
@@ -3529,8 +3575,8 @@ class TestEigenraysDeclareWhatTheirBeamTypeCannotDeliver:
         # 'E' from it would contradict influence.f90:700-703 and redden
         # test_the_table_matches_the_vendored_source.
         from uacpy.models.bellhop._tables import _BEAM_TYPE_RUN_TYPES
-        assert 'E' in _BEAM_TYPE_RUN_TYPES['S']
-        rays = self._eigenrays('S')
+        assert 'E' in _BEAM_TYPE_RUN_TYPES['simple_gaussian']
+        rays = self._eigenrays('simple_gaussian')
         assert isinstance(rays, Rays) and len(rays.rays) > 0
         near = rays.filter_by_miss_distance(5.0, target_range=500.0,
                                             target_depth=50.0)
@@ -3621,7 +3667,7 @@ class TestArrivalsKeepTheRequestedDepthAxis:
         from uacpy.tests.conftest import make_pekeris
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            return Bellhop(verbose=False, n_beams=20, beam_type='G').run(
+            return Bellhop(verbose=False, n_beams=20, beam_type='hat').run(
                 make_pekeris(name='clamp', bathymetry=100.0),
                 Source(depths=50.0, frequencies=1000.0),
                 Receiver(depths=depths, ranges=[500.0]),
@@ -3662,14 +3708,15 @@ class TestArrivalsKeepTheRequestedDepthAxis:
         assert all(c[0]['n_arrivals'] > 0 for c in result.by_receiver[0])
 
     def test_a_padded_two_source_run_returns_a_slab_per_source_depth(self):
-        # beam_type 'g' on a rectilinear grid with >= 2 ranges takes the
+        # beam_type 'hat_raycentered' on a rectilinear grid with >= 2 ranges
+        # takes the
         # padded route (_pad_receiver_ranges), and two source depths make
         # the reader hand back a ResultStack; the trim and the restore walk
         # its slabs, each of which keeps the two requested ranges.
         from uacpy.tests.conftest import make_pekeris
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            result = Bellhop(verbose=False, n_beams=20, beam_type='g').run(
+            result = Bellhop(verbose=False, n_beams=20, beam_type='hat_raycentered').run(
                 make_pekeris(name='clamp-pad', bathymetry=100.0),
                 Source(depths=[30.0, 50.0], frequencies=1000.0),
                 Receiver(depths=[50.0, 150.0], ranges=[500.0, 600.0]),
@@ -3685,8 +3732,8 @@ class TestArrivalsKeepTheRequestedDepthAxis:
         from uacpy.tests.conftest import make_pekeris
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            result = Bellhop(verbose=False, n_beams=20, beam_type='G',
-                             grid_type='I').run(
+            result = Bellhop(verbose=False, n_beams=20, beam_type='hat',
+                             grid_type='irregular').run(
                 make_pekeris(name='clamp-i', bathymetry=100.0),
                 Source(depths=50.0, frequencies=1000.0),
                 Receiver(depths=[50.0, 150.0], ranges=[400.0, 500.0]),
@@ -3784,7 +3831,7 @@ class TestALineSourceArrivalsCarryTheGreensFunctionPhase:
 
     @staticmethod
     def _model():
-        return Bellhop(verbose=False, n_beams=20, beam_type='G')
+        return Bellhop(verbose=False, n_beams=20, beam_type='hat')
 
     @classmethod
     def _run(cls, source_type, run_mode):
@@ -3842,7 +3889,7 @@ class TestALineSourceArrivalsCarryTheGreensFunctionPhase:
 
 
 class TestTheFanMissCheckFollowsThePairedGrid:
-    """``grid_type='I'`` pairs ``depths[i]`` with ``ranges[i]``
+    """``grid_type='irregular'`` pairs ``depths[i]`` with ``ranges[i]``
     (``bellhop.f90:202-206``), so the launch-angle check reasons over those
     pairs, not over the depth x range product a rectilinear deck spans."""
 
@@ -3860,13 +3907,14 @@ class TestTheFanMissCheckFollowsThePairedGrid:
     def test_a_paired_grid_whose_pairs_are_inside_the_fan_is_silent(self):
         # Pairs (90 m, 500 m) -> 9.1 deg and (10 m, 10 m) -> 0 deg are both
         # inside; only the product's (90 m, 10 m) at 82.9 deg would miss.
-        assert self._check('I', [10.0, 90.0], [10.0, 500.0]) == []
-        assert len(self._check('R', [10.0, 90.0], [10.0, 500.0])) == 1
+        assert self._check('irregular', [10.0, 90.0], [10.0, 500.0]) == []
+        assert len(self._check('rectilinear', [10.0, 90.0],
+                               [10.0, 500.0])) == 1
 
     def test_a_paired_grid_counts_its_pairs(self):
         # (85 m, 10 m) at 82.4 deg misses, (90 m, 500 m) at 9.1 deg does
         # not: 1 of 2 pairs, where the product would say 2 of 4.
-        said = self._check('I', [85.0, 90.0], [10.0, 500.0])
+        said = self._check('irregular', [85.0, 90.0], [10.0, 500.0])
         assert len(said) == 1
         assert '1 of 2 source/receiver pairs' in said[0], said[0]
 
@@ -3884,7 +3932,7 @@ class TestBroadbandOverALayeredBottomWarnsOfTheFcTable:
     """BROADBAND/TIME_SERIES trace once at fc, and a layered bottom routes
     that trace through BOUNCE, which tabulates R(theta) at fc alone — while a
     layer stack's R(theta) moves with frequency
-    (reference/models/bounce.md §Gotchas "nulls move with"). The run says so;
+    (reference/models/bounce.md §Pitfalls "nulls move with"). The run says so;
     a half-space bottom, or auto_bounce=False, takes no BOUNCE table."""
 
     def _warnings(self, env, auto_bounce=True, run_mode=RunMode.BROADBAND):
@@ -3892,7 +3940,7 @@ class TestBroadbandOverALayeredBottomWarnsOfTheFcTable:
         # TIME_SERIES carrier is pinned at the BROADBAND Source's 500 Hz.
         time_series = run_mode == RunMode.TIME_SERIES
         model = Bellhop(verbose=False, auto_bounce=auto_bounce,
-                        carrier_frequency=500.0 if time_series else None)
+                        fc=500.0 if time_series else None)
         with recorded_warnings() as caught:
             model.run_settings(
                 env, Source(depths=[10.0],
@@ -3933,7 +3981,7 @@ class TestBounceTableRidesOnTheMultiDepthField:
         rcv = Receiver(depths=[30.0], ranges=[500.0])
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            result = Bellhop(verbose=False, beam_type='G').run(
+            result = Bellhop(verbose=False, beam_type='hat').run(
                 _layered_bottom_env(), Source(depths=[10.0, 20.0],
                                               frequencies=500.0),
                 rcv, run_mode=RunMode.COHERENT_TL)
@@ -3941,7 +3989,6 @@ class TestBounceTableRidesOnTheMultiDepthField:
         assert result.coords['source_depth'].tolist() == [10.0, 20.0]
         table = result.components.get('bounce')
         assert table is not None
-        assert 'bounce_result' not in result.metadata
         tables = [plane.components.get('bounce')
                   for plane in split_source_depths(result)]
         assert len(tables) == 2
@@ -3958,7 +4005,7 @@ class TestEigenraysMultiDepthSharesOneBounceTable:
 
     def test_three_source_depths_share_one_table_and_warn_once(self):
         with recorded_warnings() as rec:
-            result = Bellhop(verbose=False, beam_type='G').run(
+            result = Bellhop(verbose=False, beam_type='hat').run(
                 _layered_bottom_env('eig'),
                 Source(depths=[10.0, 20.0, 30.0], frequencies=500.0),
                 Receiver(depths=[50.0], ranges=[500.0]),
@@ -4000,7 +4047,7 @@ class TestPairedGridReceiversBelowTheSeafloorAreNoData:
     (``misc/SourceReceiverPositions.f90:136-139``), and a receiver just under
     a shoaling ``.bty`` still collects a finite Gaussian-beam tail from the
     rays skimming the seafloor; both cells are no-data and come back NaN
-    under the requested depth, on the paired ``grid_type='I'`` grid exactly as
+    under the requested depth, on the paired ``grid_type='irregular'`` grid exactly as
     on the rectilinear one. Pair ``i`` is ``(depths[i], ranges[i])``."""
 
     _SRC = Source(depths=25.0, frequencies=500.0)
@@ -4009,7 +4056,7 @@ class TestPairedGridReceiversBelowTheSeafloorAreNoData:
     def _run(env, rcv, run_mode, source=_SRC):
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            return Bellhop(verbose=False, beam_type='G', grid_type='I').run(
+            return Bellhop(verbose=False, beam_type='hat', grid_type='irregular').run(
                 env, source, rcv, run_mode=run_mode)
 
     def test_tl_cell_below_the_deck_bottom_is_nan_under_its_own_depth(self):
@@ -4189,7 +4236,7 @@ class TestPairedReceiverUnderTheSeabedHasNoTrace:
                        ranges=[1000.0, 2000.0, 5500.0])
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            return Bellhop(verbose=False, grid_type='I', n_beams=300).run(
+            return Bellhop(verbose=False, grid_type='irregular', n_beams=300).run(
                 env, Source(depths=10.0,
                             frequencies=(None if run_mode == RunMode.TIME_SERIES
                                          else 500.0)),
@@ -4210,9 +4257,9 @@ class TestPairedReceiverUnderTheSeabedHasNoTrace:
 
 class TestEveryEngineOpensItsRecordWhereAsked:
     """``output_duration`` is the record's length and ``t_start`` its first
-    sample on every engine. Bellhop used to anchor an ``output_duration``
-    record at emission, all zeros for a receiver 1 km out (first echo
-    0.67 s) while the IFFT engines placed theirs at the arrival."""
+    sample on every engine: Bellhop places an ``output_duration`` record at the
+    arrival, as the IFFT engines do, not at emission, where a receiver 1 km out
+    (first echo 0.67 s) would read all zeros."""
 
     @staticmethod
     def _run(model, **kw):
@@ -4616,7 +4663,7 @@ class TestRunWithBounceRunsThroughTheTemplate:
 
     @staticmethod
     def _model():
-        return Bellhop(backend='fortran', verbose=False, beam_type='G',
+        return Bellhop(backend='fortran', verbose=False, beam_type='hat',
                        n_beams=301)
 
     def test_a_weighted_source_is_scaled_by_its_weight(self):
@@ -4657,7 +4704,7 @@ class TestRunWithBounceRunsThroughTheTemplate:
         """run_with_bounce routes the seabed whatever ``auto_bounce`` says,
         so a set value is not used; unset, nothing is said."""
         for knob, said in ((False, True), (None, False)):
-            model = Bellhop(backend='fortran', verbose=False, beam_type='G',
+            model = Bellhop(backend='fortran', verbose=False, beam_type='hat',
                             n_beams=301, auto_bounce=knob)
             with recorded_warnings() as caught:
                 model.run_with_bounce(_layered_env(), _SRC, _RCV,
@@ -4702,9 +4749,8 @@ class TestAPinnedRayBoxInsideTheDomainRunsWithANotice:
     """``bellhop.f90:571-572`` drops a ray whose depth exceeds ``z_box`` or
     whose range exceeds ``r_box``. The box is the caller's control, and
     BELLHOP honours it, so a pinned box inside the domain runs as given
-    and a notice says which paths it drops
-    (reference/models/bellhop.md §Gotchas "BELLHOP drops a ray leaving it");
-    the boundary is pinned on both sides."""
+    and a notice says which paths it drops; the boundary is pinned on
+    both sides."""
 
     @staticmethod
     def _said(model, mode=RunMode.COHERENT_TL):
@@ -4785,7 +4831,7 @@ class TestCervenyBeamsRefuseTheMagnitudeSumModes:
     those pairs are refused with the geometric beams as the remedy;
     COHERENT_TL and the geometric beams stay legal."""
 
-    @pytest.mark.parametrize('beam_type', ['C', 'R'])
+    @pytest.mark.parametrize('beam_type', ['cerveny', 'cerveny_raycentered'])
     @pytest.mark.parametrize('mode', [RunMode.INCOHERENT_TL,
                                       RunMode.SEMICOHERENT_TL])
     def test_refused_at_every_entry_point(self, beam_type, mode,
@@ -4797,11 +4843,13 @@ class TestCervenyBeamsRefuseTheMagnitudeSumModes:
             with pytest.raises(ConfigurationError,
                                match=r"n_beams\*\*-0.5") as info:
                 getattr(model, call)(_pekeris_env(), _SRC, _RCV, mode)
-            assert "beam_type='G', 'B' or 'g'" in info.value.remediation
+            assert ("beam_type='hat', 'gaussian' or 'hat_raycentered'"
+                    in info.value.remediation)
 
     @pytest.mark.parametrize('beam_type,mode', [
-        ('C', RunMode.COHERENT_TL), ('R', RunMode.COHERENT_TL),
-        ('G', RunMode.INCOHERENT_TL), ('B', RunMode.SEMICOHERENT_TL)])
+        ('cerveny', RunMode.COHERENT_TL),
+        ('cerveny_raycentered', RunMode.COHERENT_TL),
+        ('hat', RunMode.INCOHERENT_TL), ('gaussian', RunMode.SEMICOHERENT_TL)])
     def test_the_other_pairs_resolve(self, beam_type, mode):
         model = Bellhop(backend='fortran', verbose=False,
                         beam_type=beam_type)
@@ -4866,7 +4914,7 @@ class TestCervenyKnobsResolveFromNone:
         from uacpy.io.bellhop_writer import write_bellhop_env_file
         path = tmp_path / 'c.env'
         write_bellhop_env_file(path, _pekeris_env(), _SRC, _RCV,
-                               beam_type='C')
+                               beam_type='cerveny')
         lines = path.read_text().splitlines()
         assert "'FS' 1.000000 1.000000" in lines
         assert "1 5 'P'" in lines
@@ -4877,12 +4925,12 @@ class TestCervenyKnobsResolveFromNone:
     def test_a_value_set_on_a_hat_beam_is_said_unused_even_at_default(
             self, knob, value):
         with pytest.warns(UserWarning, match=f'Cerveny beam knobs {knob}'):
-            Bellhop(beam_type='G', **{knob: value})
+            Bellhop(beam_type='hat', **{knob: value})
 
     def test_an_unset_knob_on_a_hat_beam_is_silent(self):
         with warnings.catch_warnings():
             warnings.simplefilter('error', UserWarning)
-            Bellhop(beam_type='G')
+            Bellhop(beam_type='hat')
 
     @pytest.mark.parametrize('knob, value', [('n_image', 2.5),
                                              ('ib_win', -1),
@@ -4892,19 +4940,19 @@ class TestCervenyKnobsResolveFromNone:
             self, knob, value):
         """``check_knobs`` runs at construction and again in stage 2, so a
         knob reassigned between the two is refused before any deck."""
-        model = Bellhop(beam_type='C', backend='fortran')
+        model = Bellhop(beam_type='cerveny', backend='fortran')
         setattr(model, knob, value)
         with pytest.raises(ConfigurationError, match=knob):
             model.run_settings(_pekeris_env(), _SRC, _RCV)
 
     def test_a_reassigned_velocity_component_on_the_ray_centred_beam_is_refused(
             self):
-        model = Bellhop(beam_type='R', backend='fortran')
-        model.component = 'V'
+        model = Bellhop(beam_type='cerveny_raycentered', backend='fortran')
+        model.component = 'vertical'
         with pytest.raises(UnsupportedFeatureError, match='component'):
             model.run_settings(_pekeris_env(), _SRC, _RCV)
 
-    @pytest.mark.parametrize('beam_type', ['C', 'R'])
+    @pytest.mark.parametrize('beam_type', ['cerveny', 'cerveny_raycentered'])
     def test_the_record_holds_the_values_the_deck_carries(self, beam_type):
         """DEV.md §2.3: a knob the run derived is the field of the same
         name holding the derived value."""
@@ -4917,7 +4965,7 @@ class TestCervenyKnobsResolveFromNone:
                    for k in self._KNOBS if k != 'r_loop')
 
     def test_a_hat_beam_records_none_of_them(self):
-        engine = Bellhop(beam_type='G', backend='fortran').run_settings(
+        engine = Bellhop(beam_type='hat', backend='fortran').run_settings(
             _pekeris_env(), _SRC, _RCV).engine
         assert all(getattr(engine, k) is None for k in self._KNOBS)
 
@@ -5061,7 +5109,7 @@ class TestTheSettingsRecordTheDeck:
         import pickle
         from uacpy.models import RunSettings
         from uacpy.models.bellhop import BellhopSettings
-        model = Bellhop(backend='fortran', verbose=False, beam_type='C')
+        model = Bellhop(backend='fortran', verbose=False, beam_type='cerveny')
         engine = model.run_settings(_layered_env(), _SRC, _RCV).engine
         assert engine.bounce is not None and engine.range_trim is not None
         again = BellhopSettings.from_dict(engine.to_dict())
@@ -5103,10 +5151,10 @@ class TestTheFortranSimpleGaussianBeamSaysItWeightsALineSourceAsAPoint:
                 if 'weights a line source as a point source' in str(w.message)]
 
     def test_a_line_source_is_told(self):
-        assert len(self._said('S', 'line')) == 1
+        assert len(self._said('simple_gaussian', 'line')) == 1
 
-    @pytest.mark.parametrize('beam_type,source_type', [('S', 'point'),
-                                                       ('G', 'line')])
+    @pytest.mark.parametrize('beam_type,source_type', [
+        ('simple_gaussian', 'point'), ('hat', 'line')])
     def test_the_other_pairs_are_silent(self, beam_type, source_type):
         assert self._said(beam_type, source_type) == []
 
@@ -5316,7 +5364,7 @@ class TestTheEigenrayFileInMemoryIsWeighedAsABound:
         return eigenray_size_notice(
             env, Source(depths=[30.0], frequencies=[1000.0]),
             Receiver(depths=[50.0], ranges=[3000.0]), n_beams=0,
-            grid_type='R', ray_step=2.0, memory_backed=memory_backed)
+            grid_type='rectilinear', ray_step=2.0, memory_backed=memory_backed)
 
     # 942 beams x 1 receiver x 3000/2 points x 53 B
     BOUND = 942 * 1500 * 53
@@ -5338,8 +5386,8 @@ class TestTheEigenrayFileInMemoryIsWeighedAsABound:
         assert self._notice(monkeypatch, 1, False) is None
 
 
-def test_a_band_is_traced_at_its_carrier_frequency(tmp_path):
-    """A Source band is traced at its centre by default; ``carrier_frequency``
+def test_a_band_is_traced_at_fc(tmp_path):
+    """A Source band is traced at its centre by default; ``fc``
     traces it at the value given, in the settings and in the written deck;
     a value that is not positive is refused as a knob."""
     env = Environment(bathymetry=100.0, ssp=1500.0,
@@ -5351,15 +5399,36 @@ def test_a_band_is_traced_at_its_carrier_frequency(tmp_path):
     default = Bellhop().run_settings(env, band, rcv, RunMode.BROADBAND)
     assert default.engine.fc == 550.0
     assert default.engine.fc_origin == "the centre of the Source's frequencies"
-    model = Bellhop(carrier_frequency=200.0, work_dir=tmp_path,
-                    cleanup=False)
+    model = Bellhop(fc=200.0, work_dir=tmp_path, cleanup=False)
     result = model.run(env, band, rcv, RunMode.BROADBAND)
     assert result.run_settings.engine.fc == 200.0
     assert (result.run_settings.engine.fc_origin
-            == 'Bellhop(carrier_frequency=…)')
+            == 'Bellhop(fc=…)')
     deck = (tmp_path / 'model.env').read_text().splitlines()
     assert float(deck[1].split()[0]) == 200.0
     with pytest.raises(ConfigurationError) as excinfo:
-        Bellhop(carrier_frequency=0.0)
+        Bellhop(fc=0.0)
     assert excinfo.value.code == 'knob.not_positive'
-    assert excinfo.value.parameter == 'carrier_frequency'
+    assert excinfo.value.parameter == 'fc'
+
+
+def test_the_ray_box_is_1_2_times_the_depth_and_the_farthest_range():
+    from uacpy.io.bellhop_writer import bellhop_ray_box
+    from uacpy.models.bellhop._plan import resolve_ray_box
+    env = uacpy.Environment(name='box', bathymetry=200.0, ssp=1500.0)
+    rx = uacpy.Receiver(depths=[50.0], ranges=[1000.0, 5000.0])
+    assert bellhop_ray_box(env, rx) == (1.2 * 200.0, 1.2 * 5000.0)
+    _, z_origin, _, r_origin = resolve_ray_box(env, rx, z_box=None, r_box=None)
+    assert z_origin == '1.2 x env.depth'
+    assert r_origin == '1.2 x receiver.range_max'
+
+
+def test_the_ray_box_falls_back_to_10_km_with_no_receiver_range():
+    from uacpy.io.bellhop_writer import bellhop_ray_box
+    from uacpy.models.bellhop._plan import resolve_ray_box
+    env = uacpy.Environment(name='box', bathymetry=200.0, ssp=1500.0)
+    rx = uacpy.Receiver(depths=[50.0], ranges=[0.0])
+    _, r = bellhop_ray_box(env, rx)
+    assert r == 10_000.0
+    _, _, _, r_origin = resolve_ray_box(env, rx, z_box=None, r_box=None)
+    assert r_origin == '10 km (every receiver range is 0)'

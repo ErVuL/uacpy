@@ -453,6 +453,28 @@ built_with() {
     fi
 }
 
+# A component's status as the build record states it: this run's, except that
+# a component this run skipped whose bin directory holds executables from an
+# earlier run is "kept from an earlier build", with the UTC time of the newest
+# of them — uacpy runs those binaries, so "skipped" would leave them unrecorded.
+# Args: $1 the component's status, $2 the bin directory, $3.. its executables.
+record_status() {
+    local status="$1" dir="$2" name newest=""
+    shift 2
+    if [[ "$status" == "skipped" ]]; then
+        for name in "$@"; do
+            if [ -x "$dir/$name" ] && { [ -z "$newest" ] || [ "$dir/$name" -nt "$newest" ]; }; then
+                newest="$dir/$name"
+            fi
+        done
+    fi
+    if [[ -n "$newest" ]]; then
+        echo "kept from an earlier build ($(date -u -r "$newest" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo 'date unknown'))"
+    else
+        echo "$status"
+    fi
+}
+
 # Sorts file $1 by its first four bytes. Returns
 #   0  a NetCDF dataset: "CDF" then 1, 2 or 5 (the classic, 64-bit-offset and
 #      64-bit-data formats), or 0x89 "HDF" (NetCDF-4, which is an HDF5 file)
@@ -2704,12 +2726,12 @@ write_build_record() {
         echo "ramgeo FFLAGS  : $(built_with "$BIN_DIR_RAMGEO" ramgeo)"
         echo ""
         echo "[components]"
-        echo "OALIB          : ${STATUS_OALIB}"
-        echo "bellhopcuda    : ${STATUS_BELLHOPCUDA} (${BELLHOP_VERSION:-<unset>})"
-        echo "mpiramS        : ${STATUS_MPIRAMS}"
-        echo "ramsurf        : ${STATUS_RAMSURF}"
-        echo "ramgeo         : ${STATUS_RAMGEO}"
-        echo "OASES          : ${STATUS_OASES}"
+        echo "OALIB          : $(record_status "$STATUS_OALIB" "$BIN_DIR_OALIB" "${OALIB_REQUIRED_BASENAMES[@]}")"
+        echo "bellhopcuda    : $(record_status "$STATUS_BELLHOPCUDA" "$BIN_DIR_BELLHOP" bellhopcuda bellhopcxx) (${BELLHOP_VERSION:-<unset>})"
+        echo "mpiramS        : $(record_status "$STATUS_MPIRAMS" "$BIN_DIR_MPIRAMS" s_mpiram)"
+        echo "ramsurf        : $(record_status "$STATUS_RAMSURF" "$BIN_DIR_RAMSURF" rams0.5 ramsurf1.5)"
+        echo "ramgeo         : $(record_status "$STATUS_RAMGEO" "$BIN_DIR_RAMGEO" ramgeo)"
+        echo "OASES          : $(record_status "$STATUS_OASES" "$BIN_DIR_OASES" "${POSSIBLE_OASES_BINS[@]}")"
         echo "data cache     : ${STATUS_DATA}"
         echo ""
         echo "[provenance]"

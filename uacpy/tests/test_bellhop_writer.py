@@ -650,7 +650,7 @@ class TestALongFormatBtyWritesTheNearestColumnStep:
         def spread(bottom, tag):
             env = Environment(bathymetry=bathy, ssp=1500.0, bottom=bottom)
             tl = []
-            for model in (Bellhop(n_beams=400, beam_type='B',
+            for model in (Bellhop(n_beams=400, beam_type='gaussian',
                                   work_dir=tmp_path / f'{tag}-bh'),
                           RAM(verbose=False, work_dir=tmp_path / f'{tag}-ram')):
                 field = model.run(env, source, receivers, RunMode.COHERENT_TL)
@@ -710,9 +710,9 @@ class TestBellhopWriterReflectionStaging:
         from uacpy.io.bellhop_writer import write_bellhop_env_file
         env = uacpy.Environment(name='t', bathymetry=100, ssp=1500)
         source, receiver = self._sr()   # 1 depth vs 20 ranges
-        with pytest.raises(ConfigurationError, match="grid_type='I'"):
+        with pytest.raises(ConfigurationError, match="grid_type='irregular'"):
             write_bellhop_env_file(tmp_path / 'run.env', env, source, receiver,
-                                   grid_type='I')
+                                   grid_type='irregular')
         assert not (tmp_path / 'run.env').exists()
 
     def test_bottom_file_without_reflection_file_raises_configurationerror(
@@ -885,7 +885,7 @@ class TestBiologicalEdgesReachBothBellhopProfiles:
 @pytest.mark.requires_binary
 def test_a_cerveny_deck_with_no_knobs_writes_the_documented_defaults(tmp_path):
     """The two Cerveny lines (ReadEnvironmentBell.f90:197, :217) of a
-    ``beam_type='C'`` deck given no beam knobs: space-filling width 'F',
+    ``beam_type='cerveny'`` deck given no beam knobs: space-filling width 'F',
     standard curvature 'S', epsilon multiplier 1, RLoop 1 km, one image,
     window 5, pressure — BELLHOP's built-ins but the width
     (bellhopMod.f90:22-25), and what the Bellhop model's ``None`` defaults
@@ -897,11 +897,11 @@ def test_a_cerveny_deck_with_no_knobs_writes_the_documented_defaults(tmp_path):
                          ranges=np.linspace(1000.0, 5000.0, 5))
     path = tmp_path / 'cerveny.env'
     write_bellhop_env_file(path, Environment(bathymetry=100.0, ssp=1500.0),
-                           src, rcv, beam_type='C')
+                           src, rcv, beam_type='cerveny')
     assert path.read_text().splitlines()[-2:] == [
         "'FS' 1.000000 1.000000", "1 5 'P'"]
     assert CERVENY_DEFAULTS == {
-        'beam_width_type': 'F', 'beam_curvature': 'S', 'component': 'P',
+        'beam_width_type': 'F', 'beam_curvature': 'S', 'component': 'pressure',
         'eps_multiplier': 1.0, 'r_loop': 1000.0, 'n_image': 1, 'ib_win': 5}
     model = Bellhop()
     assert all(getattr(model, name) is None
@@ -909,11 +909,11 @@ def test_a_cerveny_deck_with_no_knobs_writes_the_documented_defaults(tmp_path):
 
 
 class TestCervenyKnobsOffACervenyBeamAreNoticed:
-    """Bellhop reads the two Cerveny beam records only for beam_type 'C' or
-    'R' (ReadEnvironmentBell.f90:195-216), so the writer leaves them out for
-    any other beam; a knob given there is not used and the writer says so.
-    A component of 'P' is the deck default the Bellhop model passes on every
-    run, so it alone says nothing."""
+    """Bellhop reads the two Cerveny beam records only for beam_type
+    'cerveny' or 'cerveny_raycentered' (ReadEnvironmentBell.f90:195-216), so
+    the writer leaves them out for any other beam; a knob given there is not
+    used and the writer says so. A component of 'pressure' is the deck default
+    the Bellhop model passes on every run, so it alone says nothing."""
 
     def _write(self, tmp_path, **knobs):
         write_bellhop_env_file(
@@ -921,19 +921,21 @@ class TestCervenyKnobsOffACervenyBeamAreNoticed:
             Source(depths=25.0, frequencies=100.0),
             Receiver(depths=[50.0], ranges=[1000.0, 2000.0]), **knobs)
 
-    @pytest.mark.parametrize('beam_type', [None, 'G', 'B', 'S', 'g'])
+    @pytest.mark.parametrize('beam_type', [
+        None, 'hat', 'gaussian', 'simple_gaussian', 'hat_raycentered'])
     def test_a_knob_on_another_beam_is_noticed(self, beam_type, tmp_path):
         with pytest.warns(uacpy.FallbackWarning,
                           match=r'beam_width_type, component, r_loop are '
                                 r'not used'):
             self._write(tmp_path, beam_type=beam_type, beam_width_type='M',
-                        r_loop=5000.0, component='V')
+                        r_loop=5000.0, component='vertical')
         assert "'M" not in (tmp_path / 'b.env').read_text()
 
-    @pytest.mark.parametrize('knobs', [dict(beam_type='G', component='P'),
-                                       dict(beam_type='G'),
-                                       dict(beam_type='C', r_loop=5000.0),
-                                       dict(beam_type='R', component='V')])
+    @pytest.mark.parametrize('knobs', [
+        dict(beam_type='hat', component='pressure'),
+        dict(beam_type='hat'),
+        dict(beam_type='cerveny', r_loop=5000.0),
+        dict(beam_type='cerveny_raycentered', component='vertical')])
     def test_knobs_the_deck_reads_or_its_default_component_say_nothing(
             self, knobs, tmp_path):
         with warnings.catch_warnings():
@@ -984,8 +986,7 @@ class TestARangeDependentProfileHoldsTheRange0Absorption:
 
 class TestInterpSspAutoPick:
     """``interp_ssp=None`` auto-picks quad for a range-dependent ``env.ssp``
-    and C-linear otherwise (the ``Bellhop`` docstring, ``interp_ssp``, and
-    reference/models/bellhop.md §Gotchas "needs `interp_ssp='quad'`"),
+    and C-linear otherwise (the ``Bellhop`` docstring, ``interp_ssp``),
     asserted on the
     ``TopOpt(1)`` character the deck carries: 'Q' opens ``<root>.ssp``
     unconditionally (``ReadEnvironmentBell.f90:262-268``), 'C' is AT's

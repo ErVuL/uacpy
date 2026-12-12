@@ -2,7 +2,8 @@
 
 All terms are in decibels. The terms are Urick's sonar parameters
 (reproduced in Etter, Table 11.1) and the combinations follow Etter,
-Table 11.2 (echo signal level, signal excess, figure of merit):
+Table 11.2 (echo signal level, signal excess, figure of merit), with the
+implementation loss ``L_sp`` added:
 
 * Echo level (active):            ``EL = SL - 2*TL + TS``
 * Noise background:               ``NL - DI`` (or ``NL - AG``)
@@ -647,7 +648,8 @@ class SonarBudget(ExportRecord):
 
     ``'passive'`` is ``SE = SL - TL - (NL - DI) - DT - L_sp``, ``'active'``
     ``SE = SL - 2*TL + TS - B - DT - L_sp`` as :func:`active_signal_excess`.
-    Every term is dB, in one band reference, checked when the budget is built.
+    Every term is keyword-only and dB, in one band reference, checked when the
+    budget is built.
 
     Parameters
     ----------
@@ -705,6 +707,7 @@ class SonarBudget(ExportRecord):
     """
 
     mode: str
+    _: dataclasses.KW_ONLY
     source_level_dB: float
     detection_threshold_dB: float
     noise_level_dB: Optional[float] = None

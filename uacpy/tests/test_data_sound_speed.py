@@ -688,7 +688,7 @@ def test_column_extends_under_a_deeper_seafloor():
             col, _bathy([[0.0, 8801.0], [1.0e5, 8801.0]]), 0.0, latitude=29.78)
     assert float(out.depths[-1]) == pytest.approx(8801.0)
     # TEOS-10 at 8801 m holding the column's own deepest T/S: 1611.68 m/s
-    # (UNESCO, the former default, gave 1611.93 — its deep pressure bias).
+    # (UNESCO gives 1611.93 — its deep pressure bias).
     assert float(out.sound_speed[-1, 0]) == pytest.approx(1611.68, abs=0.05)
 
 

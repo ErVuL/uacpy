@@ -398,7 +398,7 @@ def _cfar_rank(n_cells, method, rank, who, name):
     rank (``None`` for cell averaging). A ``rank`` given with cell averaging
     is not used and gets a ``FallbackWarning``; unset, the order-statistic
     rank is ``ceil(3L/4)`` (Abraham, *Underwater Acoustic Signal
-    Processing*, p.610, after his ref. [66])."""
+    Processing*, §8.6.3.3, after his ref. [66])."""
     method = canonical_choice(method, _CFAR_METHODS, who, 'method')
     if method == 'cell_averaging':
         length = require_positive_finite_scalar(n_cells, who, name, ' cells')
@@ -420,14 +420,14 @@ def _cfar_rank(n_cells, method, rank, who, name):
     return method, length, k
 
 
-def _cfar_threshold(pf, n_independent, *, method, rank, who):
+def _cfar_threshold(pfa, n_independent, *, method, rank, who):
     """Labelled twin of :func:`cfar_threshold`: ``who`` names the call in a
-    refusal or warning, and ``pf`` is one probability or a sequence of them
+    refusal or warning, and ``pfa`` is one probability or a sequence of them
     (one array out), so a caller needing two thresholds validates and warns
     once."""
     method, length, k = _cfar_rank(n_independent, method, rank, who,
                                    'n_independent')
-    probs = np.atleast_1d(require_probability(pf, who, 'pf'))
+    probs = np.atleast_1d(require_probability(pfa, who, 'pfa'))
     neg_log = -np.log(probs)
     if method == 'cell_averaging':
         with np.errstate(over='ignore'):
@@ -447,7 +447,7 @@ def _cfar_threshold(pf, n_independent, *, method, rank, who):
     return out
 
 
-def cfar_threshold(pf, *, n_independent, method='cell_averaging',
+def cfar_threshold(pfa, *, n_independent, method='cell_averaging',
                    rank=None) -> float:
     """Return the threshold ``h`` on the CFAR statistic for a false-alarm probability.
 
@@ -456,7 +456,7 @@ def cfar_threshold(pf, *, n_independent, method='cell_averaging',
 
     Parameters
     ----------
-    pf : float
+    pfa : float
         Probability of false alarm, in (0, 1).
     n_independent : float or int
         Independent training cells ``L``, positive; whole for
@@ -497,23 +497,23 @@ def cfar_threshold(pf, *, n_independent, method='cell_averaging',
     >>> round(cfar_threshold(1e-2, n_independent=8), 3)
     6.226
     """
-    pf = require_real_scalar(pf, 'cfar_threshold: pf', parameter='pf')
-    return float(_cfar_threshold(pf, n_independent, method=method,
+    pfa = require_real_scalar(pfa, 'cfar_threshold: pfa', parameter='pfa')
+    return float(_cfar_threshold(pfa, n_independent, method=method,
                                  rank=rank, who='cfar_threshold')[0])
 
 
-def cfar_loss_dB(pd, pf, *, n_independent, method='cell_averaging',
+def cfar_loss_dB(pd, pfa, *, n_independent, method='cell_averaging',
                  rank=None) -> float:
     """Return the extra SNR (dB) a CFAR detector needs over one that knows the noise power.
 
-    For the same ``pd`` at ``pf``, a Gaussian-fluctuating signal and one
+    For the same ``pd`` at ``pfa``, a Gaussian-fluctuating signal and one
     pulse: the cost of estimating the background from ``n_independent`` cells.
 
     Parameters
     ----------
     pd : float
-        Probability of detection, in (0, 1) and above ``pf``.
-    pf : float
+        Probability of detection, in (0, 1) and above ``pfa``.
+    pfa : float
         Probability of false alarm, in (0, 1).
     n_independent : float or int
         Independent training cells, as for :func:`cfar_threshold`.
@@ -526,7 +526,7 @@ def cfar_loss_dB(pd, pf, *, n_independent, method='cell_averaging',
     Returns
     -------
     float
-        The loss, dB; ``inf`` where the threshold at ``pf`` overflows and the
+        The loss, dB; ``inf`` where the threshold at ``pfa`` overflows and the
         one at ``pd`` does not, NaN where both do.
 
     Raises
@@ -553,11 +553,11 @@ def cfar_loss_dB(pd, pf, *, n_independent, method='cell_averaging',
     0.94
     """
     who = 'cfar_loss_dB'
-    pd, pf = require_operating_point(pd, pf, who)
-    h_f, h_d = _cfar_threshold([pf, pd], n_independent, method=method,
+    pd, pfa = require_operating_point(pd, pfa, who)
+    h_f, h_d = _cfar_threshold([pfa, pd], n_independent, method=method,
                                rank=rank, who=who)
     snr = h_f / h_d - 1.0
-    snr_known = np.log(pf) / np.log(pd) - 1.0
+    snr_known = np.log(pfa) / np.log(pd) - 1.0
     return float(10.0 * np.log10(snr / snr_known))
 
 

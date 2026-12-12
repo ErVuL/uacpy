@@ -10,8 +10,11 @@ volume attenuation of ``TOPOPT(4:4)`` with the records it reads after the
 option line (:data:`VOLUME_ATTENUATION_CODES`,
 :func:`francois_garrison_record`, :func:`biological_records`), and the
 geometry interpolation letter of a ``.bty`` / ``.ati``
-(:data:`GEOMETRY_INTERP_CODES`, both directions). The carriers hold physics only; the letters
-of one engine family's decks live here.
+(:data:`GEOMETRY_INTERP_CODES`, both directions), and the letter of each word
+a Bellhop or SPARC option knob takes (:data:`BELLHOP_BEAM_TYPE_CODES`,
+:data:`BELLHOP_GRID_TYPE_CODES`, :data:`BELLHOP_COMPONENT_CODES`,
+:data:`SPARC_OUTPUT_MODE_CODES`, both directions). The carriers hold physics
+only; the letters of one engine family's decks live here.
 """
 
 from enum import Enum
@@ -88,9 +91,73 @@ GEOMETRY_INTERP_BY_CODE = {code: name
 #: is ASCII arrivals, ``'a'`` binary.
 BELLHOP_RUN_TYPES = frozenset('CISAaER')
 
-#: Bellhop ``RunType(5:5)``, the receiver grid: ``'R'`` rectilinear, ``'I'``
-#: irregular (``Bellhop/ReadEnvironmentBell.f90:408-419``).
-BELLHOP_GRID_TYPES = frozenset('RI')
+#: Bellhop ``RunType(2:2)``: the letter of each ``beam_type`` word
+#: (``Bellhop/ReadEnvironmentBell.f90:170-177``; ``doc/bellhop.htm``
+#: OPTION(2:2)): geometric hat beams in Cartesian ('G') or ray-centred ('g')
+#: coordinates, geometric Gaussian beams in Cartesian coordinates ('B'),
+#: simple Gaussian beams ('S'), Cerveny Gaussian beams in Cartesian ('C') or
+#: ray-centred ('R') coordinates. The geometric Gaussian beam in ray-centred
+#: coordinates ('b') has no word: ``PickEpsilon`` stops on it
+#: (``Bellhop/bellhop.f90:403``) and the C++/CUDA ports run the Cartesian beam
+#: in its place (``bellhopcuda/src/runtype.hpp:54``).
+BELLHOP_BEAM_TYPE_CODES = {
+    'hat': 'G',
+    'hat_raycentered': 'g',
+    'gaussian': 'B',
+    'simple_gaussian': 'S',
+    'cerveny': 'C',
+    'cerveny_raycentered': 'R',
+}
+
+#: The ``beam_type`` word of each ``RunType(2:2)`` letter: the inverse of
+#: :data:`BELLHOP_BEAM_TYPE_CODES`.
+BELLHOP_BEAM_TYPE_BY_CODE = {code: name for name, code
+                             in BELLHOP_BEAM_TYPE_CODES.items()}
+
+#: Bellhop ``RunType(5:5)``: the letter of each ``grid_type`` word, the
+#: receiver grid (``Bellhop/ReadEnvironmentBell.f90:408-419``;
+#: ``doc/bellhop.htm`` OPTION(5:5) "rectilinear grid", "irregular grid").
+BELLHOP_GRID_TYPE_CODES = {'rectilinear': 'R', 'irregular': 'I'}
+
+#: The ``grid_type`` word of each ``RunType(5:5)`` letter: the inverse of
+#: :data:`BELLHOP_GRID_TYPE_CODES`.
+BELLHOP_GRID_TYPE_BY_CODE = {code: name for name, code
+                             in BELLHOP_GRID_TYPE_CODES.items()}
+
+#: Bellhop's Cerveny ``Component`` letter of each ``component`` word: the
+#: pressure, or its vertical or horizontal gradient component
+#: (``Bellhop/ReadEnvironmentBell.f90:217``, ``Bellhop/influence.f90:120-130``).
+BELLHOP_COMPONENT_CODES = {'pressure': 'P', 'vertical': 'V',
+                           'horizontal': 'H'}
+
+#: The ``component`` word of each ``Component`` letter: the inverse of
+#: :data:`BELLHOP_COMPONENT_CODES`.
+BELLHOP_COMPONENT_BY_CODE = {code: name for name, code
+                             in BELLHOP_COMPONENT_CODES.items()}
+
+#: SPARC ``TopOpt(5:5)``: the letter of each ``output_mode`` word
+#: (``Scooter/sparc.f90:281-302``; ``doc/sparc.htm`` "Range stack (horizontal
+#: array)", "Depth stack (vertical array)", "Snapshot").
+SPARC_OUTPUT_MODE_CODES = {'horizontal': 'R', 'vertical': 'D',
+                           'snapshot': 'S'}
+
+#: The ``output_mode`` word of each ``TopOpt(5:5)`` letter: the inverse of
+#: :data:`SPARC_OUTPUT_MODE_CODES`.
+SPARC_OUTPUT_MODE_BY_CODE = {code: name for name, code
+                             in SPARC_OUTPUT_MODE_CODES.items()}
+
+
+def option_code(who: str, name: str, value, codes: dict) -> str:
+    """The deck letter of the word ``value`` of option ``name`` in ``codes``
+    (one of the word tables above). A value that is not one of its words is
+    refused with ``code='choice.unknown'``, naming them; ``who`` is the
+    callable the message names."""
+    if isinstance(value, str) and value in codes:
+        return codes[value]
+    raise ConfigurationError(
+        f"{who}({name}={value!r}) is not valid. Use one of {list(codes)}.",
+        code='choice.unknown', parameter=name)
+
 
 #: ``TOPOPT(4:4)``: the volume-attenuation letter of each absorption model
 #: (``misc/AttenMod.f90`` ``AttenUnit(2:2)``). A :class:`ConstantAbsorption`

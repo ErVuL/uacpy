@@ -130,17 +130,16 @@ def plot_result(result, env: Optional[Environment] = None, **kwargs):
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> tl = uacpy.Field(data=np.array([[60.0, 70.0, 80.0]]),
-    ...                  coords={'depth': [10.0], 'range': [100.0, 200.0, 300.0]})
-    >>> fig, ax = uacpy.plot.plot_result(tl)
+    >>> source = uacpy.Source(depths=40.0, frequencies=250.0)
+    >>> receiver = uacpy.Receiver(depths=[50.0], ranges=np.linspace(20.0, 2000.0, 200))
+    >>> field = uacpy.analytic.lloyd_mirror(source, receiver)
+    >>> fig, ax = uacpy.plot.plot_result(field)
     >>> type(ax).__name__, len(ax.lines), ax.get_ylabel()
     ('Axes', 1, 'TL (dB)')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     return _draw_result('plot_result', result, env, **kwargs)
 
@@ -215,15 +214,13 @@ def plot_carrier(carrier, **kwargs):
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import uacpy
     >>> ssp = uacpy.SoundSpeedProfile.from_pairs([(0.0, 1500.0), (100.0, 1490.0)])
     >>> fig, ax = uacpy.plot.plot_carrier(ssp)
     >>> type(ax).__name__, len(ax.lines)
     ('Axes', 1)
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     if isinstance(carrier, Result):
         raise ConfigurationError(

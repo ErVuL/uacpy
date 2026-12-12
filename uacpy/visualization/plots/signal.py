@@ -271,19 +271,19 @@ def draw_sound_cone(ax, freq_max, k_max, sound_speed, *, color="w", ls="--",
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> fig, ax = uacpy.plot.plot_fk(np.array([10.0, 20.0, 30.0]),
-    ...                              np.array([-0.1, 0.0, 0.1]),
-    ...                              np.full((3, 3), 1e-6), scaling='density')
+    >>> from uacpy.acoustic_signal import fk_transform, ricker_wavelet
+    >>> t = np.arange(256) / 1000.0
+    >>> offsets = 5.0 * np.arange(32)
+    >>> gather = ricker_wavelet(t[:, None] - offsets / 3000.0, 60.0, delay=0.05)
+    >>> fig, ax = uacpy.plot.plot_fk(fk_transform(gather, 1000.0, 5.0))
     >>> before = len(ax.lines)
-    >>> uacpy.plot.draw_sound_cone(ax, 30.0, 0.1, 1500.0)
+    >>> uacpy.plot.draw_sound_cone(ax, 500.0, 0.6, 1500.0)
     >>> len(ax.lines) - before
     2
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     c = float(sound_speed)
     if wavenumber_unit not in _FK_WAVENUMBER_AXIS:
@@ -433,17 +433,17 @@ def plot_fk(frequencies, wavenumbers=None, power=None, ax=None, *,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> fig, ax = uacpy.plot.plot_fk(np.array([10.0, 20.0, 30.0]),
-    ...                              np.array([-0.1, 0.0, 0.1]),
-    ...                              np.full((3, 3), 1e-6), scaling='density')
+    >>> from uacpy.acoustic_signal import fk_transform, ricker_wavelet
+    >>> t = np.arange(256) / 1000.0
+    >>> offsets = 5.0 * np.arange(32)
+    >>> gather = ricker_wavelet(t[:, None] - offsets / 3000.0, 60.0, delay=0.05)
+    >>> fig, ax = uacpy.plot.plot_fk(fk_transform(gather, 1000.0, 5.0))
     >>> ax.get_xlabel(), ax.get_ylabel()
     ('Wavenumber k (rad/m)', 'Frequency (Hz)')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     # One FKResult in place of the three arrays: read the axes, the panel and
     # its scaling from it. The result's fourth element is the spectrum, so
@@ -598,17 +598,19 @@ def plot_radon(moveout, taus=None, R=None, ax=None, *, kind=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> fig, ax = uacpy.plot.plot_radon(np.array([0.0, 1e-6, 2e-6]),
-    ...                                 np.array([0.0, 0.1, 0.2]), np.ones((3, 3)),
-    ...                                 kind='parabolic')
+    >>> from uacpy.acoustic_signal import radon_transform, ricker_wavelet
+    >>> t = np.arange(256) / 1000.0
+    >>> offsets = 5.0 * np.arange(32)
+    >>> gather = ricker_wavelet(t[:, None] - 4e-6 * offsets ** 2, 60.0, delay=0.05)
+    >>> panel = radon_transform(gather, 1000.0, 5.0, kind='parabolic',
+    ...                         moveout=np.linspace(0.0, 8e-6, 81))
+    >>> fig, ax = uacpy.plot.plot_radon(panel)
     >>> ax.get_xlabel()
     'Curvature q (s/km²)'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     # One RadonResult in place of the arrays — the same call
     # ``RadonResult.plot()`` makes, so the two spellings agree.
@@ -692,18 +694,19 @@ def draw_slowness_line(ax, tau_max, sound_speed, *, color="w", ls="--",
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> fig, ax = uacpy.plot.plot_taup(np.array([-5e-4, 0.0, 5e-4]),
-    ...                                np.array([0.0, 0.1, 0.2]), np.ones((3, 3)))
+    >>> from uacpy.acoustic_signal import ricker_wavelet, taup_transform
+    >>> t = np.arange(256) / 1000.0
+    >>> offsets = 5.0 * np.arange(32)
+    >>> gather = ricker_wavelet(t[:, None] - offsets / 3000.0, 60.0, delay=0.05)
+    >>> fig, ax = uacpy.plot.plot_taup(taup_transform(gather, 1000.0, 5.0, p_max=8e-4))
     >>> before = len(ax.lines)
-    >>> uacpy.plot.draw_slowness_line(ax, 0.2, 1500.0)
+    >>> uacpy.plot.draw_slowness_line(ax, 0.25, 1500.0)
     >>> len(ax.lines) - before
     2
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     p_skm = 1000.0 / float(sound_speed)          # 1/c in s/m → s/km
     for sgn in (-1.0, 1.0):
@@ -768,16 +771,17 @@ def plot_taup(slownesses, taus=None, taup=None, ax=None, *, vmin=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> fig, ax = uacpy.plot.plot_taup(np.array([-5e-4, 0.0, 5e-4]),
-    ...                                np.array([0.0, 0.1, 0.2]), np.ones((3, 3)))
+    >>> from uacpy.acoustic_signal import ricker_wavelet, taup_transform
+    >>> t = np.arange(256) / 1000.0
+    >>> offsets = 5.0 * np.arange(32)
+    >>> gather = ricker_wavelet(t[:, None] - offsets / 3000.0, 60.0, delay=0.05)
+    >>> fig, ax = uacpy.plot.plot_taup(taup_transform(gather, 1000.0, 5.0, p_max=8e-4))
     >>> ax.get_xlabel()
     'Slowness p (s/km)'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     # One TauPResult in place of the arrays — the same call
     # ``TauPResult.plot()`` makes, so the two spellings agree.
@@ -888,7 +892,7 @@ def plot_waveform(signal, sample_rate, ax=None, *, value='real',
     Parameters
     ----------
     signal : array_like
-        The real 1-D waveform, not a ``(time, signal)`` pair.
+        The real 1-D waveform.
     sample_rate : float
         Sample rate (Hz), positive and finite.
     ax : matplotlib.axes.Axes, optional
@@ -925,8 +929,8 @@ def plot_waveform(signal, sample_rate, ax=None, *, value='real',
     Raises
     ------
     ConfigurationError
-        Without a code: a ``(time, signal)`` pair, an empty, complex or
-        non-1-D signal, a ``sample_rate`` not positive and finite, an
+        Without a code: an empty, complex or non-1-D signal, a
+        ``sample_rate`` not positive and finite, an
         unknown ``value`` or ``time_unit``, a non-finite ``t_start``,
         ``dynamic_range_dB`` not positive or ``reference`` not ``'peak'``,
         None or a positive amplitude, either of them without
@@ -940,25 +944,15 @@ def plot_waveform(signal, sample_rate, ax=None, *, value='real',
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
-    >>> import numpy as np
     >>> import uacpy
-    >>> x = np.sin(2 * np.pi * 50.0 * np.arange(200) / 1000.0)
-    >>> fig, ax = uacpy.plot.plot_waveform(x, 1000.0, value='envelope_dB')
+    >>> burst = uacpy.acoustic_signal.tone_burst(50.0, 10, sample_rate=1000.0)
+    >>> fig, ax = uacpy.plot.plot_waveform(burst, 1000.0, value='envelope_dB')
     >>> len(ax.lines), ax.get_ylabel()
     (1, 'Envelope (dB re peak)')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     who = "plot_waveform"
-    if isinstance(signal, tuple) or (
-            np.ndim(signal) == 2 and np.shape(signal)[0] == 2):
-        raise ConfigurationError(
-            f"{who}: signal must be the 1-D waveform, not a (time, signal) "
-            f"pair — the generators return the pair, so pass "
-            f"tone_burst(...)[1]. Reading the pair would draw the time "
-            f"vector as the waveform.")
     raw = np.asarray(signal)
     if np.iscomplexobj(raw):
         # Cast to float would drop the imaginary part behind a bare numpy
@@ -972,10 +966,8 @@ def plot_waveform(signal, sample_rate, ax=None, *, value='real',
             f"np.abs(signal) for the envelope of an analytic signal.")
     x = np.asarray(raw, dtype=float)
     if x.ndim > 1:
-        # The pair guard above catches (2, n) and (n, 2); any other 2-D or
-        # higher shape is refused here too, since flattening it would draw
-        # one long "waveform" — a (3, 100) array as 300 samples, the failure
-        # the pair guard exists to prevent, one shape over.
+        # Flattening a 2-D or higher array would draw one long "waveform":
+        # a (3, 100) array as 300 samples.
         raise ConfigurationError(
             f"{who}: signal must be 1-D; got shape {x.shape}. Flattening it "
             f"would draw {x.size} samples end to end as one waveform. Pick "
@@ -1100,16 +1092,16 @@ def plot_psd(frequencies, psd_linear=None, ax=None, *,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> fig, ax = uacpy.plot.plot_psd(np.array([10.0, 100.0, 1000.0]),
-    ...                               np.array([1e-10, 1e-11, 1e-12]))
+    >>> from uacpy.acoustic_signal import make_bandlimited_noise, welch
+    >>> noise = make_bandlimited_noise(200.0, 100.0, 10.0, sample_rate=1000.0,
+    ...                                psd_level_dB=90.0, rng=np.random.default_rng(0))
+    >>> fig, ax = uacpy.plot.plot_psd(welch(noise, 1000.0, nperseg=256))
     >>> ax.get_xscale(), ax.get_ylabel()
     ('log', 'Level (dB re 1 µPa²/Hz)')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     method = None
     _unpacked = _carrier_or_arrays(
@@ -1317,8 +1309,6 @@ def plot_ppsd(result, ax=None, *, ymin=None, ymax=None, vmin=0, vmax=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -1328,7 +1318,7 @@ def plot_ppsd(result, ax=None, *, ymin=None, ymax=None, vmin=0, vmax=None,
     ...                                                    segment_duration=0.5))
     >>> ax.get_xscale(), len(ax.lines)
     ('log', 3)
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     if not hasattr(result, 'frequencies') or not hasattr(result, 'level_edges_dB'):
         raise ConfigurationError(
@@ -1465,17 +1455,14 @@ def plot_spectrogram(frequencies, times=None, Sxx=None, ax=None, *,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
-    >>> import numpy as np
     >>> import uacpy
-    >>> fig, ax = uacpy.plot.plot_spectrogram(np.array([0.0, 10.0, 20.0]),
-    ...                                       np.array([0.0, 0.5, 1.0]),
-    ...                                       np.full((3, 3), 1e-10))
+    >>> from uacpy.acoustic_signal import lfm_chirp, spectrogram
+    >>> chirp = lfm_chirp(50.0, 400.0, 1.0, sample_rate=1000.0)
+    >>> fig, ax = uacpy.plot.plot_spectrogram(spectrogram(chirp, 1000.0, nperseg=128))
     >>> ax.get_ylabel()
     'Frequency (Hz)'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     # One SpectrogramResult in place of the arrays — the same call
     # ``SpectrogramResult.plot()`` makes, so the two spellings agree.
@@ -1609,16 +1596,15 @@ def plot_constant_q_transform(frequencies, coefficients=None, ax=None, *,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
-    >>> import numpy as np
     >>> import uacpy
+    >>> from uacpy.acoustic_signal import constant_q_transform, lfm_chirp
+    >>> chirp = lfm_chirp(50.0, 400.0, 1.0, sample_rate=1000.0)
     >>> fig, ax = uacpy.plot.plot_constant_q_transform(
-    ...     np.array([10.0, 100.0, 1000.0]), np.array([1.0, 0.5j, 0.1]))
+    ...     constant_q_transform(chirp, 1000.0, freq_min=50.0))
     >>> ax.get_xscale(), len(ax.lines)
     ('log', 1)
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     # One CQTResult in place of the arrays — the same call
     # ``CQTResult.plot()`` makes, so the two spellings agree.
@@ -1721,17 +1707,15 @@ def plot_constant_q_spectrogram(frequencies, times=None, power=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
-    >>> import numpy as np
     >>> import uacpy
+    >>> from uacpy.acoustic_signal import constant_q_spectrogram, lfm_chirp
+    >>> chirp = lfm_chirp(50.0, 400.0, 1.0, sample_rate=1000.0)
     >>> fig, ax = uacpy.plot.plot_constant_q_spectrogram(
-    ...     np.array([10.0, 100.0, 1000.0]), np.array([0.0, 0.5, 1.0]),
-    ...     np.full((3, 3), 1e-10))
+    ...     constant_q_spectrogram(chirp, 1000.0, freq_min=50.0))
     >>> ax.get_yscale()
     'log'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     _panel_reference("plot_constant_q_spectrogram", reference, ref)
     # One CQSpectrogramResult in place of the arrays — the same call
@@ -1839,16 +1823,14 @@ def plot_cwt(frequencies, W=None, sample_rate=None, ax=None, *,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
-    >>> import numpy as np
     >>> import uacpy
-    >>> fig, ax = uacpy.plot.plot_cwt(np.array([10.0, 100.0, 1000.0]),
-    ...                               np.ones((3, 8)), 100.0)
+    >>> from uacpy.acoustic_signal import cwt, lfm_chirp
+    >>> chirp = lfm_chirp(50.0, 400.0, 1.0, sample_rate=1000.0)
+    >>> fig, ax = uacpy.plot.plot_cwt(cwt(chirp, 1000.0))
     >>> ax.get_yscale(), ax.get_xlabel()
     ('log', 'Time (s)')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     _panel_reference('plot_cwt', reference)
     if dynamic_range_dB is not None and reference != 'peak':
@@ -1964,16 +1946,14 @@ def plot_wigner_ville(frequencies, times=None, W=None, ax=None, *,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
-    >>> import numpy as np
     >>> import uacpy
-    >>> fig, ax = uacpy.plot.plot_wigner_ville(np.array([0.0, 10.0, 20.0]),
-    ...                                        np.array([0.0, 0.5, 1.0]), np.eye(3))
+    >>> from uacpy.acoustic_signal import lfm_chirp, wigner_ville
+    >>> chirp = lfm_chirp(50.0, 400.0, 0.25, sample_rate=1000.0)
+    >>> fig, ax = uacpy.plot.plot_wigner_ville(wigner_ville(chirp, 1000.0))
     >>> ax.get_xlabel(), ax.get_ylabel()
     ('Time (s)', 'Frequency (Hz)')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     # One WignerVilleResult in place of the arrays — the same call
     # ``WignerVilleResult.plot()`` makes, so the two spellings agree.
@@ -2057,16 +2037,16 @@ def plot_cepstrum(cepstrum, ax=None, *, sample_rate=None, title=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> fig, ax = uacpy.plot.plot_cepstrum(np.array([1.0, 0.5, 0.2, 0.1]),
-    ...                                    sample_rate=1000.0)
+    >>> noise = np.random.default_rng(0).normal(size=1000)
+    >>> echo = noise + 0.8 * np.roll(noise, 20)
+    >>> fig, ax = uacpy.plot.plot_cepstrum(
+    ...     uacpy.acoustic_signal.cepstrum(echo, 1000.0))
     >>> ax.get_xlabel()
     'Quefrency (s)'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     _refuse_spread_carrier(
         ax, 'plot_cepstrum', 'second field',
@@ -2176,17 +2156,18 @@ def plot_band_levels(centers, levels_dB=None, ax=None, *, lower=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> fig, ax = uacpy.plot.plot_band_levels(
-    ...     np.array([100.0, 125.0]), np.array([90.0, 95.0]),
-    ...     lower=np.array([89.1, 112.2]), upper=np.array([112.2, 141.3]))
+    >>> from uacpy.acoustic_signal import band_levels, make_bandlimited_noise, welch
+    >>> noise = make_bandlimited_noise(200.0, 300.0, 10.0, sample_rate=1000.0,
+    ...                                psd_level_dB=90.0, rng=np.random.default_rng(0))
+    >>> psd = welch(noise, 1000.0, nperseg=1024)
+    >>> fig, ax = uacpy.plot.plot_band_levels(band_levels(psd.power, psd.frequencies,
+    ...                                                   freq_min=10.0))
     >>> ax.get_xscale(), len(ax.patches)
-    ('log', 2)
-    >>> plt.close(fig)
+    ('log', 17)
+    >>> plt.show()
     """
     who = 'plot_band_levels'
     given = centers
@@ -2313,7 +2294,7 @@ def plot_matched_field(field, ax=None, *, dynamic_range_dB=None,
                        show_legend=True, env=None, **mpl_kw):
     """Draw a matched-field ambiguity surface over its candidate grid, in dB re its peak.
 
-    The Field of :func:`uacpy.sonar.bartlett`, :func:`uacpy.sonar.mvdr`,
+    The Field of :func:`uacpy.sonar.mfp_bartlett`, :func:`uacpy.sonar.mfp_mvdr`,
     ``Covariance.bartlett`` or :func:`~uacpy.core.results.ambiguity_field`: depth
     against its horizontal axis (``'range'`` or OASN's ``'x'``); any other axis
     holds one value. A NaN candidate is the bad colour, ``-inf`` the floor.
@@ -2362,24 +2343,25 @@ def plot_matched_field(field, ax=None, *, dynamic_range_dB=None,
 
     See Also
     --------
-    uacpy.sonar.bartlett : A surface to draw.
+    uacpy.sonar.mfp_bartlett : A surface to draw.
     uacpy.plot.plot_replicas : The replicas behind it, on the same axes.
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> surface = uacpy.Field(data=np.array([[0.0, -3.0, -10.0], [-1.0, -6.0, -20.0]]),
-    ...                       coords={'depth': [10.0, 50.0],
-    ...                               'range': [100.0, 200.0, 300.0]},
-    ...                       kind='ambiguity', unit='dB')
+    >>> source = uacpy.Source(depths=np.linspace(5.0, 195.0, 39), frequencies=250.0)
+    >>> receiver = uacpy.Receiver(depths=np.linspace(20.0, 180.0, 9),
+    ...                           ranges=np.linspace(20.0, 2000.0, 100))
+    >>> replicas = uacpy.sonar.replica_bank_from_field(
+    ...     uacpy.analytic.lloyd_mirror(source, receiver))
+    >>> data = replicas.replicas[0, 10, 50]
+    >>> surface = uacpy.sonar.mfp_bartlett(uacpy.sonar.csdm(data[:, None]), replicas)
     >>> fig, ax = uacpy.plot.plot_matched_field(surface)
     >>> ax.get_xlabel(), ax.get_ylabel()
     ('Candidate range (km)', 'Candidate depth (m)')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     span_dB = _checked_dynamic_range_dB(
         'plot_matched_field',
@@ -2392,9 +2374,9 @@ def plot_matched_field(field, ax=None, *, dynamic_range_dB=None,
             "vmin=/vmax=, or draw with plot_field for a free window.")
     if getattr(field, 'kind', None) != 'ambiguity':
         raise ConfigurationError(
-            f"plot_matched_field: expected an ambiguity Field (sonar.bartlett "
-            f"/ sonar.mvdr, Covariance.bartlett / .mvdr, or ambiguity_field); "
-            f"got {type(field).__name__} of kind "
+            f"plot_matched_field: expected an ambiguity Field "
+            f"(sonar.mfp_bartlett / sonar.mfp_mvdr, Covariance.bartlett / "
+            f".mvdr, or ambiguity_field); got {type(field).__name__} of kind "
             f"{getattr(field, 'kind', None)!r}.")
     axes = [name for name in field.coords if field.coords[name].size > 1]
     horizontal = [name for name in axes if name in ('range', 'x')]
@@ -2523,16 +2505,15 @@ def plot_ambiguity(delays, doppler_shifts=None, chi=None, ax=None, *,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
-    >>> import numpy as np
     >>> import uacpy
-    >>> fig, ax = uacpy.plot.plot_ambiguity(np.array([-0.01, 0.0, 0.01]),
-    ...                                     np.array([-5.0, 0.0, 5.0]), np.eye(3))
+    >>> from uacpy.acoustic_signal import ambiguity_function, lfm_chirp
+    >>> chirp = lfm_chirp(50.0, 400.0, 0.25, sample_rate=1000.0)
+    >>> fig, ax = uacpy.plot.plot_ambiguity(
+    ...     ambiguity_function(chirp, 1000.0, n_doppler_shifts=81))
     >>> ax.get_xlabel(), ax.get_ylabel()
     ('Delay (ms)', 'Doppler (Hz)')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     # One AmbiguityResult in place of the arrays — the same call
     # ``AmbiguityResult.plot()`` makes, so the two spellings agree.
@@ -2665,16 +2646,15 @@ def plot_frf(frequencies, tf=None, ax=None, *, label=None, ymin=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> fig, axes = uacpy.plot.plot_frf(np.array([10.0, 100.0, 1000.0]),
-    ...                                 np.array([1.0, 0.5j, 0.1]))
+    >>> x = np.random.default_rng(0).normal(size=8000)
+    >>> y = np.convolve(x, [1.0, 0.0, 0.0, 0.5])[:x.size]
+    >>> fig, axes = uacpy.plot.plot_frf(uacpy.acoustic_signal.frf_welch(x, y, 1000.0))
     >>> axes.shape
     (2,)
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     _unpacked = _carrier_or_arrays(
         frequencies, (tf,), count=2, who="plot_frf",
@@ -2781,16 +2761,18 @@ def plot_coherence(frequencies, coherence=None, ax=None, *, label=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> fig, ax = uacpy.plot.plot_coherence(np.array([10.0, 100.0, 1000.0]),
-    ...                                     np.array([0.99, 0.95, 0.9]))
+    >>> rng = np.random.default_rng(0)
+    >>> x = rng.normal(size=8000)
+    >>> y = np.convolve(x, [1.0, 0.0, 0.0, 0.5])[:x.size]
+    >>> y = y + 0.3 * rng.normal(size=x.size)
+    >>> fig, ax = uacpy.plot.plot_coherence(
+    ...     uacpy.acoustic_signal.frf_welch(x, y, 1000.0, nperseg=256))
     >>> tuple(float(v) for v in ax.get_ylim())
     (0.75, 1.01)
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     if _is_frf_result(frequencies):
         _refuse_axes_after_carrier('plot_coherence', frequencies,
@@ -2880,16 +2862,16 @@ def plot_lsfir_diagnostics(information_matrix, information_vector=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
+    >>> x = np.random.default_rng(0).normal(size=8000)
+    >>> y = np.convolve(x, [1.0, 0.0, 0.0, 0.5])[:x.size]
     >>> fig, axes = uacpy.plot.plot_lsfir_diagnostics(
-    ...     np.eye(3), np.ones(3), np.array([1.0, 0.5, 0.25]))
+    ...     uacpy.acoustic_signal.lsfir(x, y, 1000.0, order=8))
     >>> axes.shape
     (3,)
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     who = 'plot_lsfir_diagnostics'
     if (_is_frf_result(information_matrix) and information_vector is None

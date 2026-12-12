@@ -60,7 +60,7 @@ env_run = kraken.projected_environment(env, source, stencil,
 velocity = H.particle_velocity(env_run, receiver=sensor)
 
 RATE = 4000.0                                         # Hz
-_, chirp = lfm_chirp(150.0, 250.0, 0.1, sample_rate=RATE)
+chirp = lfm_chirp(150.0, 250.0, 0.1, sample_rate=RATE)
 chirp = chirp * np.hanning(chirp.size)                # shaded, 1 Pa at 1 m
 model = velocity.synthesize_time_series(
     source_waveform=chirp, sample_rate=RATE).to_north_east_down()

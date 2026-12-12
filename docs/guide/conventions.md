@@ -43,7 +43,8 @@ their rate positionally right after them (`welch(x, fs)`,
 - Range is the horizontal distance from the source, `r = 0` at the source,
   and a range-dependent carrier indexes its `ranges` from the source too.
 - A field is range-depth: azimuthal symmetry is assumed, so a point source
-  spreads cylindrically (as $1/\sqrt{r}$) in a waveguide.
+  spreads cylindrically (as $1/\sqrt{r}$) in a waveguide, beyond a few
+  water depths.
 - Latitude and longitude are WGS84 decimal degrees north and east, a
   longitude in either sign convention, stored as given and written to a
   NetCDF file in [-180, 180); a `date` is a UTC calendar date
@@ -54,7 +55,8 @@ their rate positionally right after them (`welch(x, fs)`,
 - A complex `Field` holds the acoustic pressure normalised to a unit point
   source at 1 m, the transmission-loss pressure $p/p_0$ of Jensen et al.,
   *Computational Ocean Acoustics*, §2.3.5: a free point source is
-  $e^{-ik_0r}/r$. The transmission loss is then $-20\log_{10}|p|$
+  $e^{-ik_0r}/r$ (Jensen, who writes $e^{-i\omega t}$, prints the
+  conjugate). The transmission loss is then $-20\log_{10}|p|$
   (`Field.dB`), in dB re 1 m. A zero pressure is a loss of `+inf`; `NaN`
   marks a cell with no data. A real `Field` is already in dB.
 - The convention is the same for every engine, so their losses compare

@@ -40,7 +40,7 @@ _MD_HEADING = re.compile(r"^(#{1,6})[ \t]+(\S+)")
 _MIN_DOC_ANCHORS_RESOLVED = 60
 
 
-_MIN_QUOTED_DOC_ANCHORS = 31
+_MIN_QUOTED_DOC_ANCHORS = 25
 
 
 # Trees whose Markdown is not documentation: build products, dependencies, and

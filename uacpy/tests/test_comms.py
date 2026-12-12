@@ -353,6 +353,47 @@ class TestSimulateLinkChannelInput:
                                   rng=np.random.default_rng(0))
         assert 0.0 <= out.ber <= 1.0
 
+    @pytest.mark.parametrize('who', ['simulate_link', 'ber_sweep'])
+    @pytest.mark.parametrize('equalizer', ['dfe', comms.DFE],
+                             ids=['name', 'class'])
+    def test_a_value_that_is_no_equalizer_is_refused_on_entry(self, who,
+                                                              equalizer):
+        """A name, or the DFE class (its ``output_delay`` a property
+        object), is refused typed before the link runs, not by an
+        AttributeError or a TypeError from inside it."""
+        with pytest.raises(ConfigurationError) as e:
+            getattr(comms, who)('qpsk', 10.0, 200, channel=(1.0, 0.4),
+                                equalizer=equalizer)
+        assert e.value.code == 'equalizer.not_an_equalizer'
+        assert e.value.parameter == 'equalizer'
+
+    @pytest.mark.parametrize('who', ['simulate_link', 'ber_sweep'])
+    def test_an_object_with_output_delay_and_equalize_is_an_equalizer(
+            self, who):
+        """The link reads ``output_delay`` and ``equalize`` alone, so an
+        object of the user's own holding both runs as the equalizer."""
+        class PassThrough:
+            output_delay = 0
+
+            def equalize(self, received, constellation, train=None):
+                return np.asarray(received), None
+
+        out = getattr(comms, who)('qpsk', 30.0, 40, equalizer=PassThrough(),
+                                  rng=np.random.default_rng(0))
+        assert np.all(out.ber == 0.0)
+
+    @pytest.mark.parametrize('who', ['simulate_link', 'ber_sweep'])
+    @pytest.mark.parametrize('code', ['conv', comms.ConvCode, object()],
+                             ids=['name', 'class', 'no methods'])
+    def test_a_value_that_is_no_code_is_refused_on_entry(self, who, code):
+        """The link runs the code's ``encode`` and ``decode``: text, the
+        class itself, or an object without both is refused typed before
+        the link runs."""
+        with pytest.raises(ConfigurationError) as e:
+            getattr(comms, who)('qpsk', 10.0, 200, code=code)
+        assert e.value.code == 'code.not_a_code'
+        assert e.value.parameter == 'code'
+
 
 class TestMultipathChannel:
     def test_complex_gains_carry_path_phase(self):
@@ -857,6 +898,29 @@ class TestTransceiver:
         rx = comms.CommsReceiver("qpsk", code=comms.ConvCode(interleave_depth=16))
         out = rx.receive(tx.transmit(bits))
         assert np.array_equal(out[: bits.size], bits)
+
+    @pytest.mark.parametrize('code', ['conv', comms.ConvCode, object()],
+                             ids=['name', 'class', 'no encode'])
+    def test_the_transmitter_refuses_a_code_it_cannot_run(self, code):
+        with pytest.raises(ConfigurationError) as e:
+            comms.Transmitter('qpsk', code=code)
+        assert e.value.code == 'code.not_a_code'
+        assert e.value.parameter == 'code'
+
+    @pytest.mark.parametrize('name, value, refusal', [
+        ('equalizer', 'dfe', 'equalizer.not_an_equalizer'),
+        ('equalizer', comms.DFE, 'equalizer.not_an_equalizer'),
+        ('code', 'conv', 'code.not_a_code'),
+        ('code', comms.ConvCode, 'code.not_a_code'),
+    ], ids=['equalizer name', 'equalizer class', 'code name', 'code class'])
+    def test_the_receiver_refuses_what_it_cannot_run_when_built(
+            self, name, value, refusal):
+        """Refused by the constructor, not by an AttributeError in
+        ``receive``."""
+        with pytest.raises(ConfigurationError) as e:
+            comms.CommsReceiver('qpsk', **{name: value})
+        assert e.value.code == refusal
+        assert e.value.parameter == name
 
     @pytest.mark.parametrize("with_dfe", [False, True])
     def test_receiver_diagnostics_carry_what_the_bits_came_from(self,
@@ -3205,6 +3269,15 @@ class TestSyncMetricsAreScaleInvariant:
 
 
 class TestOFDMArgumentValidation:
+    @pytest.mark.parametrize('cls', ['OFDMTransmitter', 'OFDMReceiver'])
+    @pytest.mark.parametrize('code', ['conv', comms.ConvCode],
+                             ids=['name', 'class'])
+    def test_the_ofdm_pair_refuses_a_code_it_cannot_run(self, cls, code):
+        with pytest.raises(ConfigurationError) as e:
+            getattr(comms, cls)('qpsk', 64, 16, code=code)
+        assert e.value.code == 'code.not_a_code'
+        assert e.value.parameter == 'code'
+
     def test_negative_cp_len_is_rejected(self):
         # A negative cp_len emitted blocks with no cyclic prefix and mis-framed
         # the demodulator, where an over-long one already raised.
@@ -4468,3 +4541,29 @@ class TestJanusPacketIsACarrier:
         p.to_netcdf(tmp_path / 'p.nc')
         with xr.open_dataset(tmp_path / 'p.nc', engine='h5netcdf') as ds:
             assert JanusPacket.from_xarray(ds.load()) == p
+
+
+def test_an_unset_dfe_step_is_the_lms_default():
+    """The DFE's ``step`` is None, derived: an unset LMS step is
+    :data:`LMS_DEFAULT_STEP`, so an unset DFE adapts exactly as one given
+    that step, on a two-path QPSK record."""
+    from uacpy.comms import equalize
+    qpsk = np.exp(1j * np.pi / 4 * (2 * np.arange(4) + 1))
+    symbols = qpsk[np.random.default_rng(0).integers(0, 4, 300)]
+    received = np.convolve(symbols, [1.0, 0.45j])[:symbols.size]
+    unset = equalize.DFE().equalize(received, qpsk)[0]
+    named = equalize.DFE(step=equalize.LMS_DEFAULT_STEP).equalize(
+        received, qpsk)[0]
+    other = equalize.DFE(step=2 * equalize.LMS_DEFAULT_STEP).equalize(
+        received, qpsk)[0]
+    np.testing.assert_array_equal(unset, named)
+    assert not np.array_equal(unset, other)
+
+
+def test_the_mseq_probe_opens_with_its_silent_lead_in():
+    from uacpy.acoustic_signal import generate
+    probe = generate.make_mseq_probe(1000, 2000, sample_rate=10000,
+                                     duration=10.0)
+    lead = int(generate.MSEQ_PROBE_LEAD_TIME * 10000)
+    assert not np.any(probe[:lead])
+    assert np.any(probe[lead:lead + 100])

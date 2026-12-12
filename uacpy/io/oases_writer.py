@@ -62,7 +62,7 @@ from uacpy.core.engine_defaults import (
     OASSP_REALIZATION,
     OASSP_SPECTRAL_EXPONENT,
     OAST_INTEGRATION_OFFSET,
-    OAST_RANGE_MIN,
+    OAST_RMIN,
     OAST_VREC,
 )
 
@@ -759,7 +759,7 @@ _MIN_REPRESENTABLE_RG = 5e-5
 
 def roughness_entry_parts(spec) -> Tuple[float, Optional[float],
                                           Optional[float]]:
-    """``(RG, CL, M)`` of one ``interface_roughness`` entry, ``None`` for a
+    """``(RG, CL, M)`` of one ``rms_roughness`` entry, ``None`` for a
     part it does not give: a scalar is the RMS roughness alone, a tuple or
     list reads ``(RG, CL, M)`` positionally, a dict ``RG``/``CL``/``M`` (or
     ``roughness``/``correlation_length``/``spectral_exponent``)."""
@@ -776,7 +776,7 @@ def roughness_entry_parts(spec) -> Tuple[float, Optional[float],
 
 def _make_roughness_tail(
     env: Environment,
-    interface_roughness=None,
+    rms_roughness=None,
 ) -> Callable[[int], str]:
     """Build the ``suffix_fn`` :func:`_emit_bottom_layers` appends to each
     layer record — the interface-roughness tail.
@@ -790,7 +790,7 @@ def _make_roughness_tail(
     ``D CC CS AC AS RO -|RG| CL M``. Every writer that needs that arity gets
     it from here rather than reimplementing the split.
 
-    ``interface_roughness`` is the per-interface override, indexed the way
+    ``rms_roughness`` is the per-interface override, indexed the way
     ``_emit_bottom_layers`` indexes interfaces; ``None`` entries and indices
     past its end fall back to the environment's own roughness so the deck
     describes the same interfaces the other writers would emit. Only the
@@ -807,11 +807,11 @@ def _make_roughness_tail(
     ("Insignificant for Gaussian spectrum (option g not specified) but a
     value must be given", ``oasr.tex:213-215``).
     """
-    if interface_roughness is None:
-        interface_roughness = []
+    if rms_roughness is None:
+        rms_roughness = []
     env_rg = [0.0] + bottom_interface_roughness(env)
 
-    is_mapping = isinstance(interface_roughness, Mapping)
+    is_mapping = isinstance(rms_roughness, Mapping)
 
     def _roughness_tail(i: int) -> str:
         def _from_env():
@@ -822,11 +822,11 @@ def _make_roughness_tail(
         # silently drops every entry whose key is >= the number of entries,
         # which is the usual case when one deep interface is overridden.
         if is_mapping:
-            if i not in interface_roughness:
+            if i not in rms_roughness:
                 return _from_env()
-        elif i < 0 or i >= len(interface_roughness):
+        elif i < 0 or i >= len(rms_roughness):
             return _from_env()
-        spec = interface_roughness[i]
+        spec = rms_roughness[i]
         if spec is None:
             return _from_env()
         rg, cl, m = roughness_entry_parts(spec)
@@ -1048,9 +1048,9 @@ def oases_wavenumber_bounds(
     :func:`~uacpy.core.engine_defaults.default_c_low`: 0.90 × the slowest
     wave of ``env`` — every medium's speed, shear speeds included, and every
     Scholte wave a liquid carries against a solid (Brekhovskikh
-    & Lysanov §3.4.2, eq. 3.4.29) — the margin of ``scooter.f90:258``
-    ("some 10% below"; Jensen et al. call ``k_max ≈ 1.1·ω/c_min`` "in
-    general, conservative").
+    & Lysanov §3.4.2, eq. 3.4.29) — the margin ``scooter.f90:258`` computes
+    and does not apply ("some 10% below"; Jensen et al. call
+    ``k_max ≈ 1.1·ω/c_min`` "in general, conservative").
 
     ``cmax`` is the "no upper limit" value, :data:`_OASES_NO_UPPER_SPEED`.
     """
@@ -1593,10 +1593,10 @@ def _check_oasn_discrete_sources(discrete_sources, *,
                 f"{who}: discrete_sources[{i}] has no {missing}; NOIPAR reads "
                 f"a depth, x, y and level for every source (oasnun22.f:380), "
                 f"and a source position and level have no default.",
-                remediation=f"Give each source 'depth' (m), 'x' (m) and "
-                            f"'level_dB' (dB); 'y' (m) is 0 when left out, "
-                            f"e.g. {{'depth': 40.0, 'x': 3000.0, "
-                            f"'level_dB': 100.0}}.",
+                remediation="Give each source 'depth' (m), 'x' (m) and "
+                            "'level_dB' (dB); 'y' (m) is 0 when left out, "
+                            "e.g. {'depth': 40.0, 'x': 3000.0, "
+                            "'level_dB': 100.0}.",
                 code='discrete_sources.missing_key',
                 parameter='discrete_sources')
         _check_oasn_noise_level(f"discrete_sources[{i}]['level_dB']",
@@ -2526,8 +2526,8 @@ def write_oast_input(
     *,
     integration_offset: Optional[float] = None,
     n_wavenumbers: Optional[int] = None,
-    range_min: Optional[float] = None,
-    range_max: Optional[float] = None,
+    rmin: Optional[float] = None,
+    rmax: Optional[float] = None,
     vrec: Optional[float] = None,
     dip_angle_deg: Optional[float] = None,
     c_low: Optional[float] = None,
@@ -2553,9 +2553,9 @@ def write_oast_input(
         Contour offset, dB/λ; under 1e-10, OASES's own. Default is None: 0.
     n_wavenumbers : int, optional
         Wavenumber samples. Default is None: automatic.
-    range_min : float, optional
+    rmin : float, optional
         First range of OAST's native TL grid, m. Default is None: 0.
-    range_max : float, optional
+    rmax : float, optional
         Last range of that grid, m. Default is None: the farthest receiver range.
     vrec : float, optional
         Source and receiver velocity, m/s, under option ``'d'``. Default is None: 0.
@@ -2618,12 +2618,11 @@ def write_oast_input(
     require_source_frequencies(source, 'write_oast_input')
     _refuse_range_dependent('write_oast_input', env)
     integration_offset = OAST_INTEGRATION_OFFSET if integration_offset is None else integration_offset
-    range_min = OAST_RANGE_MIN if range_min is None else range_min
+    rmin = OAST_RMIN if rmin is None else rmin
     vrec = OAST_VREC if vrec is None else vrec
     filepath = Path(filepath)
 
     # Extract parameters
-    freq = float(source.frequencies[0])
     depth = env.depth
 
     # Sound speed profile — align to env.depth so the deepest sample sits
@@ -2636,8 +2635,8 @@ def write_oast_input(
     src_depth = _single_source_depth('write_oast_input', source)
     r_max = float(receiver.ranges.max())
 
-    if range_max is None:
-        range_max = r_max                               # metres (public API)
+    if rmax is None:
+        rmax = r_max                               # metres (public API)
 
     # Get reference sound speed for plot axes
     c_ref = float(ssp_data[0, 1])  # Sound speed at surface
@@ -2720,7 +2719,7 @@ def write_oast_input(
         # XRIGHT = 0.0 and return an all-NaN field with no exception. %.9f is
         # sub-micron; the read is list-directed. In cylindrical geometry the
         # first range is floored at one step, R0 = MAX(R0, RSTEP)
-        # (unoast31.f:483-485), so range_min = 0 comes back as RSTEP.
+        # (unoast31.f:483-485), so rmin = 0 comes back as RSTEP.
         #
         # XAXIS is the plot axis length in cm, used only by OASES's own
         # plotters (PLTLOS/PLDAV/CONDRW) — inert here, uacpy reads the numeric
@@ -2728,8 +2727,8 @@ def write_oast_input(
         # NTLDEP = INT(|XRIGHT-XLEFT|/XINC)+1 and :705 places the TL-vs-depth
         # curves at XLEFT + (L-1)*XINC, so a hardcoded 1 km collapses to a
         # single curve on any run shorter than that. Scale it to the span.
-        rmin_km = float(m_to_km(range_min))
-        rmax_km = float(m_to_km(range_max))
+        rmin_km = float(m_to_km(rmin))
+        rmax_km = float(m_to_km(rmax))
         span_km = abs(rmax_km - rmin_km)
         xinc_km = (span_km / _OAST_TLDEP_CURVES) if span_km > 0 else 1.0
         f.write(f"{rmin_km:.9f} {rmax_km:.9f} "
@@ -3313,7 +3312,6 @@ def write_oasn_input(
     filepath = Path(filepath)
 
     # Extract parameters
-    freq = float(source.frequencies[0])
     depth = env.depth
 
     # Sound speed profile — align to env.depth (see OAST writer for rationale).
@@ -4173,7 +4171,7 @@ def _oasr_angle_axis(angles_deg, angle_type, angle_min_deg, angle_max_deg,
 def check_oasr_deck_inputs(options: str, env: Environment, *,
                            n_frequencies: int, angles_deg=None,
                            angle_type: str = OASR_ANGLE_TYPE,
-                           interface_roughness=None) -> None:
+                           rms_roughness=None) -> None:
     """Raise what :func:`write_oasr_input` raises on its option line, its
     angle axis and its layer records, without writing: the option letters
     (:func:`_check_options`), a line without ``'T'`` (OASR writes its
@@ -4213,7 +4211,7 @@ def check_oasr_deck_inputs(options: str, env: Environment, *,
             code='options.several_field_parameters', parameter='options')
     _check_frequency_contours('write_oasr_input', options, 'C', n_frequencies)
     _oasr_angle_axis(angles_deg, angle_type, *OASR_DEFAULT_ANGLES_DEG)
-    roughness_tail = _make_roughness_tail(env, interface_roughness)
+    roughness_tail = _make_roughness_tail(env, rms_roughness)
     roughness_tail(0)
     _emit_bottom_layers(StringIO(), env, env.depth, suffix_fn=roughness_tail,
                         iface_start=1, warn=False)
@@ -4226,7 +4224,7 @@ def write_oasr_input(
     receiver: Optional[Receiver],
     options: Optional[str] = None,
     *,
-    interface_roughness: Optional[list] = None,
+    rms_roughness: Optional[list] = None,
     angles_deg: Optional[np.ndarray] = None,
     angle_type: Optional[str] = None,
     reflection_type: Optional[str] = None,
@@ -4254,7 +4252,7 @@ def write_oasr_input(
     options : str, optional
         OASR option letters (``N`` P-P, ``T`` tables, ``S`` P-SV, ``p``
         slowness, ``t`` transmission). Default is None: ``'N T'``, or ``reflection_type``'s letters.
-    interface_roughness : list or dict, optional
+    rms_roughness : list or dict, optional
         Per-layer RMS roughness (m) or ``(RG, CL[, M])``, top first; a dict by
         index. Default is None: the environment's.
     angles_deg : ndarray, optional
@@ -4328,7 +4326,6 @@ def write_oasr_input(
     filepath = Path(filepath)
 
     # Extract parameters
-    freq = float(source.frequencies[0])
     depth = env.depth
 
     # Block IX's speed axis brackets the half-space c_p; the layer rows
@@ -4378,7 +4375,7 @@ def write_oasr_input(
         options = f"{opt_letter} T"
     check_oasr_deck_inputs(options, env, n_frequencies=n_frequencies,
                            angles_deg=angles_deg, angle_type=angle_type,
-                           interface_roughness=interface_roughness)
+                           rms_roughness=rms_roughness)
     first, last, count = OASR_DEFAULT_ANGLES_DEG
     angle_min_deg, angle_max_deg, n_angles = _oasr_angle_axis(
         angles_deg, angle_type,
@@ -4396,7 +4393,7 @@ def write_oasr_input(
     # writes, index 1 being the reflecting water/seabed interface. OASR has
     # no sea surface — layer 1 IS the water halfspace — so env.surface's
     # roughness has nothing to attach to here and the default is 0.
-    _roughness_tail = _make_roughness_tail(env, interface_roughness)
+    _roughness_tail = _make_roughness_tail(env, rms_roughness)
 
     with open(filepath, 'w') as f:
         _write_oases_header(f, env, options, "OASR Simulation via UACPY")
@@ -4610,7 +4607,7 @@ def _oass_deck_layout(env: Environment, receiver: Receiver, options: str, *,
                       interface: int, correlation_length: float,
                       spectral_exponent: float,
                       rms_roughness: Optional[float], phase_speed: float,
-                      range_min: Optional[float], range_max: Optional[float],
+                      rmin: Optional[float], rmax: Optional[float],
                       n_ranges: Optional[int],
                       warn: bool = True) -> _OassDeckLayout:
     """The option letters, Block VIII's range axis, the water rows and the
@@ -4691,10 +4688,10 @@ def _oass_deck_layout(env: Environment, receiver: Receiver, options: str, *,
             code='phase_speed.not_positive', parameter='phase_speed')
     if needs_range_block:
         r = np.atleast_1d(np.asarray(receiver.ranges, dtype=float))
-        if range_min is None and range_max is None and n_ranges is None:
+        if rmin is None and rmax is None and n_ranges is None:
             refuse_non_equispaced_oass_ranges('write_oass_input', r)
-        r_min = float(r.min()) if range_min is None else float(range_min)
-        r_max = float(r.max()) if range_max is None else float(range_max)
+        r_min = float(r.min()) if rmin is None else float(rmin)
+        r_max = float(r.max()) if rmax is None else float(rmax)
         nr = int(len(r)) if n_ranges is None else int(n_ranges)
         _check_oass_range_count(nr)
 
@@ -4773,8 +4770,8 @@ def check_oass_deck_inputs(options: str, env: Environment, receiver: Receiver,
                            spectral_exponent: float,
                            rms_roughness: Optional[float] = None,
                            phase_speed: float = 0.0,
-                           range_min: Optional[float] = None,
-                           range_max: Optional[float] = None,
+                           rmin: Optional[float] = None,
+                           rmax: Optional[float] = None,
                            n_ranges: Optional[int] = None,
                            receiver_types=None,
                            receiver_gains_dB=None) -> None:
@@ -4790,7 +4787,7 @@ def check_oass_deck_inputs(options: str, env: Environment, receiver: Receiver,
         env, receiver, options, interface=interface,
         correlation_length=correlation_length,
         spectral_exponent=spectral_exponent, rms_roughness=rms_roughness,
-        phase_speed=phase_speed, range_min=range_min, range_max=range_max,
+        phase_speed=phase_speed, rmin=rmin, rmax=rmax,
         n_ranges=n_ranges, warn=False)
     _write_environment_block(
         StringIO(), env, layout.ssp_subset, water_ac=lambda zt, zb, c: 0.0,
@@ -4815,8 +4812,8 @@ def write_oass_input(
     phase_speed: float = 0.0,
     c_low: Optional[float] = None,
     c_high: Optional[float] = None,
-    range_min: Optional[float] = None,
-    range_max: Optional[float] = None,
+    rmin: Optional[float] = None,
+    rmax: Optional[float] = None,
     n_ranges: Optional[int] = None,
     receiver_gains_dB=None,
     receiver_types=None,
@@ -4851,9 +4848,9 @@ def write_oass_input(
         wave.
     c_high : float, optional
         ``CMAX``, m/s. Default is None: 1e8.
-    range_min : float, optional
+    rmin : float, optional
         First range, m. Default is None: the receiver's.
-    range_max : float, optional
+    rmax : float, optional
         Last range, m. Default is None: the receiver's.
     n_ranges : int, optional
         Number of ranges, >= 2. Default is None: the receiver's.
@@ -4920,7 +4917,7 @@ def write_oass_input(
         env, receiver, options, interface=interface,
         correlation_length=correlation_length,
         spectral_exponent=spectral_exponent, rms_roughness=rms_roughness,
-        phase_speed=phase_speed, range_min=range_min, range_max=range_max,
+        phase_speed=phase_speed, rmin=rmin, rmax=rmax,
         n_ranges=n_ranges)
     if 'C' in chars:
         raise UnsupportedFeatureError(

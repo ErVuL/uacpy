@@ -31,7 +31,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 rng = np.random.default_rng(0xACED)
 fs = 20000.0
 freq_start, freq_end, pulse_length = 1000.0, 5000.0, 0.02
-_, transmitted = lfm_chirp(freq_start, freq_end, pulse_length, sample_rate=fs)
+transmitted = lfm_chirp(freq_start, freq_end, pulse_length, sample_rate=fs)
 bandwidth = freq_end - freq_start
 
 # Two echoes, the second weaker and 25 ms later, in noise 15 dB under the

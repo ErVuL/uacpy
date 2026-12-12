@@ -609,11 +609,11 @@ class TestSedimentBlockIsResolvedByZread:
 
     @pytest.mark.parametrize('thickness,dz', [(3.0, 2.0), (2.0, 1.9), (5.0, 4.0)])
     def test_a_clean_grid_is_left_alone(self, thickness, dz):
-        """The bound ``gap >= 2*dz`` is sufficient but nowhere near necessary, so
-        it must never be used to *judge* a grid — only to pick a replacement. A
-        3 m step on ``dz = 2 m`` assigns nodes 1, 3, 4 and the skipped node is
-        filled between two equal values, i.e. nothing is lost. Judging by the
-        bound rejected this, which broke ``test_ram_with_rdl``."""
+        """The bound ``gap >= 2*dz`` is sufficient but nowhere near necessary,
+        so it must never be used to *judge* a grid — only to pick a
+        replacement. A 3 m step on ``dz = 2 m`` assigns nodes 1, 3, 4 and the
+        skipped node is filled between two equal values, i.e. nothing is lost.
+        Judged by the bound, this grid would be rejected."""
         env = self._env(thickness)
         src, rcv = self._src_rcv()
         result = RAM(verbose=False, dz=dz).run(env, src, rcv)
@@ -1582,11 +1582,11 @@ class TestRamsSeafloorIndexFloor:
 
 class TestSubBottomMarginIsEnoughForTheAbsorber:
     """``ram.pdf`` p.7 asks for the grid bottom "well below the ocean bottom
-    interface", with the attenuation raised "over the lower few wavelengths".
-    A guard keyed on ``zmax > env.depth`` draws its line where the error has
-    already saturated: measured on ramgeo over a 220 m seabed against an
-    ample grid, ``zmax=220`` is 27.0 dB (caught) but ``zmax=222`` — two
-    metres of sub-bottom — is 16.0 dB and used to pass in silence.
+    interface", with the attenuation raised "over the lower few wavelengths". A
+    guard keyed on ``zmax > env.depth`` draws its line where the error has
+    already saturated: measured on ramgeo over a 220 m seabed against an ample
+    grid, ``zmax=220`` is 27.0 dB (caught) but ``zmax=222`` — two metres of
+    sub-bottom — is 16.0 dB, which such a guard passes in silence.
 
     The threshold is three wavelengths, calibrated against that curve rather
     than assumed: it must stay silent where the error is negligible."""
@@ -1939,7 +1939,6 @@ class TestCMinIsOneQuantityOnEveryPath:
         assert c_min == pytest.approx(self.SEABED_SPEED), (
             f"{backend} narrowband c_min={c_min} is not the environment "
             f"minimum {self.SEABED_SPEED}")
-        assert 'c_min' not in field.metadata
 
     def test_broadband_mpirams_stamps_the_environment_minimum(self):
         env = self._env()
@@ -2295,7 +2294,7 @@ def _stub_grid(monkeypatch, model, dr, dz):
 class TestGridResolverConstraints:
     """The Lytaev optimiser minimises its error model alone; the constraints
     applied to its output afterwards are
-    reference/models/ram_grid.md §Gotchas "floors, caps and places". Feeding
+    reference/models/ram_grid.md §Pitfalls "floors, caps and places". Feeding
     ``ram._grid.compute_grid_lytaev`` a known optimiser result via a stub
     isolates exactly those constraints."""
 
@@ -2518,7 +2517,7 @@ class TestGridResolverConstraints:
 class TestRamsurfSurfaceCrestClamp:
     """ramsurf1.5 takes a surface depression profile (zsrf >= 0 below z=0),
     so altimetry wave crests (height > 0) are clamped to sea level with a
-    UserWarning (reference/models/ram.md §Gotchas "crests are clamped to 0 m");
+    UserWarning (reference/models/index.md §Capability "a crest is clamped to the mean sea");
     depressions pass through negated."""
 
     @staticmethod
@@ -3039,10 +3038,10 @@ class TestBathyAnchorRanges:
     ])
     def test_the_vectorised_probe_matches_the_scalar_one_exactly(
             self, env_factory):
-        """The fix replaced 1024 scalar ``eval`` calls with one vectorised
-        call. ``_query_profile`` runs the same arithmetic either way, so the
-        anchors must land on identical doubles — asserted against a scalar
-        re-derivation of the whole method, not a tolerance."""
+        """The anchors come from one vectorised call. ``_query_profile`` runs
+        the same arithmetic as 1024 scalar ``eval`` calls, so the anchors land
+        on identical doubles — asserted against a scalar re-derivation of the
+        whole method, not a tolerance."""
         env = env_factory()
         bottom = env.bottom
         r_axis = np.atleast_1d(np.asarray(env.bathymetry.ranges, dtype=float))
@@ -3277,9 +3276,8 @@ class TestRamBackendBinaryResolution:
 
 def test_ram_source_row_guard_runs_before_the_deck_is_written(tmp_path):
     """``ram._domain.check_source_row_is_solved`` refuses a source shallower
-    than one depth cell; on the mpiramS path it used to fire after ssp.dat,
-    the bathymetry file, the sediment file and ranges.dat were already on
-    disk."""
+    than one depth cell; on the mpiramS path too it fires before ssp.dat, the
+    bathymetry file, the sediment file and ranges.dat are written."""
     env = Environment(
         name='shallow_source', bathymetry=100.0, ssp=1500.0,
         bottom=BoundaryProperties(acoustic_type='half-space',
@@ -3571,20 +3569,19 @@ class TestRamLeavesRealSeabedBeforeTheAbsorber:
     """``ram._domain.absorber_span`` puts the artificial attenuation ramp over
     the deepest ``absorber_width_wavelengths`` wavelengths, so the
     NON-absorbing sub-bottom the automatic grid leaves is ``(zmax - depth) -
-    absorbing_width``. With the old ``depth + dz + absorbing_width`` that was
-    exactly ``dz`` — 1.0 m at 25 Hz, 0.31 m at 300 Hz — i.e. the ramp began one
-    cell below the seafloor, which is the very thing
+    absorbing_width``. With ``zmax = depth + dz + absorbing_width`` that would
+    be exactly ``dz`` — 1.0 m at 25 Hz, 0.31 m at 300 Hz — i.e. a ramp
+    beginning one cell below the seafloor, which is the very thing
     ``ram._domain.absorber_span``'s own docstring warns against.
 
-    Measured against Kraken on a 200 m guide (source 30 m, receiver 150 m,
-    1-20 km), comparing RANGE-SMOOTHED levels so interference fringes cannot be
-    mistaken for a level error: at 25 Hz over a lossless seabed the old grid
-    was biased +2.24 dB, against +0.07 dB on a converged deep grid. Two bottom
+    Measured against Kraken on a 200 m guide (source 30 m, receiver 150 m, 1-20
+    km), comparing RANGE-SMOOTHED levels so interference fringes cannot be
+    mistaken for a level error: at 25 Hz over a lossless seabed such a grid is
+    biased +2.24 dB, against +0.07 dB on a converged deep grid. Two bottom
     wavelengths of real seabed reach +0.12 dB; one is not enough (+0.54 dB) and
     four is indistinguishable from converged. A lossy seabed absorbs the tails
     itself and hides most of it (+0.14 dB at 0.5 dB/lambda), and by 50 Hz the
-    effect is under 0.04 dB at every attenuation.
-    """
+    effect is under 0.04 dB at every attenuation."""
 
     @staticmethod
     def _half_space(att=0.0):
@@ -3630,12 +3627,11 @@ class TestRamLeavesRealSeabedBeforeTheAbsorber:
             pytest.approx(1800.0)
 
     def test_a_layered_bottom_pads_below_the_whole_stack(self):
-        # The pad sits BELOW the modelled stack, never inside it. This used to
-        # return one depth cell on a layered bottom so that the span mpiramS
-        # spreads its sediment control points over would stay tight — which
-        # left the stack itself outside the grid (measured 16.15 dB max on
-        # ramgeo). The control-point interval is now held to one depth cell by
-        # ``nzs`` instead, so the span is free to hold the seabed.
+        # The pad sits BELOW the modelled stack, never inside it: one depth
+        # cell on a layered bottom would leave the stack itself outside the
+        # grid (measured 16.15 dB max on ramgeo). The control-point interval of
+        # mpiramS's sediment is held to one depth cell by ``nzs``, so the span
+        # is free to hold the seabed.
         from uacpy.models import RAM
         model = RAM(verbose=False)
         env = self._layered()
@@ -3651,17 +3647,16 @@ class TestRamLeavesRealSeabedBeforeTheAbsorber:
 class TestRamGridHoldsTheWholeSedimentStack:
     """The automatic PE domain has to end BELOW the deepest modelled layer.
 
-    ``ram._domain.adequate_zmax`` used to size the layered grid as ``depth + dz
-    + absorbing_width``, with no term for the sediment stack, and nothing
-    downstream clips to it: ``ram._seabed.piecewise_breakpoints`` takes
-    ``zmax``
-    only to give the half-space a non-zero depth extent and emits every layer
-    step regardless, so the block runs past the grid floor, and ``zread``
-    interpolates it onto the shorter grid, and on rams0.5 the fill loop
-    replaces the layer with a linear gradient to the half-space value. The
-    absorbing ramp disappears with it, because
-    ``ram._collins.ramp_absorbing_attenuation`` returns the block unchanged once
-    ``z_abs >= z_bottom``.
+    ``ram._domain.adequate_zmax`` sizes the layered grid with a term for the
+    sediment stack, because nothing downstream clips to it:
+    ``ram._seabed.piecewise_breakpoints`` takes ``zmax`` only to give the
+    half-space a non-zero depth extent and emits every layer step regardless,
+    so on a grid of ``depth + dz + absorbing_width`` the block runs past the
+    grid floor, ``zread`` interpolates it onto the shorter grid, and on rams0.5
+    the fill loop replaces the layer with a linear gradient to the half-space
+    value. The absorbing ramp disappears with it, because
+    ``ram._collins.ramp_absorbing_attenuation`` returns the block unchanged
+    once ``z_abs >= z_bottom``.
 
     Measured on 100 m of water over a 60 m layer (1600 m/s, 1.6, 0.05
     dB/lambda) on an 1800 / 2.0 / 0.1 half-space at 800 Hz, source 50 m, over
@@ -3812,9 +3807,9 @@ def _assemble(model, rout, ranges, tmp_path):
 class TestMpiramsRangesBeyondTheMarchAreNotRelabelled:
     """``rout`` is the receiver grid handed back (uacpy writes
     ``receiver.ranges`` into ``ranges.dat``), so on a completed march the two
-    agree. When they do not, the old ``max(1e-6, 0.5·receiver spacing)``
-    tolerance was wide enough to clip an unmarched receiver onto ``rout[-1]``
-    and return that position's field under the requested range's label."""
+    agree. When they do not, a tolerance of ``max(1e-6, 0.5·receiver spacing)``
+    would be wide enough to clip an unmarched receiver onto ``rout[-1]`` and
+    return that position's field under the requested range's label."""
 
     def test_a_short_rout_leaves_the_unmarched_columns_nan(self, tmp_path):
         model = _mpirams_model()
@@ -3828,7 +3823,7 @@ class TestMpiramsRangesBeyondTheMarchAreNotRelabelled:
     def test_the_unmarched_column_is_not_a_copy_of_the_last_marched_one(
             self, tmp_path):
         """The substitution this pin exists for: silently equal columns are
-        exactly what the old clip produced."""
+        exactly what a clip onto ``rout[-1]`` produces."""
         model = _mpirams_model()
         with pytest.warns(UserWarning):
             field = _assemble(model, rout=[1000.0, 2000.0],
@@ -6094,7 +6089,9 @@ def test_a_refused_copy_names_the_record_knobs_its_refusal_names(
         monkeypatch):
     """A copy refused over a replayed run's values names, of the knobs the
     record pinned, those the refusal names as whole words: ``dz=`` in
-    "dz=0.5 …", not ``dr`` for the letters of "drop" or "hydrophone"."""
+    "dz=0.5 …", not ``dr`` for the letters of "drop" or "hydrophone". The
+    constructor's refusal is the one raised: its code and parameter
+    stay."""
     call = (_pekeris_guide(), Source(depths=30.0, frequencies=100.0),
             Receiver(depths=[30.0], ranges=[1000.0, 2000.0]))
     with warnings.catch_warnings():
@@ -6107,7 +6104,8 @@ def test_a_refused_copy_names_the_record_knobs_its_refusal_names(
     @functools.wraps(RAM.__init__)      # the copy reads its signature
     def refusing(self, *args, **kwargs):
         raise ConfigurationError("RAM: dz=0.5 conflicts with the drop of a "
-                                 "hydrophone.")
+                                 "hydrophone.", code='grid.conflict',
+                                 parameter='dz')
     monkeypatch.setattr(RAM, '__init__', refusing)
     with pytest.raises(ConfigurationError,
                        match='dz=0.5 conflicts with the drop') as excinfo:
@@ -6115,6 +6113,8 @@ def test_a_refused_copy_names_the_record_knobs_its_refusal_names(
     assert excinfo.value.remediation.startswith(
         f"dz={rebuilt.dz!r} was taken from the replayed run's record; pass "
         f"dz=None")
+    assert excinfo.value.code == 'grid.conflict'
+    assert excinfo.value.parameter == 'dz'
 
 
 @pytest.mark.parametrize('knobs, elastic', [

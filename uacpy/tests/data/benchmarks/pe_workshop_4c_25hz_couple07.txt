@@ -1,7 +1,7 @@
 # NORDA PE Workshop I, Test Case 4c, 25 Hz: transmission loss from a coupled-mode solution.
 # 
 # Problem: Davis, J. A., White, D. and Cavanagh, R. C., "NORDA Parabolic Equation Workshop",
-# NORDA Technical Note 143 (1982), Test Case 4c, pp. 58-62. Deep water 3410 m deep to 150 km,
+# NORDA Technical Note 143 (1982), Test Case 4c. Deep water 3410 m deep to 150 km,
 # an upslope to 200 m between 150 and 200 km, a 200 m shelf to 250 km. Water sound speed
 # (m/s) at depth (m): 0 1539.3, 30 1539.8, 200 1534.2, 600 1502.4, 700 1495.4, 800 1491.8,
 # 1000 1488.0, 1100 1487.5, 1200 1487.9, 3410 1525.0, density 1.0. A 454 m fluid sediment
@@ -32,7 +32,8 @@
 # 454 m below the seafloor to a pressure-release boundary at 5000 m. Built with gfortran
 # -std=legacy and stubs for the Lahey TIMER/DATE intrinsics; runtime 53 min. COUPLE printed
 # every 50 m; every second row is kept. Only this generated table is shipped: the COUPLE
-# source carries no licence.
+# source carries no licence. The same input run with one-way pressure matching (IOUT = 1)
+# sits 4.1 dB below this table on the shelf at 150 m.
 # 
 # TL is dB re 1 m. Beyond ~192 km the 700 m receiver lies in the sediment.
 # 

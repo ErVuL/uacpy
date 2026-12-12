@@ -1912,7 +1912,7 @@ def test_warnings_are_attributed_to_the_callers_frame():
             f"not the caller's frame")
 
 
-# ─── Regression: Collins output grid must cover the receiver grid ──────────
+# ─── Collins output grid must cover the receiver grid ──────────
 
 
 @pytest.mark.requires_binary
@@ -1955,7 +1955,7 @@ class TestCollinsOutputGridCoversReceivers:
         assert 200_000.0 / (0.5 * ndr) <= 20_000 + 1
 
 
-# ─── Regression: the shallowest output depth ──────────────────────────────
+# ─── The shallowest output depth ──────────────────────────────
 
 
 @pytest.mark.requires_binary
@@ -1992,7 +1992,7 @@ class TestSurfaceDepthIsResolvable:
         assert out_tl.shape == (3, 4) and out_pc.shape == (3, 4)
 
 
-# ─── Regression: phase across the decimated output grid ───────────────────
+# ─── Phase across the decimated output grid ───────────────────
 
 
 @pytest.mark.requires_binary
@@ -2055,7 +2055,7 @@ class TestEnvelopePhaseSurvivesResampling:
         assert np.allclose(out, psi, atol=1e-10)
 
 
-# ─── Regression: mpiramS output depth grid is not uniform ─────────────────
+# ─── mpiramS output depth grid is not uniform ─────────────────
 
 
 @pytest.mark.requires_binary
@@ -2108,7 +2108,7 @@ class TestBroadbandDepthGridIsNonUniform:
                 f"the COHERENT_TL run of the same environment")
 
 
-# ─── Regression: the artificial absorbing layer on the Collins path ───────
+# ─── The artificial absorbing layer on the Collins path ───────
 
 
 @pytest.mark.requires_binary
@@ -2147,7 +2147,7 @@ class TestCollinsAbsorbingLayer:
         assert values[-1] == pytest.approx(10.0)
 
 
-# ─── Regression: mpiramS results carry the domain depth they marched ─────
+# ─── mpiramS results carry the domain depth they marched ─────
 
 
 @pytest.mark.requires_binary
@@ -2172,7 +2172,6 @@ class TestMpiramsResultsCarryTheDomainDepth:
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             field = model.run(env, src, rcv, run_mode=RunMode.COHERENT_TL)
-        assert 'zmax' not in field.metadata
         assert field.run_settings.engine.grids[-1].zmax == pytest.approx(
             ram_mpirams.mpirams_zmax(env, self.FREQ, 0.25,
                                      max_range=5000.0, knobs=model._knob_record(),
@@ -2266,7 +2265,7 @@ class TestMpiramsDomainSitsOnTheDzLattice:
         assert float(lattice.group(1)) < 400.3 < float(lattice.group(2))
 
 
-# ─── Regression: a sub-bin bandwidth marches ONE mpiramS frequency ────────
+# ─── A sub-bin bandwidth marches ONE mpiramS frequency ────────
 
 
 @pytest.mark.requires_binary
@@ -2281,10 +2280,9 @@ class TestNarrowbandMarchesOneMpiramsFrequency:
     backend on every narrowband call. The vendored source now forces
     ``nf1 = 0`` when ``bw < df``.
 
-    Measured on the same 100 m Pekeris deck, single-threaded: 0.066 s and
-    ``nf=3`` before the patch, 0.027 s and ``nf=1`` after, with the returned
-    TL bit-identical (max |diff| exactly 0.0 dB).
-    """
+    Measured on the same 100 m Pekeris deck, single-threaded: 0.066 s for
+    ``nf=3`` against 0.027 s for ``nf=1``, with the returned TL bit-identical
+    (max |diff| exactly 0.0 dB)."""
 
     def test_a_coherent_tl_deck_records_one_marched_frequency(self, tmp_path):
         from uacpy.io import read_psif
@@ -2456,12 +2454,12 @@ class TestMpiramsMemoryIsEstimatedBeforeTheDeckIsWritten:
             100.0, 1.0, 2, 4, knobs=model._knob_record()) == 4 * one
 
 
-# ─── Regression: the PE domain holds the whole sediment stack ─────────────
+# ─── The PE domain holds the whole sediment stack ─────────────
 
 
 def _stacked_bottom():
-    """100 m of water over a 60 m layer on a faster half-space — a stack the
-    automatic grid used to end 17 m short of."""
+    """100 m of water over a 60 m layer on a faster half-space — a stack that a
+    grid sized without its sediment would end 17 m short of."""
     return SeabedColumn(
         layers=[SedimentLayer(thickness=60.0, sound_speed=1600.0,
                               density=1.6, attenuation=0.05)],
@@ -2561,9 +2559,9 @@ class TestTheAutomaticDomainHoldsTheSedimentStack:
             f"from a converged pinned grid — the PE domain is ending inside "
             f"the seabed")
 
-        # With the control-point interval no longer the difference between the
-        # two decks, what is left is domain depth alone — and it is small. This
-        # is what makes the loose bound above honest: 0.0566 / 0.3543 measured.
+        # The control-point interval is the same on the two decks, so what is
+        # left is domain depth alone — and it is small. This is what makes the
+        # loose bound above honest: 0.0566 / 0.3543 measured.
         fine = dict(n_sediment_points=8000)
         rms, worst = disagreement(tl(**fine), tl(zmax=400.0, **fine))
         assert rms < 0.15 and worst < 0.8, (
@@ -2635,7 +2633,7 @@ class TestMpiramsSedimentControlPointsResolveTheDepthCell:
             f"the sediment control-point interval is following zmax")
 
 
-# ─── Regression: sediment speed referenced to the LOCAL seafloor ──────────
+# ─── Sediment speed referenced to the LOCAL seafloor ──────────
 
 
 def _bottom_props(model, env, work_dir, freq=100.0):
@@ -2772,7 +2770,7 @@ class TestSedimentSpeedFollowsTheLocalSeafloor:
             assert csg[-2] == pytest.approx(1900.0, abs=1e-6)
 
 
-# ─── Regression: the tl.line receiver depth is bounds-checked ─────────────
+# ─── The tl.line receiver depth is bounds-checked ─────────────
 
 
 @pytest.mark.requires_binary
@@ -2852,16 +2850,14 @@ class TestRamStampsCMax:
 
 @pytest.mark.requires_binary
 class TestTheRelaxationWarningDescribesTheGridThatRuns:
-    """The Lytaev relaxation warning used to report ``eps_used`` — the
-    threshold at which the SEARCH stopped — as if it were the accuracy of the
-    grid returned. It is not: the search ladder runs down to
-    ``pe_grid.dz_ladder_end`` (0.01 m, λ/200 above 750 Hz), while the
-    binding limit on every
-    ordinary run is the wrapper's own cost floor ``c_min/(16 f)`` (0.1156 m at
-    800 Hz, 0.0462 at 2 kHz, 0.0185 at 5 kHz). The ε in the warning therefore
-    belonged to a Δz an order of magnitude finer than the one marched: at
-    800 Hz over 2 km it read ε=3e-02 for a grid whose real predicted error is
-    2.38.
+    """The Lytaev relaxation warning does not report ``eps_used`` — the
+    threshold at which the SEARCH stopped — as the accuracy of the grid
+    returned. It is not: the search ladder runs down to
+    ``pe_grid.dz_ladder_end`` (0.01 m, λ/200 above 750 Hz), while the binding
+    limit on every ordinary run is the wrapper's own cost floor ``c_min/(16
+    f)`` (0.1156 m at 800 Hz, 0.0462 at 2 kHz, 0.0185 at 5 kHz). That ε belongs
+    to a Δz an order of magnitude finer than the one marched: at 800 Hz over 2
+    km it reads ε=3e-02 for a grid whose real predicted error is 2.38.
 
     Flooring the LADDER at that cost floor was tried and rejected on
     measurement: it forces further ε relaxation, which licenses a coarser Δx,
@@ -2995,9 +2991,8 @@ class TestTheRelaxationWarningDescribesTheGridThatRuns:
     def test_a_rung_past_the_routine_range_warns_at_the_default_accuracy(
             self, monkeypatch, eps_used, warns):
         """Up to ``ROUTINE_EPS_RELAXATION`` (0.5) an ε relaxation is routine
-        and logged; the 0.729 rung is a grid the chooser used to refuse, so
-        it warns even at the default accuracy and says which component its
-        score bounds."""
+        and logged; the 0.729 rung is past it, so it warns even at the default
+        accuracy and says which component its score bounds."""
         from uacpy.models.ram._grid import ROUTINE_EPS_RELAXATION
         assert 0.243 < ROUTINE_EPS_RELAXATION < 0.729
         model = RAM(backend='ramgeo', verbose=False)
@@ -3294,7 +3289,7 @@ class TestRamAppliesTheStabilityFloor:
         assert dz >= 1500.0 / (LAMBDA_PER_DZ_FLOOR * freq) * (1.0 - 1e-9)
 
 
-# ─── Regression: the Collins output grid reaches the deepest receiver ─────
+# ─── The Collins output grid reaches the deepest receiver ─────
 
 
 class TestCollinsPlotDepthReachesTheDeepestReceiver:
@@ -3348,7 +3343,7 @@ class TestCollinsPlotDepthReachesTheDeepestReceiver:
         assert np.all(np.isfinite(np.asarray(field.data)))
 
 
-# ─── Regression: the mpiramS sub-bottom keeps its layer/half-space step ───
+# ─── The mpiramS sub-bottom keeps its layer/half-space step ───
 
 
 @pytest.mark.requires_binary
@@ -3457,7 +3452,7 @@ class TestMpiramsLayeredSubBottomIsNotSmeared:
             f"difference must shrink with the cell size")
 
 
-# ─── Regression: the mpiramS absorbing layer is the width that was asked ──
+# ─── The mpiramS absorbing layer is the width that was asked ──
 
 
 @pytest.mark.requires_binary  # runs mpiramS
@@ -3563,7 +3558,7 @@ class TestMpiramsAbsorbingLayerHasTheRequestedWidth:
         assert median < 0.5, f"mpiramS/ramgeo median {median:.3f} dB"
 
 
-# ─── Regression: one profile-transition rule for every backend ───────────
+# ─── One profile-transition rule for every backend ───────────
 
 
 class TestRangeSegmentMarkersAreMidpoints:
@@ -3641,7 +3636,7 @@ class TestASubBinBandMarchesTheCentreFrequencyAlone:
         assert ram_band.broadband_frequencies(1.0, 1e6, 1.0).tolist() == [1.0]
 
 
-# ─── Regression: the mpiramS depth grid really is deltaz-spaced ──────────
+# ─── The mpiramS depth grid really is deltaz-spaced ──────────
 
 
 @pytest.mark.requires_binary
@@ -3683,7 +3678,7 @@ def test_mpirams_zmax_is_an_exact_multiple_of_deltaz(tmp_path, earth_curvature):
     assert zmax / (icount - 1) == pytest.approx(deltaz, rel=1e-12)
 
 
-# ─── Regression: angle_max_deg carries the seabed-slope term ─────────────────
+# ─── angle_max_deg carries the seabed-slope term ─────────────────
 
 
 @pytest.mark.requires_binary  # constructs RAM (resolves its binary)
@@ -3730,7 +3725,7 @@ class TestThetaMaxIncludesTheBottomSlope:
         assert dr_steep < dr_flat
 
 
-# ─── Regression: the sub-bottom does not inherit the water gradient ──────
+# ─── The sub-bottom does not inherit the water gradient ──────
 
 
 @pytest.mark.requires_binary
@@ -3787,7 +3782,7 @@ class TestSubBottomIsIndependentOfSspTabulationDepth:
         assert np.nanmax(np.abs(deep - cut)) < 1e-2
 
 
-# ─── Regression: the marched step is the requested one ───────────────────
+# ─── The marched step is the requested one ───────────────────
 
 
 @pytest.mark.requires_binary
@@ -3841,35 +3836,16 @@ class TestMpiramsMarchStepIsRestored:
 
 @pytest.mark.requires_binary
 class TestMpiramsAutoGridIsAccurateEnough:
-    """mpiramS's auto ``dr`` used to be far too coarse on a shallow waveguide,
-    and Lytaev's error model never saw it.
+    """mpiramS's automatic grid is as accurate as a pinned one on a shallow
+    waveguide.
 
-    For the Pekeris case below (100 m water, cb=1700 m/s, 50 Hz, 8 km)
-    ``optimize_grid`` returns ``dr = 108.1 m`` — 3.6 wavelengths — whose
-    window-median TL sat 5.75 dB from Kraken at z=20 m, r=6.5-7.1 km. Pinning
-    ``dr`` converged: 50 m → 5.31 dB, 20 m → 0.57 dB, and 10 m / 5 m reproduce
-    20 m exactly. The error model disagrees with all of that — it predicts
-    9.37e-4 at ``dr=108`` against 9.05e-4 at ``dr=10``, i.e. essentially no
-    ``dr`` sensitivity — so the grid was being chosen on a term that does not
-    govern the accuracy here.
-
-    The missing term was not Padé error at all, which is why a wavelength cap
-    never looked right (upstream's own ``ram.in`` marches 50 Hz at
-    ``dr = 500 m``). It was the interaction with the OUTPUT grid, recorded here
-    while unexplained as "at ``dr=60`` the window sits 4.44 dB from Kraken at
-    37.7 m receiver spacing and 0.62 dB at 100 m or 197 m spacing": a ``deltar``
-    longer than the gap between requested output ranges sent the march past
-    each range and then "backward" onto it with a forward propagator, because
-    mpiramS tested the remainder against the shrunk ``dr`` instead of against
-    ``deltar``. That is fixed in ``ram.f90`` itself — the march now lands on
-    every requested range at any ``deltar``, which is what makes the auto grid
-    below answerable on accuracy alone; the mechanism is pinned by
-    :class:`TestMarchLandsOnEachOutputRange`.
-
-    The patched march step (see :class:`TestMpiramsMarchStepIsRestored`) is
-    what made this visible: with the remainder step left unrestored the run
-    silently refined its own grid past the optimiser's ``dr``, so the coarse
-    choice never reached the physics.
+    On the Pekeris case below (100 m water, cb=1700 m/s, 50 Hz, 8 km)
+    ``optimize_grid`` returns ``dr = 108.1 m`` — 3.6 wavelengths. The patched
+    march of ``ram.f90`` lands on every requested output range at any
+    ``deltar`` (:class:`TestMarchLandsOnEachOutputRange`) and restores its
+    step after a shortened one (:class:`TestMpiramsMarchStepIsRestored`), so
+    the run marches the ``dr`` the optimiser chose and its accuracy is the
+    Padé error Lytaev's model scores.
     """
 
     @pytest.mark.slow
@@ -4721,29 +4697,29 @@ class TestMarchLandsOnEachOutputRange:
     to one — so the marched range never passes the range it is aiming at, at
     any ``deltar``, on any output grid.
 
-    It used to compare against the *shrunk* ``dr``. An output range whose
-    remainder was longer than that leftover step but shorter than ``deltar``
-    then failed the test, fell through to uacpy's step-restore branch, and was
-    marched a full ``deltar`` PAST its own target; the next iteration walked
-    "backward" onto it with a step ``epade`` builds from ``dre = abs(dr)``,
-    i.e. a FORWARD propagator, because ``abs()`` strips the sign the march put
-    there. Nothing conjugated the field for it.
+    Compared against the *shrunk* ``dr``, an output range whose remainder is
+    longer than that leftover step but shorter than ``deltar`` fails the test,
+    falls through to the step-restore branch, and is marched a full ``deltar``
+    PAST its own target; the next iteration walks "backward" onto it with a
+    step ``epade`` builds from ``dre = abs(dr)``, i.e. a FORWARD propagator,
+    because ``abs()`` strips the sign the march put there. Nothing conjugates
+    the field for it.
 
     Measured on the 200 m / 25 Hz pressure-release waveguide of
-    ``test_ram_pressure_release_waveguide_matches_dirichlet_modal_sum``
-    (121 ranges at 25 m, auto ``deltar`` = 305.8 m), with the count of
-    backward steps read out of an instrumented ``ram.f90``: **60 backward
-    steps in 181, against 121 forward steps and 0 backward after the fix** —
-    the correct march is also the cheaper one. Against the closed-form modal
-    sum, median |dTL| 3.55 dB -> 2.13 dB; with ``dr`` pinned at 40 m,
-    3.87 dB -> 1.69 dB.
+    ``test_ram_pressure_release_waveguide_matches_dirichlet_modal_sum`` (121
+    ranges at 25 m, auto ``deltar`` = 305.8 m), with the count of backward
+    steps read out of an instrumented ``ram.f90``: **60 backward steps in 181
+    under the shrunk-``dr`` test, against 121 forward steps and 0 backward
+    under the ``deltar`` one** — the correct march is also the cheaper one.
+    Against the closed-form modal sum, median |dTL| 3.55 dB against 2.13 dB;
+    with ``dr`` pinned at 40 m, 3.87 dB against 1.69 dB.
 
-    The sharpest statement of the defect is that TL depended on which OTHER
-    ranges were requested, because the shrink history did. At the 61 ranges
+    The sharpest statement of the defect is that TL depends on which OTHER
+    ranges are requested, because the shrink history does. At the 61 ranges
     common to a 25 m and a 50 m output grid over the same water, same source
-    and same ``dr``, the two runs disagreed by 3.58 dB median and 20.76 dB max
-    with ``dr=40`` pinned. After the fix: 6.0e-6 dB median, 3.8e-5 dB max.
-    """
+    and same ``dr``, the two runs disagree by 3.58 dB median and 20.76 dB max
+    with ``dr=40`` pinned under the shrunk-``dr`` test, and by 6.0e-6 dB
+    median, 3.8e-5 dB max under the ``deltar`` one."""
 
     RANGES = np.arange(500.0, 5001.0, 50.0)   # 50 m gaps, far under the auto dr
     RCV = Receiver(depths=[50.0], ranges=RANGES)
@@ -4814,12 +4790,12 @@ class TestTlDoesNotDependOnTheOutputGrid:
     actually been marched.
 
     Measured on this fixture with ``dr=40`` pinned against a 25 m and a 50 m
-    output grid: 3.585 dB median and 20.755 dB max disagreement at the 61
-    shared physical ranges before the fix, 5.96e-6 dB median and 3.83e-5 dB
-    max after it. What is left is not zero and should not be: the two grids
+    output grid: 5.96e-6 dB median and 3.83e-5 dB max disagreement at the 61
+    shared physical ranges, against 3.585 dB median and 20.755 dB max when the
+    march overshoots. What is left is not zero and should not be: the two grids
     still decompose each leg into different Padé steps, and a rational
-    approximant of ``exp`` does not compose exactly. The bound below is
-    1e-3 dB — 26x over that residual, and 20,000x under the defect.
+    approximant of ``exp`` does not compose exactly. The bound below is 1e-3 dB
+    — 26x over that residual, and 20,000x under the defect.
 
     The residual is the SOURCE's: the two-node source split carries no
     grid-Nyquist component only when the source sits mid-cell, and the

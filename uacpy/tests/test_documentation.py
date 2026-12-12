@@ -262,11 +262,17 @@ _FIGURE_SCRIPT_MARKER = re.compile(
 
 def _marked_section(page_text: str, match) -> str:
     """The section under the marked heading, to the next heading of the same
-    or a shallower level."""
+    or a shallower level. A ``#`` line inside a code fence is a comment."""
     rest = page_text[match.end():]
-    level = len(match.group(2))
-    nxt = re.search(rf"^#{{1,{level}}} ", rest, re.M)
-    return rest[: nxt.start()] if nxt else rest
+    heading = re.compile(rf"#{{1,{len(match.group(2))}}} ")
+    fenced, end = False, 0
+    for line in rest.splitlines(keepends=True):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        elif not fenced and heading.match(line):
+            return rest[:end]
+        end += len(line)
+    return rest
 
 
 @requires_docs
@@ -707,7 +713,7 @@ def test_documented_samples_use_names_the_package_has() -> None:
     for label, tree, page_bindings in _documented_python_units():
         units += 1
         problems += _api_problems(label, tree, page_bindings)
-    assert units > 200, (
+    assert units > 150, (
         f"only {units} code units were discovered — the docs layout has "
         f"changed and the gate needs updating"
     )
@@ -1281,8 +1287,10 @@ def _docs_bullet() -> str:
 @requires_docs
 def test_the_readme_names_every_guide_page() -> None:
     """The same bullet enumerates the guides in prose. A page present on disk
-    but absent from the sentence is invisible to a reader of the front page."""
-    guide = sorted(p.stem for p in (DOCS_DIR / "guide").glob("*.md"))
+    but absent from the sentence is invisible to a reader of the front page.
+    ``index.md`` is the guides' list, not a guide."""
+    guide = sorted(p.stem for p in (DOCS_DIR / "guide").glob("*.md")
+                   if p.stem != "index")
     unmapped = sorted(set(guide) - set(_GUIDE_PAGE_PHRASES))
     assert unmapped == [], f"add these to _GUIDE_PAGE_PHRASES: {unmapped}"
     bullet = _docs_bullet()

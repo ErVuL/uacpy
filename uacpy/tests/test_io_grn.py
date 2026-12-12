@@ -276,7 +276,6 @@ class TestGreensFunctionCarriesItsAxes:
                                           source_depth_idx=1)
         assert every.axes[0] == 'source_depth'
         assert every.metadata['normalize'] is None
-        assert 'absolute_tl_calibrated' not in every.metadata
         np.testing.assert_array_equal(every.coords['source_depth'],
                                       [30.0, 60.0])
         np.testing.assert_array_equal(np.asarray(every.data)[1], second.data)

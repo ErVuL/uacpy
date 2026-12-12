@@ -10,11 +10,12 @@ Range-dependent Acoustic Model (split-step Padé parabolic equation) that
 - **Source:** the **Acoustics Toolbox** `RAM/` bundle (Porter's AT, mirroring
   `oalib.hlsresearch.com/Modes/AcousticsToolbox/`); `ramgeo1.5.f` is byte-for-byte
   that copy plus uacpy's two patches.
-- **Licence:** **public domain** — a U.S. Government work (Collins, NRL). No
-  explicit licence accompanies the code: NRL/OALIB distribute it freely as
-  "M. Collins, NRL, 1999" and the source carries no copyright or licence notice.
-  Porter merely bundles it in the Acoustics Toolbox; bundling does not
-  relicense it.
+- **Licence:** none stated. No explicit licence accompanies the code: NRL/OALIB
+  distribute it freely as "M. Collins, NRL, 1999" and the source carries no
+  copyright or licence notice. uacpy takes it as a U.S. Government work
+  (Collins, NRL), so in the public domain in the United States: that is
+  uacpy's reading, not a statement of the author. Porter merely bundles it in
+  the Acoustics Toolbox; bundling does not relicense it.
 - **uacpy patches:** two, both documented in `third_party/MODIFICATIONS.md`:
   (1) array dimensions `(mr,mz,mp)` enlarged to `ramsurf1.5.f`'s stock ones
   so uacpy's fine grids fit; (2) the `outpt` dump `ramsurf1.5.f` carries, of the complex

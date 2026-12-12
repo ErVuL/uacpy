@@ -82,9 +82,9 @@ class TestIsovelocityShapeMustBeTrue:
             np.array([[0.0, 1500.0], [200.0, 1500.0]]), kind='isovelocity'))
         assert resolve_ssp_topopt(env, 'linear') == 'C'
         for bad in ('analytic', 'bogus'):
-            with pytest.raises(ConfigurationError,
-                               match="interp_ssp='(analytic|bogus)'"):
+            with pytest.raises(ConfigurationError) as excinfo:
                 resolve_ssp_topopt(env, bad)
+            assert excinfo.value.code == 'choice.unknown'
 
 
 class TestMackenzieIsEvaluatedOnTheDepthsGiven:

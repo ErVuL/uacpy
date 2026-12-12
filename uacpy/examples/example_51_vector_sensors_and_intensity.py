@@ -94,7 +94,7 @@ print(f"  stencil h = {h * 100:.0f} cm: {stencil.depths.size} depths x "
 # The waveform is the source pressure in Pa at 1 m, so the channels come out
 # in Pa and m/s; the Hann shading keeps the sweep inside the 100-300 Hz band
 RATE = 4000.0
-_, chirp = lfm_chirp(150.0, 250.0, 0.1, sample_rate=RATE)
+chirp = lfm_chirp(150.0, 250.0, 0.1, sample_rate=RATE)
 chirp = chirp * np.hanning(chirp.size)
 traces = vs.synthesize_time_series(source_waveform=chirp, sample_rate=RATE)
 # bearing_deg: the direction the sound travels, from the sensors' x axis

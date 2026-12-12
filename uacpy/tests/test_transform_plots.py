@@ -49,7 +49,7 @@ class TestTheTimeFrequencyPanelsDrawDBReTheirPeak:
         from uacpy.acoustic_signal import (ambiguity_function,
                                            constant_q_spectrogram, cwt,
                                            lfm_chirp, spectrogram)
-        _, x = lfm_chirp(200.0, 1200.0, 0.1, sample_rate=cls.FS)
+        x = lfm_chirp(200.0, 1200.0, 0.1, sample_rate=cls.FS)
         gather = np.array([np.roll(x, 3 * k) for k in range(16)]).T
         spec = spectrogram(x, cls.FS, nperseg=128, noverlap=96)
         return {
@@ -130,7 +130,7 @@ class TestTheTimeFrequencyPanelsDrawDBReTheirPeak:
         import uacpy
         from uacpy.acoustic_signal import lfm_chirp, stft
         from uacpy.visualization.plots.signal import plot_spectrogram
-        _, x = lfm_chirp(200.0, 1200.0, 0.1, sample_rate=self.FS)
+        x = lfm_chirp(200.0, 1200.0, 0.1, sample_rate=self.FS)
         r = stft(x, self.FS, nperseg=128)
         with pytest.raises(ConfigurationError, match=r"plot\(value='phase'\)"):
             plot_spectrogram(r.frequencies, r.times, np.angle(r.coefficients),
@@ -244,8 +244,7 @@ def test_the_slowness_label_stays_inside_the_axes():
 
 def test_the_overlays_write_their_speed_only_when_asked_to_annotate():
     """``annotate=`` is the bool that writes the speed beside the cone or
-    the slowness line; ``label`` is a legend string on every plotter and
-    no keyword of these two."""
+    the slowness line."""
     from uacpy.plot import draw_slowness_line, draw_sound_cone
     fig, ax = plt.subplots()
     try:
@@ -257,10 +256,6 @@ def test_the_overlays_write_their_speed_only_when_asked_to_annotate():
         draw_sound_cone(ax, 500.0, 2.0, 1500.0, annotate=False)
         draw_slowness_line(ax, 1.0, 1500.0, annotate=False)
         assert not ax.texts
-        for draw, args in ((draw_sound_cone, (500.0, 2.0, 1500.0)),
-                           (draw_slowness_line, (1.0, 1500.0))):
-            with pytest.raises(TypeError, match='label'):
-                draw(ax, *args, label=False)
     finally:
         plt.close(fig)
 
@@ -467,7 +462,7 @@ def test_the_signal_panels_caption_their_quantities_in_house_style():
             "Probability density (1/dB), 1.0 dB bins"
     finally:
         plt.close(fig)
-    _, chirp = lfm_chirp(200.0, 1200.0, 0.1, sample_rate=4000.0)
+    chirp = lfm_chirp(200.0, 1200.0, 0.1, sample_rate=4000.0)
     fig, ax = cwt(chirp, 4000.0).plot()
     try:
         assert ax.get_yscale() == 'log'

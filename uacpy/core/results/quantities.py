@@ -70,7 +70,7 @@ class Quantity:
     a spectral density over positive frequencies whose level is one-sided:
     each bin's ``|x|²`` counts twice, for its negative frequency too, but
     at 0 Hz and at the Nyquist frequency, which have none (the received
-    spectrum; Pierce, *Acoustics*, §2.8.2, p.129). That weight needs the
+    spectrum; Pierce, *Acoustics*, §2.8.2). That weight needs the
     bins' frequencies and the record's sample rate, which the values alone
     do not state, so its level is ``Field.dB``'s, and :func:`level_dB`
     refuses the kind.
@@ -232,7 +232,7 @@ _UNSIGNED = {'scale': 'sequential', 'limits': (0.0, None)}
 # methods norm, declination, azimuth and energy_density return. A length is
 # a level in dB as its components are (the same references). An angle is a
 # direction, with no level. An energy density level is re 1 pJ/m³, factor 10
-# (Kim, *Sound Propagation: An Impedance Based Approach*, Table 2.5, p.112,
+# (Kim, *Sound Propagation: An Impedance Based Approach*, Table 2.5,
 # after ISO 1683:1983).
 _MAGNITUDES = (
     _derived_quantity('velocity_magnitude', 'Particle velocity magnitude',
@@ -269,9 +269,9 @@ _ENERGY_DENSITIES = tuple(
 
 # The medium of a vector sensor and what it turns the velocity into. ρc·v of
 # every component, in Pa (Jensen et al., Computational Ocean Acoustics,
-# §10.8, Eq. 10.65, p.770, writes the ρc pre-weights that give the velocity
+# §10.8, Eq. 10.65, writes the ρc pre-weights that give the velocity
 # the units of pressure); p/v of the radial and vertical components, the
-# field's own ratio cell by cell (Fahy, Sound Intensity, §3.7.3, p.39); and
+# field's own ratio cell by cell (Fahy, Sound Intensity, §3.7.3); and
 # ρc of the medium itself.
 _RHO_C_VELOCITY = tuple(
     Quantity(f'rho_c_velocity_{component}',
@@ -321,7 +321,7 @@ QUANTITIES: Mapping[str, Quantity] = {
         # source, so it is no transmission loss and no model's H(f); its
         # dB view is a LEVEL, the one-sided sound-exposure spectral density
         # level E_f = 2|X|² re 1 µPa²·s/Hz, |X|² at 0 Hz and at the Nyquist
-        # frequency (Pierce, Acoustics, §2.8.2, p.129), so the sum of E_f·Δf
+        # frequency (Pierce, Acoustics, §2.8.2), so the sum of E_f·Δf
         # over the band is the trace's ∫p²dt.
         Quantity('received_spectrum',
                  {'Pa·s': 'Received spectrum (Pa·s)',

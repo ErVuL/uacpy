@@ -16,7 +16,7 @@ the sphere family (Abraham §3.4: "reasonably accurate when ka > 10"),
 Abraham's reference cylinder runs at ka ≈ 4), and both plate dimensions
 above one wavelength (``kw > 2π``, since the plate's check scale is a
 full dimension rather than a radius). All formulas assume the far field
-(``r > L²/λ`` for the cylinder, ``r > A/λ`` for the plate). Aspect
+(``r > L²/λ``, ``L`` the cylinder's length or the plate's longer side). Aspect
 patterns for the cylinder and plate are valid near broadside / normal
 incidence only: they null at end-on even though real end-caps and edges
 still reflect (Abraham Fig. 3.24 keeps separate end-cap terms).
@@ -346,6 +346,11 @@ def ts_cylinder(
     See Also
     --------
     ts_plate : The flat-plate pattern.
+
+    Notes
+    -----
+    Valid in the far field, beyond ``L²/λ``. End-on the pattern nulls, where
+    real end caps still reflect.
 
     Examples
     --------

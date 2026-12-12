@@ -420,7 +420,7 @@ def mesh_floor_notice(freq0, freqs, *,
     falls below 100 the binary runs 100 points and the ``.prt`` still
     echoes the ``NG`` asked for. A convergence study over such values
     measures one mesh
-    (reference/models/scooter.md §Gotchas "below 100 does nothing"). The smallest pinned count of a medium
+    (the Warns of ``Scooter`` say so). The smallest pinned count of a medium
     list is the first to fall under the floor.
     """
     counts = [int(n) for n in np.atleast_1d(n_mesh) if int(n) > 0]

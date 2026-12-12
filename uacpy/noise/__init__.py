@@ -24,7 +24,7 @@ Examples
 ...                  rain_rate='moderate')
 >>> from uacpy.plot import plot_wenz
 >>> _fig, _ax = plot_wenz(wenz)
->>> psd_pa2_per_hz = wenz.as_psd()                 # SI Pa²/Hz; .total is dB re 1 µPa²/Hz
+>>> psd_pa2_per_hz = wenz.as_psd()                 # SI Pa²/Hz; .total_dB is dB re 1 µPa²/Hz
 """
 
 from uacpy.noise.ambient import (

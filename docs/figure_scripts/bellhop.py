@@ -24,6 +24,16 @@ def tl_field():
     return fig
 
 
+def ray_fan():
+    """A ray fan coloured by boundary interaction."""
+    env, source, receiver = shallow_water()
+    rays = Bellhop(n_beams=41, launch_angles_deg=(-20.0, 20.0)).run(
+        env, source, receiver, run_mode=RunMode.RAYS)
+    fig, ax = rays.plot(env=env, show_receivers=False, figsize=WIDE,
+                        title='Bellhop — ray fan, launch_angles_deg=(-20°, +20°)')
+    return fig
+
+
 def arrivals():
     """The impulse structure at that receiver: amplitude vs delay."""
     env, source, _ = shallow_water()
@@ -37,5 +47,6 @@ def arrivals():
 
 FIGURES = {
     'bellhop_tl': tl_field,
+    'bellhop_rays': ray_fan,
     'bellhop_arrivals': arrivals,
 }

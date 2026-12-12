@@ -272,7 +272,7 @@ class TestDocumentedModeCounts:
         assert modes.n_modes == 28
 
     def test_leaky_modes_deck_has_27_modes(self):
-        # reference/models/kraken.md §Gotchas "asking for leaky ones finds 27"
+        # leaky_modes=True finds 27 modes on the Example's channel
         # — the 13 extra all sit past the bottom-speed
         # line with |Im(k)| one to three orders above the trapped set.
         modes = Kraken(verbose=False, leaky_modes=True).compute_modes(

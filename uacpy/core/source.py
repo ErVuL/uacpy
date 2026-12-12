@@ -384,6 +384,12 @@ class Source(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
             ``source.no_frequencies``: no ``frequency`` for a source that lists
             none. Without a code: no ``frequency`` for a source with several; a
             ``frequency`` or ``sound_speed`` not positive and finite.
+
+        Notes
+        -----
+        :func:`uacpy.acoustic_signal.steering_vectors` is the conjugate convention
+        and measures depth from zero: this factor is
+        ``sqrt(N) * conj(steering_vectors(z - z.mean(), θ, f, c)) @ w``.
         """
         angles = np.atleast_1d(np.asarray(angles_deg, dtype=float))
         if frequency is None:

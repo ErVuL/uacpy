@@ -397,7 +397,7 @@ class TestDetection:
             pytest.approx(1.0)
 
     def test_roc_monotonic(self):
-        pf, pd = sonar.roc_curve(2.0)
+        pfa, pd = sonar.roc_curve(2.0)
         assert np.all(np.diff(pd) >= -1e-9)
         assert pd.max() <= 1.0 and pd.min() >= 0.0
 
@@ -406,8 +406,8 @@ class TestDetection:
         was computed for, which its ``.plot()`` labels the line with."""
         curve = sonar.roc_curve(2.0, n_points=5)
         assert isinstance(curve, sonar.RocCurve)
-        pf, pd = curve
-        np.testing.assert_array_equal(pf, curve.pfa)
+        pfa, pd = curve
+        np.testing.assert_array_equal(pfa, curve.pfa)
         np.testing.assert_array_equal(pd, curve.pd)
         assert curve.deflection == 2.0
         again = sonar.RocCurve.from_dict(curve.to_dict())
@@ -417,11 +417,11 @@ class TestDetection:
         # Default grid: logspace(-6, log10(0.99), 200) — 200 points from
         # 1e-6 up to 0.99 (the documented "[1e-6, ~1]"), log-spaced so
         # adjacent-point ratios are constant.
-        pf, pd = sonar.roc_curve(2.0)
-        assert pf.shape == pd.shape == (200,)
-        assert pf[0] == pytest.approx(1e-6, rel=1e-12)
-        assert pf[-1] == pytest.approx(0.99, rel=1e-12)
-        ratios = pf[1:] / pf[:-1]
+        pfa, pd = sonar.roc_curve(2.0)
+        assert pfa.shape == pd.shape == (200,)
+        assert pfa[0] == pytest.approx(1e-6, rel=1e-12)
+        assert pfa[-1] == pytest.approx(0.99, rel=1e-12)
+        ratios = pfa[1:] / pfa[:-1]
         np.testing.assert_allclose(ratios, ratios[0], rtol=1e-10)
         # n_points sets the grid length; endpoints stay pinned.
         pf7, _ = sonar.roc_curve(2.0, n_points=7)
@@ -432,10 +432,10 @@ class TestDetection:
     def test_pf_array_matches_scalar_calls(self):
         # probability_of_detection broadcasts over an array of P_F values,
         # returning one P_D per element, equal to the scalar-call results.
-        pf = np.array([1e-6, 1e-4, 1e-2, 0.1, 0.5])
-        pd = sonar.probability_of_detection(2.0, pf)
-        assert pd.shape == pf.shape
-        scalars = [float(sonar.probability_of_detection(2.0, p)) for p in pf]
+        pfa = np.array([1e-6, 1e-4, 1e-2, 0.1, 0.5])
+        pd = sonar.probability_of_detection(2.0, pfa)
+        assert pd.shape == pfa.shape
+        scalars = [float(sonar.probability_of_detection(2.0, p)) for p in pfa]
         np.testing.assert_allclose(pd, scalars, rtol=0, atol=1e-15)
         # Higher tolerated P_F -> higher P_D at fixed deflection.
         assert np.all(np.diff(pd) > 0)
@@ -459,14 +459,14 @@ class TestDetection:
         # A = ln(0.62/Pf), B = ln(Pd/(1-Pd)). Checked at the corners of the
         # Tufts & Cann accuracy box (Pd 0.3-0.95, Pf 1e-8..1e-4, N 1..16;
         # Abraham §2.3.5.2) and at the page's (0.5, 1e-4) operating point.
-        for pd, pf, n in [(0.3, 1e-8, 1), (0.95, 1e-4, 1), (0.3, 1e-4, 16),
-                          (0.95, 1e-8, 16), (0.5, 1e-4, 1)]:
-            a = np.log(0.62 / pf)
+        for pd, pfa, n in [(0.3, 1e-8, 1), (0.95, 1e-4, 1), (0.3, 1e-4, 16),
+                           (0.95, 1e-8, 16), (0.5, 1e-4, 1)]:
+            a = np.log(0.62 / pfa)
             b = np.log(pd / (1.0 - pd))
             ref = (-5.0 * np.log10(n)
                    + (6.2 + 4.54 / np.sqrt(n + 0.44))
                    * np.log10(a + 0.12 * a * b + 1.7 * b))
-            assert sonar.albersheim_snr(pd, pf, n) == pytest.approx(ref)
+            assert sonar.albersheim_snr(pd, pfa, n) == pytest.approx(ref)
 
     def test_albersheim_integration_lowers_snr(self):
         assert sonar.albersheim_snr(0.9, 1e-6, 10) < sonar.albersheim_snr(0.9, 1e-6, 1)
@@ -535,17 +535,17 @@ class TestDetection:
         assert excinfo.value.parameter == 'pd'
 
     @pytest.mark.parametrize('call', [
-        lambda pd, pf: sonar.deflection_coefficient(pd, pf),
-        lambda pd, pf: sonar.detection_index(pd, pf),
-        lambda pd, pf: sonar.detection_threshold_energy(pd, pf, 100.0, 1.0),
-        lambda pd, pf: sonar.albersheim_snr(pd, pf),
+        lambda pd, pfa: sonar.deflection_coefficient(pd, pfa),
+        lambda pd, pfa: sonar.detection_index(pd, pfa),
+        lambda pd, pfa: sonar.detection_threshold_energy(pd, pfa, 100.0, 1.0),
+        lambda pd, pfa: sonar.albersheim_snr(pd, pfa),
     ])
     def test_an_operating_point_at_or_below_chance_is_refused(self, call):
-        # Swapped (pd, pf) returned -9.30 dB, exactly the intended DT,
+        # Swapped (pd, pfa) returned -9.30 dB, exactly the intended DT,
         # because the detection index squares the deflection.
-        for pd, pf in ((1e-5, 1e-3), (1e-3, 1e-3)):
+        for pd, pfa in ((1e-5, 1e-3), (1e-3, 1e-3)):
             with pytest.raises(ConfigurationError) as excinfo:
-                call(pd, pf)
+                call(pd, pfa)
             assert excinfo.value.code == 'operating_point.below_chance'
             assert excinfo.value.parameter == 'pd'
         assert np.isfinite(call(0.5, 0.49))
@@ -561,10 +561,10 @@ def _forward(*args, **kwargs):
 
 class TestProbabilityChecksCarryCodes:
     @pytest.mark.parametrize('call, parameter', [
-        (lambda: sonar.albersheim_snr(0.5, 0.0), 'pf'),
-        (lambda: sonar.per_look_false_alarm(0.0, 10), 'pf_scan'),
-        (lambda: sonar.scan_false_alarm(1.5, 10), 'pf_look'),
-        (lambda: sonar.probability_of_detection(2.0, [0.1, 1.5]), 'pf'),
+        (lambda: sonar.albersheim_snr(0.5, 0.0), 'pfa'),
+        (lambda: sonar.per_look_false_alarm(0.0, 10), 'pfa_scan'),
+        (lambda: sonar.scan_false_alarm(1.5, 10), 'pfa_look'),
+        (lambda: sonar.probability_of_detection(2.0, [0.1, 1.5]), 'pfa'),
     ])
     def test_an_out_of_range_probability_carries_its_code(self, call,
                                                           parameter):
@@ -573,38 +573,38 @@ class TestProbabilityChecksCarryCodes:
         assert excinfo.value.code == 'probability.out_of_range'
         assert excinfo.value.parameter == parameter
 
-    @pytest.mark.parametrize('pf', ['0.5', True, 0.5 + 0j])
-    def test_a_probability_that_is_not_a_real_number_is_refused(self, pf):
+    @pytest.mark.parametrize('pfa', ['0.5', True, 0.5 + 0j])
+    def test_a_probability_that_is_not_a_real_number_is_refused(self, pfa):
         with pytest.raises(ConfigurationError) as excinfo:
-            sonar.probability_of_detection(1.0, pf)
+            sonar.probability_of_detection(1.0, pfa)
         assert excinfo.value.code == 'value.not_a_number'
-        assert excinfo.value.parameter == 'pf'
+        assert excinfo.value.parameter == 'pfa'
 
 
 class TestSquareLawForward:
     def test_deterministic_single_look_is_marcum(self):
         for snr in SNRS:
-            for pf in (1e-8, 1e-4, 0.1):
+            for pfa in (1e-8, 1e-4, 0.1):
                 S = 10 ** (snr / 10)
-                assert _forward(snr, pf, fluctuation='deterministic') == \
-                    pytest.approx(ncx2.sf(-2 * math.log(pf), 2, 2 * S),
+                assert _forward(snr, pfa, fluctuation='deterministic') == \
+                    pytest.approx(ncx2.sf(-2 * math.log(pfa), 2, 2 * S),
                                   rel=1e-12)
-                got = _forward(snr, pf, fluctuation='deterministic',
+                got = _forward(snr, pfa, fluctuation='deterministic',
                                n_pulses=4)
                 assert got == pytest.approx(
-                    ncx2.sf(2 * gamma.isf(pf, 4), 8, 8 * S), rel=1e-12)
+                    ncx2.sf(2 * gamma.isf(pfa, 4), 8, 8 * S), rel=1e-12)
 
     def test_gaussian_is_abraham_7_216(self):
         for snr in SNRS:
-            for pf in PFS:
+            for pfa in PFS:
                 S = 10 ** (snr / 10)
                 for m in (1, 10):
-                    got = _forward(snr, pf, fluctuation='gaussian',
+                    got = _forward(snr, pfa, fluctuation='gaussian',
                                    n_pulses=m)
                     assert got == pytest.approx(
-                        gamma.sf(gamma.isf(pf, m) / (1 + S), m), rel=1e-12)
-                assert _forward(snr, pf, fluctuation='gaussian') == \
-                    pytest.approx(pf ** (1 / (1 + S)), rel=1e-12)
+                        gamma.sf(gamma.isf(pfa, m) / (1 + S), m), rel=1e-12)
+                assert _forward(snr, pfa, fluctuation='gaussian') == \
+                    pytest.approx(pfa ** (1 / (1 + S)), rel=1e-12)
 
     def test_rician_limits_are_deterministic_and_gaussian(self):
         for snr in (0.0, 10.0):
@@ -619,17 +619,17 @@ class TestSquareLawForward:
                 pytest.approx(gau, rel=1e-9)
 
     def test_every_model_tends_to_pf_at_zero_snr(self):
-        for pf in (1e-8, 1e-3, 0.3):
+        for pfa in (1e-8, 1e-3, 0.3):
             for m in (1, 4):
                 for kw in (dict(fluctuation='deterministic'),
                            dict(fluctuation='gaussian'),
                            dict(fluctuation='rician', rice_ratio_dB=3.0)):
-                    assert _forward(-300.0, pf, n_pulses=m, **kw) == \
-                        pytest.approx(pf, rel=1e-9)
+                    assert _forward(-300.0, pfa, n_pulses=m, **kw) == \
+                        pytest.approx(pfa, rel=1e-9)
             for si in (0.5, 2.5):
-                assert _forward(-300.0, pf, fluctuation='gamma',
+                assert _forward(-300.0, pfa, fluctuation='gamma',
                                 scintillation_index=si) == \
-                    pytest.approx(pf, rel=1e-9)
+                    pytest.approx(pfa, rel=1e-9)
 
     def test_a_huge_snr_detects_with_certainty(self):
         pfs = (1e-12, 1e-6, 0.1)
@@ -639,17 +639,17 @@ class TestSquareLawForward:
                   dict(fluctuation='rician', rice_ratio_dB=30.0)]
         with warnings.catch_warnings():
             warnings.simplefilter('error', RuntimeWarning)
-            for pf in pfs:
-                assert _forward(200.0, pf, fluctuation='deterministic',
+            for pfa in pfs:
+                assert _forward(200.0, pfa, fluctuation='deterministic',
                                 n_pulses=4) == 1.0
                 for kw in models:
-                    v = _forward(200.0, pf, n_pulses=4, **kw)
+                    v = _forward(200.0, pfa, n_pulses=4, **kw)
                     assert np.isfinite(v) and v >= 0.999
-                    assert _forward(4000.0, pf, n_pulses=4, **kw) == 1.0
-                v = _forward(200.0, pf, fluctuation='gamma',
+                    assert _forward(4000.0, pfa, n_pulses=4, **kw) == 1.0
+                v = _forward(200.0, pfa, fluctuation='gamma',
                              scintillation_index=2.5)
                 assert np.isfinite(v) and v >= 0.999
-                assert _forward(4000.0, pf, fluctuation='gamma',
+                assert _forward(4000.0, pfa, fluctuation='gamma',
                                 scintillation_index=2.5) == 1.0
 
     def test_certain_detections_do_not_reach_scipy(self):
@@ -662,24 +662,24 @@ class TestSquareLawForward:
 
     def test_the_forward_function_broadcasts(self):
         snr = np.array([[0.0], [5.0], [10.0]])
-        pf = np.array([1e-8, 1e-6, 1e-3, 0.1])
+        pfa = np.array([1e-8, 1e-6, 1e-3, 0.1])
         for kw in (dict(fluctuation='gaussian'),
                    dict(fluctuation='rician', rice_ratio_dB=3.0),
                    dict(fluctuation='gamma', scintillation_index=2.5)):
-            r = _forward(snr, pf, **kw)
+            r = _forward(snr, pfa, **kw)
             assert r.shape == (3, 4)
             for i in range(3):
                 for j in range(4):
                     assert r[i, j] == pytest.approx(
-                        _forward(snr[i, 0], pf[j], **kw), rel=1e-12)
+                        _forward(snr[i, 0], pfa[j], **kw), rel=1e-12)
         assert np.ndim(_forward(5.0, 1e-3, fluctuation='gaussian')) == 0
 
     def test_a_roc_reuses_the_record(self):
-        pf = np.logspace(-8, -1, 50)
-        roc = sonar.RocCurve(pf, _forward(
-            10.0, pf, fluctuation='rician', rice_ratio_dB=3.0))
+        pfa = np.logspace(-8, -1, 50)
+        roc = sonar.RocCurve(pfa, _forward(
+            10.0, pfa, fluctuation='rician', rice_ratio_dB=3.0))
         assert np.all(np.diff(roc.pd) >= 0)
-        assert np.all((roc.pd >= pf) & (roc.pd <= 1.0))
+        assert np.all((roc.pd >= pfa) & (roc.pd <= 1.0))
 
     def test_an_unused_keyword_warns(self):
         with pytest.warns(FallbackWarning, match='rice_ratio_dB'):
@@ -691,19 +691,19 @@ class TestSquareLawForward:
 
 class TestSquareLawRefusals:
     @pytest.mark.parametrize('kwargs, code, parameter', [
-        (dict(snr_dB=10.0, pf=0.0, fluctuation='gaussian'),
-         'probability.out_of_range', 'pf'),
-        (dict(snr_dB=10.0, pf=[0.1, np.nan], fluctuation='gaussian'),
-         'probability.out_of_range', 'pf'),
-        (dict(snr_dB=np.nan, pf=1e-6, fluctuation='gaussian'),
+        (dict(snr_dB=10.0, pfa=0.0, fluctuation='gaussian'),
+         'probability.out_of_range', 'pfa'),
+        (dict(snr_dB=10.0, pfa=[0.1, np.nan], fluctuation='gaussian'),
+         'probability.out_of_range', 'pfa'),
+        (dict(snr_dB=np.nan, pfa=1e-6, fluctuation='gaussian'),
          'value.not_finite', 'snr_dB'),
-        (dict(snr_dB=10.0, pf=1e-6, fluctuation='swerling'),
+        (dict(snr_dB=10.0, pfa=1e-6, fluctuation='swerling'),
          'choice.unknown', 'fluctuation'),
-        (dict(snr_dB=10.0, pf=1e-6, fluctuation='gaussian', n_pulses=2.5),
+        (dict(snr_dB=10.0, pfa=1e-6, fluctuation='gaussian', n_pulses=2.5),
          'count.not_whole', 'n_pulses'),
-        (dict(snr_dB=10.0, pf=1e-6, fluctuation='rician'),
+        (dict(snr_dB=10.0, pfa=1e-6, fluctuation='rician'),
          'fluctuation.parameter_missing', 'rice_ratio_dB'),
-        (dict(snr_dB=10.0, pf=1e-6, fluctuation='rician',
+        (dict(snr_dB=10.0, pfa=1e-6, fluctuation='rician',
               rice_ratio_dB=np.inf), 'value.not_finite', 'rice_ratio_dB'),
     ])
     def test_malformed_input_is_refused(self, kwargs, code, parameter):
@@ -715,8 +715,8 @@ class TestSquareLawRefusals:
 
 class TestGammaFluctuation:
     def test_gamma_single_look_is_abraham_7_231(self):
-        pf = 1e-6
-        h = -math.log(pf)
+        pfa = 1e-6
+        h = -math.log(pfa)
         i = np.arange(20000)
         for snr, si, sanity in ((0.0, 0.4, 3.2734963490743e-04),
                                 (10.0, 2.5, 0.249012134837460),
@@ -725,24 +725,24 @@ class TestGammaFluctuation:
             a = 1 / si
             b = a / (a + S)
             literal = np.sum(nbinom.pmf(i, a, b) * gamma.sf(h, i + 1))
-            got = _forward(snr, pf, fluctuation='gamma',
+            got = _forward(snr, pfa, fluctuation='gamma',
                            scintillation_index=si)
             assert got == pytest.approx(literal, rel=1e-12)
             assert got == pytest.approx(sanity, rel=1e-9)
 
     def test_gamma_unit_scintillation_is_gaussian(self):
         for snr in (-5.0, 0.0, 10.0, 20.0):
-            for pf in PFS:
-                assert _forward(snr, pf, fluctuation='gamma',
+            for pfa in PFS:
+                assert _forward(snr, pfa, fluctuation='gamma',
                                 scintillation_index=1.0) == pytest.approx(
-                    _forward(snr, pf, fluctuation='gaussian'), rel=1e-12)
+                    _forward(snr, pfa, fluctuation='gaussian'), rel=1e-12)
 
     def test_gamma_small_scintillation_tends_to_marcum(self):
-        for pf in (1e-2, 1e-6, 1e-8):
+        for pfa in (1e-2, 1e-6, 1e-8):
             for snr in (0.0, 10.0, 15.0):
-                g = _forward(snr, pf, fluctuation='gamma',
+                g = _forward(snr, pfa, fluctuation='gamma',
                              scintillation_index=1e-6)
-                d = _forward(snr, pf, fluctuation='deterministic')
+                d = _forward(snr, pfa, fluctuation='deterministic')
                 assert abs(g - d) <= 5e-6
 
     def test_the_sum_is_bounded_at_tiny_pf(self):
@@ -770,11 +770,11 @@ class TestGammaFluctuation:
         assert excinfo.value.parameter == 'scintillation_index'
 
 
-def _hmam(pd, pf, m):
-    """Hmam's approximation as printed (Abraham Eqs. 2.87-2.90, p.113)."""
+def _hmam(pd, pfa, m):
+    """Hmam's approximation as printed (Abraham Eqs. 2.87-2.90)."""
     b = 0.19 / (math.sqrt(0.819025 + 1.5206 * pd * (0.9998 - pd)) - 0.905)
     a = math.copysign(1.0, 0.5 - pd) * math.sqrt(0.85616 * math.log(b))
-    h = gamma.isf(pf, m)
+    h = gamma.isf(pfa, m)
     inner = (math.sqrt(h - m / 2 + 0.25) - a) ** 2 - m / 2 + 0.25
     return -10 * math.log10(m) + 10 * math.log10(inner)
 
@@ -797,11 +797,11 @@ class TestSquareLawInverse:
 
     def test_deterministic_snr_within_hmam_accuracy(self):
         for pd in (0.05, 0.1, 0.3, 0.5, 0.7, 0.9, 0.99, 0.999):
-            for pf in (1e-12, 1e-9, 1e-6, 1e-3):
+            for pfa in (1e-12, 1e-9, 1e-6, 1e-3):
                 for m in (1, 2, 5, 10, 20):
                     got = sonar.square_law_snr(
-                        pd, pf, fluctuation='deterministic', n_pulses=m)
-                    assert abs(got - _hmam(pd, pf, m)) <= 0.085
+                        pd, pfa, fluctuation='deterministic', n_pulses=m)
+                    assert abs(got - _hmam(pd, pfa, m)) <= 0.085
 
     def test_deterministic_near_robertson_value_in_ainslie(self):
         got = sonar.square_law_snr(0.1, 1e-7, fluctuation='deterministic',
@@ -817,15 +817,15 @@ class TestSquareLawInverse:
         rows = ((0.5, 1e-4, 1), (0.9, 1e-6, 4), (0.999999, 1e-12, 1),
                 (0.05, 1e-3, 16), (1e-6 * (1 + 1e-9), 1e-6, 1))
         for kw in models:
-            for pd, pf, m in rows:
+            for pd, pfa, m in rows:
                 if kw['fluctuation'] == 'gamma' and m > 1:
                     continue
-                snr = sonar.square_law_snr(pd, pf, n_pulses=m, **kw)
-                back = _forward(snr, pf, n_pulses=m, **kw)
+                snr = sonar.square_law_snr(pd, pfa, n_pulses=m, **kw)
+                back = _forward(snr, pfa, n_pulses=m, **kw)
                 assert back == pytest.approx(pd, rel=1e-9)
-                if pd - pf < 1e-9:
+                if pd - pfa < 1e-9:
                     # Passing the rel check alone would be vacuous here.
-                    assert (back - pf) == pytest.approx(pd - pf, rel=1e-4)
+                    assert (back - pfa) == pytest.approx(pd - pfa, rel=1e-4)
 
     @pytest.mark.parametrize('rice_ratio_dB', [10.0, 30.0, 100.0])
     @pytest.mark.parametrize('n_pulses', [1, 16, 64, 128])
@@ -842,27 +842,27 @@ class TestSquareLawInverse:
                 0.999, 1e-6, fluctuation='gamma', scintillation_index=10.0)
         assert math.isnan(result)
 
-    @pytest.mark.parametrize('pd, pf, code, parameter', [
+    @pytest.mark.parametrize('pd, pfa, code, parameter', [
         (1.5, 1e-6, 'probability.out_of_range', 'pd'),
-        (0.9, 0.0, 'probability.out_of_range', 'pf'),
+        (0.9, 0.0, 'probability.out_of_range', 'pfa'),
         (1e-6, 1e-3, 'operating_point.below_chance', 'pd')])
-    def test_malformed_operating_points_are_refused(self, pd, pf, code,
+    def test_malformed_operating_points_are_refused(self, pd, pfa, code,
                                                     parameter):
         with pytest.raises(ConfigurationError) as excinfo:
-            sonar.square_law_snr(pd, pf, fluctuation='gaussian')
+            sonar.square_law_snr(pd, pfa, fluctuation='gaussian')
         assert str(excinfo.value).startswith('square_law_snr: ')
         assert excinfo.value.code == code
         assert excinfo.value.parameter == parameter
 
 
-def _round_trip_error(forward, inverse, pf):
-    """``abs(ln forward(inverse(pf)) - ln pf)``, on ``ln P_f``: near
-    ``pf = 1`` a relative check on ``pf`` would pass a forward of 1.0."""
-    return abs(np.log(forward(inverse(pf))) - np.log(pf))
+def _round_trip_error(forward, inverse, pfa):
+    """``abs(ln forward(inverse(pfa)) - ln pfa)``, on ``ln P_f``: near
+    ``pfa = 1`` a relative check on ``pfa`` would pass a forward of 1.0."""
+    return abs(np.log(forward(inverse(pfa))) - np.log(pfa))
 
 
-def _round_trip_tolerance(pf):
-    return max(1e-9 * abs(np.log(pf)), 1e-13)
+def _round_trip_tolerance(pfa):
+    return max(1e-9 * abs(np.log(pfa)), 1e-13)
 
 
 class TestKDistribution:
@@ -922,9 +922,9 @@ class TestKDistribution:
         # P_f = 1 - F with F = E[1 - exp(-h/V)] = h*E[1/V] to first order in h,
         # and E[1/V] = shape/(shape - 1) for V ~ Gamma(shape, 1/shape); the
         # second order moves it by about h/2, 2e-6 dB here.
-        pf = 1 - 1e-6
-        expected = 10 * np.log10(-np.log(pf) * (shape - 1) / shape)
-        assert sonar.k_distribution_threshold_dB(pf, shape=shape) \
+        pfa = 1 - 1e-6
+        expected = 10 * np.log10(-np.log(pfa) * (shape - 1) / shape)
+        assert sonar.k_distribution_threshold_dB(pfa, shape=shape) \
             == pytest.approx(expected, abs=1e-5)
 
     def test_k_unit_shape_threshold(self):
@@ -939,12 +939,12 @@ class TestKDistribution:
         assert 10 * np.log10(-np.log(1e-6)) == pytest.approx(11.404, abs=1e-3)
 
     @pytest.mark.parametrize('shape', [0.1, 1.0, 300.0])
-    @pytest.mark.parametrize('pf', [1e-12, 1e-6, 0.1, 0.9, 1 - 1e-9])
-    def test_k_inverse_round_trips(self, shape, pf):
+    @pytest.mark.parametrize('pfa', [1e-12, 1e-6, 0.1, 0.9, 1 - 1e-9])
+    def test_k_inverse_round_trips(self, shape, pfa):
         err = _round_trip_error(
             lambda t: sonar.k_distribution_false_alarm(t, shape=shape),
-            lambda p: sonar.k_distribution_threshold_dB(p, shape=shape), pf)
-        assert err <= _round_trip_tolerance(pf)
+            lambda p: sonar.k_distribution_threshold_dB(p, shape=shape), pfa)
+        assert err <= _round_trip_tolerance(pfa)
 
     def test_k_inverse_solves_where_the_tail_underflows(self):
         assert np.isfinite(sonar.k_distribution_threshold_dB(1e-300, shape=50.0))
@@ -965,9 +965,9 @@ class TestKDistribution:
         (lambda: sonar.k_distribution_false_alarm(np.nan, shape=1.0),
          'value.not_finite', 'threshold_dB'),
         (lambda: sonar.k_distribution_threshold_dB(0.0, shape=1.0),
-         'probability.out_of_range', 'pf'),
+         'probability.out_of_range', 'pfa'),
         (lambda: sonar.k_distribution_threshold_dB([0.1, 0.2], shape=1.0),
-         'value.not_a_number', 'pf')])
+         'value.not_a_number', 'pfa')])
     def test_malformed_input_is_refused(self, call, code, parameter):
         with pytest.raises(ConfigurationError) as excinfo:
             call()
@@ -1018,8 +1018,8 @@ class TestRayleighMixture:
 
     def test_far_apart_powers_stay_finite(self):
         kw = dict(weights=[0.5, 0.5], powers_dB=[0, 400])
-        pf = sonar.rayleigh_mixture_false_alarm(0.0, **kw)
-        assert 0 < pf <= 1
+        pfa = sonar.rayleigh_mixture_false_alarm(0.0, **kw)
+        assert 0 < pfa <= 1
         assert np.isfinite(sonar.rayleigh_mixture_threshold_dB(1e-6, **kw))
 
     def test_a_zero_weight_component_is_ignored(self):
@@ -1067,22 +1067,22 @@ class TestClutterConvention:
 
     @pytest.mark.parametrize('name', ['lognormal 5.57', 'lognormal 10',
                                       'mixture', 'mixture, equal powers'])
-    @pytest.mark.parametrize('pf', [1e-12, 1e-6, 0.1, 0.9, 1 - 1e-9])
-    def test_clutter_inverses_round_trip(self, name, pf):
+    @pytest.mark.parametrize('pfa', [1e-12, 1e-6, 0.1, 0.9, 1 - 1e-9])
+    def test_clutter_inverses_round_trip(self, name, pfa):
         forward, inverse = _CLUTTER[name]
-        assert _round_trip_error(forward, inverse, pf) \
-            <= _round_trip_tolerance(pf)
+        assert _round_trip_error(forward, inverse, pfa) \
+            <= _round_trip_tolerance(pfa)
 
 
 class TestClutterEdges:
     def test_extreme_probabilities_and_long_vectors_do_not_fail(self):
         with warnings.catch_warnings():
             warnings.simplefilter('error')
-            for pf in (1e-300, 1 - 1e-12):
+            for pfa in (1e-300, 1 - 1e-12):
                 assert np.isfinite(sonar.lognormal_threshold_dB(
-                    pf, sigma_dB=6.0))
+                    pfa, sigma_dB=6.0))
                 assert np.isfinite(sonar.rayleigh_mixture_threshold_dB(
-                    pf, weights=[0.5, 0.5], powers_dB=[0, 40]))
+                    pfa, weights=[0.5, 0.5], powers_dB=[0, 40]))
             t = np.linspace(-3000, 3000, 1201)
             assert sonar.k_distribution_false_alarm(t, shape=5.0).shape \
                 == t.shape
@@ -1101,7 +1101,7 @@ class TestClutterEdges:
     (lambda: sonar.lognormal_false_alarm(0.0, sigma_dB=0.0),
      'value.not_positive', 'sigma_dB'),
     (lambda: sonar.lognormal_threshold_dB(1.0, sigma_dB=5.0),
-     'probability.out_of_range', 'pf'),
+     'probability.out_of_range', 'pfa'),
     (lambda: sonar.rayleigh_mixture_false_alarm(
         0.0, weights=[0.5, 0.4], powers_dB=[0, 10]),
      'weights.not_normalised', 'weights'),
@@ -1116,9 +1116,9 @@ class TestClutterEdges:
      'value.not_finite', 'powers_dB'),
     (lambda: sonar.rayleigh_mixture_threshold_dB(
         np.nan, weights=[1.0], powers_dB=[0]),
-     'probability.out_of_range', 'pf'),
+     'probability.out_of_range', 'pfa'),
     (lambda: sonar.lognormal_threshold_dB([0.1], sigma_dB=5.0),
-     'value.not_a_number', 'pf'),
+     'value.not_a_number', 'pfa'),
 ])
 def test_malformed_clutter_input_is_refused(call, code, parameter):
     with pytest.raises(ConfigurationError) as excinfo:
@@ -1701,14 +1701,14 @@ class TestScanFalseAlarmAccountsForManyLooks:
         assert sonar.scan_false_alarm(1e-4, 1) == pytest.approx(1e-4)
 
     def test_the_two_are_inverses(self):
-        for pf, n in ((1e-4, 16), (1e-2, 3), (1e-6, 100)):
-            per = sonar.per_look_false_alarm(pf, n)
-            assert sonar.scan_false_alarm(per, n) == pytest.approx(pf)
+        for pfa, n in ((1e-4, 16), (1e-2, 3), (1e-6, 100)):
+            per = sonar.per_look_false_alarm(pfa, n)
+            assert sonar.scan_false_alarm(per, n) == pytest.approx(pfa)
 
     def test_many_looks_need_a_tighter_per_look_rate(self):
         per = sonar.per_look_false_alarm(1e-4, 16)
         assert per < 1e-4
-        # Small rates are very nearly pf/n, but not exactly - the exact form
+        # Small rates are very nearly pfa/n, but not exactly - the exact form
         # is what keeps the round trip above exact.
         assert per == pytest.approx(1e-4 / 16, rel=1e-3)
         assert per != 1e-4 / 16
@@ -1720,9 +1720,9 @@ class TestScanFalseAlarmAccountsForManyLooks:
 
     def test_it_raises_the_detection_threshold(self):
         kw = dict(pd=0.5, bandwidth=10.0, integration_time=10.0)
-        one = sonar.detection_threshold_energy(pf=1e-4, **kw)
+        one = sonar.detection_threshold_energy(pfa=1e-4, **kw)
         scan = sonar.detection_threshold_energy(
-            pf=sonar.per_look_false_alarm(1e-4, 16), **kw)
+            pfa=sonar.per_look_false_alarm(1e-4, 16), **kw)
         assert scan > one
 
     def test_a_fractional_look_count_is_ACCEPTED(self):
@@ -1744,9 +1744,9 @@ class TestScanFalseAlarmAccountsForManyLooks:
                 sonar.scan_false_alarm(1e-4, bad)
 
     def test_it_survives_a_tiny_rate_over_many_looks(self):
-        """``1 - (1-pf)**(1/n)`` underflows to exactly 0 and loses the inverse.
+        """``1 - (1-pfa)**(1/n)`` underflows to exactly 0 and loses the inverse.
 
-        At pf=1e-12 over 1e5 looks the naive form returns 0.0, which then
+        At pfa=1e-12 over 1e5 looks the naive form returns 0.0, which then
         makes scan_false_alarm raise on its own output.
         """
         per = sonar.per_look_false_alarm(1e-12, 1e5)
@@ -2128,9 +2128,9 @@ class TestDetectionThresholdReference:
         referenced to noise in a 1-Hz band. They differ by 10*log10(w)."""
         import numpy as np
         from uacpy.sonar import detection_threshold_energy, detection_index
-        pd, pf, w, t = 0.5, 1e-4, 100.0, 2.0
-        this = detection_threshold_energy(pd, pf, w, t, exact=False)
-        urick = 5.0 * np.log10(detection_index(pd, pf) * w / t)
+        pd, pfa, w, t = 0.5, 1e-4, 100.0, 2.0
+        this = detection_threshold_energy(pd, pfa, w, t, exact=False)
+        urick = 5.0 * np.log10(detection_index(pd, pfa) * w / t)
         assert (urick - this) == pytest.approx(10.0 * np.log10(w), abs=1e-9)
         # 100 Hz -> exactly the 20 dB the docstring warns about
         assert (urick - this) == pytest.approx(20.0, abs=1e-9)
@@ -2149,52 +2149,52 @@ class TestDetectionThresholdLargeMEnvelope:
     """
 
     @staticmethod
-    def _exact_dt_dB(pd, pf, m):
-        return 10.0 * np.log10(gamma.isf(pf, m) / gamma.isf(pd, m) - 1.0)
+    def _exact_dt_dB(pd, pfa, m):
+        return 10.0 * np.log10(gamma.isf(pfa, m) / gamma.isf(pd, m) - 1.0)
 
     def test_the_exact_benchmark_recovers_its_own_operating_point(self):
-        pd, pf, m = 0.9, 1e-6, 40.0
-        s = 10.0 ** (self._exact_dt_dB(pd, pf, m) / 10.0)
-        h = gamma.isf(pf, m)
-        assert gamma.sf(h, m) == pytest.approx(pf, rel=1e-9)
+        pd, pfa, m = 0.9, 1e-6, 40.0
+        s = 10.0 ** (self._exact_dt_dB(pd, pfa, m) / 10.0)
+        h = gamma.isf(pfa, m)
+        assert gamma.sf(h, m) == pytest.approx(pfa, rel=1e-9)
         assert gamma.sf(h / (1.0 + s), m) == pytest.approx(pd, rel=1e-9)
 
-    @pytest.mark.parametrize('pd, pf, m, expected_dB', [
+    @pytest.mark.parametrize('pd, pfa, m, expected_dB', [
         (0.9, 1e-6, 1.0, -13.337),
         (0.9, 1e-6, 10.0, -3.485),
         (0.9, 1e-6, 100.0, -1.070),
         (0.99, 1e-6, 1.0, -22.879),
     ])
     def test_the_shipped_value_is_optimistic_by_the_documented_amount(
-            self, pd, pf, m, expected_dB):
+            self, pd, pfa, m, expected_dB):
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            got = detection_threshold_energy(pd, pf, m, 1.0, exact=False)
-        error = got - self._exact_dt_dB(pd, pf, m)
+            got = detection_threshold_energy(pd, pfa, m, 1.0, exact=False)
+        error = got - self._exact_dt_dB(pd, pfa, m)
         assert error < 0.0
         assert error == pytest.approx(expected_dB, abs=5e-3)
 
     def test_the_warning_boundary_is_the_1_dB_promise_itself(self):
         """The guard's threshold and the accuracy claim are one thing, so the
         two sides of it are the two sides of the promise, read at the 0.01 dB
-        the warning prints. At pd=0.9, pf=1e-6 the error is 1.006 dB at
+        the warning prints. At pd=0.9, pfa=1e-6 the error is 1.006 dB at
         M = 113 and 1.002 dB at M = 114, which prints as 1.00."""
-        pd, pf = 0.9, 1e-6
+        pd, pfa = 0.9, 1e-6
         # The measurements run under an explicit filter so the boundary is
         # pinned to the code, not to whatever -W the suite is invoked with.
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            assert round(abs(self._exact_dt_dB(pd, pf, 113.0)
-                             - detection_threshold_energy(pd, pf, 113.0, 1.0, exact=False)),
+            assert round(abs(self._exact_dt_dB(pd, pfa, 113.0)
+                             - detection_threshold_energy(pd, pfa, 113.0, 1.0, exact=False)),
                          2) > 1.0
-            assert round(abs(self._exact_dt_dB(pd, pf, 114.0)
-                             - detection_threshold_energy(pd, pf, 114.0, 1.0, exact=False)),
+            assert round(abs(self._exact_dt_dB(pd, pfa, 114.0)
+                             - detection_threshold_energy(pd, pfa, 114.0, 1.0, exact=False)),
                          2) <= 1.0
         with pytest.warns(UserWarning, match='optimistic by 1.01 dB'):
-            detection_threshold_energy(pd, pf, 113.0, 1.0, exact=False)
+            detection_threshold_energy(pd, pfa, 113.0, 1.0, exact=False)
         with warnings.catch_warnings():
             warnings.simplefilter('error')
-            detection_threshold_energy(pd, pf, 114.0, 1.0, exact=False)
+            detection_threshold_energy(pd, pfa, 114.0, 1.0, exact=False)
 
     def test_the_warning_names_the_measured_error_at_this_operating_point(self):
         with pytest.warns(UserWarning) as record:
@@ -2203,7 +2203,7 @@ class TestDetectionThresholdLargeMEnvelope:
         assert 'optimistic by 3.49 dB' in message
         assert 'exact threshold 6.29 dB' in message
 
-    @pytest.mark.parametrize('label, pd, pf, m', [
+    @pytest.mark.parametrize('label, pd, pfa, m', [
         ('guide DT_PASSIVE', 0.5, 1e-4, 500.0),
         ('guide DT_ACTIVE', 0.5, 1e-4, 50.0),
         ('test_detection_threshold_energy_formula', 0.9, 0.01, 100.0),
@@ -2211,31 +2211,31 @@ class TestDetectionThresholdLargeMEnvelope:
         ('test_offset_from_urick', 0.5, 1e-4, 200.0),
         ('example_27', 0.5, 1e-4, 100.0),
     ])
-    def test_no_documented_operating_point_warns(self, label, pd, pf, m):
+    def test_no_documented_operating_point_warns(self, label, pd, pfa, m):
         """A check that fires on the package's own worked examples trains
         users to ignore it. Every anchor the guide, the suite and the examples
         publish is inside the 1 dB promise, so every one must stay silent — and
         the assertion is on the measured error, not on the guard, so it also
         catches the envelope drifting off the promise."""
-        error = (detection_threshold_energy(pd, pf, m, 1.0, exact=False)
-                 - self._exact_dt_dB(pd, pf, m))
+        error = (detection_threshold_energy(pd, pfa, m, 1.0, exact=False)
+                 - self._exact_dt_dB(pd, pfa, m))
         assert abs(error) < 1.0, f'{label} is outside the promise: {error} dB'
         with warnings.catch_warnings():
             warnings.simplefilter('error')
-            detection_threshold_energy(pd, pf, m, 1.0, exact=False)
+            detection_threshold_energy(pd, pfa, m, 1.0, exact=False)
 
     def test_the_fallback_bound_covers_an_unresolvable_operating_point(self):
         """The exact benchmark is allowed to fail; the check is not allowed to
         disappear when it does."""
         from uacpy.sonar.detection import _exact_detection_threshold_dB
         # A sub-unity time-bandwidth product at a low Pf: the detection index
-        # is a healthy 36, so this is not the degenerate pd == pf corner, but
+        # is a healthy 36, so this is not the degenerate pd == pfa corner, but
         # the Gamma quantile ratio overflows and the exact value is not finite.
-        pd, pf, m = 0.5, 1e-9, 1e-6
-        assert sonar.detection_index(pd, pf) > 0
-        assert not np.isfinite(_exact_detection_threshold_dB(pd, pf, m))
+        pd, pfa, m = 0.5, 1e-9, 1e-6
+        assert sonar.detection_index(pd, pfa) > 0
+        assert not np.isfinite(_exact_detection_threshold_dB(pd, pfa, m))
         with pytest.warns(UserWarning, match=r'below the 100 at which Abraham'):
-            detection_threshold_energy(pd, pf, m, 1.0, exact=False)
+            detection_threshold_energy(pd, pfa, m, 1.0, exact=False)
 
     @pytest.mark.parametrize('m, warns', [(99.0, True), (100.0, False),
                                           (150.0, False)])
@@ -2247,40 +2247,40 @@ class TestDetectionThresholdLargeMEnvelope:
         so a bound scaling with d would still report M = 150)."""
         from uacpy.sonar import detection
         monkeypatch.setattr(detection, '_exact_detection_threshold_dB',
-                            lambda pd, pf, m: float('nan'))
+                            lambda pd, pfa, m: float('nan'))
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')
             detection_threshold_energy(0.5, 1e-9, m, 1.0, exact=False)
         reported = [w for w in caught if 'Abraham' in str(w.message)]
         assert bool(reported) == warns
 
-    @pytest.mark.parametrize('pd, pf, m', [
+    @pytest.mark.parametrize('pd, pfa, m', [
         (0.9, 1e-6, 1.0), (0.9, 1e-6, 10.0), (0.5, 1e-4, 500.0)])
-    def test_the_exact_threshold_the_warning_names_is_public(self, pd, pf, m):
+    def test_the_exact_threshold_the_warning_names_is_public(self, pd, pfa, m):
         """The warning's remedy was a private function. ``exact=True`` returns
         the benchmark itself, silently, on both sides of the 1 dB promise, and
         the warning names that keyword."""
         with warnings.catch_warnings():
             warnings.simplefilter('error')
-            got = detection_threshold_energy(pd, pf, m, 1.0, exact=True)
-        assert got == pytest.approx(self._exact_dt_dB(pd, pf, m), abs=1e-12)
+            got = detection_threshold_energy(pd, pfa, m, 1.0, exact=True)
+        assert got == pytest.approx(self._exact_dt_dB(pd, pfa, m), abs=1e-12)
         if m < 114.0:
             with pytest.warns(UserWarning, match='exact=True'):
-                detection_threshold_energy(pd, pf, m, 1.0, exact=False)
+                detection_threshold_energy(pd, pfa, m, 1.0, exact=False)
 
     def test_an_unresolvable_exact_threshold_is_nan_not_the_approximation(self):
-        pd, pf, m = 0.5, 1e-9, 1e-6
+        pd, pfa, m = 0.5, 1e-9, 1e-6
         with pytest.warns(UserWarning, match='did not resolve'):
-            got = detection_threshold_energy(pd, pf, m, 1.0, exact=True)
+            got = detection_threshold_energy(pd, pfa, m, 1.0, exact=True)
         assert np.isnan(got)
 
     def test_the_warning_does_not_change_the_returned_value(self):
-        pd, pf, m = 0.9, 1e-6, 10.0
+        pd, pfa, m = 0.9, 1e-6, 10.0
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            got = detection_threshold_energy(pd, pf, m, 1.0, exact=False)
+            got = detection_threshold_energy(pd, pfa, m, 1.0, exact=False)
         assert got == pytest.approx(
-            5.0 * np.log10(sonar.detection_index(pd, pf) / m), abs=1e-12)
+            5.0 * np.log10(sonar.detection_index(pd, pfa) / m), abs=1e-12)
 
 
 class TestTargetStrengthAgainstAbraham:
@@ -2707,26 +2707,26 @@ class TestAlbersheimFlagsExtrapolation:
     ``1 <= N <= 8096``; outside that envelope the value is an extrapolation
     of an empirical fit, and the function warns."""
 
-    @pytest.mark.parametrize("pd, pf, n", [
+    @pytest.mark.parametrize("pd, pfa, n", [
         (0.5, 1e-4, 10),        # interior operating point
         (0.1, 1e-7, 8096),      # lower P_D/P_F edge, upper N edge
         (0.9, 1e-3, 1),         # upper P_D/P_F edge, lower N edge
     ])
-    def test_inside_the_envelope_is_silent(self, pd, pf, n):
+    def test_inside_the_envelope_is_silent(self, pd, pfa, n):
         with recorded_warnings() as rec:
-            sonar.albersheim_snr(pd, pf, n)
+            sonar.albersheim_snr(pd, pfa, n)
         assert rec == []
 
-    @pytest.mark.parametrize("pd, pf, n", [
+    @pytest.mark.parametrize("pd, pfa, n", [
         (0.95, 1e-4, 1),        # P_D above 0.9
         (0.05, 1e-4, 1),        # P_D below 0.1
         (0.5, 1e-8, 1),         # P_F below 1e-7
         (0.5, 1e-2, 1),         # P_F above 1e-3
         (0.5, 1e-4, 10000),     # N above 8096
     ])
-    def test_outside_the_envelope_warns_citing_richards(self, pd, pf, n):
+    def test_outside_the_envelope_warns_citing_richards(self, pd, pfa, n):
         with recorded_warnings() as rec:
-            sonar.albersheim_snr(pd, pf, n)
+            sonar.albersheim_snr(pd, pfa, n)
         hits = [w for w in rec if 'albersheim_snr' in str(w.message)]
         assert len(hits) == 1
         assert issubclass(hits[0].category, UserWarning)
@@ -2764,7 +2764,7 @@ class TestCsdmAndSnapshotsCovarianceShareOneCore:
     A NaN snapshot is realistic: every engine NaNs the ``r <= 0`` columns of a
     point-source field and the below-seafloor cells it does not model, so snapshots
     assembled from modelled pressure carry them. One NaN makes every entry of
-    ``K`` NaN, and ``bartlett`` scores an all-NaN ambiguity surface without
+    ``K`` NaN, and ``mfp_bartlett`` scores an all-NaN ambiguity surface without
     raising anything at all.
     """
 
@@ -2854,7 +2854,7 @@ class TestCsdmAndSnapshotsCovarianceShareOneCore:
         # and the surface it produces carries no NaN.
         rng = np.random.default_rng(11)
         d = self._snapshots()
-        surface = sonar.bartlett(sonar.csdm(d), self._replicas(rng))
+        surface = sonar.mfp_bartlett(sonar.csdm(d), self._replicas(rng))
         assert np.all(np.isfinite(surface.data))
 
     @staticmethod
@@ -2872,7 +2872,7 @@ class TestCsdmAndSnapshotsCovarianceShareOneCore:
         d = self._snapshots()
         d[0, 0] = NAN
         replicas = self._replicas(rng)
-        for processor in (sonar.bartlett, sonar.mvdr):
+        for processor in (sonar.mfp_bartlett, sonar.mfp_mvdr):
             with pytest.raises(ConfigurationError,
                                match='snapshots contain NaN or Inf'):
                 processor(sonar.csdm(d), replicas)
@@ -2935,11 +2935,11 @@ class TestSonarPositivityGuardsRefuseNaN:
                                      object(), "abc"],
                              ids=['None', 'list', 'array', 'object', 'str'])
     def test_target_strength_non_numeric_is_a_typed_error(self, bad):
-        """A non-numeric argument used to escape as the raw ``TypeError`` /
-        ``ValueError`` ``float()`` raises, naming neither the function nor the
-        parameter — a list of radii reported only "only length-1 arrays can be
-        converted to Python scalars". The sibling guard in ``acoustic_signal``
-        already typed this case; both now say which argument."""
+        """A non-numeric argument is a typed error naming the function and the
+        parameter, not the raw ``TypeError`` / ``ValueError`` ``float()``
+        raises — for a list of radii, "only length-1 arrays can be converted to
+        Python scalars". The sibling guard in ``acoustic_signal`` types this
+        case the same way."""
         with pytest.raises(ConfigurationError,
                            match="radius must be a (scalar number|number, "
                                  "not text)"):
@@ -2948,7 +2948,7 @@ class TestSonarPositivityGuardsRefuseNaN:
     def test_probability_of_detection_nan_pf_raises(self):
         with pytest.raises(
                 ConfigurationError,
-                match=r"pf must be in \(0, 1\)"):
+                match=r"pfa must be in \(0, 1\)"):
             probability_of_detection(2.0, NAN)
 
     def test_roc_curve_nan_deflection_raises(self):
@@ -3158,15 +3158,15 @@ class TestSonarGuardsRefuseInfinity:
     them already said "and finite", so the message was the lie, not the
     documentation.
 
-    Measured before the fix, every site below returned instead of raising:
-    both reverberation functions an infinite level, ``detection_threshold_energy``
-    a ``DT`` of -inf (no signal at all required), ``column_scattering_strength``
-    and ``chapman_harris_surface`` +inf, and the range guard a NaN that was
+    Unguarded, every site below returns instead of raising: both reverberation
+    functions an infinite level, ``detection_threshold_energy`` a ``DT`` of
+    -inf (no signal at all required), ``column_scattering_strength`` and
+    ``chapman_harris_surface`` +inf, and the range guard a NaN that is
     indistinguishable from the deliberate zero-range one it exists to keep
     distinct. ``roc_curve`` is the site that argues for driving the guard
     rather than screening the output: an infinite deflection returns a
     perfectly finite curve, ``P_D == 1`` at every ``P_F``, so no finiteness
-    check downstream would ever have flagged it.
+    check downstream would ever flag it.
 
     Parametrised over the sites because the defect is a class, not six
     accidents — this is the test that fails for the seventh guard written as a
@@ -3215,7 +3215,7 @@ class TestSonarGuardsRefuseInfinity:
 
     @pytest.mark.parametrize('bad', [INF, -INF, NAN], ids=['inf', '-inf', 'nan'])
     def test_probability_of_detection_non_finite_deflection_raises(self, bad):
-        """``pf`` was already refused for returning a silent NaN P_D; the same
+        """``pfa`` was already refused for returning a silent NaN P_D; the same
         silent NaN arrived through ``deflection``. ``inf``/``-inf`` are the
         subtler half — they return exactly 1.0 and 0.0, valid-looking
         probabilities that no finiteness check downstream would flag."""
@@ -3226,10 +3226,9 @@ class TestSonarGuardsRefuseInfinity:
     @pytest.mark.parametrize('bad', [INF, -INF, NAN, -10.0],
                              ids=['inf', '-inf', 'nan', 'negative'])
     def test_lambert_bottom_negative_or_non_finite_grazing_warns(self, bad):
-        """The bottom law now says what the surface law already said. A -10 deg
-        angle used to carry only numpy's anonymous "invalid value encountered",
-        naming neither the function nor the argument, and a NaN angle carried
-        nothing at all."""
+        """The bottom law says what the surface law says: a -10 deg angle, or a
+        NaN one, draws a warning naming the function and the argument, not
+        numpy's anonymous "invalid value encountered"."""
         with pytest.warns(UserWarning, match='negative or non-finite'):
             out = sonar.lambert_bottom(np.array([bad]))
         assert not np.all(np.isfinite(out))
@@ -4735,13 +4734,9 @@ class TestDetectionRangesAppliesDetectionRangePerSlice:
                     for row in self.ROWS]
         np.testing.assert_array_equal(got, want)
 
-    def test_the_crossing_keyword_is_the_one_detection_range_takes(self):
-        """One word per idea: the two detection-range functions both name
-        the choice ``crossing``; ``mode=`` is no keyword of either."""
-        import inspect
-        for fn in (sonar.detection_ranges, sonar.detection_ranges_field):
-            params = inspect.signature(fn).parameters
-            assert 'crossing' in params and 'mode' not in params, fn
+    def test_the_first_crossing_differs_from_the_default_one(self):
+        """``crossing='first'`` gives another range than the default
+        crossing on rows that cross more than once."""
         with warnings.catch_warnings():
             warnings.simplefilter('ignore', UserWarning)
             first = sonar.detection_ranges(self.RANGES,

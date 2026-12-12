@@ -54,6 +54,7 @@ pytestmark = [pytest.mark.benchmark]
 from uacpy import (Environment, SoundSpeedProfile, BoundaryProperties, Bathymetry,
                    Bottom, SeabedColumn, SedimentLayer,
                    Source, Receiver, RAM, Bellhop, Kraken, Scooter, OAST)
+from uacpy.core.exceptions import ConfigurationError
 from uacpy.tests.test_benchmarks_analytic import RHO_WATER
 
 _DATA = Path(__file__).parent / 'data' / 'benchmarks'
@@ -242,7 +243,7 @@ def test_bellhop_follows_the_asa_wedge_within_a_ray_models_error_at_25_hz():
     Measured with the default (geometric hat) beams: 1.834 dB RMS at 30 m
     and 2.141 dB at 150 m with the default fan, 1.907 and 2.146 dB with 2000
     beams and 1.801 / 2.146 dB with 8000, so beam count is not what limits
-    it; ``beam_type='B'`` gives 2.011 / 2.195 dB. The nulls land at 1.14 and
+    it; ``beam_type='gaussian'`` gives 2.011 / 2.195 dB. The nulls land at 1.14 and
     1.86 km against 1.16 and 1.87, and the 30 m curve carries an extra null
     at 1.56 km that the reference does not have (63.65 dB against the
     reference's 57.06 there). The bound is 2.6 dB, 0.45 dB above the worst
@@ -523,11 +524,21 @@ def test_one_way_engines_lose_more_to_the_corrugation_than_the_two_way_reference
         'kraken_coupled': lambda: Kraken(mode_coupling='coupled', timeout=900),
     }[engine]()
 
-    offset = _corrugation_far_offset(model)
+    def far_offset(corrugated):
+        # The memory budget refuses a run over what the host reports free at
+        # that moment: on a loaded host that says nothing of the engine.
+        try:
+            return _corrugation_far_offset(model, corrugated=corrugated)
+        except ConfigurationError as error:
+            if error.code != 'memory.exceeds_free':
+                raise
+            pytest.skip(error.message)
+
+    offset = far_offset(True)
     assert bounds[0] < offset < bounds[1], (
         f"mean TL offset beyond the corrugation {offset:+.2f} dB; measured {measured:+.2f}")
 
-    flat_offset = _corrugation_far_offset(model, corrugated=False)
+    flat_offset = far_offset(False)
     assert not bounds[0] < flat_offset < bounds[1], (
         f"the flat-guide run sits at {flat_offset:+.2f} dB, inside the bound: this "
         f"benchmark cannot tell the corrugation from its absence")
@@ -800,7 +811,7 @@ def test_bellhop_follows_problem_xi_where_the_water_spans_many_wavelengths(
     of Problem XI, and its error falls as the frequency rises: median / p90
     |dTL| over 0.1-10 km 0.401 / 1.5743 dB at 250 Hz, 0.1027 / 0.3393 dB at
     1 kHz and 0.0302 / 0.1043 dB at 3.5 kHz. 5000 beams, or Gaussian beams
-    (``beam_type='B'``), move each median by under 0.001 dB, so neither the
+    (``beam_type='gaussian'``), move each median by under 0.001 dB, so neither the
     fan nor the beam type is what is measured. The bounds sit
     1.7-3.3x above the medians and 0.25-0.53 dB above the p90s.
 
@@ -986,7 +997,7 @@ def test_engines_follow_pe_workshop_4c_up_the_slope_and_onto_the_shelf(engine, b
     "4c shelf 21.8 dB too loud (5 km averages); uniform n_segments=60-400 "
     "put the shelf 2.0-4.4 dB quieter than the reference on mean. The automatic decomposition here is the thinned one "
     "(326 asked, 200 kept, unevenly spaced). field.exe's coupled projection is not "
-    "unitary on modes at and above the half-space speed (docs/reference/models/kraken.md, Gotchas). "
+    "unitary on modes at and above the half-space speed (docs/reference/models/validation.md, Known limits). "
     "Remove this marker when fixed."))
 def test_kraken_coupled_modes_keep_the_pe_workshop_4c_shelf_level():
     """Kraken's coupled modes at their defaults should keep the shelf level

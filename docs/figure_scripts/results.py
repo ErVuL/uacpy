@@ -15,11 +15,87 @@ from figure_scripts._common import shallow_water
 
 import uacpy
 from uacpy.acoustic_signal import lfm_chirp
-from uacpy.models import Bellhop, Kraken, RunMode
+from uacpy.models import Bellhop, Bounce, Kraken, RunMode
 
 GUIDE = True
 
 CUT_DEPTH = 60.0        # m — the depth the range cut is taken at
+
+
+def slicing():
+    """A range cut of the loss map, the line the page's last call draws."""
+    env, source, receiver = shallow_water()
+    field = Bellhop(n_beams=3000).run(env, source, receiver)
+    tl = field.to_dB()                          # transmission loss, a real Field in dB
+    row = tl.at(depth=60.0)                     # a range cut
+    print(row.axes, row.pinned)                 # ['range'] {'depth': 60.39...}
+    column = tl.at(range=3000.0)                # noqa: F841
+    cell = tl.eval(depth=60.0, range=3000.0)    # noqa: F841
+    near = tl.window(range=(1000.0, 2000.0))    # noqa: F841
+    loudest = tl.max()
+    print(loudest.pinned)                       # where the loss is smallest
+
+    tl.plot(env=env, source=source)             # two axes: a map
+    row.plot()                                  # one axis: a line
+    return plt.gcf()
+
+
+def source_stack():
+    """One panel per source depth; the page's ray stack draws a figure of
+    its own."""
+    env, _, receiver = shallow_water()
+    three = uacpy.Source(depths=[15.0, 50.0, 85.0], frequencies=200.0)
+    stack = Bellhop(n_beams=3000).run(env, three, receiver)
+    print(stack.axes)                           # ['source_depth', 'depth', 'range']
+    one = stack.at(source_depth=50.0)           # noqa: F841
+    together = stack.superpose()                # noqa: F841
+    stack.plot(env=env)
+    fig = plt.gcf()
+
+    rays = Bellhop(n_beams=50).run(env, three, receiver, run_mode=RunMode.RAYS)
+    print(type(rays).__name__, rays.n_slabs)    # ResultStack 3
+    rays.at(source_depth=15.0).plot(env=env)
+    return fig
+
+
+def eigenrays_and_arrivals():
+    """The twelve eigenrays closest to one receiver; the page's arrival
+    plot, the one the Bellhop page shows, draws a figure of its own."""
+    env, _, _ = shallow_water()
+    sample_rate = 4000.0
+    chirp = lfm_chirp(150.0, 450.0, 0.04, sample_rate=sample_rate)
+    waveform = chirp * np.hanning(chirp.size)
+
+    tone = uacpy.Source(depths=25.0, frequencies=200.0)
+    point = uacpy.Receiver(depths=60.0, ranges=3000.0)
+    model = Bellhop(n_beams=4000, launch_angles_deg=(-45.0, 45.0))
+    eig = model.run(env, tone, point, run_mode=RunMode.EIGENRAYS)
+    arr = model.run(env, tone, point, run_mode=RunMode.ARRIVALS)
+
+    eig.top_n_by_miss(12).plot(env=env)         # the 12 closest eigenrays
+    fig = plt.gcf()
+    arr.plot()                                  # amplitude against delay
+    print(arr.n_arrivals, round(arr.rms_delay_spread() * 1e3, 1), 'ms')
+    trace = arr.synthesize_time_series(source_waveform=waveform,  # noqa: F841
+                                       sample_rate=sample_rate)
+    return fig
+
+
+def modes_and_reflection():
+    """The seabed's reflection coefficient from Bounce; the page's mode plot,
+    sampled at its one receiver depth, draws a figure of its own."""
+    env, _, _ = shallow_water()
+    tone = uacpy.Source(depths=25.0, frequencies=200.0)
+    point = uacpy.Receiver(depths=60.0, ranges=3000.0)
+    modes = Kraken().run(env, tone, point, run_mode=RunMode.MODES)
+    print(modes.n_modes, modes.phase_speeds[:3].round(1))
+    modes.plot(n_modes=6)
+
+    refl = Bounce().run(env, tone, point, run_mode=RunMode.REFLECTION)
+    refl.plot(show_phase=True)
+    return plt.gcf()
+
+
 def time_synthesis():
     """``synthesize_time_series`` — H(f) convolved with a source chirp.
 
@@ -40,7 +116,7 @@ def time_synthesis():
                                       run_mode=RunMode.BROADBAND)
 
     sample_rate = 4000.0
-    t_src, chirp = lfm_chirp(150.0, 450.0, 0.04, sample_rate=sample_rate)
+    chirp = lfm_chirp(150.0, 450.0, 0.04, sample_rate=sample_rate)
     waveform = chirp * np.hanning(chirp.size)
     series = H.synthesize_time_series(source_waveform=waveform,
                                       sample_rate=sample_rate, t_start=0.5)
@@ -48,7 +124,7 @@ def time_synthesis():
     fig, (ax_src, ax_rx) = plt.subplots(
         1, 2, figsize=(11.0, 4.2), gridspec_kw={'width_ratios': [1.0, 2.0]})
     uacpy.plot.plot_waveform(
-        waveform, sample_rate, ax_src, t_start=float(t_src[0]), time_unit='ms',
+        waveform, sample_rate, ax_src, time_unit='ms',
         lw=0.8, color='C1',
         title='source: 150→450 Hz LFM chirp,\n40 ms, Hann-shaded')
     ax_src.title.set(fontsize=10)
@@ -91,6 +167,10 @@ def velocity_and_intensity():
 
 
 FIGURES = {
+    'results_slicing': slicing,
+    'results_stack': source_stack,
     'results_time_synthesis': time_synthesis,
     'results_velocity_intensity': velocity_and_intensity,
+    'results_eigenrays': eigenrays_and_arrivals,
+    'results_reflection': modes_and_reflection,
 }

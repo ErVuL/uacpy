@@ -268,7 +268,6 @@ def test_each_door_names_the_scaling_it_returns():
     import inspect
     from uacpy.acoustic_signal import spectrogram
     for fn in (welch, constant_q):
-        assert "method" not in inspect.signature(fn).parameters
         assert inspect.signature(fn).parameters["scaling"].default == "density"
     assert constant_q(_tone(440.0), FS, freq_min=100, freq_max=2000,
                       scaling="spectrum").scaling == "spectrum"
@@ -512,9 +511,7 @@ def test_the_psd_plotter_labels_bare_arrays_with_the_estimators_default_scaling(
 def test_one_histogram_plotter_draws_a_constant_q_estimate():
     """``plot_ppsd`` draws every histogram estimator, as ``plot_psd`` draws
     every spectrum: a constant-Q histogram on a log frequency axis with a
-    constant-Q title, the same picture as its ``.plot()``; no
-    constant-Q-only plotter exists."""
-    import uacpy.plot as up
+    constant-Q title, the same picture as its ``.plot()``."""
     pp = _cq_probabilistic_spectrum(_tone(440.0, dur=1.0), FS, freq_min=100,
                                     freq_max=2000, bins_per_octave=12)
     _, ax = plot_ppsd(pp)
@@ -522,8 +519,6 @@ def test_one_histogram_plotter_draws_a_constant_q_estimate():
     for drawn in (ax, ax_method):
         assert drawn.get_xscale() == "log"
         assert drawn.get_title().startswith("Constant-Q ")
-    assert not hasattr(up, 'plot_constant_q_psd')
-    assert not hasattr(up, 'plot_constant_q_ppsd')
     plt.close("all")
 
 

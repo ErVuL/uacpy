@@ -138,7 +138,7 @@ class TestMaterialsCatalog:
     def test_the_granite_row_is_ainslies_tabulated_granite(self):
         """The one row Jensen, Kuperman, Porter & Schmidt Table 1.3 does not
         carry. It is Ainslie, *Principles of Sonar Performance Modelling*
-        (2010), Table 4.20 p. 183, whose granite is rho 2650 kg/m³, c_p 5750
+        (2010), Table 4.20, whose granite is rho 2650 kg/m³, c_p 5750
         m/s, alpha_p 0.10 dB/λ, c_s 3000 m/s, alpha_s 0.20 dB/λ — all five, so
         the row is one source's and not a blend."""
         granite = get_material('granite')

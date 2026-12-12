@@ -378,7 +378,6 @@ def test_concurrent_wind_climatology_reads_never_enter_netcdf_together(
 
     counter = _NetcdfEntryCounter()
     handles = []
-    n_lat, n_lon = 2, 2
 
     def open_stub(path, memory=None):
         ds = _OverlapCountingDataset(counter, {

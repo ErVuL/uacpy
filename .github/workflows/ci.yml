@@ -25,8 +25,8 @@ on:
   # Manual re-run. `pip install -e ".[dev]"` is unpinned, so every run resolves
   # the newest releases its caps allow — a red run caused by a dependency, not
   # by the diff, can be re-tried against a fixed upstream without a dummy
-  # commit. Deliberately NOT a cron `--pre` job: pre-releases of pytest / black
-  # / flake8 / setuptools would go red for reasons nobody here can act on, and
+  # commit. Deliberately NOT a cron `--pre` job: pre-releases of pytest / flake8
+  # / setuptools would go red for reasons nobody here can act on, and
   # the numpy<3.0 / scipy<2.0 / matplotlib<4.0 caps already exclude the major
   # bumps that a nightly would be watching for.
   workflow_dispatch:
@@ -141,7 +141,7 @@ jobs:
         run: |
           flake8 uacpy/ \
             --exclude=uacpy/third_party,uacpy/uacpy/third_party,uacpy_venv,.venv,venv \
-            --count --select=E9,F63,F7,F82,F401,F811 \
+            --count --select=E9,F63,F7,F82,F401,F811,F841,F541 \
             --show-source --statistics
 
       # No `-W error::UserWarning` here on purpose: the project's

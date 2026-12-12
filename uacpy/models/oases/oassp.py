@@ -378,8 +378,7 @@ def _compressional_c_low(env) -> float:
     """The ``c_low`` (m/s) :func:`~uacpy.core.engine_defaults.default_c_low`
     gives on ``env`` with every shear speed left out
     (:meth:`~uacpy.core.environment.Environment.without_shear`): 0.90 × the
-    slowest compressional speed ("phase speed must be some 10% below
-    slowest acoustic speed", ``scooter.f90:258``). Equal to the derived
+    slowest compressional speed, uacpy's rule. Equal to the derived
     value itself when no medium carries shear."""
     return default_c_low(env.without_shear())[0]
 
@@ -436,8 +435,8 @@ def _fitted_c_low(name, env, source, receiver, engine):
         f"{v * k_max / (2.0 * np.pi):.1f} Hz and left out above it"
         for v in below) + " (Brekhovskikh & Lysanov §3.4.2, eq. 3.4.29)"
         if below else
-        f"no Scholte wave of the environment is slower than that edge "
-        f"(Brekhovskikh & Lysanov §3.4.2, eq. 3.4.29)")
+        "no Scholte wave of the environment is slower than that edge "
+        "(Brekhovskikh & Lysanov §3.4.2, eq. 3.4.29)")
     origin = (f"{c_low:g} m/s, the lowest value whose oassp2 wavenumber "
               f"count fits its {_OASSP_MAX_WAVENUMBERS}; the documented "
               f"{documented:g} m/s ({engine.c_low_origin}) needs {needed}")
@@ -1032,7 +1031,9 @@ class OASSP(_ScatteringPostProcessor):
         )
         # The interface is a layer index and the realization the INTEGER
         # fourth token of Block VII (unoassp30.f:169, ISEED = -123 - k at
-        # :535).
+        # :535). For a point source k also sets the Fourier order k/2
+        # (unoassp30.f:171), whose Bessel functions J_{m+k/2} are tabulated
+        # (oascun31.f:550-552), so realizations 0 and 1 share order 0.
         if interface is not None:
             whole_count('OASSP: interface', interface, 1)
         whole_count('OASSP: realization', realization, 0)
@@ -1061,7 +1062,7 @@ class OASSP(_ScatteringPostProcessor):
             self._log(_pinned_count_note('OASSP', self.n_wavenumbers))
         self.roughness_spectrum = str(roughness_spectrum).lower()
 
-        # Run modes, capability flags and collapse defaults come from the
+        # Run modes and capability flags come from the
         # class-level ``spec`` (applied by PropagationModel.__init__).
         # install.sh's ``POSSIBLE_OASES_BINS`` loop copies the raw executables;
         # its compatibility symlinks cover oasn/oasp/oasr/oast but not this

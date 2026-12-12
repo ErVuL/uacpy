@@ -294,8 +294,8 @@ _VALIDATE_REFUSALS = [
         np.inf, 'f', 'sample_rate'), 'value.not_finite', 'sample_rate'),
     (lambda: _validate.require_positive_finite_scalar(
         np.nan, 'f', 'sample_rate'), 'value.not_finite', 'sample_rate'),
-    (lambda: _validate.require_probability([0.5, np.nan], 'f', 'pf'),
-     'probability.out_of_range', 'pf'),
+    (lambda: _validate.require_probability([0.5, np.nan], 'f', 'pfa'),
+     'probability.out_of_range', 'pfa'),
     (lambda: _validate.require_generator(7, 'f'),
      'rng.not_a_generator', 'rng'),
     (lambda: _validate.refuse_non_finite_samples(

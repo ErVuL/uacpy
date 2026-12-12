@@ -2,7 +2,7 @@
 
 Two separate properties, measured and fixed as two axes:
 
-1. **The message names the offending runtime value.** "pf must be in (0, 1)"
+1. **The message names the offending runtime value.** "pfa must be in (0, 1)"
    states the contract but leaves the caller diffing their own inputs to find
    which one broke it. The value belongs in the message.
 2. **Something names a concrete next action** — a parameter to change, a range,
@@ -199,15 +199,15 @@ class TestConstraintMessagesNameTheOffendingValue:
     def test_probability_of_detection_names_the_out_of_range_pf(self):
         from uacpy.sonar.detection import probability_of_detection
         with pytest.raises(ConfigurationError,
-                           match=r'pf must be in \(0, 1\)') as exc:
-            probability_of_detection(3.0, pf=1.5)
+                           match=r'pfa must be in \(0, 1\)') as exc:
+            probability_of_detection(3.0, pfa=1.5)
         assert '1.5' in str(exc.value)
 
     def test_probability_of_detection_accepts_pf_inside_the_interval(self):
-        """The open interval is the boundary this guard defends; a pf just
+        """The open interval is the boundary this guard defends; a pfa just
         inside it must pass, or the message above would be unreachable."""
         from uacpy.sonar.detection import probability_of_detection
-        assert np.isfinite(probability_of_detection(3.0, pf=1e-6))
+        assert np.isfinite(probability_of_detection(3.0, pfa=1e-6))
 
     def test_albersheim_snr_names_the_offending_pulse_count(self):
         from uacpy.sonar.detection import albersheim_snr

@@ -26,7 +26,10 @@ CC BY 4.0 §3(a):
   * Creator:     Brian D. Dushaw
   * Source:      https://zenodo.org/records/10818570
   * License:     Creative Commons Attribution 4.0 International
-                 (https://creativecommons.org/licenses/by/4.0/legalcode)
+                 (https://creativecommons.org/licenses/by/4.0/legalcode),
+                 as stated by the Zenodo record (license id "cc-by-4.0",
+                 DOI 10.5281/zenodo.10818570, read on 2026-12-12). The
+                 upstream archive itself holds no licence text.
   * Changes:     The sources in this directory have been modified by the
                  UACPY maintainers. A complete list of modifications, with
                  diffs, is provided in:

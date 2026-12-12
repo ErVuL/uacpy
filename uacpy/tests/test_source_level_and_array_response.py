@@ -450,9 +450,9 @@ def test_the_excitation_plot_shows_an_upward_steered_main_lobe():
     assert curve, [ln.get_label() for ln in ax.get_lines()]
     x, y = curve[0].get_xdata(), curve[0].get_ydata()
     # Normalising to the curve's own maximum always reaches 0 dB, so that
-    # proves nothing. What the bug moved is WHERE the peak sits: folded over
-    # +/-theta, an array steered to -30 deg peaks at +30 deg. Drawn over
-    # [0, 90] unfolded it peaked at ~+67 deg, a sidelobe 12 dB down.
+    # proves nothing. What matters is WHERE the peak sits: folded over
+    # +/-theta, an array steered to -30 deg peaks at +30 deg. Drawn over [0,
+    # 90] unfolded it would peak at ~+67 deg, a sidelobe 12 dB down.
     assert abs(x[int(np.nanargmax(y))] - 30.0) < 2.0, x[int(np.nanargmax(y))]
     # ... and the true main lobe is the reference, so the stems are compared
     # against a curve whose 0 dB is the array's real peak.

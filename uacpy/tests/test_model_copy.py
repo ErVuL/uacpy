@@ -35,7 +35,7 @@ def test_copy_preserves_parent_class_knobs():
 
 @pytest.mark.requires_binary
 def test_bellhop_copy_preserves_and_overrides_backend():
-    """Regression: ``Bellhop.copy()`` must not re-pin the *resolved* binary.
+    """``Bellhop.copy()`` does not re-pin the *resolved* binary.
 
     A no-op copy keeps the resolved ``version`` — flipping it to 'custom'
     would drop the cxx/cuda ``--<dim>`` flag — while a copy with a
@@ -43,7 +43,7 @@ def test_bellhop_copy_preserves_and_overrides_backend():
     already-resolved path back in."""
     bh = Bellhop(verbose=False)                 # auto-resolved (cuda > cxx > fortran)
     assert bh._resolved_backend != 'custom'
-    twin = bh.copy(beam_type='G')               # no backend override
+    twin = bh.copy(beam_type='hat')               # no backend override
     assert twin._resolved_backend == bh._resolved_backend           # NOT flipped to 'custom'
     assert twin._exe == bh._exe
     # A backend override on copy re-resolves the executable.

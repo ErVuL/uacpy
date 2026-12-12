@@ -889,6 +889,11 @@ def fk_transform(data, sample_rate, dx, *, nperseg=None, noverlap=None,
     inverse_fk : Back to the gather.
     uacpy.plot.plot_fk : Draws the panel in its ``scaling``.
 
+    Notes
+    -----
+    One segment is not a consistent estimate: averaging N segments with
+    ``nperseg`` cuts its variance about as 1/N, at the cost of the phase.
+
     Examples
     --------
     >>> import numpy as np

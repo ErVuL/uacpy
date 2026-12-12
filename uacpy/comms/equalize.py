@@ -4,6 +4,7 @@ equaliser (:class:`DFE`) with its optional carrier PLL."""
 
 from __future__ import annotations
 
+import operator
 from typing import Optional
 
 import numpy as np
@@ -265,6 +266,11 @@ def mmse_equalizer(received, h, snr_linear):
     --------
     ofdm_demodulate : The cyclic-prefix form, per subcarrier.
     dfe_equalizer : The adaptive form.
+
+    Notes
+    -----
+    The wrap corrupts the first ``len(h) - 1`` outputs: give ``received`` a
+    cyclic prefix of at least that length, or discard them.
 
     Examples
     --------
@@ -575,6 +581,29 @@ class DFE(SettingsRepr):
         return _dfe_equalizer(received, constellation, self.n_ff, self.n_fb,
                               self.step, self.forget, self.pll_gain, train,
                               who="DFE.equalize")
+
+
+def _require_equalizer(equalizer, who):
+    """Refuse an ``equalizer`` the link harness and :class:`CommsReceiver`
+    cannot run: one without the whole-number ``output_delay`` and the
+    callable ``equalize`` they read (a name such as ``'dfe'``, or the
+    :class:`DFE` class, whose ``output_delay`` is a property object),
+    naming what to pass. None passes."""
+    if equalizer is None:
+        return
+    try:
+        operator.index(equalizer.output_delay)
+        usable = callable(equalizer.equalize)
+    except (AttributeError, TypeError):
+        usable = False
+    if not usable:
+        raise ConfigurationError(
+            f"{who}: equalizer must be a DFE or None; got "
+            f"{type(equalizer).__name__} {equalizer!r:.60}.",
+            remediation="Pass equalizer=comms.DFE(...) for a decision-"
+                        "feedback equalizer, or None for none (a channel "
+                        "is then divided by one fitted gain).",
+            code='equalizer.not_an_equalizer', parameter='equalizer')
 
 
 def _dfe_core(received, constellation, n_ff, n_fb, step, forget, pll_gain, train,

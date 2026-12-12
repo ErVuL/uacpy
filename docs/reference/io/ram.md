@@ -1,9 +1,13 @@
 # RAM files
 
-The decks the RAM backends read and the output files they write: Collins's
-`ram.in` family (rams0.5, ramsurf1.5, ramgeo1.5) and mpiramS's `in.pe` set.
-`uacpy.RAM` writes and reads them itself; these functions are for a deck or
-an output file outside a model run.
+The decks and output files of the RAM backends, Collins's `ram.in` family
+(rams0.5, ramsurf1.5, ramgeo1.5) and mpiramS's `in.pe` set, for use outside
+a model run.
+
+## API
+
+```{api-page}
+```
 
 ## Example
 
@@ -27,27 +31,9 @@ print(open('ramgeo.in').read().splitlines()[:5])
 # depths 1, 3, ... m (ramgeo stores from grid index ndz, depth (ndz-1)*dz).
 ```
 
-## Gotchas
+## Pitfalls
 
-- **`tl.line` and `tl.grid` do not share a range axis.** A `tl.line` row is
-  written every march step `dr`, a `tl.grid` record every `ndr`-th step
-  (`ramgeo1.5.f:420-425`): they share the starting range only.
-- **The first stored depth differs per binary.** ramsurf1.5 and ramgeo1.5
-  store from grid index `ndz`, depth `(ndz - 1)·dz` (the surface only when
-  `ndz = 1`); rams0.5 from `1 + ndz`, never `z = 0`. Pass
-  `depth_index_offset=1` for a rams `tl.grid` or `pcomplex.bin`.
 - **The complex outputs are not pressures.** `pcomplex.bin` holds the PE
-  envelope before the carrier and the $e^{-i\pi/4}$ Hankel phase, and the
-  fluid codes and rams0.5 differ in whether the carrier is already in it;
-  mpiramS's `psif.dat` holds $\psi$. `uacpy.RAM` turns both into pressure.
-- **mpiramS reads a negative first column as a profile header.** Its
-  `.ssp` and sediment files start each profile with `-1 range_km`, so a
-  negative depth or sediment value would start a new profile; the writers
-  refuse one. The writers take metres everywhere and write the km those
-  headers hold; the bathymetry and output-range files stay in metres.
-- **The water-attenuation table must hold the marched bins.** The binary
-  stops unless one of its frequencies matches the bin within a relative
-  `1e-7`.
-
-```{api-page}
-```
+  envelope before the $e^{-i\pi/4}$ Hankel phase, and only rams0.5 has the
+  carrier already in it; mpiramS's `psif.dat` holds $\psi$. `uacpy.RAM`
+  turns both into pressure.

@@ -94,8 +94,8 @@ def test_sparc_deconvolved_spectrum_matches_the_rigid_guide_modal_sum():
                       bottom=BoundaryProperties(acoustic_type='rigid'))
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        ts = SPARC(verbose=False, pulse_type='PN+N', output_mode='S',
-                   carrier_frequency=_FC, rmax_factor=7.0,
+        ts = SPARC(verbose=False, pulse_type='PN+N', output_mode='snapshot',
+                   fc=_FC, rmax_factor=7.0,
                    timeout=600.0).run(
             env, Source(depths=_ZS, frequencies=[5.0, 75.0]),
             Receiver(depths=_ZR, ranges=_RANGES), run_mode=RunMode.TIME_SERIES,
@@ -158,7 +158,7 @@ def rigid_guide_image_sum(t, z_s, z_r, r, depth, c, n_images=60):
     return out
 
 
-@pytest.mark.parametrize('output_mode', ['R', 'D', 'S'])
+@pytest.mark.parametrize('output_mode', ['horizontal', 'vertical', 'snapshot'])
 def test_sparc_p_of_t_is_the_unit_source_image_sum(output_mode):
     """SPARC's p(t) for the caller's own waveform is the exact
     image sum of a unit point source, on every output mode — not half of
@@ -169,7 +169,7 @@ def test_sparc_p_of_t_is_the_unit_source_image_sum(output_mode):
 
     Measured (100 m guide, z_s = z_r = 50 m, r = 250 m, 'FN+N' on the
     5-277.5 Hz band the waveform implies, n_mesh = 533): least-squares gain
-    0.9948 (-0.05 dB), correlation 0.9981 on R, D and S (0.9891 and 0.9921
+    0.9948 (-0.05 dB), correlation 0.9981 on all three modes (0.9891 and 0.9921
     on the default mesh, 370 points); the unscaled march reads half of it.
     The ±0.3 dB gain bound sits 20 times inside that 6.02 dB.
     """

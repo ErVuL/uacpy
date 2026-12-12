@@ -1415,10 +1415,10 @@ class TestDeepSSPExtension:
         assert got / span > 0.0168, "below the UNESCO deep-gradient envelope"
 
     def test_a_noisy_last_segment_cannot_contaminate_the_extension(self):
-        """The old gate admitted any measured gradient in (0.005, 0.030), so a
-        noisy WOA bottom pair was extrapolated for kilometres: 0.028 s^-1 over
-        3.3 km is +92 m/s against a true +61. The increment must depend only on
-        the deepest sound speed, never on the segment above it."""
+        """A gate admitting any measured gradient in (0.005, 0.030) would
+        extrapolate a noisy WOA bottom pair for kilometres: 0.028 s^-1 over 3.3
+        km is +92 m/s against a true +61. The increment depends only on the
+        deepest sound speed, never on the segment above it."""
         import warnings as _w
         from uacpy.core.environment import SoundSpeedProfile
         from uacpy.data.sound_speed import extend_ssp_below_data
@@ -1491,7 +1491,7 @@ class TestDeepSSPExtension:
 
     def test_a_single_level_profile_extends(self):
         """The increment needs only the deepest sound speed, so a profile with
-        no segment to measure is no longer a special case."""
+        no segment to measure extends like any other."""
         import warnings as _w
         from uacpy.core.environment import SoundSpeedProfile
         from uacpy.data.sound_speed import extend_ssp_below_data, _deep_increment

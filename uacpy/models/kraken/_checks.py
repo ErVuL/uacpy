@@ -517,8 +517,9 @@ def kraken_exe_above_seabed_notice(env, run_mode, *, backend, c_highs,
     highest of the launches' ``c_highs`` (m/s), reaches above a fluid
     seabed's speed (:func:`fluid_seabed_below_window`); else ``None``. A run
     whose binary and window were both derived says nothing: kraken.exe is the
-    automatic backend for a fluid environment, and the ``backend`` docstring
-    and ``docs/reference/models/kraken.md`` §Gotchas state what it does there."""
+    automatic backend for a fluid environment, where it solves a mode above
+    the seabed's speed as over a rigid floor
+    (``Kraken/BCImpedanceMod.f90:83-88``)."""
     if backend != 'kraken' or not chosen:
         return None
     top = max(float(c) for c in c_highs)
@@ -610,7 +611,7 @@ def krakenc_incoherent_sum_notice(run_mode, backend: str,
         "whose Opt(4:4)='I' branch computes SQRT(SUM(z**2)) over the "
         "per-mode contributions — the energy sum SQRT(SUM(|z|**2)) only "
         "for real mode functions, and krakenc's phi and k are complex. "
-        "Use RunMode.COHERENT_TL, whose sum is exact for complex modes "
-        "too; a range-dependent run's adiabatic evaluator sums the "
-        "magnitudes (EvaluateADMod.f90:110).", ValidityWarning,
+        "For a level budget, use a fluid seabed (kraken backend, exact "
+        "sum) or Field.broadband_loss() of a BROADBAND run.",
+        ValidityWarning,
     )

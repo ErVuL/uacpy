@@ -24,7 +24,6 @@ from uacpy.models.pe_grid import (
     numerov_error,
     optimize_grid,
     rams_dz_shear_cap,
-    rams_growth_margin,
     _ladder,
     _propagator_pade,
     DZ_MAX,
@@ -710,7 +709,7 @@ class TestTheScoreRanksAFastSeabedsGrids:
         assert errs[0] > 5 * errs[2] > 5 * errs[-1]
 
     def test_the_one_hull_score_saturates_on_every_rung(self):
-        """The old interval (seabed included in the accuracy band) cannot
+        """An interval with the seabed included in the accuracy band cannot
         rank these grids: every rung scores a saturated τ·n ≫ 1."""
         hull = [grid_error(dr=dr, dz=dz, frequency=200.0, c_min=1500.0,
                            c_max=5500.0, rmax=5000.0, c0=self.C0,
@@ -821,27 +820,6 @@ class TestTheRefusalStatesTheSearch:
                   c0=1799.0, angle_max_deg=30.0, n_pade=6, c_max_all=2400.0)
         assert grid_error(dr=20.0, dz=0.2, **kw) == \
             optimize_grid(grid=(20.0, 0.2), **kw).predicted_error
-
-
-_GRID_KW = dict(frequency=200.0, c_min=1500.0, c_max=1500.0, rmax=5000.0,
-                c0=1500.0, angle_max_deg=30.0)
-_MARGIN_KW = dict(frequency=100.0, c0=1591.0, water_sound_speed=1500.0,
-                  water_density=1.0, seabed_sound_speed=1600.0, seabed_density=1.5,
-                  seabed_attenuation=0.5, depth=100.0, n_pade=6,
-                  rams_rotation_angle_deg=45.0)
-
-
-@pytest.mark.requires_binary
-@pytest.mark.parametrize('call', [
-    pytest.param(lambda: optimize_grid(**_GRID_KW), id='optimize_grid'),
-    pytest.param(lambda: rams_growth_margin(1.0, **_MARGIN_KW),
-                 id='rams_growth_margin'),
-    pytest.param(lambda: RAM(n_pade=6, n_stability=1,
-                             stability_range=1000.0, verbose=False),
-                 id='RAM'),
-])
-def test_the_renamed_keywords_are_accepted(call):
-    call()
 
 
 class TestTheGridFunctionsAnswerForRamsOwnOrder:

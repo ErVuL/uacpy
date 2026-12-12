@@ -28,6 +28,18 @@ ROW3 = (13.0, 4.2)
 # ── 2. BER versus Eb/N0, against theory ──────────────────────────────────────
 
 
+def ber_curve():
+    """Measured QPSK error rates against Eb/N0, with the theory curve."""
+    rng = np.random.default_rng(0)
+    link = comms.simulate_link('qpsk', 6.0, rng=rng)
+    print(link.ber)
+    ebn0 = np.arange(0.0, 9.0, 2.0)
+    measured = comms.ber_sweep('qpsk', ebn0, 20000, rng=rng)
+    fig, ax = measured.plot(label='QPSK measured')
+    comms.ber_theory_curve('qpsk', ebn0).plot(ax=ax, label='QPSK theory')
+    return fig
+
+
 # ── 3. Pulse shaping and the eye ─────────────────────────────────────────────
 
 
@@ -82,5 +94,6 @@ def bellhop_channel():
 
 
 FIGURES = {
+    'comms_ber': ber_curve,
     'comms_bellhop_channel': bellhop_channel,
 }

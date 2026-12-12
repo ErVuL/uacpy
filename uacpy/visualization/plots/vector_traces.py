@@ -91,8 +91,6 @@ def plot_vector_traces(vf, ax=None, *, show_hodograph: bool = False,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -107,7 +105,7 @@ def plot_vector_traces(vf, ax=None, *, show_hodograph: bool = False,
     >>> fig, axes = uacpy.plot.plot_vector_traces(record)
     >>> [ax.get_ylabel() for ax in axes]
     ['p (Pa)', '$v_r$ (m/s)', '$v_z$ (m/s)']
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     return _plot_vector_traces(vf, ax, who='plot_vector_traces',
                                show_hodograph=show_hodograph, title=title,

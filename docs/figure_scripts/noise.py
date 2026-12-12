@@ -14,25 +14,6 @@ from uacpy.noise import WenzNoise, apply_weighting, weighted_level
 
 GUIDE = True
 
-# Colours matching uacpy.plot.plot_wenz, so the shaded regime bands on the
-# composite figure agree with the component lines they sit under.
-REGIME_COLOURS = {'turbulence': 'purple', 'shipping': 'blue',
-                  'wind': 'green', 'thermal': 'red'}
-
-
-def _shade_regimes(ax, wenz):
-    """Shade the band each physical source dominates, read off the components."""
-    names = list(REGIME_COLOURS)
-    dominant = np.argmax(np.stack([getattr(wenz, n) for n in names]), axis=0)
-    f = wenz.frequencies
-    breaks = np.flatnonzero(np.diff(dominant)) + 1
-    for lo, hi in zip(np.r_[0, breaks], np.r_[breaks, f.size]):
-        name = names[dominant[lo]]
-        ax.axvspan(f[lo], f[hi - 1], color=REGIME_COLOURS[name], alpha=0.07,
-                   zorder=0)
-        ax.text(np.sqrt(f[lo] * f[hi - 1]), 141.0, name, ha='center', va='top',
-                fontsize=9, fontweight='bold', color=REGIME_COLOURS[name])
-
 
 def wenz_composite():
     """The Wenz composite with every component drawn under the envelope."""
@@ -42,7 +23,6 @@ def wenz_composite():
     fig, ax = uacpy.plot.plot_wenz(
         wenz, figsize=(9.6, 5.6),
         title='Wenz ambient noise — 10 kn wind, medium shipping, no rain')
-    _shade_regimes(ax, wenz)
     return fig
 
 
@@ -52,14 +32,14 @@ def weighted_soundscape():
     wenz = WenzNoise(f, wind_speed_kn=10.0, shipping_level='medium')
     in_water = ['LF', 'HF', 'VHF', 'SI', 'PCW', 'OCW']
 
-    unweighted = 10.0 * np.log10(np.trapezoid(10.0 ** (wenz.total / 10.0), f))
-    weighted = {g: weighted_level(wenz.total, frequency=f, weighting=g) for g in in_water}
+    unweighted = wenz.band_level(10.0, 1e5)
+    weighted = {g: weighted_level(wenz.total_dB, frequency=f, weighting=g) for g in in_water}
 
     fig, (ax_s, ax_b) = plt.subplots(1, 2, figsize=(11.0, 4.4))
-    ax_s.semilogx(f, wenz.total, color='black', linewidth=2.0,
+    ax_s.semilogx(f, wenz.total_dB, color='black', linewidth=2.0,
                   label=f'unweighted ({unweighted:.0f} dB)')
     for i, g in enumerate(['LF', 'HF', 'VHF']):
-        ax_s.semilogx(f, apply_weighting(wenz.total, frequency=f, weighting=g), color=f'C{i}',
+        ax_s.semilogx(f, apply_weighting(wenz.total_dB, frequency=f, weighting=g), color=f'C{i}',
                       label=f'{g}-weighted ({weighted[g]:.0f} dB)')
     ax_s.set_ylim(0.0, 100.0)
     ax_s.set_xlabel('Frequency [Hz]')

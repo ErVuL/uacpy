@@ -769,7 +769,7 @@ class TestContourOffsetUnderAutomaticSampling:
 @pytest.mark.requires_oases
 class TestLicenceWarningIsOncePerProcess:
     """Constructing any OASES sub-model emits a one-time licence/citation
-    UserWarning (reference/models/oases.md §Gotchas "warns its licence terms";
+    UserWarning (the ``ProvenanceWarning`` in the Warns of ``OASES``;
     ``base.py`` ``_warn_restricted_provenance`` dedupes
     per provenance id per process). This suite's config filters UserWarnings
     and any earlier test in the worker may already have absorbed the one
@@ -921,7 +921,7 @@ class TestOASRZeroValuedReflectionTypes:
 
 @pytest.mark.requires_oases
 class TestOasrInterfaceRoughnessEntries:
-    """``OASR(interface_roughness=)`` takes a list, an array or a sparse
+    """``OASR(rms_roughness=)`` takes a list, an array or a sparse
     ``{index: entry}`` mapping (index 1 the water/seabed interface), and each
     entry is an RMS roughness or an ``(RG, CL[, M])`` tuple / dict. OASR's
     roughness spectrum is OASES' Gaussian (``goff = .false.``,
@@ -931,21 +931,21 @@ class TestOasrInterfaceRoughnessEntries:
 
     @staticmethod
     def _settings(roughness):
-        return uacpy.OASR(interface_roughness=roughness).run_settings(
+        return uacpy.OASR(rms_roughness=roughness).run_settings(
             make_pekeris(), Source(depths=50.0, frequencies=1000.0),
             Receiver(depths=[30.0], ranges=[100.0]))
 
     def test_a_mapping_overrides_the_interfaces_it_names(self):
-        assert self._settings({1: 0.3}).engine.interface_roughness == (
+        assert self._settings({1: 0.3}).engine.rms_roughness == (
             None, 0.3)
 
     def test_an_array_is_its_entries(self):
         assert self._settings(
-            np.array([0.0, 0.3])).engine.interface_roughness == (0.0, 0.3)
+            np.array([0.0, 0.3])).engine.rms_roughness == (0.0, 0.3)
 
     def test_a_mapping_key_that_is_no_index_is_refused(self):
         with pytest.raises(ConfigurationError, match='interface indices'):
-            uacpy.OASR(interface_roughness={'seabed': 0.3})
+            uacpy.OASR(rms_roughness={'seabed': 0.3})
 
     def test_a_correlation_length_without_m_reaches_the_deck(self, tmp_path):
         from uacpy.io.oases_writer import write_oasr_input
@@ -953,7 +953,7 @@ class TestOasrInterfaceRoughnessEntries:
         write_oasr_input(deck, make_pekeris(),
                          Source(depths=50.0, frequencies=1000.0),
                          Receiver(depths=[30.0], ranges=[100.0]),
-                         interface_roughness=[None, (0.3, 10.0)])
+                         rms_roughness=[None, (0.3, 10.0)])
         # Record 1 of Block III is the water half-space, record 2 the
         # seabed half-space below interface 1.
         seabed = deck.read_text().splitlines()[4].split()
@@ -1299,7 +1299,7 @@ def _registered_engine(key, **kwargs):
 
 @pytest.mark.requires_oases
 class TestTheReplayPinsTheGridOastAndOasrRecord:
-    """OAST's ``range_min`` / ``range_max`` and OASR's ``angles_deg`` are
+    """OAST's ``rmin`` / ``rmax`` and OASR's ``angles_deg`` are
     recorded under the knobs' own names, so ``from_run_settings`` pins the
     grid the run used instead of deriving it again from the next call."""
 
@@ -1313,9 +1313,9 @@ class TestTheReplayPinsTheGridOastAndOasrRecord:
 
     def test_oast_pins_its_native_range_grid(self):
         first, again = self._replayed('oast', uacpy.OAST)
-        assert (again.range_min, again.range_max) == (0.0, 400.0)
-        assert (again.range_min, again.range_max) == (
-            first.engine.range_min, first.engine.range_max)
+        assert (again.rmin, again.rmax) == (0.0, 400.0)
+        assert (again.rmin, again.rmax) == (
+            first.engine.rmin, first.engine.rmax)
 
     def test_oasr_pins_its_angle_grid(self):
         first, again = self._replayed('oasr', uacpy.OASR)
@@ -1655,9 +1655,9 @@ class TestOptionSKernelFilesAreClearedBeforeLaunch:
 @pytest.mark.requires_oases
 class TestPhaseSpeedWindowReachesTheDeck:
     """``CMIN``/``CMAX`` (Block VII, ``unoast31.f:213``) default to the window
-    of :func:`~uacpy.core.engine_defaults.default_c_low`: the slowest speed
-    of every medium, shear speeds included, × 0.85 over an elastic
-    half-space and × 0.90 otherwise (``scooter.f90:193-259``), and 1E8. The
+    of :func:`~uacpy.core.engine_defaults.default_c_low`: 0.90 × the slowest
+    wave of the problem, shear speeds and Scholte waves included (uacpy's
+    rule, after ``scooter.f90:258``), and 1E8. The
     model's ``c_low=``/``c_high=`` pin either edge, and a pinned edge reaches
     the deck as given; a knob no constructor can set is a knob nobody can
     use."""
@@ -1692,10 +1692,9 @@ class TestPhaseSpeedWindowReachesTheDeck:
 
     def test_the_default_window_comes_from_the_slowest_medium(self, tmp_path):
         """The 600 m/s shear speed of the elastic half-space is the slowest
-        speed of the problem, and the half-space is elastic: 0.85 x 600 =
-        510 m/s (scooter.f90:193-259); the Scholte wave solves
-        Brekhovskikh & Lysanov eq. 3.4.29 at 523.2 m/s, and 0.90 x that is
-        lower, so it sets CMIN (default_c_low)."""
+        speed of a medium; the Scholte wave solves Brekhovskikh & Lysanov
+        eq. 3.4.29 at 523.2 m/s, slower still, so 0.90 x that sets CMIN
+        (default_c_low)."""
         cmin, cmax = self._block_vii(tmp_path)
         assert float(cmin) == pytest.approx(0.90 * 523.206, rel=1e-4)
         assert float(cmax) == pytest.approx(1.0e8)
@@ -1860,8 +1859,8 @@ class TestOasnReplicaDepthAxis:
         assert (zmin, zmax) == (2.0, 18.0)
 
     def test_a_fifteen_metre_column_keeps_its_ordering(self, tmp_path):
-        """Between 10 and 20 m the old axis inverted while staying in the
-        water, so the damage was ordering rather than domain."""
+        """Between 10 and 20 m a fixed 10 m margin would invert the axis while
+        staying in the water: the damage is ordering rather than domain."""
         with pytest.warns(UserWarning, match='too thin for the default 10 m'):
             zmin, zmax, _ = self._axis(tmp_path, 15.0)
         assert zmin < zmax
@@ -2019,24 +2018,15 @@ class TestOasesArrayBoundsArePreflighted:
 
     def test_the_range_axis_starts_at_the_first_receiver_range(
             self, tmp_path):
-        """The Receiver is the one place a run's ranges come from.
-        Block VIII's R0 is the first receiver range, and a ``range_start=``
-        that would shift every range is a keyword the deck does not read."""
-        from uacpy.io.oases_writer import write_oasp_input, write_oassp_input
+        """The Receiver is the one place a run's ranges come from: Block
+        VIII's R0 is the first receiver range."""
+        from uacpy.io.oases_writer import write_oasp_input
         src = uacpy.Source(depths=50.0, frequencies=100.0)
         rcv = uacpy.Receiver(depths=[50.0], ranges=[700.0, 800.0, 900.0])
         out = tmp_path / 'oasp_run.dat'
         write_oasp_input(out, _pekeris(), src, rcv)
         r0_km, rspace_km, nplots = out.read_text().splitlines()[-1].split()[4:7]
         assert (float(r0_km), float(rspace_km), int(nplots)) == (0.7, 0.1, 3)
-        with pytest.raises(TypeError, match="'range_start'"):
-            write_oasp_input(out, _pekeris(), src, rcv, range_start=500.0)
-        with pytest.raises(TypeError, match="'range_start'"):
-            write_oassp_input(out, _pekeris(), src, rcv,
-                              interface=4, correlation_length=10.0,
-                              n_time_samples=256, freq_min=60.0,
-                              freq_max=100.0, time_step=0.005,
-                              range_start=500.0)
 
     def test_a_power_of_two_transform_length_is_silent(self, tmp_path):
         from uacpy.io.oases_writer import write_oasp_input
@@ -2139,8 +2129,8 @@ class TestOastAndOaspTakeWavenumberBounds:
         assert self._wavenumber_bounds(out.read_text()) == (200.0, 5.0e5)
 
     def test_a_pinned_bound_survives_the_deck_exactly(self, tmp_path):
-        # 1550 used to reach OASES as 1600: the record was written with two
-        # significant digits, so a pinned bound moved by up to ~5%.
+        # Written with two significant digits, 1550 would reach OASES as 1600:
+        # a pinned bound moved by up to ~5%.
         from uacpy.io.oases_writer import write_oast_input
         out = tmp_path / 'oast_run.dat'
         write_oast_input(out, _pekeris(),
@@ -2912,8 +2902,8 @@ class TestOasnDeepNoiseKeepsOasesNormalisation:
     ran first (``ICDR = 1``, oasnun22.f:509-511), yet divides by
     ``SQRT(FREQ/V)`` as for plane geometry (:705): a deep-only run reads
     ``10·log10(c/f)`` dB above the same sheet computed after a negligible
-    surface block. uacpy keeps OASES's level and documents it on
-    ``OASN(deep_noise_level_dB=)``."""
+    surface block. uacpy keeps OASES's level and documents it in the
+    ``Notes`` of ``OASN``."""
 
     def test_a_deep_only_run_reads_ten_log_c_over_f_high(
             self, tmp_path, monkeypatch):
@@ -3063,7 +3053,6 @@ class TestOaspBroadbandStampsThePhysicalCMax:
             env, src, rcv, run_mode=RunMode.BROADBAND)
 
         assert result.run_settings.waveguide.c_max == pytest.approx(3000.0)
-        assert 'c_max' not in result.metadata
 
 
 class TestOaspRecordsItsTimeSampleCount:
@@ -3657,7 +3646,7 @@ class TestOasesAnnouncesTheScholteWaveItsWindowLeavesOut:
                           frequency=30.0) == []
 
     @pytest.mark.parametrize(
-        'env_name, zs, frequency, c_low, range_min, range_max, '
+        'env_name, zs, frequency, c_low, rmin, rmax, '
         'full_hankel, cmin', [
             ('limestone', 15.0, 30.0, 1380.0, 0.0, 2000.0, False, 187.546),
             ('limestone', 15.0, 30.0, 1380.0, 0.0, 20000.0, False, 879.121),
@@ -3672,7 +3661,7 @@ class TestOasesAnnouncesTheScholteWaveItsWindowLeavesOut:
             ('profile', 25.0, 150.0, 1300.0, 0.0, 600.0, False, 190.046),
         ])
     def test_the_sampling_edge_is_the_cmin_oast_prints(
-            self, env_name, zs, frequency, c_low, range_min, range_max,
+            self, env_name, zs, frequency, c_low, rmin, rmax,
             full_hankel, cmin):
         """The edge equals the CMIN the oast binary printed for the same
         deck (``unoast31.f:471``, six significant digits, measured): the
@@ -3694,7 +3683,7 @@ class TestOasesAnnouncesTheScholteWaveItsWindowLeavesOut:
         }[env_name]()
         edge, _ = oases_integration_edge(
             c_low, 1e8, automatic=True, frequency=frequency,
-            range_min=range_min, range_max=range_max,
+            rmin=rmin, rmax=rmax,
             source_speed=oases_source_layer_speed(env, zs),
             full_hankel=full_hankel)
         assert edge == pytest.approx(cmin, abs=1.5e-3)

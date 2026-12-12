@@ -204,10 +204,9 @@ class TestReflectionEvalInterpolatesPhaseAsAtDoesAndSaysSo:
     assumption, so a table carrying the ±π branch cut interpolated through
     zero and reported a phase reversal as no phase shift.
 
-    The behaviour is pinned as it is, not fixed: unwrapping here would put
-    uacpy's answer at odds with every solver reading the same table. What is
-    new is that :meth:`eval` now says so, and that the number in its docstring
-    is the number this measures."""
+    The behaviour is pinned as it is: unwrapping here would put uacpy's answer
+    at odds with every solver reading the same table. :meth:`eval` says so, and
+    the number in its docstring is the number this measures."""
 
     @staticmethod
     def _rc(phi):

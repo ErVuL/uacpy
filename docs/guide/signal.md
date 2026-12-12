@@ -7,9 +7,10 @@ warps or filters what comes back. The functions are documented on the signal ref
 [signal generation](../reference/signal/generate.md) to
 [frequency-response estimation](../reference/signal/frf.md).
 
+<!-- figure-script: signal.py -->
 ## Make a source waveform
 
-A generator returns the time axis and the samples; a pulse defined on a time
+A generator returns the samples, the first at 0 s; a pulse defined on a time
 axis takes the axis instead.
 
 ```python
@@ -18,13 +19,16 @@ from uacpy import acoustic_signal as sig
 from uacpy.plot import plot_waveform
 
 fs = 8000.0
-t, lfm = sig.lfm_chirp(200.0, 1200.0, 0.10, sample_rate=fs)
-_, hfm = sig.hfm_chirp(200.0, 1200.0, 0.10, sample_rate=fs)
-_, burst = sig.tone_burst(400.0, 8, sample_rate=fs)
+lfm = sig.lfm_chirp(200.0, 1200.0, 0.10, sample_rate=fs)
+hfm = sig.hfm_chirp(200.0, 1200.0, 0.10, sample_rate=fs)
+burst = sig.tone_burst(400.0, 8, sample_rate=fs)
+t = np.arange(lfm.size) / fs
 ricker = sig.ricker_wavelet(t, 200.0)
 chips = sig.m_sequence(6)                      # 63 chips of ±1
 plot_waveform(lfm, fs, time_unit='ms')
 ```
+
+![The 200 to 1200 Hz LFM chirp against time, 100 ms](figures/signal_waveform.png)
 
 <!-- figure-script: signal.py -->
 ## Measure a spectrum and its band levels
@@ -45,7 +49,7 @@ level_dB += 12.0 * np.exp(-0.5 * ((np.log10(f_target / 300.0)) / 0.02) ** 2)
 target = 1e-12 * 10.0 ** (level_dB / 10.0)          # Pa²/Hz
 
 fs = 25_000.0
-_, x = synthesize_noise_from_psd(
+x = synthesize_noise_from_psd(
     target, f_target, duration=30.0, sample_rate=fs, method='log',
     rng=rng)
 frequencies, power = welch(x, fs, nperseg=32768)
@@ -53,7 +57,10 @@ band = (frequencies >= 20.0) & (frequencies <= 11_000.0)
 bands = band_levels(power[band], frequencies=frequencies[band])
 ```
 
-![Welch spectrum of the synthesized noise against its target, and its decidecade band levels](figures/signal_levels.png)
+```{image} figures/signal_levels.png
+:alt: Welch spectrum of the synthesized noise against its target, and its decidecade band levels
+:width: 100%
+```
 
 Long records have their level distribution in
 {py:func}`uacpy.acoustic_signal.probabilistic_welch`, and band exposure over
@@ -66,7 +73,7 @@ instantaneous frequency of the same chirp.
 
 ```python
 fs = 8000.0
-_, sweep = sig.lfm_chirp(200.0, 1600.0, 0.20, sample_rate=fs)
+sweep = sig.lfm_chirp(200.0, 1600.0, 0.20, sample_rate=fs)
 sig.spectrogram(sweep, fs, nperseg=256, noverlap=240).plot(
     reference='peak', dynamic_range_dB=35.0)
 scalogram = sig.cwt(sweep, fs)
@@ -112,14 +119,14 @@ from uacpy.acoustic_signal import processing_gain_dB
 rng = np.random.default_rng(0)
 fs = 20_000.0
 freq_start, freq_end, T = 1000.0, 5000.0, 0.05
-_, tx = lfm_chirp(freq_start, freq_end, T, sample_rate=fs)
+tx = lfm_chirp(freq_start, freq_end, T, sample_rate=fs)
 
 received = arr.synthesize_time_series(source_waveform=tx, sample_rate=fs)
 t_rx = received.times
 rx = received.data[0, 0]
 clean = rx * 1e-6 * 10.0 ** (180.0 / 20.0)       # 180 dB source level, Pa
-_, noise = make_bandlimited_noise(3000.0, 4000.0, rx.size / fs, sample_rate=fs,
-                                  psd_level_dB=72.0, rng=rng)
+noise = make_bandlimited_noise(3000.0, 4000.0, rx.size / fs, sample_rate=fs,
+                               psd_level_dB=72.0, rng=rng)
 noisy = clean + noise
 
 lags, comp = pulse_compression(analytic_signal(noisy), analytic_signal(tx), fs)
@@ -142,6 +149,8 @@ chi = sig.ambiguity_function(sig.analytic_signal(tx), fs,
                              doppler_shifts=doppler)
 chi.plot(reference='peak', dynamic_range_dB=30.0)
 ```
+
+![The delay-Doppler ambiguity surface of the 1 to 5 kHz chirp, a tilted ridge](figures/signal_ambiguity.png)
 
 ## Undo modal dispersion
 

@@ -180,11 +180,11 @@ reflection table a single call consumes. It has no preview: `run_settings`,
 `validate_inputs` and `projected_environment` take none of the three knobs,
 so a call that pins them, or forces BOUNCE on a bottom that is not layered or
 on `Bellhop(auto_bounce=False)`, states its BOUNCE settings only in
-`result.run_settings.engine.bounce` after it runs (the method's docstring and
-docs/reference/models/bellhop.md §Gotchas "has no preview" say so).
+`result.run_settings.engine.bounce` after it runs (the `Notes` of its
+docstring say so).
 
 Model configuration is the **constructor's knobs** — `RAM(dr=2.0, dz=0.5)`,
-`Bellhop(beam_type='B', n_beams=500)` — each stored as an attribute of the
+`Bellhop(beam_type='gaussian', n_beams=500)` — each stored as an attribute of the
 same name. A knob may be reassigned on the instance; stage 2 of the next run
 re-checks every knob, so the new value is validated there. There is no
 `set_params()`; assigning an attribute the engine does not have raises,
@@ -207,7 +207,7 @@ are joined, split and summed in `core/results/_superposition.py`.
 
 | Stage | What happens |
 |---|---|
-| 1 normalise | argument and keyword checks, the `Source`'s band put in ascending order (`_band.source_with_ascending_band`: the one place it is sorted, so every later stage and every engine reads `source.frequencies` ascending), the run mode resolved; the environment projected onto what the engine reads (`spec.collapse`, §2.6) |
+| 1 normalise | argument and keyword checks, the `Source`'s band put in ascending order (`_band.source_with_ascending_band`: the one place it is sorted, so every later stage and every engine reads `source.frequencies` ascending), the run mode resolved; the environment projected onto what the engine reads (the collapse policy, §2.6) |
 | 2 validate | the TIME_SERIES pulse pair, carrier types, geometry, source type against `spec.source_types`; the knobs re-checked (an attribute may have been reassigned) |
 | 3 resolve | one `RunSettings`: run mode, frequency grid, source-depth loop, time grid (an unset TIME_SERIES `output_duration` on an IFFT engine is `_band.ARRIVALS_RECORD_FACTOR` (3, uacpy guidance) times the record that holds the arrivals the inputs bound, `_band.arrivals_record`, Jensen et al. §8.2.1.3; `run_settings.time.output_duration_origin` says so), output declaration; the engine's own record; each `Notice` of that record warned once |
 | 4 execute | per source depth, per launch: write the deck, launch the binary, read its output |
@@ -218,7 +218,9 @@ An engine supplies what is its own by overriding a hook. The table below is
 every member of `PropagationModel` an engine may override (`_ENGINE_HOOKS` in
 `models/base.py`), the stage that reads it, what the base does, and the
 engines that override it; `test_dev_lists_every_engine_hook` holds it to the
-code (a hook added, removed or newly overridden fails it).
+code (a hook added, removed or newly overridden fails it). Two engines also
+replace an attribute the base sets with a property, outside the table:
+Bellhop's `_features` and SPARC's `_supported_source_types` (§2.5).
 
 | Hook | Stage | Base default | Overridden by |
 |---|---|---|---|
@@ -448,8 +450,8 @@ Each engine declares, in class attributes checked when the class is defined
 (`PropagationModel.__init_subclass__`, so a malformed declaration fails on
 import):
 
-- `spec = ModelSpec(...)` — run modes, capability flags, source geometries,
-  collapse defaults and engine traits;
+- `spec = ModelSpec(...)` — run modes, capability flags, source geometries
+  and engine traits;
 - `provenance_id` — the key of its entry in `MODEL_PROVENANCE`
   (`models/provenance.py`), which gives the licence and the citation;
 - `outputs` — what each run mode returns (§2.4).
@@ -515,9 +517,11 @@ model.supports_feature('range_dependent_ssp')   # False for this instance
 Bellhop.spec.supports                 # the declaration; says nothing about interp_ssp
 ```
 
-The two can differ on purpose: an engine may resolve a flag from its own
-constructor arguments in `__init__` (Bellhop turns `range_dependent_ssp` off
-when `interp_ssp` cannot carry a 2-D profile). `supports_feature` raises
+The two can differ on purpose: an engine may read a flag off a knob at every
+use, through a property (Bellhop's `_features` turns `range_dependent_ssp` off
+when `interp_ssp` cannot carry a 2-D profile; SPARC's
+`_supported_source_types` reads `output_mode`). `engines_supporting` reads the
+declarations only. `supports_feature` raises
 `ConfigurationError` on a name that is not a flag, so a typo does not answer
 "no".
 
@@ -537,10 +541,9 @@ to a default reduction method:
 ```
 
 `VALID_COLLAPSE_METHODS` enumerates the allowed values per key and is
-asserted at module import. Engine defaults go in `spec.collapse` (no engine
-declares one: every engine that solves one profile takes the SSP's track
-mean from the shared default), and user overrides via
-`Model(collapse={'bathymetry': 'min', ...})` win over both.
+asserted at module import. Every engine takes these defaults (one that
+solves one profile takes the SSP's track mean), and user overrides via
+`Model(collapse={'bathymetry': 'min', ...})` win over them.
 
 ### 2.7 Building the result
 
@@ -569,7 +572,8 @@ it is skipped.
 1. **The package.** Create `uacpy/models/<engine>/` with the modules of §1
    it needs, and add `uacpy.models.<engine>` to `_EXPECTED_PACKAGES` in
    `tests/test_packaging.py`, in its sorted position: the list is compared
-   whole (`test_discovery_yields_exactly_the_shipped_packages`).
+   whole (`test_discovery_yields_exactly_the_shipped_packages`). Add it to
+   `_SAVED_CLASS_HOMES` in `core/_export.py` too (`test_export_protocol.py`).
 2. **The class.** Subclass `PropagationModel` in `_model.py` and declare
    `spec`, `provenance_id` and `outputs` (§2.5). A missing `spec` or
    `provenance_id` is a `TypeError` at import; an unknown `provenance_id`
@@ -578,7 +582,19 @@ it is skipped.
    `test_every_engine_re_checks_its_knobs_in_stage_2`), and as needed
    `_validate_engine` and `_resolve_engine_settings`, which returns the
    engine's `<Engine>Settings` from `_settings.py`; §2.2 lists every other
-   hook with its default.
+   hook with its default. `_to_result` calls the helpers of
+   `models/_extract.py` itself, as it needs them:
+   - `result_kwargs`, or `stamp_result` on a reader-built result (§2.7);
+   - `attach_output_paths`: the files the run wrote;
+   - `mask_source_axis` (SPARC: `mask_zero_range_columns`): the `r = 0` mask;
+   - `mask_unresolvable_depths`: NaN below the deepest meshed interface;
+   - `finish_broadband`: the TIME_SERIES synthesis of a transfer function.
+
+   A complex pressure `Field` follows [the conventions](guide/conventions.md)
+   §3: an outgoing wave is `exp(-ikr)` (`phase_reference='travelling_wave'`),
+   the level is re a unit point source at 1 m, and the `r = 0` column of a
+   point source is NaN. The engine scales its binary's output itself (RAM's
+   `psi_to_travelling_wave`, SPARC's `scale_to_unit_source_level`).
 3. **The knobs.** Keyword-only, stored as `self.<name>`, each documented in the
    engine's one Parameters section (§13.1). The constructor also takes the
    host options (§2.3) and forwards them first:
@@ -614,20 +630,23 @@ it is skipped.
    format rolled inline. A new writer's parameters spell each knob as the
    engine does, and the writer gets a row in `_WRITER_ENGINES` in
    `tests/test_architecture.py` (one engine per writer: an engine that reuses
-   another's writer adds none). The binary launches through `models/_launch.py`
-   (§6.4) and weighs its memory through `models/_budget.py`. A knob
+   another's writer adds none). The
+   binary launches through `models/_launch.py` (§6.4) and weighs its memory through `models/_budget.py`. A knob
    default the engine and its writer share is a `<ENGINE>_<KNOB>` constant
-   in `core/engine_defaults.py`, the module below both
-   (`test_a_knob_default_has_one_source`).
-   `tests/test_architecture.py` also refuses a vocabulary (a file suffix, a
-   letter code) declared in two places, so a second engine reuses the first
-   one's constant rather than restating it.
+   in `core/engine_defaults.py`, the module below both: the constructor
+   defaults to it, the writer defaults to `None` and reads it. A vocabulary
+   (a file suffix, a letter code) is declared once, so a second engine
+   reuses the first one's constant.
 7. **The docs.** Run `python docs/generate_tables.py` (§8): it adds the
    engine's row to the capability table and its column to the two matrices
    of `docs/reference/models/index.md`, from the `spec` and the saved record
-   of step 5. The knobs and their defaults are the class docstring; what the
-   code cannot say (a worked example, the gotchas, the theory) goes on the
-   engine's page `docs/reference/models/<engine>.md`.
+   of step 5. The knobs and their defaults are the class docstring; the
+   engine's page `docs/reference/models/<engine>.md` holds what the code
+   cannot say, in the order of every reference page: the theory, the
+   generated API (`## API` over an `{api-page}` fence), a worked example,
+   then at most five pitfalls in 150 words. A caveat about one entry is a
+   line of its docstring's `Notes`; a measured number lives only in
+   `validation.md`.
 8. **The metadata keys.** Declare every key the engine writes into
    `result.metadata` as a `('<ModelName>', '<key>')` row of
    `_DOCUMENTED_METADATA` in `uacpy/core/results/_base.py`
@@ -641,7 +660,10 @@ it is skipped.
    engine.
 10. **The tests.** Add a test file under `uacpy/tests/` with the marker that
    fits (`slow`, `requires_binary`, `requires_oases`, §8). Name it for the
-   subject it pins, never for a session, a date or a kind of code.
+   subject it pins, never for a session, a date or a kind of code. Add the
+   engine's phase case to `CASES` in `tests/test_cross_model_phase.py` and
+   its field to
+   `ALL_ENGINES` in `tests/test_cross_model_conventions.py`.
 
 ---
 
@@ -858,7 +880,7 @@ These are the physics-agnostic primitives every model consumes:
   `uacpy.data`.
 - `_beamforming.py` — the single Bartlett/MVDR numerical core behind
   `acoustic_signal.bartlett` / `mvdr`, which every matched-field surface
-  (`sonar.bartlett` / `mvdr`, `Covariance.bartlett` / `mvdr`) wraps, and the
+  (`sonar.mfp_bartlett` / `mfp_mvdr`, `Covariance.bartlett` / `mvdr`) wraps, and the
   snapshot covariance behind `sonar.csdm` and `Snapshots.covariance`. Change the
   algebra here, not in a caller.
 - `_fourier.py` — `dtft_at`, the transform of a record at one frequency on any
@@ -966,8 +988,9 @@ _from_export(arrays, attrs)   classmethod: rebuild from the above
 
 and gets, from `Exportable`: `values(name=None)` (a read-only view),
 `to_dataframe()` (tabular types only), `to_xarray()` / `from_xarray()` (CF
-`units` attributes) and `to_netcdf(path)`. `to_dict()` / `from_dict()` give
-the plain-type form, which is also the `.npz` route:
+`units` attributes) and `to_netcdf(path)` / `from_netcdf(path)`.
+`to_dict()` / `from_dict()` give the plain-type form, which is also the
+`.npz` route:
 `np.savez(path, **x.to_dict())`, then
 `cls.from_dict(dict(np.load(path, allow_pickle=True)))`. A carrier's
 `to_dict` stores every constructor field under its public class path, and
@@ -1018,7 +1041,7 @@ helpers in `core/_repr.py` rather than by hand:
   that and the rest of the line (band, axes, pinned coordinates, ...) off
   its parts through `Field._repr_bits`, so the two say them alike.
 - A model or a configured tool shows only the constructor arguments that
-  differ from their defaults (`Bellhop(beam_type='B')`); a record leaves
+  differ from their defaults (`Bellhop(beam_type='gaussian')`); a record leaves
   out a field that is `None` or at its default. A `backend=` left `None`
   shows the build the model resolved at construction
   (`Bellhop(backend='cuda')`); Kraken and RAM choose theirs per
@@ -1357,7 +1380,7 @@ Three objects have two public homes on purpose, each a re-export of one object
 `uacpy.noise`, beside the exposure names; `m_sequence` on
 `uacpy.acoustic_signal` with the waveform generators and on `uacpy.comms` for
 the spreading-code workflow; `ambiguity_field` on `uacpy.core.results`, where
-the Field it builds lives, and on `uacpy.sonar` beside `bartlett` / `mvdr`.
+the Field it builds lives, and on `uacpy.sonar` beside `mfp_bartlett` / `mfp_mvdr`.
 
 Result records at the root: `uacpy` and `uacpy.core` export the carriers, the
 result classes a model returns and the records a user passes to build one
@@ -1587,8 +1610,8 @@ absent by skipping inside `except ExecutableNotFoundError:` — with the
 construction inside the `try` — or, when it checks another way, with
 `conftest.skip_missing_binary('<file name>')`; any other skip is not seen.
 
-**Pinning a refusal.** A `pytest.raises` names the refusal it expects
-(`test_every_refusal_pin_names_its_refusal`). Where the refusal carries a
+**Pinning a refusal.** A `pytest.raises` names the refusal it expects.
+Where the refusal carries a
 code (§6.5), bind it and assert on its identity, not its wording:
 
 ```python
@@ -1632,6 +1655,25 @@ code: worked-example ↔ figure-script containment, every `uacpy.…` name and
 keyword argument used by a documented sample or an example script, and the
 generated regions below. Pure-Python, a few seconds, no marker.
 
+**Generated reference.** The `{api-page}` fence of a page under
+`docs/reference/` becomes, at build time, one entry per name `docs/api_map.py`
+assigns to the page (`docs/_ext/uacpy_docs.py`); a summary goes above the
+page's first `##` heading, or where an `{api-summary}` fence stands: the
+page's guide (`api_map.GUIDES`), then its names as links, and a class's
+methods, properties and the members it inherits. A method or property that
+many classes inherit from a private base (`copy`, `to_dict`, `to_netcdf`, ...)
+is listed once in `api_map.SHARED`, documented on
+`docs/reference/saving.md`, and linked from each class's summary; the build
+warns about one that no group of `SHARED` takes. The members of any other
+private base are documented with each class that inherits them. The
+entries of a page, and so its side bar, are in alphabetical order of the
+name (`api_map.entries`).
+
+**Example figures.** An `Examples` section that imports matplotlib is run
+by the build (`numpydoc_use_plots` and `matplotlib.sphinxext.plot_directive`
+in `docs/conf.py`), and the figure it leaves open is shown under its code:
+a plotting example ends with `plt.show()` and does not close its figure.
+
 **Generated tables.** The cells that state a fact of the code are written by
 `docs/generate_tables.py`, never by hand: the capability table and the two
 matrices of `docs/reference/models/index.md`, and the examples index of
@@ -1674,16 +1716,11 @@ It also holds the one engine list and the run seams tests share:
   records the calls of a stage hook. They are the only place tests name those
   hooks, so renaming one is one edit there.
 
-Moving a function to another module re-binds every name it reads from its
-module to the destination's. `python -m uacpy.tests._free_names
-OLD.py:QUALNAME NEW.py:QUALNAME` lists the names that resolve differently
-(exit 1) or none (exit 0); keep the old file aside to run it.
-
 Lint (CI parity — real-bug subset only):
 
 ```bash
 flake8 uacpy/ --exclude=uacpy/third_party,uacpy/uacpy/third_party \
-       --count --select=E9,F63,F7,F82,F401,F811 --show-source --statistics
+       --count --select=E9,F63,F7,F82,F401,F811,F841,F541 --show-source --statistics
 ```
 
 CI runs on Ubuntu, once on Python 3.12 and once on 3.13, with
@@ -1710,12 +1747,11 @@ names what to change; the table says where to look first.
 | `test_architecture.py::test_every_warning_names_its_cause` | a `warnings.warn` passes `UserWarning`, `UACPYWarning` or no category | pass the cause class (§6.5) |
 | `test_warning_attribution.py` | a warn site with neither `skip_file_prefixes=USER_FRAME_SKIP` nor `stacklevel`, or with both | §6.2 |
 | `test_architecture.py`, plotter declarations | a drawable class whose `_plotter` (or a name its `_plotter_name()` returns) is not a plotter of `uacpy.visualization.plots`; `_draws_env` disagreeing with the plotter's `env` parameter | declare `_plotter` / `_draws_env` on the class (§13.3) |
-| `test_architecture.py::test_every_refusal_pin_names_its_refusal` | a `pytest.raises` with neither `match=` nor, after its block, an `assert excinfo.value.code == '<code>'` (or `.parameter`; a class-level code does not count) | assert on the code, or match the load-bearing fragment (§8) |
 | `test_refusal_codes.py` | a `code=` that is not a string literal `'<subject>.<problem>'`, one code raised by two exception classes, a shared validator raising another code or parameter | §6.5 |
 | `test_refusal_codes.py::test_every_refusal_code_is_named_in_a_raises_section` | a code the package raises that no Raises section of a reference entry names, or a Raises section naming a code no longer raised | name the code in the Raises section of the public call that raises it, or delete the stale one (§6.5) |
 | `test_architecture.py::test_every_deck_writer_names_a_knob_as_its_model_does` | a writer parameter spelled as the deck spells it rather than as the knob | rename the parameter to the knob name |
-| `test_harmonisation_gates.py` | API spelling: `max_range` instead of `range_max`, two keywords for one argument, a dB reference not called `ref`, a writer default the model resolves, a user error that is not a `UACPYError`, package code reading a metadata key | rename or reword as the message says |
-| `test_packaging.py` | an unexpected or missing package (`_EXPECTED_PACKAGES`), the wheel's contents, the type contract `py.typed` promises | the message names the list to update |
+| `test_harmonisation_gates.py` | API spelling: `max_range` instead of `range_max`, two keywords for one argument, a dB reference not called `ref`, a user error that is not a `UACPYError`, package code reading a metadata key | rename or reword as the message says |
+| `test_packaging.py` | an unexpected or missing package (`_EXPECTED_PACKAGES`), the wheel's contents, the type-clean gates (subpackages at zero checker errors, TypedDict readers, `None` defaults) | the message names the list to update |
 | `test_citations.py` | a vendored citation that does not resolve or lands on a bare block-ender, an own-doc anchor whose quote is not in its section, a `MODIFICATIONS.md` diff line the vendored source lacks | §9.1, §10 |
 | `test_install_script.py`, `test_dependencies.py` | an `install.sh` function that misbehaves run alone, the bellhopcuda pin and its gitlink apart; a dependency floor no wheel serves on an advertised Python, an extra imported at module level | fix the script or the floor |
 | `test_documentation.py` | a dead link or anchor, a sample that does not parse or names something the package lacks, sections out of order | fix the page; the code is the reference |
@@ -2050,10 +2086,11 @@ step is skipped.
    the change is meant. uacpy reads only records this version writes, so no
    default is needed for a record saved before the field existed.
 4. Spell it by the house rules: `<quantity>_max` / `_min`, `dB` never `db`,
-   a unit suffix only for a non-SI unit (§10's list: `_km`, `_deg`, …), a default equal to a package constant
-   written as that constant (`tests/test_harmonisation_gates.py`,
-   `tests/test_architecture.py`). The deck writer that carries it takes a
-   parameter of the same name and no default of its own.
+   a unit suffix only for a non-SI unit (§10's list: `_km`, `_deg`, …)
+   (`tests/test_harmonisation_gates.py`, `tests/test_architecture.py`), and
+   a default equal to a package constant written as that constant. The deck
+   writer that carries it takes a parameter of the same name and no default
+   of its own.
 
 ### 13.2 A new run mode for an existing engine
 

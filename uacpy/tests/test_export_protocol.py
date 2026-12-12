@@ -139,7 +139,8 @@ def _same(a, b):
     """Two results hold the same arrays and identity: their ``to_dict``s
     agree entry for entry, arrays by value, shape and dtype, a mapping
     entry for entry by :func:`_same_values` (a VectorField's parts are one
-    such mapping) and every other entry (``None`` included) by value."""
+    such mapping) and every other entry (``None`` included) by value; and
+    the same ``run_mode`` member."""
     da, db = a.to_dict(), b.to_dict()
     assert da.keys() == db.keys()
     for key in da:
@@ -150,6 +151,9 @@ def _same(a, b):
             _same_values(x, y, key)
         else:
             assert x == y, (key, x, y)
+    # The mode is the RunMode member a run stamps, which to_dict writes as
+    # its value string.
+    assert getattr(a, 'run_mode', None) is getattr(b, 'run_mode', None)
 
 
 @pytest.mark.parametrize('name', MAKERS)
@@ -1078,13 +1082,22 @@ def _plain(d):
 
 class TestAnEnvironmentSavesAndLoads:
 
-    def test_the_npz_round_trip_is_the_environment(self, tmp_path):
-        import uacpy
+    def test_the_npz_round_trip_is_the_carrier(self, tmp_path):
+        """``np.savez(path, **c.to_dict())`` and ``from_dict`` of what
+        ``np.load`` returns rebuild the environment, each carrier it is
+        built from and the carriers saved on their own, every value of the
+        type ``to_dict`` gave."""
         env = _environment()
-        np.savez(tmp_path / 'env.npz', **env.to_dict())
-        with np.load(tmp_path / 'env.npz', allow_pickle=True) as f:
-            back = uacpy.Environment.from_dict(dict(f))
-        assert _plain(back.to_dict()) == _plain(env.to_dict())
+        column = env.bottom.columns[0]
+        carriers = [env, env.altimetry, env.absorption, column,
+                    column.layers[0], column.halfspace,
+                    *TestEveryCarrierReadsBackItsNetcdfFile._carriers()]
+        for i, carrier in enumerate(carriers):
+            np.savez(tmp_path / f'c{i}.npz', **carrier.to_dict())
+            with np.load(tmp_path / f'c{i}.npz', allow_pickle=True) as f:
+                back = type(carrier).from_dict(dict(f))
+            _same_values(back.to_dict(), carrier.to_dict(),
+                         type(carrier).__name__)
 
     def test_the_netcdf_holds_one_group_per_carrier(self, tmp_path):
         xr = pytest.importorskip('xarray')
@@ -1535,9 +1548,6 @@ def test_a_parallel_result_tabulates_its_jobs():
     assert list(df['ok']) == [True, False]
     assert list(df['error_type']) == ['', 'ValueError']
     assert list(df['n_warnings']) == [1, 0]
-    # summary() is a one-line string on every other record; the table has
-    # the export protocol's name.
-    assert not hasattr(ParallelResult, 'summary')
 
 
 # ── signal results ─────────────────────────────────────────────────────────

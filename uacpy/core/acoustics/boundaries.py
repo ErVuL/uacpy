@@ -5,9 +5,9 @@ half-space — complex, so it carries the phase — and
 :func:`uacpy.acoustics.bottom_loss_curve` (in
 :mod:`uacpy.core.results.reflection`, as the
 :class:`~uacpy.core.results.ReflectionCoefficient` it returns) sweeps it over
-grazing angle for a named sediment. :func:`pekeris_root` picks the branch
-of the complex square root that keeps a vertical wavenumber physical, which is
-what a mode below cutoff needs to decay into the half-space instead of growing.
+grazing angle for a named sediment. :func:`pekeris_root` picks the Pekeris
+branch of the complex square root: a trapped mode decays into the half-space,
+and the root stays continuous where a leaky one grows with depth.
 :func:`scholte_wave_speed` is the speed of the wave a liquid and a solid
 half-space carry along their interface with no incident wave (the Scholte
 wave); the derived ``c_low`` of the wavenumber engines counts it
@@ -154,6 +154,8 @@ def reflection_coeff(
     density_ratio = float(density) / float(water_density)
 
     def index_and_root(speed, attenuation_per_wavelength):
+        # A dB/wavelength attenuation A as the loss tangent A·ln10/(40π), the
+        # conversion Bellhop applies (Bellhop/ReadEnvironmentBell.f90:527).
         loss_tangent = (attenuation_per_wavelength * np.log(10.0)
                         / (40.0 * np.pi))
         index = (float(water_sound_speed) / float(speed)
@@ -325,8 +327,9 @@ def scholte_wave_speed(
 def pekeris_root(gamma2: np.ndarray) -> np.ndarray:
     """Return the Pekeris branch of the complex square root.
 
-    The branch that makes a half-space mode decay away from the boundary,
-    continuous across the negative real axis.
+    The principal root where a mode is trapped, so that it decays away from
+    the boundary, continued across the negative real axis, where a leaky mode
+    grows with depth.
 
     Parameters
     ----------

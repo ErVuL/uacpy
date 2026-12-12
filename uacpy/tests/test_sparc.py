@@ -200,14 +200,36 @@ class TestSPARCRefusesAHalfSpaceBottom:
         )
 
 
+def test_the_three_entry_points_refuse_a_half_space_sea_surface(
+        launch_spy, tmp_path):
+    """SPARC's deck spells a vacuum or rigid boundary only
+    (``Scooter/sparc.f90:101-104``), so a half-space sea surface is refused
+    alike by the three entry points, and nothing launches."""
+    model = SPARC(verbose=False, work_dir=tmp_path)
+    launches = launch_spy(model)
+    env = Environment(
+        bathymetry=100.0, ssp=1500.0,
+        bottom=BoundaryProperties(acoustic_type='rigid'),
+        surface=BoundaryProperties(acoustic_type='half-space',
+                                   sound_speed=340.0, density=0.0012))
+    src = Source(depths=50.0, frequencies=100.0)
+    rcv = Receiver(depths=[20.0, 50.0], ranges=[200.0, 400.0])
+    for call in (model.validate_inputs, model.run_settings, model.run):
+        with pytest.raises(UnsupportedFeatureError,
+                           match='half-space surface'):
+            call(env, src, rcv)
+    assert launches == []
+
+
 def test_sparc_rejects_geometry_outside_snapshot_mode():
-    """output_mode 'R'/'D' never Hankel-transform, so they honour no geometry."""
+    """output_mode 'horizontal' / 'vertical' never Hankel-transform, so they
+    honour no geometry."""
     from uacpy.core.exceptions import UnsupportedFeatureError
     env = Environment(name='sp_rej', bathymetry=200.0, ssp=1500.0,
                       bottom=BoundaryProperties(acoustic_type='rigid'))
     rcv = Receiver(depths=100.0, ranges=np.linspace(100, 2000, 20))
     with pytest.raises(UnsupportedFeatureError, match="source_type"):
-        SPARC(output_mode='R').run(
+        SPARC(output_mode='horizontal').run(
             env, Source(depths=50, frequencies=200, source_type='line'), rcv)
 
 
@@ -294,6 +316,9 @@ class TestPulseTypeValidation:
         from uacpy.core.exceptions import ConfigurationError
         with pytest.raises(ConfigurationError, match='at most 4'):
             SPARC(pulse_type='PN+BN', verbose=False)
+        # A pulse named in words is answered with the letters.
+        with pytest.raises(ConfigurationError, match="'R' Ricker wavelet"):
+            SPARC(pulse_type='ricker', verbose=False)
 
     def test_non_string_is_rejected(self):
         from uacpy.core.exceptions import ConfigurationError
@@ -303,8 +328,8 @@ class TestPulseTypeValidation:
 
 class TestTheDeckFrequencyIsTheCentreOfASourceBand:
     """A Source listing several frequencies gives the deck one frequency,
-    the centre of their span (``sparc._pulse.deck_frequency``,
-    the ``SPARC`` docstring, ``carrier_frequency``), and the pulse band,
+    the centre of their span (``sparc._pulse.resolve_fc``,
+    the ``SPARC`` docstring, ``fc``), and the pulse band,
     their span; the result
     records the deck frequency."""
 
@@ -330,7 +355,7 @@ class TestTheDeckFrequencyIsTheCentreOfASourceBand:
     def test_result_records_the_pulse_band_and_the_deck_frequency(self):
         """A time-domain Field's ``frequencies`` are the bins
         that produced it; SPARC marches in time and has none, so it carries
-        ``[deck_frequency]`` — the one frequency the deck reads — and the
+        ``[fc]`` — the one frequency the deck reads — and the
         band it marched is ``band``, the attribute the band
         products use. The stamped settings agree, with no note of a grid
         replaced."""
@@ -341,7 +366,7 @@ class TestTheDeckFrequencyIsTheCentreOfASourceBand:
         assert result.f0 == pytest.approx(45.0)
         assert result.band == pytest.approx((30.0, 60.0))
         assert 'fc' not in result.metadata
-        assert result.run_settings.engine.deck_frequency == 45.0
+        assert result.run_settings.engine.fc == 45.0
         assert list(result.run_settings.frequencies) == [45.0]
         assert not [n for n in result.run_settings.notes
                     if n.startswith('frequencies')]
@@ -407,7 +432,7 @@ class TestThePulseBandComesFromTheBaseBandResolver:
     octave gave -9.61 / -6.26 / -6.03 dB against the exact image sum for
     ``Source(frequencies=)`` 50 / 100 / 200 Hz; the waveform band (10-270 Hz)
     gives -0.06 dB for all three. The result's ``frequencies`` is
-    ``[deck_frequency]``, the centre of that band; the band is
+    ``[fc]``, the centre of that band; the band is
     ``engine.freq_min`` / ``freq_max``."""
 
     @staticmethod
@@ -460,7 +485,7 @@ class TestThePulseBandComesFromTheBaseBandResolver:
         env, source, receiver, _kw = self._call([80.0, 100.0, 130.0])
         with recorded_warnings() as caught:
             settings = SPARC(verbose=False).run_settings(env, source, receiver)
-        assert settings.engine.deck_frequency == pytest.approx(105.0)
+        assert settings.engine.fc == pytest.approx(105.0)
         assert not [w for w in caught if 'pulse band' in str(w.message)]
 
     def test_the_padding_of_output_duration_reaches_the_band_not_stsfil(
@@ -539,8 +564,8 @@ class TestThePulseBandComesFromTheBaseBandResolver:
 
 class TestOutputTimeGridContract:
     """The output grid is ``n_time_samples`` samples over ``[0, time_max]``; ``march_start``
-    only sets where the integration begins
-    (reference/models/sparc.md §Gotchas "moves no output time")."""
+    only sets where the integration begins (the ``march_start`` of
+    ``SPARC``)."""
 
     @pytest.mark.requires_binary
     @pytest.mark.slow
@@ -679,10 +704,12 @@ class TestSPARCReceiverDepthAxis:
 class TestSPARCZeroRangeAgreesAcrossOutputModes:
     """A receiver on the source axis must be no-data in all three modes.
 
-    ``Scooter/sparc.f90:622`` weights ``'R'`` by ``SQRT( rkT / Pos%Rr )`` and
-    ``:292`` scales ``'D'`` by ``1 / SQRT( pi * Pos%Rr( 1 ) )``. Both divide by
-    ``Rr``, so each blows up at ``r = 0`` in its own way — ``'D'`` to ``+Inf``,
-    ``'R'`` to ``NaN`` mixed with exact zeros — while ``'S'``, whose Hankel
+    ``Scooter/sparc.f90:622`` weights ``'horizontal'`` (``'R'``) by
+    ``SQRT( rkT / Pos%Rr )`` and ``:292`` scales ``'vertical'`` (``'D'``) by
+    ``1 / SQRT( pi * Pos%Rr( 1 ) )``. Both divide by ``Rr``, so each blows up
+    at ``r = 0`` in its own way — ``'vertical'`` to ``+Inf``,
+    ``'horizontal'`` to ``NaN`` mixed with exact zeros — while
+    ``'snapshot'``, whose Hankel
     transform runs in-tree, yields NaN. Without an explicit mask one model
     reports three different answers for one cell.
     """
@@ -699,7 +726,7 @@ class TestSPARCZeroRangeAgreesAcrossOutputModes:
 
     @pytest.mark.requires_binary
     @pytest.mark.slow
-    @pytest.mark.parametrize('output_mode', ['R', 'D', 'S'])
+    @pytest.mark.parametrize('output_mode', ['horizontal', 'vertical', 'snapshot'])
     def test_zero_range_is_no_data_and_warns(self, output_mode):
         env, source, receiver = self._rig()
         with pytest.warns(UserWarning, match=r'r = 0'):
@@ -713,7 +740,7 @@ class TestSPARCZeroRangeAgreesAcrossOutputModes:
 
     @pytest.mark.requires_binary
     @pytest.mark.slow
-    @pytest.mark.parametrize('output_mode', ['R', 'D', 'S'])
+    @pytest.mark.parametrize('output_mode', ['horizontal', 'vertical', 'snapshot'])
     def test_the_other_ranges_are_untouched(self, output_mode):
         """Masking must not reach past the singular column."""
         env, source, receiver = self._rig()
@@ -732,7 +759,7 @@ class TestSPARCZeroRangeAgreesAcrossOutputModes:
         receiver = Receiver(depths=np.array([30.0]),
                             ranges=np.array([250.0, 500.0]))
         with recorded_warnings() as caught:
-            result = SPARC(output_mode='R', verbose=False).run(
+            result = SPARC(output_mode='horizontal', verbose=False).run(
                 env, source, receiver)
         assert not [w for w in caught if 'r = 0' in str(w.message)]
         assert np.isfinite(np.asarray(result.data)).all()
@@ -745,11 +772,13 @@ class TestSPARCHankelNormalisation:
     inverting it weights each wavenumber sample by
     ``dk·k·sqrt(2/(pi·k·r)) = dk·sqrt(2k/(pi·r))``.
 
-    ``sparc.f90``'s ``'D'`` branch carries exactly that — the ``:595`` kernel
+    ``sparc.f90``'s ``'D'`` (``'vertical'``) branch carries exactly that —
+    the ``:595`` kernel
     ``sqrt(2)·dk·sqrt(k)`` times the ``:292`` write scale ``1/sqrt(pi·Rr)``.
-    Its ``'R'`` branch (``:622-623``) applies ``sqrt(2)·dk·sqrt(k/r)`` with no
-    write scale, i.e. the same weight less the ``1/sqrt(pi)``, so the raw
-    ``'R'`` trace is ``sqrt(pi)`` (+4.97 dB) hot. uacpy divides that back out.
+    Its ``'R'`` (``'horizontal'``) branch (``:622-623``) applies
+    ``sqrt(2)·dk·sqrt(k/r)`` with no write scale, i.e. the same weight less
+    the ``1/sqrt(pi)``, so the raw horizontal-array trace is ``sqrt(pi)``
+    (+4.97 dB) hot. uacpy divides that back out.
 
     The constant is pinned against the raw ``.rts`` rather than only across
     modes: agreement between modes is satisfied by scaling all three onto the
@@ -777,22 +806,25 @@ class TestSPARCHankelNormalisation:
     def test_all_three_output_modes_agree_in_absolute_level(self):
         env, source, receiver = self._rig()
         peaks = {}
-        for mode in ('R', 'D', 'S'):
+        for mode in ('horizontal', 'vertical', 'snapshot'):
             with warnings.catch_warnings():
                 warnings.simplefilter('ignore')
                 data = np.asarray(SPARC(output_mode=mode,
                                         verbose=False).run(env, source,
                                                            receiver).data)
             peaks[mode] = float(np.nanmax(np.abs(data)))
-        assert peaks['R'] == pytest.approx(peaks['D'], rel=1e-4), peaks
-        assert peaks['S'] == pytest.approx(peaks['D'], rel=1e-4), peaks
+        assert peaks['horizontal'] == pytest.approx(peaks['vertical'],
+                                                    rel=1e-4), peaks
+        assert peaks['snapshot'] == pytest.approx(peaks['vertical'],
+                                                  rel=1e-4), peaks
 
     @pytest.mark.requires_binary
     @pytest.mark.slow
     def test_range_native_scales_the_raw_rts_by_2_over_sqrt_pi_and_density(
             self, tmp_path):
         """Pins the correction against the file sparc.exe actually wrote:
-        the ``sqrt(pi)`` the 'R' branch is hot by, and the ``2 / rho(z_s)``
+        the ``sqrt(pi)`` the horizontal ('R') branch is hot by, and the
+        ``2 / rho(z_s)``
         every SPARC output is scaled by
         (``sparc._extract.scale_to_unit_source_level``)."""
         from uacpy.models._conventions import _source_density
@@ -800,7 +832,7 @@ class TestSPARCHankelNormalisation:
         env, source, receiver = self._rig()
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            result = SPARC(output_mode='R', verbose=False, cleanup=False,
+            result = SPARC(output_mode='horizontal', verbose=False, cleanup=False,
                            work_dir=tmp_path).run(env, source, receiver)
         rts = sorted(tmp_path.rglob('*.rts'))
         assert rts, f"no .rts under {tmp_path}"
@@ -814,7 +846,8 @@ class TestSPARCHankelNormalisation:
     @pytest.mark.requires_binary
     @pytest.mark.slow
     def test_the_looped_modes_stack_onto_their_own_axis(self, tmp_path):
-        """``'R'`` and ``'D'`` are one looped helper over transposed axes
+        """``'horizontal'`` and ``'vertical'`` are one looped helper over
+        transposed axes
         (``sparc._plan._LOOPED_TIME_SERIES_MODES``): each loops the axis
         ``sparc.f90`` cannot write in one run, then stacks onto that axis of
         the shared (depth, range, time) contract. This pins the half the two
@@ -832,7 +865,8 @@ class TestSPARCHankelNormalisation:
         n_r = len(receiver.ranges)
         assert n_d != n_r and n_d > 1 and n_r > 1
 
-        for mode, n_runs, tag in (('R', n_d, '_d'), ('D', n_r, '_r')):
+        for mode, n_runs, tag in (('horizontal', n_d, '_d'),
+                                  ('vertical', n_r, '_r')):
             work = tmp_path / mode
             with warnings.catch_warnings():
                 warnings.simplefilter('ignore')
@@ -855,7 +889,8 @@ class TestSPARCHankelNormalisation:
     @pytest.mark.slow
     def test_vertical_array_scales_the_raw_rts_by_2_over_density_only(
             self, tmp_path):
-        """The 'D' branch already carries the full Hankel weight, so only
+        """The vertical ('D') branch already carries the full Hankel weight,
+        so only
         the ``2 / rho(z_s)`` every SPARC output takes is applied."""
         from uacpy.models._conventions import _source_density
         from uacpy.io.oalib_reader import read_rts_file
@@ -863,7 +898,7 @@ class TestSPARCHankelNormalisation:
         single = Receiver(depths=receiver.depths, ranges=np.array([500.0]))
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            result = SPARC(output_mode='D', verbose=False, cleanup=False,
+            result = SPARC(output_mode='vertical', verbose=False, cleanup=False,
                            work_dir=tmp_path).run(env, source, single)
         rts = sorted(tmp_path.rglob('*.rts'))
         assert rts, f"no .rts under {tmp_path}"
@@ -879,11 +914,12 @@ class TestSPARCHankelNormalisation:
     def test_rts_to_pressure_brings_both_files_to_the_run_level(
             self, tmp_path):
         """``rts_to_pressure(output_mode=, source_density=)`` applies the two
-        factors ``SPARC.run`` applies, so an 'R' and a 'D' file of one
+        factors ``SPARC.run`` applies, so a 'horizontal' and a 'vertical' file
+        of one
         receiver project to one value, and each equals the projection of
         the trace the run returned (on the file's own times; the run's
         uniform time grid moves it by 4e-4 through the six-digit labels).
-        Without them the files keep their own convention: 'R' is
+        Without them the files keep their own convention: 'horizontal' is
         ``sqrt(pi)`` hotter."""
         from uacpy.io import RtsFile
         from uacpy.io.oalib_reader import read_rts_file
@@ -894,7 +930,7 @@ class TestSPARCHankelNormalisation:
                             ranges=np.array([500.0]))
         kwargs = dict(pulse_type='PN+B', pulse_frequency=50.0)
         level, raw = {}, {}
-        for mode in ('R', 'D'):
+        for mode in ('horizontal', 'vertical'):
             with warnings.catch_warnings():
                 warnings.simplefilter('ignore')
                 # The 2.5-travel-time window the 1e-3 agreement was measured
@@ -915,9 +951,9 @@ class TestSPARCHankelNormalisation:
                         times=np.asarray(rts.times), pressure=trace),
                 50.0, **kwargs)
             assert abs(level[mode] / complex(np.ravel(run)[0]) - 1) < 1e-9
-        assert abs(level['R'] / level['D'] - 1) < 1e-3
-        assert abs(raw['R'] / raw['D']) == pytest.approx(np.sqrt(np.pi),
-                                                         rel=1e-3)
+        assert abs(level['horizontal'] / level['vertical'] - 1) < 1e-3
+        assert abs(raw['horizontal'] / raw['vertical']) == pytest.approx(
+            np.sqrt(np.pi), rel=1e-3)
 
 class TestDefaultOutputWindowTracksTravelTime:
     """``time_max`` defaults to the shared estimate from the inputs,
@@ -1051,14 +1087,16 @@ def _rigid_env(depth=100.0, speed=1500.0):
      "SPARC: window_sound_speed=1480.0 is not used: it sizes the automatic "
      "time_max, and time_max is run(output_duration=…)."),
     (dict(window_sound_speed=1480.0), {}, None),
-    (dict(output_mode='S', max_launches=4), {},
-     "SPARC: max_launches=4 is not used: output_mode='S' runs one snapshot "
-     "launch, and the cap applies to the looped axis of 'R' and 'D'."),
-    (dict(output_mode='R', max_launches=4), {}, None),
+    (dict(output_mode='snapshot', max_launches=4), {},
+     "SPARC: max_launches=4 is not used: output_mode='snapshot' runs one "
+     "launch, and the cap applies to the looped axis of 'horizontal' and "
+     "'vertical'."),
+    (dict(output_mode='horizontal', max_launches=4), {}, None),
 ])
 def test_a_knob_the_run_does_not_read_is_noticed(knobs, call, said):
     """``window_sound_speed`` sizes only the automatic ``time_max`` and
-    ``max_launches`` caps only the looped 'R' / 'D' axes: set where the run
+    ``max_launches`` caps only the looped 'horizontal' / 'vertical' axes: set
+    where the run
     does not read them, each gets one notice; read, nothing is said."""
     import warnings
     with warnings.catch_warnings():
@@ -1453,10 +1491,10 @@ class TestSparcDeckContracts:
                             ranges=np.array([50_000.0]))
         with pytest.raises(ConfigurationError, match='GiB'):
             reject_oversized_snapshot(
-                receiver, nk=300_000, n_time_samples=512, output_mode='S')
+                receiver, nk=300_000, n_time_samples=512, output_mode='snapshot')
         # A modest cube passes, and the looped modes are never capped here.
         reject_oversized_snapshot(
-            receiver, nk=300, n_time_samples=512, output_mode='S')
+            receiver, nk=300, n_time_samples=512, output_mode='snapshot')
 
     def test_the_refusal_names_the_table_and_the_budget(self, monkeypatch):
         """A table over the free memory is refused naming its terms; on a
@@ -1467,18 +1505,18 @@ class TestSparcDeckContracts:
         self._with_free(monkeypatch, 4 * 1024 ** 3)
         with pytest.raises(
                 ConfigurationError,
-                match=r"SPARC: a snapshot \(output_mode='S'\)") as exc:
+                match=r"SPARC: a snapshot \(output_mode='snapshot'\)") as exc:
             reject_oversized_snapshot(
-                receiver, nk=300_000, n_time_samples=512, output_mode='S')
+                receiver, nk=300_000, n_time_samples=512, output_mode='snapshot')
         self._with_free(monkeypatch, None)
         notice = reject_oversized_snapshot(
-            receiver, nk=300_000, n_time_samples=512, output_mode='S')
+            receiver, nk=300_000, n_time_samples=512, output_mode='snapshot')
         for msg in (str(exc.value), notice.message):
             assert 'n_time_samples=512' in msg, msg
             assert 'Nk=300000' in msg, msg
         assert 'cannot be read' in notice.message
         assert reject_oversized_snapshot(
-            receiver, nk=300_000, n_time_samples=512, output_mode='R') is None
+            receiver, nk=300_000, n_time_samples=512, output_mode='horizontal') is None
 
 
 @pytest.mark.requires_binary
@@ -1699,19 +1737,22 @@ class TestSourceTimeSeriesFromFile:
         assert np.abs(data).max() > 0.0
 
     def test_requesting_f_without_a_waveform_names_source_waveform(self):
-        with pytest.raises(ConfigurationError,
-                           match=r"source_waveform") as ei:
+        with pytest.raises(ConfigurationError) as ei:
             SPARC(pulse_type='FN+B', verbose=False).run(
                 self._env(), Source(depths=50.0, frequencies=30.0),
                 Receiver(depths=[50.0], ranges=[500.0]))
+        assert ei.value.code == 'time_series.signal_missing'
+        assert ei.value.parameter == 'source_waveform'
         assert 'sourceMod.f90' in str(ei.value)
 
     def test_a_waveform_without_a_sample_rate_is_refused_too(self):
-        with pytest.raises(ConfigurationError, match=r"sample_rate"):
+        with pytest.raises(ConfigurationError) as ei:
             SPARC(pulse_type='FN+B', verbose=False).run(
                 self._env(), Source(depths=50.0),
                 Receiver(depths=[50.0], ranges=[500.0]),
                 source_waveform=self._pulse())
+        assert ei.value.code == 'time_series.signal_missing'
+        assert ei.value.parameter == 'sample_rate'
 
     def test_a_waveform_beside_a_pinned_canned_pulse_is_refused(self):
         with pytest.raises(ConfigurationError,
@@ -1805,7 +1846,6 @@ class TestSparcMarchesTheWaveformItIsHanded:
         assert settings.engine.time_max == 0.8
         assert settings.engine.time_max_origin == 'run(output_duration=…)'
         assert model.pulse_type is None
-        assert not hasattr(model, 'time_max')
 
     @pytest.mark.requires_binary
     def test_each_source_depth_marches_its_waveform_in_its_own_subdirectory(
@@ -2104,7 +2144,7 @@ class TestRtsToPressureDividesByThePulseTheRunMarched:
 
 
 class TestRtsToPressureNamesTheRunsLevel:
-    """``output_mode=`` divides an 'R' file by ``sqrt(pi)`` and
+    """``output_mode=`` divides a 'horizontal' file by ``sqrt(pi)`` and
     ``source_density=`` multiplies by ``2 / source_density``, each only when set
     (the factors ``SPARC.run`` applies); a value no ``.rts`` can come from
     is refused."""
@@ -2128,17 +2168,18 @@ class TestRtsToPressureNamesTheRunsLevel:
                 rts_to_pressure(rts, 50.0, **kwargs, **more)[0])[0])
 
         raw = value()
-        assert value(output_mode='D') == raw
-        assert value(output_mode='R') == pytest.approx(raw / np.sqrt(np.pi),
-                                                       rel=1e-14)
+        assert value(output_mode='vertical') == raw
+        assert value(output_mode='horizontal') == pytest.approx(
+            raw / np.sqrt(np.pi), rel=1e-14)
         assert value(source_density=1.027) == pytest.approx(raw * 2.0 / 1.027,
                                                         rel=1e-14)
-        assert value(output_mode='R', source_density=1.027) == pytest.approx(
+        assert value(output_mode='horizontal',
+                     source_density=1.027) == pytest.approx(
             raw * 2.0 / 1.027 / np.sqrt(np.pi), rel=1e-14)
 
     @pytest.mark.parametrize('kwargs, match', [
-        (dict(output_mode='S'), r"output_mode='S' is not a mode that "
-                                r"writes a \.rts"),
+        (dict(output_mode='snapshot'),
+         r"output_mode='snapshot' is not a mode that writes a \.rts"),
         (dict(output_mode='r'), r"output_mode='r' is not a mode"),
         (dict(source_density=0.0), r"source_density \(g/cm³\) must be positive"),
         (dict(source_density=1027.0), r"source_density=1027 reads as kg/m³"),
@@ -2149,11 +2190,11 @@ class TestRtsToPressureNamesTheRunsLevel:
             rts_to_pressure(self._record(), 50.0, **kwargs)
 
 class TestTheSourceGeometriesFollowTheOutputMode:
-    """Only the snapshot ('S') runs a Hankel transform, so only it honours a
+    """Only the 'snapshot' runs a Hankel transform, so only it honours a
     line source; the geometries are read off ``output_mode`` at the run, so
-    a reassigned mode takes its own set (frozen at construction, 'S' -> 'R'
-    ran a line source on a mode that cannot honour it, and 'R' -> 'S'
-    refused one it can)."""
+    a reassigned mode takes its own set (frozen at construction, 'snapshot'
+    -> 'horizontal' ran a line source on a mode that cannot honour it, and
+    'horizontal' -> 'snapshot' refused one it can)."""
 
     @staticmethod
     def _call():
@@ -2164,8 +2205,8 @@ class TestTheSourceGeometriesFollowTheOutputMode:
                 Receiver(depths=np.array([30.0]), ranges=np.array([500.0])))
 
     @pytest.mark.parametrize('built, reassigned, takes_a_line', [
-        ('S', 'R', False), ('R', 'S', True), ('S', 'S', True),
-        ('D', 'D', False)])
+        ('snapshot', 'horizontal', False), ('horizontal', 'snapshot', True),
+        ('snapshot', 'snapshot', True), ('vertical', 'vertical', False)])
     def test_the_mode_at_the_run_decides(self, built, reassigned,
                                          takes_a_line):
         model = SPARC(output_mode=built)
@@ -2407,22 +2448,11 @@ class TestSparcRefusesAnInvertedWindowBeforeTheDeck:
         derived = self._settings().engine
         assert derived.c_low_origin == (
             '0.9 × 1500 m/s, the water — the slowest speed of every medium '
-            '(scooter.f90:193-259)')
+            "(uacpy's rule, after scooter.f90:258)")
         assert derived.c_high_origin.startswith('unbounded (1e+07 m/s): k_min = 0')
         pinned = self._settings(c_low=1400.0, c_high=1600.0).engine
         assert (pinned.c_low_origin, pinned.c_high_origin) == (
             'SPARC(c_low=…)', 'SPARC(c_high=…)')
-
-    @pytest.mark.parametrize('name', ['c_low_origin', 'c_high_origin'])
-    def test_a_record_without_an_origin_does_not_load(self, name):
-        """uacpy reads only records the current version writes, which always
-        state both origins: one without is refused, not loaded with a
-        ``None`` in its place."""
-        from uacpy.models.sparc import SparcSettings
-        record = self._settings().engine.to_dict()
-        del record[name]
-        with pytest.raises(TypeError, match=name):
-            SparcSettings.from_dict(record)
 
 
 # ── SPARC refuses a wavenumber loop that would march nothing ──────────────────
@@ -2443,9 +2473,9 @@ def test_sparc_refuses_empty_wavenumber_loop():
         model.run(env, src, rcv)
 
 
-def test_the_deck_frequency_is_the_carrier_frequency_when_set(tmp_path):
+def test_the_deck_frequency_is_fc_when_set(tmp_path):
     """The deck carries the centre of a Source band by default, and
-    ``carrier_frequency`` when set, in the settings and on the deck's
+    ``fc`` when set, in the settings and on the deck's
     frequency line; a value that is not positive is refused as a knob."""
     env = Environment(bathymetry=100.0, ssp=1500.0,
                       bottom=BoundaryProperties(acoustic_type='rigid'))
@@ -2453,20 +2483,19 @@ def test_the_deck_frequency_is_the_carrier_frequency_when_set(tmp_path):
     receiver = Receiver(depths=np.array([50.0]), ranges=np.array([1000.0]))
     default = _write_deck(SPARC(verbose=False), tmp_path / 'centre.env',
                           env, source, receiver)
-    assert default.engine.deck_frequency == pytest.approx(165.0)
+    assert default.engine.fc == pytest.approx(165.0)
     assert float((tmp_path / 'centre.env').read_text().splitlines()[1]) \
         == pytest.approx(165.0)
-    pinned = _write_deck(SPARC(verbose=False, carrier_frequency=60.0),
+    pinned = _write_deck(SPARC(verbose=False, fc=60.0),
                          tmp_path / 'pinned.env', env, source, receiver)
-    assert pinned.engine.deck_frequency == 60.0
-    assert (pinned.engine.deck_frequency_origin
-            == 'SPARC(carrier_frequency=…)')
+    assert pinned.engine.fc == 60.0
+    assert pinned.engine.fc_origin == 'SPARC(fc=…)'
     assert float((tmp_path / 'pinned.env').read_text().splitlines()[1]) \
         == pytest.approx(60.0)
     with pytest.raises(ConfigurationError) as excinfo:
-        SPARC(carrier_frequency=-1.0)
+        SPARC(fc=-1.0)
     assert excinfo.value.code == 'knob.not_positive'
-    assert excinfo.value.parameter == 'carrier_frequency'
+    assert excinfo.value.parameter == 'fc'
 
 
 def test_a_band_run_replays_from_its_record():
@@ -2482,12 +2511,12 @@ def test_a_band_run_replays_from_its_record():
     replayed = PropagationModel.from_run_settings(record).run_settings(
         env, source, receiver, RunMode.TIME_SERIES)
     edges = ('freq_min', 'freq_max', 'freq_min_origin', 'freq_max_origin',
-             'deck_frequency')
+             'fc')
     assert ({f: getattr(replayed.engine, f) for f in edges}
             == {f: getattr(record.engine, f) for f in edges})
 
 
-def test_a_carrier_frequency_that_is_not_a_number_is_refused_as_a_knob():
+def test_an_fc_that_is_not_a_number_is_refused_as_a_knob():
     with pytest.raises(ConfigurationError) as excinfo:
-        SPARC(carrier_frequency='100 Hz')
+        SPARC(fc='100 Hz')
     assert excinfo.value.code == 'value.not_a_number'

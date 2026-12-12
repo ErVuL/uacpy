@@ -778,22 +778,22 @@ def require_probability_scalar(value, who: str, parameter: str) -> float:
                             parameter=parameter), who, parameter))
 
 
-def require_operating_point(pd, pf, who: str) -> tuple:
-    """``(pd, pf)`` as floats, each a probability
+def require_operating_point(pd, pfa, who: str) -> tuple:
+    """``(pd, pfa)`` as floats, each a probability
     (:func:`require_probability_scalar`), refusing ``P_D <= P_F``
     (``operating_point.below_chance``): a detector at or below chance
     carries no information, and a function that squares the deflection
-    would return for a swapped ``(pf, pd)`` exactly the answer of the
-    intended ``(pd, pf)``."""
+    would return for a swapped ``(pfa, pd)`` exactly the answer of the
+    intended ``(pd, pfa)``."""
     pd = require_probability_scalar(pd, who, 'pd')
-    pf = require_probability_scalar(pf, who, 'pf')
-    if not pd > pf:
+    pfa = require_probability_scalar(pfa, who, 'pfa')
+    if not pd > pfa:
         raise ConfigurationError(
-            f"{who}: pd must exceed pf (a detector at P_D <= P_F does no "
-            f"better than chance); got pd={pd:g}, pf={pf:g}. Check the "
+            f"{who}: pd must exceed pfa (a detector at P_D <= P_F does no "
+            f"better than chance); got pd={pd:g}, pfa={pfa:g}. Check the "
             f"argument order: pd comes first.",
             code='operating_point.below_chance', parameter='pd')
-    return pd, pf
+    return pd, pfa
 
 
 def require_generator(rng, who: str):

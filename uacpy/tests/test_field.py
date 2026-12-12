@@ -1474,7 +1474,7 @@ class TestFieldDomainAccessorContracts:
                    coords={'depth': np.array([10.0]),
                            'range': np.array([100.0])},
                    model='Test', frequencies=100.0)
-        with pytest.raises(AttributeError, match='data is real'):
+        with pytest.raises(AttributeError, match=r"data is real.*\.data"):
             tl.p
 
     def test_dt_and_sample_rate_are_none_without_a_time_step(self):
@@ -3152,7 +3152,7 @@ class TestAReceivedSpectrumIsNoLoss:
 class TestTheReceivedSpectrumLevelIsOneSided:
     """A received spectrum's dB view is the one-sided sound-exposure
     spectral density level, E_f = 2|X|² re 1 µPa²·s/Hz, |X|² at 0 Hz and
-    at the Nyquist frequency (Pierce, Acoustics, §2.8.2, p.129): over the
+    at the Nyquist frequency (Pierce, Acoustics, §2.8.2): over the
     record's bins, the sum of E_f·Δf is the trace's ∫p²dt."""
 
     FS = 1000.0

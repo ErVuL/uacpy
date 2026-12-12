@@ -47,7 +47,7 @@ from uacpy.core.results import (
 )
 from uacpy.core.results.field import SHD_FILE_BACKEND
 from uacpy.core.ssp import SoundSpeedProfile
-from uacpy.io.at_codes import BELLHOP_GRID_TYPES
+from uacpy.io.at_codes import BELLHOP_GRID_TYPE_CODES, option_code
 from uacpy.io._fortran_records import (
     DirectAccessFile, _bound_counts, detect_endian, read_fortran_record,
     path_with_default_suffix, read_vector as _read_vector,
@@ -85,13 +85,14 @@ def read_shd_file(filepath: Union[str, Path]):
     Raises
     ------
     MissingFileError
-        No file at the path.
+        ``file.missing``: no file at the path.
     FileFormatError
         No frequency, an irregular file with unpaired depths and ranges, a record
         length that disagrees with the header, truncated pressure data.
     UnsupportedFeatureError
-        Several bearings, several source positions, or a BELLHOP3D irregular
-        grid: read them with :func:`~uacpy.io.read_shd_bin`.
+        ``feature.unsupported``: several bearings, several source positions, or
+        a BELLHOP3D irregular grid: read them with
+        :func:`~uacpy.io.read_shd_bin`.
 
     Warns
     -----
@@ -700,11 +701,11 @@ def read_shd_asc(filepath: Union[str, Path]) -> ShdFile:
     Raises
     ------
     MissingFileError
-        The file is absent.
+        ``file.missing``: the file is absent.
     FileFormatError
         A declared count not positive, or a pressure block that ends early.
     UnsupportedFeatureError
-        ``Nfreq``, ``Ntheta`` or ``Nsd`` above one: no producer establishes the order of several blocks.
+        ``feature.unsupported``: ``Nfreq``, ``Ntheta`` or ``Nsd`` above one: no producer establishes the order of several blocks.
 
     See Also
     --------
@@ -1005,16 +1006,16 @@ class _BinaryArrivals:
 
 
 @typed_format_error
-def read_arr_file(filepath: Union[str, Path], *, grid_type: str = 'R',
-                  merge: bool = False):
+def read_arr_file(filepath: Union[str, Path], *,
+                  grid_type: str = 'rectilinear', merge: bool = False):
     r"""Read a Bellhop arrivals file (``.arr``), ASCII (RunType ``'A'``) or binary (``'a'``).
 
     Parameters
     ----------
     filepath : str or Path
         The file to read.
-    grid_type : {'R', 'I'}, optional
-        The run's receiver grid, ``RunType(5:5)``: the file does not record it. Default is ``'R'``.
+    grid_type : {'rectilinear', 'irregular'}, optional
+        The run's receiver grid, ``RunType(5:5)``: the file does not record it. Default is ``'rectilinear'``.
     merge : bool, optional
         Apply Bellhop's bracketing-pair merge and sort each cell, as for an
         unmerged multithreaded bellhopcxx or bellhopcuda file. Default is False: records as written.
@@ -1031,7 +1032,8 @@ def read_arr_file(filepath: Union[str, Path], *, grid_type: str = 'R',
     MissingFileError
         No file at the path.
     ConfigurationError
-        Without a code: a ``grid_type`` other than ``'R'`` or ``'I'``.
+        ``choice.unknown``: a ``grid_type`` other than ``'rectilinear'`` or
+        ``'irregular'``.
     FileFormatError
         Neither arrivals layout, a BELLHOP3D ``'3D'`` file, an irregular grid
         with unpaired depths and ranges, a malformed or truncated file.
@@ -1052,13 +1054,10 @@ def read_arr_file(filepath: Union[str, Path], *, grid_type: str = 'R',
     >>> len(arrivals.arrivals), round(float(arrivals.by_receiver[0][0][0]['phases'][0]), 4)
     (2, 3.1416)
     """
+    option_code('read_arr_file', 'grid_type', grid_type,
+                BELLHOP_GRID_TYPE_CODES)
     filepath = path_with_default_suffix(filepath, '.arr')
     require_model_output(filepath, 'read_arr_file')
-    if grid_type not in BELLHOP_GRID_TYPES:
-        raise ConfigurationError(
-            f"read_arr_file(grid_type={grid_type!r}) is not valid. Use 'R' "
-            f"(rectilinear) or 'I' (irregular), matching Bellhop's "
-            f"RunType(5:5).")
 
     # The ASCII file opens with the quoted '2D'/'3D' tag (RunType 'A'); the
     # binary one (RunType 'a') with the 4-byte marker of a record holding it.
@@ -1130,15 +1129,16 @@ def _read_arrivals_body(stream, binary: bool, filepath: Path, grid_type: str,
     # NRz_per_range (Bellhop/ArrMod.f90:101-102, Bellhop/bellhop.f90:329),
     # which is 1 for RunType(5:5)='I' and Pos%NRz otherwise
     # (Bellhop/bellhop.f90:202-206).
-    if grid_type == 'I':
+    if grid_type == 'irregular':
         if nrd != nrr:
             raise FileFormatError(
-                f"read_arr_file({filepath}, grid_type='I'): header declares "
-                f"{nrd} receiver depths against {nrr} receiver ranges. An "
+                f"read_arr_file({filepath}, grid_type='irregular'): header "
+                f"declares {nrd} receiver depths against {nrr} receiver "
+                f"ranges. An "
                 f"irregular grid pairs them one-to-one — Bellhop refuses the "
                 f"deck otherwise (Bellhop/ReadEnvironmentBell.f90:414).",
-                remediation="Pass grid_type='R' if the run used a "
-                            "rectilinear receiver grid.",
+                remediation="Pass grid_type='rectilinear' if the run used "
+                            "a rectilinear receiver grid.",
             )
         n_depth_blocks = 1
     else:

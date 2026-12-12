@@ -570,8 +570,7 @@ class TestBubbleSurfaceLossValidatesItsInputs:
 
 
 class TestArrayCapableHelpersAnnotateArrayReturns:
-    """``uacpy`` ships ``py.typed`` (``pyproject.toml``), so every annotation
-    in the package is what a downstream type checker sees. A helper annotated
+    """An annotation is what a caller's type checker reads. A helper annotated
     ``-> float`` that hands back an ``ndarray`` for array input makes the
     checker reject the array call — including the package's own, at
     ``SoundSpeedProfile.from_temperature_salinity``, which calls ``sound_speed_mackenzie`` on three
@@ -1624,8 +1623,6 @@ def test_insitu_from_potential_takes_keywords_only():
     assert float(got) == pytest.approx(2.34, abs=0.01)
     with pytest.raises(TypeError, match="takes 0 positional arguments"):
         insitu_from_potential(2.0, 35.0, 4000.0)
-    with pytest.raises(TypeError, match="unexpected keyword argument 'pres'"):
-        insitu_from_potential(salinity=34.7, potential_temperature=1.5, pres=5000.0)
 
 
 def test_insitu_from_potential_is_warmer_and_grows_with_pressure():

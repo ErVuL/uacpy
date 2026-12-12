@@ -309,10 +309,12 @@ class SoundSpeedProfile(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 
     @property
     def n_depths(self) -> int:
+        """The number of depths."""
         return int(self.depths.size)
 
     @property
     def n_ranges(self) -> int:
+        """The number of range columns, 1 for a range-independent profile."""
         return int(self.sound_speed.shape[1])
 
     def to_pairs(self) -> np.ndarray:

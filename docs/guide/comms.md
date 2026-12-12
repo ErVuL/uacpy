@@ -8,6 +8,7 @@ documented on the communications reference pages, from
 [modulation](../reference/comms/modulation.md) to
 [links and error rates](../reference/comms/link.md).
 
+<!-- figure-script: comms.py -->
 ## Simulate a link
 
 {py:func}`uacpy.comms.simulate_link` runs bits through a modem and a channel
@@ -23,9 +24,11 @@ link = comms.simulate_link('qpsk', 6.0, rng=rng)
 print(link.ber)
 ebn0 = np.arange(0.0, 9.0, 2.0)
 measured = comms.ber_sweep('qpsk', ebn0, 20000, rng=rng)
-measured.plot(label='QPSK measured')
-comms.ber_theory_curve('qpsk', ebn0).plot(label='QPSK theory')
+fig, ax = measured.plot(label='QPSK measured')
+comms.ber_theory_curve('qpsk', ebn0).plot(ax=ax, label='QPSK theory')
 ```
+
+![The measured and theoretical QPSK bit error rates against Eb/N0](figures/comms_ber.png)
 
 ## Modulate bits to a passband and back
 
@@ -166,7 +169,10 @@ link = comms.simulate_link('qpsk', 20.0, 20000, channel=channel,
                            equalizer=dfe, n_train=2000, rng=rng)
 ```
 
-![The modelled channel's taps and response, and the QPSK constellation after the equaliser](figures/comms_bellhop_channel.png)
+```{image} figures/comms_bellhop_channel.png
+:alt: The modelled channel's taps and response, and the QPSK constellation after the equaliser
+:width: 100%
+```
 
 {py:func}`uacpy.plot.plot_channel` and
 {py:func}`uacpy.plot.plot_received_symbols` draw the taps and the

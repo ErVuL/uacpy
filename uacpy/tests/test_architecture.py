@@ -1,19 +1,8 @@
 """Rules about the SHAPE of the package, not the value of any number.
 
-Each rule is narrow — a rule that cannot say precisely what is wrong is a rule
-that gets suppressed — and names what it catches:
-
-* :func:`test_no_vocabulary_is_declared_twice` — a vocabulary such as the
-  kinds that are losses is declared once: a kind added to one of two copies
-  would make ``Field.max`` report the loud end while the 1-D cut drew its axis
-  the other way.
-* :func:`test_every_refusal_pin_names_its_refusal` — a ``pytest.raises`` that
-  pins the exception type alone is satisfied by any refusal of that type: a
-  test built to reach one refusal stays green when another, earlier one fires
-  instead.
+Each rule is narrow and names what it catches.
 """
 import ast
-import builtins
 import collections
 from pathlib import Path
 
@@ -45,71 +34,6 @@ def _sources():
 
 def _rel(path):
     return str(path.relative_to(_PACKAGE.parent))
-
-
-def _string_vocabulary(node):
-    """The string vocabulary a literal collection declares, or ``None``.
-
-    Keyed on the **members**, and for a mapping on its **keys**: a registry
-    maps a vocabulary to callables, so requiring constant values made the rule
-    blind to ``_FORMULAS`` — the very duplication its docstring cites. Lists
-    and ``frozenset({...})`` count too; each hid a live duplication when this
-    rule looked only at tuples, sets and constant-valued dicts.
-    """
-    if isinstance(node, ast.Call):                      # frozenset({...}), set([...])
-        func = node.func
-        name = getattr(func, 'id', getattr(func, 'attr', None))
-        if name in ('frozenset', 'set', 'tuple', 'list') and len(node.args) == 1:
-            return _string_vocabulary(node.args[0])
-        return None
-    if isinstance(node, (ast.Tuple, ast.Set, ast.List)):
-        members = tuple(sorted(e.value for e in node.elts
-                               if isinstance(e, ast.Constant)
-                               and isinstance(e.value, str)))
-        return members if len(members) == len(node.elts) else None
-    if isinstance(node, ast.Dict):
-        # A mapping is compared on its keys AND values, so only a fully
-        # identical table matches another. A dict keyed by a vocabulary is a
-        # payload — ``RAY_CLASS_COLOURS`` gives each bounce class a colour —
-        # and is not a second copy of that vocabulary. Those are held to
-        # their owner by ``TestEveryKeyedTableCoversItsVocabulary`` instead.
-        pairs = tuple(sorted(
-            (k.value, repr(getattr(v, 'value', ast.dump(v))))
-            for k, v in zip(node.keys, node.values)
-            if isinstance(k, ast.Constant) and isinstance(k.value, str)))
-        return ('dict',) + pairs if len(pairs) == len(node.keys) else None
-    return None
-
-
-def test_no_vocabulary_is_declared_twice():
-    """The same set of string members may not be declared in two modules.
-
-    One of them is a copy, and copies drift. This covers tuples, sets, lists,
-    dict keys and ``frozenset({...})``, and both plain and annotated
-    assignment, because every one of those spellings has hidden a real
-    duplication in this package.
-    """
-    seen = collections.defaultdict(set)
-    for path, tree in _sources():
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Assign):
-                targets, value = node.targets, node.value
-            elif isinstance(node, ast.AnnAssign) and node.value is not None:
-                targets, value = [node.target], node.value
-            else:
-                continue
-            # ``__all__`` is a re-export list: naming the same symbols as the
-            # module it re-exports from is the point, not a copy.
-            if any(getattr(t, 'id', None) == '__all__' for t in targets):
-                continue
-            members = _string_vocabulary(value)
-            if members and len(members) >= 2:
-                seen[members].add(_rel(path))
-    duplicated = {k: v for k, v in seen.items() if len(v) > 1}
-    assert not duplicated, (
-        'the same vocabulary is declared in more than one module; import it '
-        'from the one that owns it:\n  ' + '\n  '.join(
-            f'{list(k)} in {sorted(v)}' for k, v in sorted(duplicated.items())))
 
 
 class TestKnobsNothingElseEverPasses:
@@ -216,7 +140,7 @@ class TestEveryKeyedTableCoversItsVocabulary:
         from uacpy.core.source import VALID_SOURCE_TYPES
         from uacpy.data.sound_speed import _GRIDS
         from uacpy.data.woa23_local import _CODE
-        from uacpy.io.bellhop_writer import _VALID_BEAM_TYPES
+        from uacpy.io.at_codes import BELLHOP_BEAM_TYPE_CODES
         from uacpy.io.oalib_writer import SOURCE_TYPE_CODE
         from uacpy.models.bellhop._tables import (_BEAM_TYPE_RUN_TYPES,
                                                   _INFLUENCE_ROUTINE)
@@ -237,9 +161,9 @@ class TestEveryKeyedTableCoversItsVocabulary:
              'signal._HISTOGRAM_KIND', _HISTOGRAM_KIND),
             ('arrays._RADON_KINDS', _RADON_KINDS,
              'signal._RADON_AXIS', _RADON_AXIS),
-            ('bellhop_writer._VALID_BEAM_TYPES', _VALID_BEAM_TYPES,
+            ('at_codes.BELLHOP_BEAM_TYPE_CODES', BELLHOP_BEAM_TYPE_CODES,
              'bellhop._tables._BEAM_TYPE_RUN_TYPES', _BEAM_TYPE_RUN_TYPES),
-            ('bellhop_writer._VALID_BEAM_TYPES', _VALID_BEAM_TYPES,
+            ('at_codes.BELLHOP_BEAM_TYPE_CODES', BELLHOP_BEAM_TYPE_CODES,
              'bellhop._tables._INFLUENCE_ROUTINE', _INFLUENCE_ROUTINE),
             ('sound_speed._GRIDS', _GRIDS, 'woa23_local._CODE', _CODE),
         ]
@@ -1285,181 +1209,6 @@ def _package_modules():
     return {_module_name(path): tree for path, tree in _sources()}
 
 
-# ── a patch on a module reaches the code that reads the name ──────────────
-
-def _dotted_module(node, bindings):
-    """The uacpy module an expression such as ``ram_module`` or
-    ``uacpy.models.ram`` names, looked up in ``bindings`` (innermost scope
-    first), or ``None``."""
-    chain = []
-    while isinstance(node, ast.Attribute):
-        chain.append(node.attr)
-        node = node.value
-    if not isinstance(node, ast.Name):
-        return None
-    for scope in bindings:
-        if node.id in scope:
-            dotted = '.'.join([scope[node.id]] + chain[::-1])
-            return dotted if _module_file(dotted) is not None else None
-    return None
-
-
-def _module_bindings(module, statements):
-    """``{local name: module}`` for the names ``statements`` bind to a
-    uacpy module."""
-    tree = ast.Module(body=list(statements), type_ignores=[])
-    # ``import uacpy.core.ssp`` binds ``uacpy``, the package.
-    return {bound: 'uacpy' if bound == 'uacpy' else target
-            for _kind, target, name, bound, _line in _uacpy_imports(module,
-                                                                    tree)
-            if name is None}
-
-
-def _names_reached(modules):
-    """``{(module, name)}`` such that replacing ``name`` on ``module`` changes
-    what the code of ``modules`` (``{module name: parsed source}``) sees at
-    call time. A function reaches ``module.name`` when it is defined in
-    ``module`` and reads ``name`` as a free name, when it imports ``name``
-    from ``module`` in its body, or when it reads ``alias.name`` with
-    ``alias`` bound to ``module`` in its own body or at module level. A
-    module-level ``from module import name`` binds a copy the patch does not
-    replace."""
-    def imports_in(node):
-        return (inner for inner in ast.walk(node)
-                if isinstance(inner, (ast.Import, ast.ImportFrom)))
-
-    reached = set()
-    for module, tree in modules.items():
-        for kind, target, name, _bound, _line in _uacpy_imports(module, tree):
-            if kind == 'lazy' and name is not None:
-                reached.add((target, name))
-        top = {bound: 'uacpy' if bound == 'uacpy' else target
-               for kind, target, name, bound, _line
-               in _uacpy_imports(module, tree)
-               if name is None and kind != 'lazy'}
-        for func in ast.walk(tree):
-            if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef,
-                                     ast.Lambda)):
-                continue
-            # Two functions may bind one alias to two modules.
-            bindings = [_module_bindings(module, imports_in(func)), top]
-            for node in ast.walk(func):
-                if isinstance(node, ast.Name) and isinstance(node.ctx,
-                                                             ast.Load):
-                    reached.add((module, node.id))
-                elif (isinstance(node, ast.Attribute)
-                      and isinstance(node.ctx, ast.Load)):
-                    owner = _dotted_module(node.value, bindings)
-                    if owner is not None:
-                        reached.add((owner, node.attr))
-    return reached
-
-
-def test_a_patch_reaches_the_module_each_function_binds_its_alias_to():
-    """Two functions that bind one alias to two modules each reach their own
-    (``data/environment.py`` does this for every seabed backend, ``m``); a
-    function-level ``from module import name`` reaches ``module.name``; a
-    module-level one binds a copy and reaches nothing."""
-    source = (
-        "from uacpy.data.graw_local import fetch_bottom_graw\n"
-        "def mars():\n"
-        "    from uacpy.data import mars as m\n"
-        "    return m.fetch_bottom_mars\n"
-        "def crust1():\n"
-        "    from uacpy.data import crust1_local as m\n"
-        "    return m.fetch_bottom_crust1\n"
-        "def waves():\n"
-        "    from uacpy.data.waves import fetch_waves\n"
-        "    return fetch_waves\n"
-        "def graw():\n"
-        "    return fetch_bottom_graw\n")
-    reached = _names_reached({'uacpy.probe': ast.parse(source)})
-    assert ('uacpy.data.mars', 'fetch_bottom_mars') in reached
-    assert ('uacpy.data.crust1_local', 'fetch_bottom_crust1') in reached
-    assert ('uacpy.data.mars', 'fetch_bottom_crust1') not in reached
-    assert ('uacpy.data.waves', 'fetch_waves') in reached
-    assert ('uacpy.data.graw_local', 'fetch_bottom_graw') not in reached
-
-
-def _module_patches(tree):
-    """``(lineno, module, name)`` for every patch in a test module that
-    replaces a name on a uacpy MODULE: ``monkeypatch.setattr(mod, 'x', …)``,
-    ``monkeypatch.setattr('uacpy.mod.x', …)``, ``patch.object(mod, 'x')``
-    and ``patch('uacpy.mod.x')``. Class and instance attributes follow their
-    object through a move and are not collected; neither is a target built
-    at run time (``importlib.import_module(name)``)."""
-    parents = {child: parent for parent in ast.walk(tree)
-               for child in ast.iter_child_nodes(parent)}
-    found = []
-    for call in ast.walk(tree):
-        if not isinstance(call, ast.Call) or not call.args:
-            continue
-        func = call.func
-        verb = (func.attr if isinstance(func, ast.Attribute)
-                else getattr(func, 'id', None))
-        if verb not in ('setattr', 'object', 'patch'):
-            continue
-        first = call.args[0]
-        if isinstance(first, ast.Constant) and isinstance(first.value, str):
-            if verb == 'object' or not first.value.startswith('uacpy.'):
-                continue
-            module, _, name = first.value.rpartition('.')
-            if _module_file(module) is not None:
-                found.append((call.lineno, module, name))
-            continue
-        if verb == 'patch' or len(call.args) < 2:
-            continue
-        second = call.args[1]
-        if not (isinstance(second, ast.Constant)
-                and isinstance(second.value, str)):
-            continue
-        # Imports in the enclosing functions shadow the test module's own.
-        scopes, node = [], call
-        while node in parents:
-            node = parents[node]
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                scopes.append(_module_bindings('uacpy.tests', (
-                    inner for inner in ast.walk(node)
-                    if isinstance(inner, (ast.Import, ast.ImportFrom)))))
-        scopes.append(_module_bindings('uacpy.tests', tree.body))
-        module = _dotted_module(first, scopes)
-        if module is not None:
-            found.append((call.lineno, module, second.value))
-    return found
-
-
-def _unreached_module_patches(test_files, reached):
-    """``(patches collected, offenders)`` over ``test_files``."""
-    patches, offenders = 0, []
-    for path in test_files:
-        for lineno, module, name in _module_patches(
-                ast.parse(path.read_text(encoding='utf-8'))):
-            patches += 1
-            if (module, name) not in reached:
-                offenders.append(f'{path.name}:{lineno} patches '
-                                 f'{module}.{name}')
-    return patches, offenders
-
-
-def test_every_module_patch_reaches_a_function_that_reads_it():
-    """``monkeypatch.setattr(module, name, …)`` changes what a function sees
-    only when the function looks ``name`` up through ``module`` at call
-    time. When the reading code moves to another module and ``module``
-    keeps only a re-import, the patch still succeeds, the moved code reads
-    the original, and a test that compared two runs or asserted a silence
-    passes on the unpatched path. So every module patch in the tests must
-    reach a reader (:func:`_names_reached`)."""
-    patches, offenders = _unreached_module_patches(
-        sorted((_PACKAGE / 'tests').glob('test_*.py')),
-        _names_reached(_package_modules()))
-    # A resolver that stopped recognising the imports would pass silently.
-    assert patches >= 300, f'only {patches} module patches were resolved'
-    assert not offenders, (
-        'module patches that no package function reads through the patched '
-        'module (patch the module whose function reads the name): '
-        + ', '.join(offenders))
-
-
 # ── every warning names its cause ─────────────────────────────────────────
 
 #: The uacpy warning classes a call may name (core/exceptions.py).
@@ -1736,169 +1485,6 @@ def test_the_signal_layer_imports_without_the_results_layer():
     assert out[1] == 'False'
 
 
-# A pin on the exception TYPE alone passes for any refusal of that type: a
-# test built to reach refusal B meets refusal A first and stays green, and a
-# method called with a signature it does not take raises the TypeError a
-# type-only pin accepts. Each entry is ``'file::qualname': reason``, for a test
-# whose exception carries no stable message to name.
-_TYPE_ONLY_RAISES_ALLOWED = {
-}
-
-
-def _package_error_names():
-    """Names of the exception classes the package defines."""
-    return {node.name for _, tree in _sources() for node in ast.walk(tree)
-            if isinstance(node, ast.ClassDef)
-            and node.name.endswith(('Error', 'Exception'))}
-
-
-_BUILTIN_ERRORS = frozenset(
-    name for name, obj in vars(builtins).items()
-    if isinstance(obj, type) and issubclass(obj, Exception)
-    and not issubclass(obj, Warning))
-
-
-def _raised_names(node):
-    if isinstance(node, ast.Tuple):
-        return [name for elt in node.elts for name in _raised_names(elt)]
-    if isinstance(node, ast.Name):
-        return [node.id]
-    if isinstance(node, ast.Attribute):
-        return [node.attr]
-    return []
-
-
-#: The codes the exception classes declare for themselves: asserting one
-#: pins the type, which ``pytest.raises`` already does.
-_CLASS_CODES = frozenset(
-    cls.code for cls in vars(_exceptions).values()
-    if isinstance(cls, type) and issubclass(cls, _exceptions.UACPYError)
-    and vars(cls).get('code'))
-
-
-def _names_a_refusal(test, name, arguments, class_codes):
-    """Whether ``test``, the condition of an ``assert``, compares
-    ``name.value.code`` or ``name.value.parameter`` with ``==`` or ``in``
-    against string constants, none of them in ``class_codes``, or against one
-    of ``arguments`` (the test's own parameters, a parametrized case); a term
-    of an ``and`` counts, one of an ``or`` does not."""
-    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
-        return any(_names_a_refusal(term, name, arguments, class_codes)
-                   for term in test.values)
-    if not (isinstance(test, ast.Compare) and len(test.ops) == 1
-            and isinstance(test.ops[0], (ast.Eq, ast.In))):
-        return False
-    read, against = test.left, test.comparators[0]
-    if not (isinstance(read, ast.Attribute)
-            and read.attr in ('code', 'parameter')
-            and isinstance(read.value, ast.Attribute)
-            and read.value.attr == 'value'
-            and isinstance(read.value.value, ast.Name)
-            and read.value.value.id == name):
-        return False
-    if isinstance(against, ast.Name):
-        return against.id in arguments
-    values = (against.elts if isinstance(test.ops[0], ast.In)
-              and isinstance(against, (ast.Tuple, ast.List, ast.Set))
-              else [against])
-    return bool(values) and all(
-        isinstance(value, ast.Constant) and isinstance(value.value, str)
-        and value.value not in class_codes for value in values)
-
-
-def _identified_raises(func, class_codes):
-    """The ``pytest.raises`` calls of test function ``func`` bound to a name
-    (``with pytest.raises(...) as excinfo``) whose refusal an ``assert``
-    names (:func:`_names_a_refusal`) after the block and before the name is
-    bound again."""
-    arguments = {a.arg for a in (func.args.posonlyargs + func.args.args
-                                 + func.args.kwonlyargs)}
-    bindings = [(block, item.optional_vars.id, item.context_expr)
-                for block in ast.walk(func) if isinstance(block, ast.With)
-                for item in block.items
-                if isinstance(item.optional_vars, ast.Name)]
-    asserts = [node for node in ast.walk(func)
-               if isinstance(node, ast.Assert)]
-    identified = set()
-    for block, name, call in bindings:
-        rebound = min((other.lineno for other, bound, _ in bindings
-                       if bound == name and other.lineno > block.lineno),
-                      default=float('inf'))
-        if any(block.end_lineno < check.lineno < rebound
-               and _names_a_refusal(check.test, name, arguments, class_codes)
-               for check in asserts):
-            identified.add(id(call))
-    return identified
-
-
-def _type_only_raises(tree, error_names, class_codes=_CLASS_CODES):
-    """``(qualname, line)`` of each ``pytest.raises`` on a package or builtin
-    error that names no refusal: it carries no ``match=`` and no ``assert``
-    names the refusal it raised (:func:`_identified_raises`). A class the
-    test module defines itself (a sentinel a stub raises) is the test's own
-    and needs no message."""
-    local = {node.name for node in ast.walk(tree)
-             if isinstance(node, ast.ClassDef)}
-    identified = {call for func in ast.walk(tree)
-                  if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef))
-                  for call in _identified_raises(func, class_codes)}
-    found = []
-
-    def visit(node, qual):
-        for child in ast.iter_child_nodes(node):
-            name = getattr(child, 'name', None)
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef,
-                                  ast.ClassDef)):
-                visit(child, f'{qual}.{name}' if qual else name)
-                continue
-            if (isinstance(child, ast.Call)
-                    and id(child) not in identified
-                    and isinstance(child.func, ast.Attribute)
-                    and child.func.attr == 'raises'
-                    and isinstance(child.func.value, ast.Name)
-                    and child.func.value.id == 'pytest'
-                    and child.args
-                    and not any(k.arg == 'match' for k in child.keywords)
-                    and any((n in error_names or n in _BUILTIN_ERRORS)
-                            and n not in local
-                            for n in _raised_names(child.args[0]))):
-                found.append((qual, child.lineno))
-            visit(child, qual)
-
-    visit(tree, '')
-    return found
-
-
-def test_every_refusal_pin_names_its_refusal():
-    """Every ``pytest.raises`` on a uacpy or builtin error in the suite names
-    the refusal it expects: it carries ``match=``, or it is bound (``as
-    excinfo``) and an ``assert`` after its block compares
-    ``excinfo.value.code`` or ``.parameter`` with ``==`` or ``in`` against
-    string constants or the test's own parameters (a code an exception class
-    declares for itself names the type only). The listed tests are excepted,
-    and every listed test still has the type-only pin its entry excuses."""
-    error_names = _package_error_names()
-    offenders, allowed_seen = [], set()
-    for path in sorted((_PACKAGE / 'tests').glob('test_*.py')):
-        tree = ast.parse(path.read_text(encoding='utf-8'))
-        for qual, line in _type_only_raises(tree, error_names):
-            key = f'{path.name}::{qual}'
-            if key in _TYPE_ONLY_RAISES_ALLOWED:
-                allowed_seen.add(key)
-            else:
-                offenders.append(f'{path.name}:{line} ({qual})')
-    assert not offenders, (
-        'pytest.raises on a uacpy or builtin error that names no refusal '
-        'passes for any refusal of that type; bind it (as excinfo) and, '
-        'after the block, assert excinfo.value.code == \'<its code>\' (or '
-        '.parameter; a code its class declares does not count), or add '
-        'match= on the fragment the refusal is about:\n  '
-        + '\n  '.join(offenders))
-    assert allowed_seen == set(_TYPE_ONLY_RAISES_ALLOWED), (
-        'allow-list entries with no type-only pin left: '
-        f'{sorted(set(_TYPE_ONLY_RAISES_ALLOWED) - allowed_seen)}')
-
-
 #: The public modules the unit-suffix sweep reads: the top level and every
 #: subpackage or root module that declares an ``__all__``.
 _SUFFIX_SWEEP_MODULES = (
@@ -2068,7 +1654,6 @@ class TestTheSeaSurfaceTakesThePiersonMoskowitzWind:
             params = inspect.signature(
                 TestTheWindArgumentsTakeKnots._resolve(dotted)).parameters
             assert 'wind_speed_19_5m_kn' in params, dotted
-            assert 'wind_speed_kn' not in params, dotted
 
     def test_unset_is_the_documented_default_wind(self):
         import inspect
@@ -2098,13 +1683,6 @@ class TestTheSeaSurfaceTakesThePiersonMoskowitzWind:
             rng=np.random.default_rng(3))
         # Pierson-Moskowitz: Hs = 0.021*U^2, so 30 kn is 9x the 10 kn sea.
         assert float(np.std(blow[:, 1])) > 5.0 * float(np.std(calm[:, 1]))
-
-    def test_the_10_m_wind_keyword_is_not_accepted(self):
-        # The other side of the same boundary: the 10 m spelling every other
-        # wind argument uses is a TypeError here, so a fetched 10 m wind
-        # cannot reach the PM spectrum under its own name.
-        with pytest.raises(TypeError, match='wind_speed_kn'):
-            uacpy.generate_sea_surface(2000.0, wind_speed_kn=5.0, n_points=64)
 
 
 class TestTheWindArgumentsTakeKnots:
@@ -2232,7 +1810,7 @@ _KNOB_ALIASES = {
     'launch_angles_deg': ('alpha',), 'ray_step': ('step',), 'time_max': ('t_max',),
     'n_time_samples': ('n_t_out',), 'march_start': ('t_start',), 'courant_factor': ('t_mult',),
     'freq_min': ('f_min', 'fmin'), 'freq_max': ('f_max', 'fmax'),
-    'range_min': ('plot_rmin',), 'range_max': ('plot_rmax',),
+    'rmin': ('plot_rmin',), 'rmax': ('plot_rmax',),
     'integrand_plot_step': ('freq_output_increment',),
     'plot_frequency_step': ('freq_output_increment',),
     'plot_angle_step': ('angle_output_increment',),

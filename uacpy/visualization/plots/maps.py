@@ -257,19 +257,15 @@ def plot_bathymetry_map(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> lats, lons = np.array([43.0, 43.5, 44.0]), np.array([7.0, 7.5, 8.0, 8.5])
-    >>> depth = np.array([[2500.0, 2400.0, 2000.0, 1500.0],
-    ...                   [2000.0, 1800.0, 1000.0, 500.0],
-    ...                   [800.0, 400.0, 100.0, np.nan]])
+    >>> lats, lons = np.linspace(43.0, 44.0, 60), np.linspace(7.0, 8.5, 90)
+    >>> depth = 1500.0 * np.hypot(lons - 8.5, lats[:, None] - 44.0)
     >>> fig, ax = uacpy.plot.plot_bathymetry_map(lats, lons, depth, basemap=False)
     >>> ax.get_xlabel(), ax.get_ylabel()
     ('Longitude (°E)', 'Latitude (°N)')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     from uacpy.visualization.basemap import land_polygons
 
@@ -508,16 +504,12 @@ def plot_overview(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> lats, lons = np.array([43.0, 43.5, 44.0]), np.array([7.0, 7.5, 8.0, 8.5])
-    >>> depth = np.array([[2500.0, 2400.0, 2000.0, 1500.0],
-    ...                   [2000.0, 1800.0, 1000.0, 500.0],
-    ...                   [800.0, 400.0, 100.0, np.nan]])
     >>> from uacpy.data import BathyGrid
+    >>> lats, lons = np.linspace(43.0, 44.0, 60), np.linspace(7.0, 8.5, 90)
+    >>> depth = 1500.0 * np.hypot(lons - 8.5, lats[:, None] - 44.0)
     >>> env = uacpy.Environment(bathymetry=[(0.0, 100.0), (10000.0, 200.0)],
     ...                         ssp=[(0.0, 1520.0), (200.0, 1495.0)], bottom='sand')
     >>> fig, axes = uacpy.plot.plot_overview(
@@ -525,7 +517,7 @@ def plot_overview(
     ...     map_kwargs={'basemap': False})
     >>> axes.shape, axes[0].get_title()
     ((3,), 'Map')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     depth_every = _checked_decimation('plot_overview',
                                       'receiver_depth_decimation',
@@ -737,8 +729,6 @@ def plot_sea_ice_map(grid, ax=None, *, transect=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -787,8 +777,8 @@ def plot_sea_ice_map(grid, ax=None, *, transect=None,
         # Builds the graticule grids as plain floats rather than the numpy
         # scalars ``arange`` yields, because they are fed to
         # ``sea_ice_pixel``, whose ``Coordinate`` is a ``tuple[float, float]``.
-        # ``np.float64`` subclasses ``float``, so this is what ``py.typed``
-        # promises a caller's checker rather than what the values do.
+        # ``np.float64`` subclasses ``float``, so this is for the annotation
+        # a checker reads rather than for what the values do.
         lon_s = [float(lon) for lon in np.arange(-180.0, 181.0, 2.0)]
         for lat_c in [float(lat)                               # parallels
                       for lat in np.arange(50.0, 90.0, graticule) * sgn]:

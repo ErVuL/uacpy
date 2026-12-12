@@ -177,14 +177,15 @@ class RAM(PropagationModel):
         A knob out of range: ``value.not_a_number``, ``knob.not_finite``,
         ``knob.not_positive``, ``knob.not_a_whole_count``, ``knob.not_boolean``,
         ``pade.above_bound``; at run, ``frequencies.not_equispaced`` (an uneven
-        ``BROADBAND`` band on mpiramS). Without a code: an unknown ``backend``, ``angle_max_deg`` of
+        ``BROADBAND`` band on mpiramS), ``memory.exceeds_free`` (an mpiramS
+        field over free memory). Without a code: an unknown ``backend``, ``angle_max_deg`` of
         90 or more, ``rams_rotation_angle_deg`` outside [0, 90],
         ``rams_dr_factor`` below 1; at run, a forced backend the environment
         refuses, a fluid top layer on rams, a pinned ``executable`` beside a
         Collins dispatch, a pinned ``dr`` wider than a region, an ``accuracy``
         no grid meets, a deck past a Collins binary's arrays, a source above one
         ``dz`` or below the grid, a rams track under ``2 dz``, no stable rams
-        angle, an mpiramS field over free memory.
+        angle.
     UnsupportedFeatureError
         ``feature.unsupported``, at run: an elastic seabed beside altimetry; a
         rigid, vacuum or tabulated seabed.
@@ -219,6 +220,13 @@ class RAM(PropagationModel):
     uacpy.models.optimize_grid : The grid search behind ``dr=None`` and ``dz=None``.
     Kraken : Normal modes, adiabatic or coupled.
     Bellhop : Rays, with eigenrays and arrivals.
+
+    Notes
+    -----
+    Abrupt steps of a dense seabed come out too quiet: at a range step the
+    march keeps p/α, α = (ρ/k)^½, continuous. The grid search ignores range
+    dependence: on mpiramS pin ``dr``. For particle velocity use mpiramS, and
+    take ``v_z`` from Kraken, Scooter or OASP.
 
     Examples
     --------
@@ -373,7 +381,7 @@ class RAM(PropagationModel):
         """
         super().__init__(**_host_options(locals()))
 
-        # Run modes, capability flags and collapse defaults come from the
+        # Run modes and capability flags come from the
         # class-level ``spec`` (applied by PropagationModel.__init__).
         self.backend = backend
         self.dr = dr

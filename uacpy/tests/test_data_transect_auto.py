@@ -385,11 +385,9 @@ _ALL_TRANSECT_ENTRY_POINTS = _TRANSECT_HELPERS + [
                          ids=[f for _m, f, _k in _ALL_TRANSECT_ENTRY_POINTS])
 def test_every_transect_rejects_a_bad_n_points_the_same_way(
         module_name, func_name, kwargs, bad):
-    """One contract, one exception type. These eight entry points behaved five
-    different ways on the same input: 1/0/-3 were silently coerced to 2 at
-    ``range_dependent_bottom_along``, 2.7 was silently truncated at two sites
-    and an untyped ``TypeError`` at four, and 'x' was an untyped ``ValueError``
-    at seven of them."""
+    """One contract, one exception type on the eight entry points: 1, 0 and
+    -3 are not coerced to 2, 2.7 is not truncated, and 'x' is not an untyped
+    ``ValueError``."""
     mod = importlib.import_module(module_name)
     with pytest.raises(ConfigurationError,
                        match='n_points must be >= 2|is not a sample count'):

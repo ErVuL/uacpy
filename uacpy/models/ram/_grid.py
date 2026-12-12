@@ -490,8 +490,8 @@ def tighten_rams_dr(env: 'Environment', freq: float, dr_opt: float,
     # amplification ``|G| > 1`` on the propagating band (up to 1.37 per
     # step at dr = 2.46 λ, order 8, 45°, ``pe_grid.rotated_cn_growth``;
     # measured on the JKPS §4.10.1 guide at 100 Hz, 0.61 / 0.62 / 1.25 /
-    # 2.23 dB rms from Scooter at 0.2 / 0.6 / 1.8 / 2.46 λ;
-    # reference/models/ram_grid.md §Gotchas "stability is a race with the seabed").
+    # 2.23 dB rms from Scooter at 0.2 / 0.6 / 1.8 / 2.46 λ; the comment above
+    # ``pe_grid.RAMS_STABILITY_SAFETY`` states the race with the seabed).
     # So the Lytaev ``dr`` is not a valid step for this operator and two
     # constraints replace it, the tighter one winning:
     #   1. ``rams_dr_factor`` divides Lytaev's ``dr``;
@@ -528,8 +528,8 @@ def tighten_rams_dr(env: 'Environment', freq: float, dr_opt: float,
                     + rams_rotation_remedy(stab, knobs=knobs),
                     remediation="rams_rotation_angle_deg is a constructor knob (a "
                                 "float, or a callable f -> degrees across a "
-                                "band); see docs/reference/models/ram_grid.md "
-                                f"§Gotchas. {FLUID_SEABED_ROUTES}",
+                                "band); uacpy.models.rams_stable_theta names "
+                                f"the largest stable angle. {FLUID_SEABED_ROUTES}",
                 )
             give_notice(notices,
                 f"RAM:rams at f={freq:.1f} Hz: "
@@ -1307,7 +1307,7 @@ def warn_if_receivers_see_paths_steeper_than_the_band(
         f"RAM: the PE's angular band reaches {cut:.1f}° ({origin}), so the "
         f"field is unreliable closer than {clear} m, where a direct or "
         f"surface-reflected path is steeper (up to {steepest:.1f}°; "
-        f"docs/reference/models/ram.md §Gotchas). angle_max_deg= at or above "
+        f"docs/reference/models/ram.md §Pitfalls). angle_max_deg= at or above "
         f"{np.ceil(steepest * 10.0) / 10.0:.1f}° widens the band to that "
         f"path{scooter}.",
         NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)

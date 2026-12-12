@@ -237,9 +237,6 @@ def test_the_public_transect_waypoints_are_the_fetchers_geodesic():
                 ConfigurationError,
                 match='n_points must be >= 2|is not a sample count'):
             data.transect_waypoints(A, B, n_points=bad)
-    # The column stacker is the transect fetchers' own; a user's casts go
-    # through SoundSpeedProfile.from_casts.
-    assert 'assemble_range_dependent' not in data.__all__
 
 
 def test_env_max_range_matches_the_transect_length():

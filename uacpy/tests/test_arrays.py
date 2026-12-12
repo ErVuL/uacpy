@@ -103,7 +103,7 @@ class TestBeamformers:
         assert self.angles_deg[np.argmax(p)] == pytest.approx(-20.0, abs=1.0)
 
     def test_mvdr_defaults_to_the_one_package_mvdr_loading(self):
-        # sonar.mvdr and Covariance.mvdr default to the same constant, so the
+        # sonar.mfp_mvdr and Covariance.mvdr default to the same constant, so the
         # array function's default run is the 1e-2 run; on this full-rank
         # covariance a 1e-6 loading gives a different spectrum.
         from uacpy.core._beamforming import MVDR_DIAGONAL_LOADING
@@ -328,7 +328,7 @@ def test_look_direction_agrees_with_an_independently_propagated_field():
                                   sound_speed=1800.0, density=1.8,
                                   attenuation=0.5),
     )
-    field = Bellhop(beam_type='G', n_beams=4001, launch_angles_deg=(6.0, 9.0)).compute_field(
+    field = Bellhop(beam_type='hat', n_beams=4001, launch_angles_deg=(6.0, 9.0)).compute_field(
         env, Source(depths=z_src, frequencies=freq),
         Receiver(depths=z_rcv, ranges=[range_m]))
     p = np.asarray(field.data).ravel()
@@ -1138,7 +1138,7 @@ class TestBeamformedFieldSynthesisesAReception:
         from uacpy.core.results import Field
         beams = self._beam()
         i = int(np.argmin(np.abs(beams.angles_deg - 10.0)))
-        _, wf = tone_burst(200.0, 8, sample_rate=self._FS)
+        wf = tone_burst(200.0, 8, sample_rate=self._FS)
         given = ({'source_waveform': wf} if received else {})
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')

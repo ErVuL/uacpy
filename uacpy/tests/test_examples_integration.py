@@ -726,8 +726,7 @@ def test_every_example_saves_through_the_figure_it_bound():
     inserting a panel between a plotter call and its save silently writes the
     wrong figure — and in a script that builds several, the wrong figure is
     usually the last one touched. Binding the return value makes that
-    impossible to express. Checked across every example rather than in the one
-    that first got it wrong.
+    impossible to express. Checked across every example.
     """
     offenders = []
     for example in sorted(EXAMPLES_DIR.glob("example_*.py")):
@@ -758,16 +757,14 @@ def test_the_bound_figure_check_can_see_a_pyplot_save(tmp_path):
 
 
 def test_the_ambiguity_surfaces_are_drawn_through_the_library():
-    """Example 38 hands its ``sonar.bartlett`` / ``sonar.mvdr`` surfaces to
-    ``plot_matched_field`` rather than drawing them itself.
+    """Example 38 hands its ``sonar.mfp_bartlett`` / ``sonar.mfp_mvdr``
+    surfaces to ``plot_matched_field`` rather than drawing them itself.
 
-    It used to build an ``imshow`` extent by hand, and an extent taken from the
-    outer grid CENTRES rather than the cell edges shifts the whole surface half
-    a cell — the peak is then reported at a position the processor never
-    scanned. It then routed each surface through a hand-built ``Field`` and
-    hand-drew the truth star and the estimate circle, which is exactly what
-    ``plot_matched_field`` draws from the candidate axes.
-    """
+    An ``imshow`` extent built by hand from the outer grid CENTRES rather than
+    the cell edges shifts the whole surface half a cell — the peak is then
+    reported at a position the processor never scanned. A hand-built ``Field``
+    with a hand-drawn truth star and estimate circle is exactly what
+    ``plot_matched_field`` draws from the candidate axes."""
     source = (EXAMPLES_DIR / 'example_38_matched_field.py').read_text(
         encoding='utf-8')
     assert 'plot_matched_field(' in source and 'true_position=' in source
@@ -898,7 +895,7 @@ def test_example_10_band_power_window_holds_the_sweep():
     tree = ast.parse(source)
     consts = _module_constants(tree)
     chirp = _literal_kwargs(_first_call(tree, 'lfm_chirp'), consts)
-    _, lfm = lfm_chirp(**chirp)
+    lfm = lfm_chirp(**chirp)
     # The panel is drawn from the example's own
     # ``constant_q(..., scaling='spectrum', ...)`` call.
     cq_call = _literal_kwargs(_first_call(tree, 'constant_q'), consts)

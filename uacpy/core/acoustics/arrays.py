@@ -85,7 +85,11 @@ def steering_vectors(positions, angles_deg, frequency: float,
     # The MINUS sign is the replica convention: this is what you correlate
     # a snapshot against, so it is the conjugate of the field a source
     # array radiates. array_factor is
-    # sqrt(N) * conj(this, about the phase centre) @ w, and says so.
+    # sqrt(N) * conj(this, about the phase centre) @ w, and says so. It is the
+    # conjugate of Acoustics-Toolbox Matlab/planewave_rep.m:32, whose +i vector
+    # Matlab/beamform.m:20 applies as e * p; under the e^{+iwt} of
+    # KrakenField/EvaluateMod.f90:42 an arrival at +theta carries
+    # e^{-ikz sin(theta)}, so e^H p peaks at +theta only with this sign.
     e = np.exp(-1j * k * phase)
     return e / np.sqrt(z.size)
 

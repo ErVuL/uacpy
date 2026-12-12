@@ -251,8 +251,8 @@ def _instances():
         peak_metric=np.linspace(0.0, 1.0, 61))
     # noise / sonar
     c['NoiseComponents'] = lambda: ambient.NoiseComponents(
-        total=np.ones(12), wind=np.ones(12), shipping=np.ones(12), rain=None,
-        thermal=np.ones(12), turbulence=np.ones(12))
+        total_dB=np.ones(12), wind_dB=np.ones(12), shipping_dB=np.ones(12),
+        rain_dB=None, thermal_dB=np.ones(12), turbulence_dB=np.ones(12))
     c['WenzNoise'] = lambda: ambient.WenzNoise(frequencies=f12, wind_speed_kn=10.0)
     c['BottomParameters'] = lambda: bottom_scattering.BottomParameters(
         density_ratio=1.845, speed_ratio=1.178, loss_parameter=0.0122,
@@ -260,8 +260,8 @@ def _instances():
     # models: a pinned build, as an auto-selected one names the build this
     # machine installed (test_bellhop.py pins that form)
     c['Bellhop'] = lambda: uacpy.Bellhop(backend='fortran')
-    c['Bellhop_knobs'] = lambda: uacpy.Bellhop(backend='fortran', beam_type='B',
-                                               n_beams=500)
+    c['Bellhop_knobs'] = lambda: uacpy.Bellhop(
+        backend='fortran', beam_type='gaussian', n_beams=500)
     c['RAM'] = lambda: uacpy.RAM()
     c['EngineStatus'] = lambda: uacpy.models.EngineStatus(
         engine=('Bellhop', 'Bellhop'), backend=('cuda', 'fortran'),

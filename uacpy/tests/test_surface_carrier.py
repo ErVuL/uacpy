@@ -32,14 +32,13 @@ class TestSurfaceCarrier:
         s = Surface.coerce(None)
         assert s.acoustic_type == 'vacuum' and not s.is_range_dependent
 
-    def test_range_dependent_at_isel_no_eval(self):
+    def test_range_dependent_at_isel(self):
         openw = BoundaryProperties(acoustic_type='vacuum')
         s = Surface.coerce([(0.0, openw), (5000.0, _ice())])
         assert s.is_range_dependent and s.n_ranges == 2
         assert s.at(range=1000).acoustic_type == 'vacuum'      # nearest 0
         assert s.at(range=6000).acoustic_type == 'half-space'  # nearest 5000
         assert s.isel(range=1).shear_speed == 1800.0
-        assert not hasattr(s, 'eval')                          # property carrier
 
     def test_collapse_r0_rmax_mean(self):
         s = Surface.coerce([(0.0, _ice()), (5000.0,

@@ -2,7 +2,7 @@
 :class:`EngineTraits` it carries, and the capability-flag vocabulary its
 ``supports`` field is drawn from."""
 
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, fields
 from typing import Optional
 
 from uacpy.core.exceptions import ConfigurationError
@@ -14,9 +14,6 @@ from uacpy.core.run_settings import RunMode
 # 'scaled' -> AT 'S', point source with cylindrical spreading removed
 # Declared with Source itself, so both layers validate against one set.
 from uacpy.core.source import VALID_SOURCE_TYPES
-from uacpy.models._projection import (
-    DEFAULT_COLLAPSE, VALID_COLLAPSE_METHODS,
-)
 
 
 # Capability-flag names a model may advertise, the names its ``_features``
@@ -228,8 +225,8 @@ class EngineTraits:
 class ModelSpec(FieldsRepr):
     """What an engine class declares about itself.
 
-    Its run modes, the environment features it reads, its source types,
-    collapse defaults and traits; validated when the class is defined.
+    Its run modes, the environment features it reads, its source types and
+    traits; validated when the class is defined.
 
     Parameters
     ----------
@@ -240,8 +237,6 @@ class ModelSpec(FieldsRepr):
         is ``frozenset()``.
     source_types : frozenset of str, optional
         Source geometries run. Default is ``frozenset({'point'})``.
-    collapse : dict, optional
-        Collapse defaults over the package's. Default is an empty dict.
     traits : EngineTraits, optional
         What the engine does with what the base decides: band, time record,
         depth loop. Default is ``EngineTraits()``.
@@ -260,7 +255,6 @@ class ModelSpec(FieldsRepr):
     modes: tuple = ()
     supports: frozenset = frozenset()
     source_types: frozenset = frozenset({'point'})
-    collapse: dict = field(default_factory=dict)
     traits: EngineTraits = EngineTraits()
 
     _REPR_FIELDS = ('modes', 'supports', 'source_types')
@@ -276,7 +270,7 @@ class ModelSpec(FieldsRepr):
         Raises
         ------
         ConfigurationError
-            An unknown mode, feature, source type, collapse key or method.
+            An unknown mode, feature or source type.
         """
         for m in self.modes:
             if not isinstance(m, RunMode):
@@ -316,18 +310,6 @@ class ModelSpec(FieldsRepr):
                 f"{model_name}.spec.source_types is empty; every model must "
                 f"accept at least one source geometry."
             )
-        unknown = set(self.collapse) - set(DEFAULT_COLLAPSE)
-        if unknown:
-            raise ConfigurationError(
-                f"{model_name}.spec.collapse has unknown keys: "
-                f"{sorted(unknown)}. Valid keys: {sorted(DEFAULT_COLLAPSE)}."
-            )
-        for key, value in self.collapse.items():
-            if value not in VALID_COLLAPSE_METHODS[key]:
-                raise ConfigurationError(
-                    f"{model_name}.spec.collapse[{key!r}] = {value!r} is "
-                    f"invalid. Valid: {sorted(VALID_COLLAPSE_METHODS[key])}."
-                )
         if not isinstance(self.traits, EngineTraits):
             raise TypeError(
                 f"{model_name}.spec.traits must be an EngineTraits, got "

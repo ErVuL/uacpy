@@ -292,11 +292,26 @@ class Exportable:
     def values(self, name: Optional[str] = None) -> np.ndarray:
         """A read-only view of the primary payload, or of the one named.
 
-        The payload names are the data variables :meth:`to_xarray` writes
-        (a ``Bathymetry``'s ``'depth'``, where ``to_dict`` writes the
-        constructor field ``depths``); an unknown name is refused listing
-        them. A write through the view raises, so the stored array cannot be
+        A write through the view raises, so the stored array cannot be
         changed by accident. ``.copy()`` gives a writeable array.
+
+        Parameters
+        ----------
+        name : str, optional
+            A data variable :meth:`to_xarray` writes (a ``Bathymetry``'s
+            ``'depth'``, where ``to_dict`` writes the constructor field
+            ``depths``). Default is None: the primary payload.
+
+        Returns
+        -------
+        numpy.ndarray
+            The read-only view.
+
+        Raises
+        ------
+        ConfigurationError
+            A type that holds no array payload; a ``name`` it does not hold,
+            the refusal listing those it holds.
         """
         payload = self._payload()
         if not payload:
@@ -317,13 +332,18 @@ class Exportable:
     # ── tabular export ────────────────────────────────────────────────
 
     def to_dataframe(self):
-        """One row per record as a ``pandas.DataFrame`` (optional extra
-        ``uacpy[xarray]``), for the types whose data are a table.
+        """The data as a ``pandas.DataFrame``, one row per record.
 
-        ``df.attrs['units']`` maps every column to its unit, the units
-        :meth:`to_xarray` writes as CF ``units`` (``''`` for a count, a label
-        or a dimensionless quantity), so a table saved to CSV can carry them
-        along.
+        For the types whose data are a table; it needs the optional extra
+        ``uacpy[xarray]``.
+
+        Returns
+        -------
+        pandas.DataFrame
+            The table. ``attrs['units']`` maps every column to its unit, the
+            units :meth:`to_xarray` writes as CF ``units`` (``''`` for a
+            count, a label or a dimensionless quantity), so a table saved to
+            CSV can carry them along.
 
         Raises
         ------
@@ -331,7 +351,7 @@ class Exportable:
             A type whose data are gridded rather than tabular (its labelled
             form is ``to_xarray``), or one that holds no data values (an
             ``Environment``, a ``Source``, a ``Receiver``: its fields are in
-            ``to_dict``).
+            ``to_dict``); pandas not installed.
         """
         who = f"{type(self).__name__}.to_dataframe"
         table = self._table()
@@ -361,15 +381,25 @@ class Exportable:
     # ── labelled export ───────────────────────────────────────────────
 
     def to_xarray(self):
-        """This object as an ``xarray.Dataset`` (optional extra
-        ``uacpy[xarray]``): one data variable per payload entry on its named
-        dimensions, every coordinate on its axis, and each carrying its unit
-        as the CF ``units`` attribute. ``attrs`` hold the identity and the
-        metadata a NetCDF attribute can hold (:func:`encode_attrs`).
-        A payload variable also carries the CF attributes ``_PAYLOAD_ATTRS``
-        gives it, a coordinate those of :func:`coordinate_attrs` (a depth
-        axis: ``positive='down'``, ``axis='Z'``). :meth:`from_xarray` reads
-        it back."""
+        """Convert the object to an ``xarray.Dataset``.
+
+        It needs the optional extra ``uacpy[xarray]``. :meth:`from_xarray`
+        reads it back.
+
+        Returns
+        -------
+        xarray.Dataset
+            One data variable per payload entry on its named dimensions,
+            every coordinate on its axis, and each carrying its unit as the
+            CF ``units`` attribute (a depth axis also ``positive='down'``,
+            ``axis='Z'``). ``attrs`` hold the identity and the metadata a
+            NetCDF attribute can hold.
+
+        Raises
+        ------
+        ConfigurationError
+            xarray not installed.
+        """
         xarray = require_extra('xarray', f"{type(self).__name__}.to_xarray")
         data_vars = {name: (dims, np.asarray(array),
                             {**units_attrs(unit),
@@ -386,9 +416,19 @@ class Exportable:
 
     @classmethod
     def from_xarray(cls, obj):
-        """An object of this type from the ``xarray.Dataset`` :meth:`to_xarray`
-        writes, or ``xarray.open_dataset`` reads back from a NetCDF file
-        (its complex values joined back, :func:`join_complex`)."""
+        """Build an object of this class from what :meth:`to_xarray` writes.
+
+        Parameters
+        ----------
+        obj : xarray.Dataset
+            What :meth:`to_xarray` writes, or what ``xarray.open_dataset``
+            reads back from a NetCDF file (its complex values joined back).
+
+        Returns
+        -------
+        object
+            Of this class.
+        """
         obj = join_complex(obj)
         arrays = {name: np.asarray(obj[name].values) for name in obj.data_vars}
         arrays.update({name: np.asarray(c.values)
@@ -401,17 +441,30 @@ class Exportable:
         raise NotImplementedError
 
     def to_netcdf(self, path, *, global_attrs=None, **kwargs) -> None:
-        """Write :meth:`to_xarray` to a NetCDF file at ``path``
-        (:func:`write_netcdf`): a complex payload or coordinate as its
-        real and imaginary parts on a trailing ``_pfnc_complex``
-        dimension (index 0 the real part, 1 the imaginary), which every
-        backend writes and any netCDF reader opens: ``netCDF4.Dataset(path,
-        auto_complex=True)`` (netCDF4 >= 1.7) reads it back as complex.
-        ``global_attrs`` (a dict: ``{'title': ..., 'institution': ...}``)
-        are written as the file's global attributes
-        (:func:`checked_global_attrs`); a carrier's :meth:`from_netcdf` and
-        a signal result's ``from_xarray`` pass them over. ``kwargs`` go to
-        xarray's ``to_netcdf``.
+        """Write :meth:`to_xarray` to a NetCDF file.
+
+        A complex payload or coordinate is written as its real and imaginary
+        parts on a trailing ``_pfnc_complex`` dimension (index 0 the real
+        part, 1 the imaginary), which every backend writes and any netCDF
+        reader opens: ``netCDF4.Dataset(path, auto_complex=True)``
+        (netCDF4 >= 1.7) reads it back as complex.
+
+        Parameters
+        ----------
+        path : str or path-like
+            The file to write.
+        global_attrs : dict, optional
+            The file's global attributes (``{'title': ..., 'institution':
+            ...}``), which :meth:`from_netcdf` passes over. Default is None.
+        **kwargs
+            Passed to xarray's ``to_netcdf``.
+
+        Raises
+        ------
+        ConfigurationError
+            ``global_attrs`` not a dict, a name empty, ``uacpy_``-prefixed,
+            an ACDD attribute uacpy writes or one the object's record
+            already holds, a value NetCDF cannot hold; xarray not installed.
         """
         obj = self.to_xarray()
         given = checked_global_attrs(global_attrs,
@@ -422,6 +475,44 @@ class Exportable:
             obj.attrs.update(given)
             obj.attrs[GLOBAL_ATTRS_LIST] = json.dumps(list(given))
         write_netcdf(obj, path, **kwargs)
+
+    @classmethod
+    def from_netcdf(cls, path, **kwargs):
+        """Read the object :meth:`to_netcdf` wrote to ``path``.
+
+        :meth:`from_xarray` of the file, its numeric and boolean attributes
+        restored as Python scalars and its global attributes passed over.
+
+        Parameters
+        ----------
+        path : str or path-like
+            The file to read.
+        **kwargs
+            Passed to ``xarray.open_dataset``.
+
+        Returns
+        -------
+        object
+            Of this class.
+
+        Raises
+        ------
+        ConfigurationError
+            Without a code: xarray not installed, and the refusals of
+            :meth:`from_xarray` (a field the file neither holds nor lists).
+        """
+        xarray = require_extra('xarray', f"{cls.__name__}.from_netcdf")
+        with xarray.open_dataset(path, **kwargs) as dataset:
+            dataset = dataset.load()
+        # A netCDF reader hands a number back as a numpy scalar, a boolean
+        # as the int8 portable_attrs wrote; the object held Python ones. The
+        # user's global attributes describe the file, not the object.
+        dataset.attrs.update({key: value.item()
+                              for key, value in dataset.attrs.items()
+                              if isinstance(value, np.generic)})
+        restore_bool_attrs(dataset.attrs)
+        take_global_attrs(dataset.attrs, record_at_root=True)
+        return cls.from_xarray(dataset)
 
 
 def write_netcdf(obj, path, **kwargs) -> None:
@@ -797,7 +888,7 @@ def netcdf_holding(dataset) -> Tuple[str, str]:
     fields as JSON (``uacpy_fields``, whose ``'__class__'`` names it) and
     reads back with its own ``from_netcdf``; a signal result
     lists its fields (``uacpy_result_fields``) and reads back with its
-    class's ``from_xarray``. One array naming no class is a Field as
+    class's ``from_netcdf``. One array naming no class is a Field as
     ``Field.to_xarray`` and xarray alone write it, unless it carries neither
     a ``kind`` nor a ``units`` attribute (:func:`untagged_array`): then
     nothing says what it holds, and the user states it."""
@@ -822,7 +913,7 @@ def netcdf_holding(dataset) -> Tuple[str, str]:
         return _with_article(name), f"{name}.from_netcdf(path)"
     if 'uacpy_result_fields' in attrs:
         return (f"a signal result (fields {attrs['uacpy_result_fields']})",
-                "the from_xarray(xarray.open_dataset(path)) of its class")
+                "the from_netcdf(path) of its class")
     if not variables:
         return ("no data variable",
                 "the reader of the class that wrote it, if it is the file "
@@ -1095,8 +1186,15 @@ def unwrap_0d(value):
 
 
 def _decode(value):
-    """The inverse of :func:`_encode`."""
-    value = unwrap_0d(value)
+    """The inverse of :func:`_encode`, also of what ``np.load(path,
+    allow_pickle=True)`` hands back for it: a 0-d array (a saved scalar,
+    text or mapping) is the value inside it, and an object array (a saved
+    list of records) the list of its items."""
+    if isinstance(value, np.ndarray):
+        if value.ndim == 0:
+            value = value.item()
+        elif value.dtype == object:
+            value = value.tolist()
     if isinstance(value, dict):
         if '__class__' in value:
             return _resolve_class(value['__class__'],
@@ -1430,17 +1528,27 @@ class CarrierExport(Exportable):
                 for column, values in (self._table() or {}).items()}
 
     def to_xarray(self):
-        """This carrier as an ``xarray.Dataset`` (optional extra
-        ``uacpy[xarray]``): its gridded values as variables on their named
-        axes with CF ``units``, and every other constructor field — the
-        nested carriers and the provenance included — as JSON in
-        ``attrs['uacpy_fields']``, so :meth:`from_xarray` rebuilds it
-        exactly. A carrier whose numbers are a table (``_TABLE_VARIABLES``:
-        a :class:`~uacpy.core.bottom.Bottom`, a
-        :class:`~uacpy.core.bottom.SeabedColumn`, a
-        :class:`~uacpy.core.surface.Surface`) also writes that table as
-        variables on a ``row`` dimension (:meth:`_table_variables`), for
-        other readers; they are not read back."""
+        """Convert the carrier to an ``xarray.Dataset``.
+
+        It needs the optional extra ``uacpy[xarray]``. :meth:`from_xarray`
+        rebuilds the carrier exactly.
+
+        Returns
+        -------
+        xarray.Dataset
+            The gridded values as variables on their named axes with CF
+            ``units``, and every other constructor field (the nested
+            carriers and the provenance included) as JSON in
+            ``attrs['uacpy_fields']``. A carrier whose numbers are a table
+            (a :class:`~uacpy.Bottom`, a :class:`~uacpy.SeabedColumn`, a
+            :class:`~uacpy.Surface`) also writes that table as variables on
+            a ``row`` dimension, for other readers; they are not read back.
+
+        Raises
+        ------
+        ConfigurationError
+            xarray not installed.
+        """
         dataset = super().to_xarray()
         if self._TABLE_VARIABLES:
             dataset = dataset.assign(self._table_variables())
@@ -1456,16 +1564,29 @@ class CarrierExport(Exportable):
 
     @classmethod
     def from_netcdf(cls, path, **kwargs):
-        """The carrier :meth:`to_netcdf` wrote to ``path``, rebuilt through
-        its constructor (:meth:`from_xarray` of the file). ``kwargs`` go to
-        ``xarray.open_dataset``.
+        """Read the carrier :meth:`~Exportable.to_netcdf` wrote.
+
+        It is rebuilt through its constructor: :meth:`from_xarray` of the
+        file.
+
+        Parameters
+        ----------
+        path : str or path-like
+            The file to read.
+        **kwargs
+            Passed to ``xarray.open_dataset``.
+
+        Returns
+        -------
+        object
+            Of this class.
 
         Raises
         ------
         ConfigurationError
             The file holds something other than a carrier of this class (a
             result, another carrier); the refusal names it and the call that
-            reads it.
+            reads it. xarray not installed.
         """
         who = f"{cls.__name__}.from_netcdf"
         xarray = require_extra('xarray', who)
@@ -1486,10 +1607,23 @@ class CarrierExport(Exportable):
 
     @classmethod
     def from_xarray(cls, obj):
-        """The carrier :meth:`to_xarray` wrote, rebuilt through its
-        constructor from ``attrs['uacpy_fields']`` and its gridded
-        variables; the table variables of a seabed or a sea surface
-        (:meth:`_table_variables`) are not read."""
+        """Rebuild the carrier :meth:`to_xarray` wrote, by its constructor.
+
+        It reads ``attrs['uacpy_fields']`` and the gridded variables; the
+        table variables of a seabed or a sea surface are not read.
+
+        Parameters
+        ----------
+        obj : xarray.Dataset
+            What :meth:`to_xarray` writes, or what ``xarray.open_dataset``
+            reads back from a NetCDF file.
+
+        Returns
+        -------
+        object
+            Of the class ``attrs['uacpy_fields']`` names, this class or a
+            subclass.
+        """
         obj = join_complex(obj)
         d = _from_json(json.loads(obj.attrs[cls._FIELDS_ATTR]))
         path = d.get('__class__')
@@ -1509,22 +1643,45 @@ class CarrierExport(Exportable):
                 for f in dataclasses.fields(self) if f.init}
 
     def to_dict(self) -> Dict[str, Any]:
-        """Every constructor field as plain data, nested carriers as their
-        own ``to_dict``, under ``'__class__'``, the carrier's public class
-        path. ``np.savez(path, **c.to_dict())`` saves it; ``from_dict`` of
-        ``dict(np.load(path, allow_pickle=True))`` reads it back — for a
-        file you wrote, since unpickling runs the file's code (module
-        docstring; ``from_netcdf`` for others)."""
+        """Every constructor field as plain data, nested carriers as their own.
+
+        ``np.savez(path, **c.to_dict())`` saves it; :meth:`from_dict` of
+        ``dict(np.load(path, allow_pickle=True))`` reads it back, for a
+        file you wrote only, since unpickling runs the file's code
+        (:meth:`from_netcdf` for others).
+
+        Returns
+        -------
+        dict
+            Field name to value, and ``'__class__'``, the carrier's public
+            class path.
+        """
         return {'__class__': saved_class_path(type(self)),
                 **{name: _encode(value)
                    for name, value in self._constructor_fields().items()}}
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]):
-        """The carrier :meth:`to_dict` wrote, rebuilt through its
-        constructor; ``d`` may be the mapping ``np.load(path,
-        allow_pickle=True)`` returns. ``'__class__'`` picks the class, which
-        must be this one or a subclass."""
+        """Rebuild the carrier :meth:`to_dict` wrote, through its constructor.
+
+        Parameters
+        ----------
+        d : mapping
+            What :meth:`to_dict` returns, or the mapping ``np.load(path,
+            allow_pickle=True)`` returns. ``'__class__'`` picks the class,
+            which must be this one or a subclass.
+
+        Returns
+        -------
+        object
+            Of the class ``'__class__'`` names.
+
+        Raises
+        ------
+        ConfigurationError
+            A ``'__class__'`` that is not a uacpy class, or not this one or a
+            subclass; the constructor's refusals.
+        """
         d = {k: _decode(v) for k, v in dict(d).items()}
         path = d.pop('__class__', None)
         klass = cls if path is None else _resolve_class(path, cls)

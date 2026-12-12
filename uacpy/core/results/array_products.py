@@ -178,7 +178,7 @@ class Covariance(Result):
     See Also
     --------
     uacpy.Replicas : The replicas a covariance is matched against.
-    uacpy.sonar.mvdr : MVDR of one frequency, scaled to its own peak.
+    uacpy.sonar.mfp_mvdr : MVDR of one frequency, scaled to its own peak.
 
     Examples
     --------
@@ -227,6 +227,7 @@ class Covariance(Result):
 
     @property
     def n_receivers(self) -> int:
+        """The number of receivers, ``covariance.shape[1]``."""
         return int(self.covariance.shape[1])
 
     def _repr_bits(self) -> list:
@@ -500,10 +501,12 @@ class Replicas(Result):
 
     @property
     def n_receivers(self) -> int:
+        """The number of receivers, the last axis of ``replicas``."""
         return int(self.replicas.shape[-1])
 
     @property
     def n_replica_points(self) -> int:
+        """The number of candidate positions in the grid."""
         return int(np.prod(self.replicas.shape[1:-1]))
 
     def _repr_bits(self) -> list:

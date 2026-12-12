@@ -720,6 +720,9 @@ class Modes(Result):
                 "source depth for the physical angle; 1500.0 for the "
                 "angles Kraken's field.exe shades at), or drop the pattern."
             )
+        # Kraken's field program shades each mode's coefficient the same way,
+        # at its angle against a fixed 1500 m/s (KrakenField/field.f90:203,
+        # applied at KrakenField/field.f90:211), with a slower mode at 0°.
         angles = self.grazing_angles_deg(sound_speed)
         undefined = ~np.isfinite(angles)
         if np.any(undefined):
@@ -974,6 +977,12 @@ class Modes(Result):
         ValidityWarning
             Leaky modes, which get no tail term (naming ``k_b``); modes with
             ``Re k <= 0`` or a non-positive normalisation, NaN.
+
+        Notes
+        -----
+        ``alpha_dB_per_m`` need not be what the solver applied: build it from the
+        run's law,
+        ``absorption.table(modes.f0, modes.depths, units='dB/m').data[:, 0]``.
         """
         # The whole perturbation — the integrals, the seabed tail, the
         # trapped/leaky split and its three warnings — is
@@ -1217,6 +1226,7 @@ class ModeDispersion(ExportRecord):
 
     @property
     def n_modes(self) -> int:
+        """The number of modes, the columns of ``phase_speeds``."""
         return int(self.phase_speeds.shape[1])
 
     def plot(self, **kwargs):

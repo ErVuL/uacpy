@@ -45,8 +45,8 @@ _OCTAL_ESCAPE = re.compile(r'\\([0-7]{3})')
 
 
 def memory_budget(n_bytes: int, *, model_name: str, what: str, detail: str,
-                  remediation: str, upper_bound: bool = False
-                  ) -> Optional[Notice]:
+                  remediation: str, upper_bound: bool = False,
+                  parameter: Optional[str] = None) -> Optional[Notice]:
     """Weigh ``n_bytes`` against the host's free memory.
 
     Parameters
@@ -67,6 +67,9 @@ def memory_budget(n_bytes: int, *, model_name: str, what: str, detail: str,
         Whether ``n_bytes`` is a bound the run may stay well under rather
         than an estimate of what it holds; an upper bound over the free
         memory is announced, not refused.
+    parameter : str, optional
+        The argument whose value sets the estimate, the refusal's
+        ``parameter``. Default is None: no one argument does.
 
     Returns
     -------
@@ -78,8 +81,8 @@ def memory_budget(n_bytes: int, *, model_name: str, what: str, detail: str,
     Raises
     ------
     ConfigurationError
-        When the estimate is more than the host reports free (never for an
-        ``upper_bound``).
+        ``memory.exceeds_free``: the estimate is more than the host reports
+        free (never for an ``upper_bound``).
     """
     gib = n_bytes / _GIB
     available = available_memory_bytes()
@@ -107,7 +110,8 @@ def memory_budget(n_bytes: int, *, model_name: str, what: str, detail: str,
         raise ConfigurationError(
             f"{model_name}: {detail} That is more than the {free:.1f} GiB "
             f"this host reports free.",
-            remediation=remediation)
+            remediation=remediation, code='memory.exceeds_free',
+            parameter=parameter)
     if n_bytes > HEADROOM_FRACTION * available:
         return Notice(
             f"{what} {gib:.1f} GiB, over half the {free:.1f} GiB free",

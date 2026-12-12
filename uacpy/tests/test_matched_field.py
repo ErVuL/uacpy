@@ -23,8 +23,8 @@ from uacpy.sonar.matched_field import (
     synthesize_replica,
     replica_bank,
     csdm,
-    bartlett,
-    mvdr,
+    mfp_bartlett,
+    mfp_mvdr,
 )
 
 # The fixtures run kraken.exe / krakenc.exe + field.exe.
@@ -145,7 +145,7 @@ def test_bartlett_peaks_at_true_source(pekeris):
     iz, ir = 18, 25                            # true source grid cell
     d = bank.replicas[0, iz, ir]               # noise-free data = that replica
     K = csdm(d[:, None])
-    surf = bartlett(K, bank)
+    surf = mfp_bartlett(K, bank)
     assert surf.shape == (cand_z.size, cand_r.size)
     peak = np.unravel_index(np.nanargmax(surf.data), surf.shape)
     assert peak == (iz, ir)
@@ -165,7 +165,7 @@ def test_the_ambiguity_field_reads_the_estimate_off_its_coordinates(pekeris):
     bank = replica_bank(pekeris["modes"], array_depths=z_arr,
                         candidate_depths=cand_z, candidate_ranges=cand_r)
     K = csdm(bank.replicas[0, 18, 25][:, None])
-    field = bartlett(K, bank)
+    field = mfp_bartlett(K, bank)
     assert field.kind == 'ambiguity' and field.unit == 'dB'
     assert field.model == 'Kraken' and field.reference_unit == '1'
     assert float(np.nanmax(field.data)) == 0.0
@@ -209,7 +209,7 @@ def test_bartlett_is_normalized_to_unit_at_perfect_match(pekeris):
     bank = replica_bank(modes, array_depths=z_arr, candidate_depths=cand_z,
                         candidate_ranges=cand_r)
     d = bank.replicas[0, 7, 11]
-    field = bartlett(csdm(d[:, None]), bank)
+    field = mfp_bartlett(csdm(d[:, None]), bank)
     surf = field.reference * 10 ** (field.data / 10)
     assert surf.min() >= -1e-9 and surf.max() <= 1.0 + 1e-9
     assert surf[7, 11] == pytest.approx(1.0, abs=1e-6)
@@ -230,7 +230,7 @@ def test_mvdr_peaks_at_true_source(pekeris):
     d = bank.replicas[0, iz, ir]
     K = csdm(d[:, None])
     # Loading is needed for a rank-1 K.
-    surf = mvdr(K, bank, diagonal_loading=1e-2)
+    surf = mfp_mvdr(K, bank, diagonal_loading=1e-2)
     peak = np.unravel_index(np.nanargmax(surf.data), surf.shape)
     assert peak == (iz, ir)
 
@@ -258,8 +258,8 @@ def test_localizes_offgrid_source_from_noisy_snapshots(pekeris, processor):
     cand_r = np.linspace(500, 5000, 91)
     bank = replica_bank(modes, array_depths=z_arr, candidate_depths=cand_z,
                         candidate_ranges=cand_r)
-    surf = (bartlett(K, bank) if processor == "bartlett"
-            else mvdr(K, bank, diagonal_loading=1e-2))
+    surf = (mfp_bartlett(K, bank) if processor == "bartlett"
+            else mfp_mvdr(K, bank, diagonal_loading=1e-2))
 
     iz, ir = np.unravel_index(np.nanargmax(surf.data), surf.shape)
     # nearest grid node to truth
@@ -318,7 +318,7 @@ def test_replica_carries_the_per_mode_hankel_weight():
 
 
 class TestTheTwoBeamformingSurfacesDifferAsDocumented:
-    """``sonar.bartlett`` / ``sonar.mvdr`` are the array functions
+    """``sonar.mfp_bartlett`` / ``sonar.mfp_mvdr`` are the array functions
     :func:`uacpy.acoustic_signal.bartlett` / :func:`~uacpy.acoustic_signal.mvdr`
     over a Replicas bank, and differ from them in two stated ways: the
     normalisation (trace / max against none) and the MVDR loading default.
@@ -368,7 +368,7 @@ class TestTheTwoBeamformingSurfacesDifferAsDocumented:
         rng = np.random.default_rng(3)
         rows = rng.standard_normal((3, self.N)) + 1j * rng.standard_normal(
             (3, self.N))
-        surface = self._linear(bartlett(K, self._bank(rows)))
+        surface = self._linear(mfp_bartlett(K, self._bank(rows)))
         spectrum = power(K, rows)
         np.testing.assert_allclose(spectrum, surface
                                    * float(np.trace(K).real), rtol=1e-10)
@@ -381,8 +381,8 @@ class TestTheTwoBeamformingSurfacesDifferAsDocumented:
         rows = rng.standard_normal((3, self.N)) + 1j * rng.standard_normal(
             (3, self.N))
         # Same loading on both sides, so only the output scaling differs.
-        surface = self._linear(mvdr(K, self._bank(rows),
-                                    diagonal_loading=1e-6))
+        surface = self._linear(mfp_mvdr(K, self._bank(rows),
+                                        diagonal_loading=1e-6))
         spectrum = power(K, rows, diagonal_loading=1e-6)
         ratio = spectrum / surface
         assert np.ptp(ratio) / ratio.mean() < 1e-9

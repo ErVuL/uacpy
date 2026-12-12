@@ -35,6 +35,7 @@ from uacpy.core.results._superposition import (restack_source_depths,
                                                split_source_depths)
 from uacpy.io.at_codes import boundary_code
 from uacpy.io.grn_reader import read_grn_file
+from uacpy.io import oalib_writer
 from uacpy.io.oalib_writer import (
     at_deck_frequency, write_scooter_env_file, reject_coarse_at_mesh,
     reject_unsupported_ssp_interp,
@@ -127,12 +128,15 @@ class Scooter(PropagationModel):
         A knob out of range: ``value.not_a_number``, ``knob.not_finite``,
         ``knob.not_positive``, ``knob.not_a_whole_count``, ``knob.not_boolean``,
         ``c_low.not_below_c_high`` (again at run, against a derived bound); at
-        run, ``reflection_file.not_irc``. Without a code: ``taper`` outside
-        [0, 0.5), an unknown ``wavenumber_spectrum``; at run, an unknown
-        ``interp_ssp``, an ``n_mesh`` under the toolbox's floor or not one per
-        medium, a receiver with no positive range, fewer than two wavenumbers,
-        a ``taper`` on fewer than four, a Biological layer edge under
-        ``'pchip'`` or ``'spline'``, a peak memory over the host's free memory.
+        run, ``reflection_file.not_irc``, ``memory.exceeds_free`` (a peak
+        memory over the host's free memory), and ``choice.unknown``: an
+        unknown ``interp_ssp``, and ``interp_ssp='analytic'``, the Munk
+        curve hard-coded in ``misc/munk.f90``. Without a code: ``taper``
+        outside [0, 0.5), an unknown ``wavenumber_spectrum``; at run, an
+        ``n_mesh`` under the toolbox's floor or not one per medium, a
+        receiver with no positive range, fewer than two wavenumbers, a
+        ``taper`` on fewer than four, a Biological layer edge under
+        ``'pchip'`` or ``'spline'``.
     UnsupportedFeatureError
         At run: ``surface.precalc_unsupported``; ``feature.unsupported``,
         ``interp_ssp='quad'``, a fluid sediment layer below an elastic one.
@@ -289,7 +293,7 @@ class Scooter(PropagationModel):
                 NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP,
             )
 
-        # Run modes, capability flags and collapse defaults come from the
+        # Run modes and capability flags come from the
         # class-level ``spec`` (applied by PropagationModel.__init__).
         self._exe = self._resolve_executable(
             executable, lambda: self._find_binary('scooter'),
@@ -358,7 +362,9 @@ class Scooter(PropagationModel):
           binary with a bare STOP that names no cause;
         - a fluid sediment layer below an elastic one, which the binary
           assembles as acoustic and returns wrong
-          (:func:`~uacpy.models.scooter._plan.reject_fluid_below_elastic`).
+          (:func:`~uacpy.models.scooter._plan.reject_fluid_below_elastic`);
+        - an attenuation past the Acoustics-Toolbox ceiling, the deck
+          writer's own refusal.
         """
         reject_precalc_surface(env, model_name=self.model_name)
         reject_unsupported_ssp_interp('Scooter', self.interp_ssp)
@@ -367,6 +373,7 @@ class Scooter(PropagationModel):
         reject_malformed_irc_bottom(self.model_name, env)
         refuse_nonpositive_range(receiver)
         reject_fluid_below_elastic(env)
+        oalib_writer._refuse_attenuation_past_at_ceiling(env, self.model_name)
 
     def _resolve_engine_settings(self, env, source, receiver, settings, *,
                                  given_env, request=None) -> ScooterSettings:

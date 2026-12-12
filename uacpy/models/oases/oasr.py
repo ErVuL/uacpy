@@ -73,7 +73,7 @@ class OASRSettings(EngineSettings):
     plot_angle_step, plot_frequency_step : int or None
         OASR's plot decimations ``NAOU`` / ``NFOU``; ``None`` leaves the
         writer's default.
-    interface_roughness : tuple or None
+    rms_roughness : tuple or None
         Per-interface roughness entries, top to bottom.
     """
 
@@ -85,7 +85,7 @@ class OASRSettings(EngineSettings):
     log_swept: bool
     plot_angle_step: Optional[int]
     plot_frequency_step: Optional[int]
-    interface_roughness: Optional[tuple]
+    rms_roughness: Optional[tuple]
 
     _ARRAY_FIELDS = ('angles_deg',)
 
@@ -95,9 +95,9 @@ class OASRSettings(EngineSettings):
         freq_min, freq_max, n = self.frequency_sweep
         object.__setattr__(self, 'frequency_sweep',
                            (float(freq_min), float(freq_max), int(n)))
-        if self.interface_roughness is not None:
-            object.__setattr__(self, 'interface_roughness',
-                               tuple(self.interface_roughness))
+        if self.rms_roughness is not None:
+            object.__setattr__(self, 'rms_roughness',
+                               tuple(self.rms_roughness))
         super().__post_init__()
 
 
@@ -232,44 +232,44 @@ def _reject_slowness_sampling(options) -> None:
     )
 
 
-def _interface_roughness_entries(interface_roughness) -> Optional[list]:
-    """``OASR(interface_roughness=)`` as the list of per-interface entries
+def _rms_roughness_entries(rms_roughness) -> Optional[list]:
+    """``OASR(rms_roughness=)`` as the list of per-interface entries
     the deck writer reads (:func:`~uacpy.io.oases_writer._make_roughness_tail`),
     index 0 first: ``None`` or an empty one stays ``None`` (every interface
     takes the environment's roughness); a ``{index: entry}`` mapping
     becomes a list with ``None`` at each index it does not name; any other
     sequence, a numpy array included, becomes a list of its entries. A
     mapping key that is not a whole number >= 0 is refused."""
-    if interface_roughness is None:
+    if rms_roughness is None:
         return None
-    if isinstance(interface_roughness, Mapping):
-        keys = list(interface_roughness)
+    if isinstance(rms_roughness, Mapping):
+        keys = list(rms_roughness)
         bad = [k for k in keys
                if isinstance(k, bool) or not isinstance(k, (int, np.integer))
                or int(k) < 0]
         if bad:
             raise ConfigurationError(
-                f"OASR(interface_roughness=...) maps {bad!r}, but a mapping's "
+                f"OASR(rms_roughness=...) maps {bad!r}, but a mapping's "
                 f"keys are interface indices: whole numbers >= 0, 0 the "
                 f"water half-space record and 1 the water/seabed interface.",
                 remediation="Key each entry by its interface index, or pass "
                             "a list ordered top → bottom.")
         if not keys:
             return None
-        return [interface_roughness.get(i) for i in range(max(keys) + 1)]
-    entries = list(interface_roughness)
+        return [rms_roughness.get(i) for i in range(max(keys) + 1)]
+    entries = list(rms_roughness)
     return entries or None
 
 
-def _unread_spectral_exponent_notice(interface_roughness):
+def _unread_spectral_exponent_notice(rms_roughness):
     """The notice that the spectral exponents M given in
-    ``interface_roughness`` are not used, or ``None`` when no entry gives
+    ``rms_roughness`` are not used, or ``None`` when no entry gives
     one. OASR's roughness spectrum is OASES' Gaussian, ``P(η) = √(2π) CL
     exp(-CL²η²/2)``, which reads only CL (``oaseun31.f:3689-3692``): the
     Goff-Jordan spectrum that reads M needs ``goff`` (``oaseun31.f:3648``),
     which OASR sets ``.false.`` (``unoasr21.f:69``) and its GETOPT never
     sets (no ``'g'``, ``unoasr21.f:349-426``)."""
-    given = [(i, parts[2]) for i, spec in enumerate(interface_roughness or ())
+    given = [(i, parts[2]) for i, spec in enumerate(rms_roughness or ())
              if spec is not None
              for parts in [roughness_entry_parts(spec)]
              if parts[2] is not None]
@@ -277,7 +277,7 @@ def _unread_spectral_exponent_notice(interface_roughness):
         return None
     listed = ', '.join(f"M={float(m):g} at interface {i}" for i, m in given)
     return message_notice(
-        f"OASR(interface_roughness=...): {listed} is not used — OASR's "
+        f"OASR(rms_roughness=...): {listed} is not used — OASR's "
         f"roughness spectrum is OASES' Gaussian, which reads only the "
         f"correlation length (oaseun31.f:3689-3692), and OASR never selects "
         f"the Goff-Jordan spectrum that reads M (goff = .false., "
@@ -287,11 +287,11 @@ def _unread_spectral_exponent_notice(interface_roughness):
 
 def _oasr_settings(*, options, reflection_type, angles_deg, angle_type,
                    plot_angle_step, plot_frequency_step,
-                   interface_roughness, source, env) -> OASRSettings:
+                   rms_roughness, source, env) -> OASRSettings:
     """The option line, the angle axis and the frequency sweep the OASR
     deck is written from, for these knobs, ``source`` and the projected
     ``env``, with the notice that a spectral exponent given in
-    ``interface_roughness`` is not used
+    ``rms_roughness`` is not used
     (:func:`_unread_spectral_exponent_notice`).
 
     The deck carries the sweep as ``(freq_min, freq_max, N)`` only, so a
@@ -317,8 +317,8 @@ def _oasr_settings(*, options, reflection_type, angles_deg, angle_type,
                else f"{REFL_TYPE_TO_OPTION[reflection_type]} T")
     check_oasr_deck_inputs(options, env, n_frequencies=n_freq,
                            angles_deg=angles_deg, angle_type=angle_type,
-                           interface_roughness=interface_roughness)
-    notice = _unread_spectral_exponent_notice(interface_roughness)
+                           rms_roughness=rms_roughness)
+    notice = _unread_spectral_exponent_notice(rms_roughness)
     return OASRSettings(
         options=options,
         reflection_type=reflection_type,
@@ -329,8 +329,8 @@ def _oasr_settings(*, options, reflection_type, angles_deg, angle_type,
         log_swept=log_swept,
         plot_angle_step=plot_angle_step,
         plot_frequency_step=plot_frequency_step,
-        interface_roughness=(None if interface_roughness is None
-                             else tuple(interface_roughness)),
+        rms_roughness=(None if rms_roughness is None
+                       else tuple(rms_roughness)),
         notices=() if notice is None else (notice,),
     )
 
@@ -366,7 +366,7 @@ class OASR(OASES):
     plot_frequency_step : int, optional
         ``NFOU``, the same for the frequency plot curves. Default is None:
         ``max(1, n_frequencies // 10)``.
-    interface_roughness : sequence or mapping, optional
+    rms_roughness : sequence or mapping, optional
         Per layer record, top first (1 the water/seabed interface), or a mapping
         by index: an RMS in m, or ``(RG, CL[, M])``, CL in m, M written unread.
         Default is None: the environment's own.
@@ -397,11 +397,11 @@ class OASR(OASES):
         ``options.no_table_letter``, ``options.several_field_parameters``,
         ``frequencies.not_equispaced``, under option ``'C'`` (a logarithmic
         sweep) ``frequencies.not_log_spaced``,
-        ``frequencies.log_sweep_not_positive``; for ``interface_roughness``,
+        ``frequencies.log_sweep_not_positive``; for ``rms_roughness``,
         ``roughness.below_resolution``, ``correlation_length.below_resolution``,
         ``correlation_length.negative``; and the shared deck refusals of
         :class:`OASES`. Without a code: ``options`` beside ``reflection_type``,
-        an ``interface_roughness`` key that is no index.
+        an ``rms_roughness`` key that is no index.
     UnsupportedFeatureError
         ``reflection_type.biot_unsupported`` (``'P-Slow'``, for Biot layers
         only); ``feature.unsupported``, a raw option ``'p'`` (slowness
@@ -417,7 +417,7 @@ class OASR(OASES):
         ``'P-SV'``, a column of zeros: the water carries no SV wave.
     FallbackWarning
         A feature collapsed; a sea-surface roughness (the deck has no surface);
-        an ``M`` in ``interface_roughness``, not read.
+        an ``M`` in ``rms_roughness``, not read.
 
     See Also
     --------
@@ -498,7 +498,7 @@ class OASR(OASES):
         options: Optional[str] = None,
         plot_angle_step: Optional[int] = None,
         plot_frequency_step: Optional[int] = None,
-        interface_roughness: Optional[list] = None,
+        rms_roughness: Optional[list] = None,
         use_tmpfs: bool = False,
         verbose: Union[bool, str] = False,
         work_dir: Optional[Path] = None,
@@ -528,10 +528,9 @@ class OASR(OASES):
                 whole_count(f'OASR: {name}', step, 0)
         self.plot_angle_step = plot_angle_step
         self.plot_frequency_step = plot_frequency_step
-        self.interface_roughness = _interface_roughness_entries(
-            interface_roughness)
+        self.rms_roughness = _rms_roughness_entries(rms_roughness)
 
-        # Run modes, capability flags and collapse defaults come from the
+        # Run modes and capability flags come from the
         # class-level ``spec`` (applied by PropagationModel.__init__).
         self._exe = self._resolve_executable(
             executable, lambda: self._find_binary('oasr'),
@@ -580,7 +579,7 @@ class OASR(OASES):
             angles_deg=self.angles_deg, angle_type=self.angle_type,
             plot_angle_step=self.plot_angle_step,
             plot_frequency_step=self.plot_frequency_step,
-            interface_roughness=self.interface_roughness, source=source,
+            rms_roughness=self.rms_roughness, source=source,
             env=env)
 
     def _write_input(self, inputs) -> Path:
@@ -601,9 +600,8 @@ class OASR(OASES):
         if engine.plot_frequency_step is not None:
             writer_kwargs['plot_frequency_step'] = \
                 engine.plot_frequency_step
-        if engine.interface_roughness is not None:
-            writer_kwargs['interface_roughness'] = list(
-                engine.interface_roughness)
+        if engine.rms_roughness is not None:
+            writer_kwargs['rms_roughness'] = list(engine.rms_roughness)
         self._log(f"Writing OASR input file: {deck}")
         write_oasr_input(
             filepath=deck,

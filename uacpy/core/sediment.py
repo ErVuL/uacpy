@@ -813,6 +813,11 @@ def grain_size_to_geoacoustics(
     grain_size_from_density : The inverse of the density relation.
     uacpy.BoundaryProperties.from_grain_size : A half-space from one ϕ.
 
+    Notes
+    -----
+    ``model='apl-uw'`` with ``water_sound_speed=1500.0`` and
+    ``water_density=1.0`` gives the Acoustics Toolbox's grain-size half-space.
+
     Examples
     --------
     >>> import uacpy

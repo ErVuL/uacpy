@@ -92,15 +92,13 @@ def plot_channel(h, sample_rate=None, ax=None, *, delays=None, title=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
     >>> fig, ax = uacpy.plot.plot_channel(np.array([1.0, 0.5, 0.25]), 1000.0)
     >>> ax.get_xlabel()
     'Delay (ms)'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     _unpacked = _carrier_or_arrays(
         h, (sample_rate,), count=1, who="plot_channel",
@@ -189,17 +187,15 @@ def plot_delay_profile(delays, powers, ax=None, *, energy_span=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> fig, ax = uacpy.plot.plot_delay_profile(np.array([0.0, 0.002, 0.005]),
-    ...                                         np.array([1.0, 0.5, 0.1]),
+    >>> delays = np.arange(10) * 1e-3
+    >>> fig, ax = uacpy.plot.plot_delay_profile(delays, np.exp(-delays / 3e-3),
     ...                                         energy_span=0.004)
     >>> ax.get_xlabel()
     'Delay (ms)'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     _require_nonempty('plot_delay_profile', delays=delays, powers=powers)
     t = np.asarray(delays, dtype=float)
@@ -288,16 +284,15 @@ def plot_channel_response(frequencies, response=None, ax=None, *,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> fig, ax = uacpy.plot.plot_channel_response(np.array([-10.0, 0.0, 10.0]),
-    ...                                            np.array([0.5, 1.0, 0.5 + 0j]))
+    >>> taps = np.array([1.0, 0.0, 0.0, 0.5, 0.0, 0.25])
+    >>> fig, ax = uacpy.plot.plot_channel_response(
+    ...     uacpy.acoustic_signal.channel_response(taps, 1000.0, nfft=256))
     >>> ax.get_xlabel()
     'Frequency (Hz)'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     _unpacked = _carrier_or_arrays(
         frequencies, (response,), count=2, who="plot_channel_response",
@@ -361,18 +356,17 @@ def plot_doppler_ambiguity(estimate, ax=None, *, title=None, figsize=(7, 4),
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
+    >>> scales = np.linspace(0.998, 1.004, 61)
     >>> estimate = uacpy.comms.DopplerEstimate(
-    ...     best_scale=1.001, scales=np.array([0.999, 1.0, 1.001, 1.002]),
-    ...     peak_metric=np.array([0.2, 0.5, 0.9, 0.4]))
+    ...     best_scale=1.001, scales=scales,
+    ...     peak_metric=np.exp(-((scales - 1.001) / 5e-4) ** 2))
     >>> fig, ax = uacpy.plot.plot_doppler_ambiguity(estimate)
     >>> len(ax.lines)
     2
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     if not (hasattr(estimate, '_fields') and tuple(estimate._fields) == (
             'best_scale', 'scales', 'peak_metric')):
@@ -442,15 +436,17 @@ def plot_convergence(mse, ax=None, *, label=None, title=None, figsize=(7, 4),
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> fig, ax = uacpy.plot.plot_convergence(np.array([1.0, 0.1, 0.01, 0.001]))
+    >>> qpsk = uacpy.comms.constellation('QPSK')
+    >>> symbols = qpsk[np.random.default_rng(0).integers(0, 4, 500)]
+    >>> received = np.convolve(symbols, [1.0, 0.45j])[:symbols.size]
+    >>> _, mse = uacpy.comms.lms_equalizer(received, qpsk)
+    >>> fig, ax = uacpy.plot.plot_convergence(mse)
     >>> ax.get_ylabel()
     'MSE (dB)'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     _require_nonempty('plot_convergence', mse=mse)
     m = np.asarray(mse, dtype=float)
@@ -506,16 +502,14 @@ def plot_sync_metric(metric, ax=None, *, threshold=None, title=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> fig, ax = uacpy.plot.plot_sync_metric(np.array([0.1, 0.2, 0.9, 0.3]),
-    ...                                       threshold=0.5)
+    >>> metric = np.exp(-((np.arange(200) - 120) / 10.0) ** 2)
+    >>> fig, ax = uacpy.plot.plot_sync_metric(metric, threshold=0.5)
     >>> len(ax.lines)
     2
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     # Deferred: the plotting layer loads comms only when handed its record.
     from uacpy.comms.janus import JanusDetection
@@ -592,15 +586,15 @@ def plot_subcarriers(response, ax=None, *, title=None, figsize=(8, 3.5),
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> fig, ax = uacpy.plot.plot_subcarriers(np.array([1.0, 0.5, 0.25, 1.0 + 0j]))
+    >>> taps = np.array([1.0, 0.0, 0.0, 0.5, 0.0, 0.25])
+    >>> fig, ax = uacpy.plot.plot_subcarriers(
+    ...     uacpy.comms.subcarrier_response(taps, 64))
     >>> ax.get_xlabel()
     'Subcarrier index'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     if isinstance(ax, (int, np.integer)) and not isinstance(ax, bool):
         raise ConfigurationError(
@@ -697,16 +691,16 @@ def plot_received_symbols(symbols, ax=None, *, ideal=None, title=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> qpsk = np.array([1 + 1j, -1 + 1j, -1 - 1j, 1 - 1j]) / np.sqrt(2)
-    >>> fig, ax = uacpy.plot.plot_received_symbols(1.1 * qpsk, ideal=qpsk)
+    >>> qpsk = uacpy.comms.constellation('QPSK')
+    >>> symbols = qpsk[np.random.default_rng(0).integers(0, 4, 400)]
+    >>> received = uacpy.comms.awgn(symbols, 15.0, rng=np.random.default_rng(1))
+    >>> fig, ax = uacpy.plot.plot_received_symbols(received, ideal=qpsk)
     >>> len(ax.collections)
     2
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     _require_nonempty('plot_received_symbols', symbols=symbols)
     s = np.asarray(symbols, dtype=complex).ravel()
@@ -765,8 +759,6 @@ def plot_constellation(constellation, ax=None, *, scheme="", annotate=True,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -774,7 +766,7 @@ def plot_constellation(constellation, ax=None, *, scheme="", annotate=True,
     >>> fig, ax = uacpy.plot.plot_constellation(qpsk, scheme='QPSK')
     >>> ax.get_title(), len(ax.texts)
     ('QPSK constellation', 4)
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     _require_nonempty('plot_constellation', constellation=constellation)
     c = np.asarray(constellation, dtype=complex)
@@ -845,15 +837,14 @@ def plot_eye_diagram(signal, sps, ax=None, *, n_symbols=2,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> fig, ax = uacpy.plot.plot_eye_diagram(np.sin(np.arange(64) * np.pi / 4), 8)
-    >>> len(ax.lines)
-    7
-    >>> plt.close(fig)
+    >>> symbols = np.random.default_rng(0).choice([-1.0, 1.0], 100)
+    >>> fig, ax = uacpy.plot.plot_eye_diagram(uacpy.comms.pulse_shape(symbols, 8), 8)
+    >>> ax.get_xlabel()
+    'Symbol intervals'
+    >>> plt.show()
     """
     _require_nonempty('plot_eye_diagram', signal=signal)
     x = np.real(np.asarray(signal)).ravel()
@@ -969,16 +960,15 @@ def plot_ber_curve(ebn0_dB, ber_measured=None, ax=None, *, label=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
-    >>> fig, ax = uacpy.plot.plot_ber_curve(np.array([0.0, 4.0, 8.0]),
-    ...                                     np.array([0.08, 0.01, 2e-4]))
+    >>> ebn0 = np.arange(0.0, 11.0)
+    >>> fig, ax = uacpy.plot.plot_ber_curve(ebn0, uacpy.comms.ber_theory('BPSK', ebn0),
+    ...                                     label='BPSK, theory')
     >>> ax.get_yscale()
     'log'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     given = ebn0_dB
     _unpacked = _carrier_or_arrays(

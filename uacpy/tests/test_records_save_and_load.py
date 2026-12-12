@@ -112,14 +112,14 @@ class TestWenzNoise:
 
     def test_from_dict_of_to_dict_rebuilds_the_spectrum(self):
         back = WenzNoise.from_dict(self._noise().to_dict())
-        np.testing.assert_array_equal(back.total, self._noise().total)
+        np.testing.assert_array_equal(back.total_dB, self._noise().total_dB)
         assert back.models == self._noise().models
 
     def test_the_npz_round_trip_rebuilds_the_spectrum(self, tmp_path):
         np.savez(tmp_path / 'w.npz', **self._noise().to_dict())
         with np.load(tmp_path / 'w.npz', allow_pickle=True) as f:
             back = WenzNoise.from_dict(dict(f))
-        np.testing.assert_array_equal(back.wind, self._noise().wind)
+        np.testing.assert_array_equal(back.wind_dB, self._noise().wind_dB)
 
     def test_one_without_a_grid_round_trips(self):
         back = WenzNoise.from_dict(WenzNoise(wind_speed_kn=10.0).to_dict())
@@ -128,11 +128,19 @@ class TestWenzNoise:
     def test_the_xarray_form_holds_the_six_spectra(self):
         pytest.importorskip('xarray')
         ds = self._noise().to_xarray()
-        assert set(ds.data_vars) == {'total', 'wind', 'shipping', 'rain',
-                                     'thermal', 'turbulence'}
-        assert ds['total'].dims == ('frequency',)
+        assert set(ds.data_vars) == {'total_dB', 'wind_dB', 'shipping_dB',
+                                     'rain_dB', 'thermal_dB', 'turbulence_dB'}
+        assert ds['total_dB'].dims == ('frequency',)
         back = WenzNoise.from_xarray(ds)
-        np.testing.assert_array_equal(back.total, self._noise().total)
+        np.testing.assert_array_equal(back.total_dB, self._noise().total_dB)
+
+    def test_the_netcdf_round_trip_rebuilds_the_spectrum(self, tmp_path):
+        pytest.importorskip('xarray')
+        self._noise().to_netcdf(tmp_path / 'w.nc',
+                                global_attrs={'title': 'site A'})
+        back = WenzNoise.from_netcdf(tmp_path / 'w.nc')
+        np.testing.assert_array_equal(back.total_dB, self._noise().total_dB)
+        assert back.models == self._noise().models
 
     def test_a_callable_submodel_is_refused(self):
         noise = self._noise(wind_model=lambda f, **kw: 0.0 * f)

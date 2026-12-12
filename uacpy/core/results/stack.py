@@ -184,20 +184,24 @@ class ResultStack(Result):
 
     @property
     def slab_type(self) -> type:
+        """The class of the slabs."""
         return type(self.slabs[0])
 
     @property
     def n_slabs(self) -> int:
+        """The number of slabs, one per value of ``coordinate``."""
         return int(self.coordinate.size)
 
     # ── identity: the first slab's, the stacking axis excepted ─────────────
 
     @property
     def model(self) -> str:
+        """The ``model`` of the first slab."""
         return self.slabs[0].model
 
     @property
     def backend(self) -> str:
+        """The ``backend`` of the first slab."""
         return self.slabs[0].backend
 
     @property
@@ -214,10 +218,12 @@ class ResultStack(Result):
 
     @property
     def phase_reference(self) -> Optional[str]:
+        """The ``phase_reference`` of the first slab."""
         return self.slabs[0].phase_reference
 
     @property
     def run_mode(self) -> Optional[str]:
+        """The ``run_mode`` of the first slab."""
         return self.slabs[0].run_mode
 
     @property

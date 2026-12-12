@@ -192,8 +192,8 @@ def test_sparc_paths_present_when_cleanup_false(tmp_path):
     rcv = uacpy.Receiver(depths=np.array([50.0]), ranges=_sparc_ranges())
     sp = SPARC(verbose=False, work_dir=tmp_path)
     field = sp.run(env, src, rcv)
-    # output_mode='R' (the default) writes the received time series to the
-    # first run's ``.rts``; that is SPARC's primary output and must be the
+    # output_mode='horizontal' (the default) writes the received time series
+    # to the first run's ``.rts``; that is SPARC's primary output and must be the
     # published path — an any-of-three OR here was satisfiable by a run
     # that only attached the .prt diagnostics.
     assert 'rts_file' in field.metadata, (
@@ -526,7 +526,7 @@ def test_run_facts_are_read_from_the_record_not_metadata(case, tmp_path):
     rcv = uacpy.Receiver(depths=[50.0], ranges=[5000.0])
     if case == 'Bellhop TIME_SERIES':
         fs = 2000.0
-        _, chirp = lfm_chirp(50.0, 150.0, 0.1, sample_rate=fs)
+        chirp = lfm_chirp(50.0, 150.0, 0.1, sample_rate=fs)
         result = Bellhop(work_dir=tmp_path, verbose=False).run(
             env, uacpy.Source(depths=36.0), rcv,
             run_mode=uacpy.RunMode.TIME_SERIES,

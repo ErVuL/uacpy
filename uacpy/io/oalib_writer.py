@@ -75,7 +75,8 @@ from uacpy.core.deck_limits import (
     DECK_DEPTH_FMT, DECK_DEPTH_RESOLUTION, DECK_RANGE_RESOLUTION,
 )
 from uacpy.io.at_codes import (
-    BOUNDARY_CODES, SSP_INTERP_CODES, AttenuationUnits,
+    BOUNDARY_CODES, SPARC_OUTPUT_MODE_CODES, SSP_INTERP_CODES,
+    AttenuationUnits, option_code,
     biological_records, boundary_code, francois_garrison_record,
     parse_boundary_type, volume_attenuation_code, writes_alpha_per_ssp_row,
     writes_francois_garrison_letter,
@@ -342,6 +343,43 @@ EVALUATE_SSP_INTERPS = tuple(name for name in SSP_INTERP_CODES
                              if name != 'quad')
 
 
+def _refuse_analytic_ssp_interp(interp_ssp) -> None:
+    """Refuse ``interp_ssp='analytic'`` (any case) on every AT deck: the
+    ``'A'`` profile is the Munk curve hard-coded in ``misc/munk.f90``,
+    which ignores ``env.ssp``."""
+    if interp_ssp is None or str(interp_ssp).lower() != 'analytic':
+        return
+    raise ConfigurationError(
+        "interp_ssp='analytic' selects the Acoustics-Toolbox 'A' profile, "
+        "which is a hard-coded Munk curve on a fixed 5000 m grid "
+        "(misc/munk.f90) — it ignores env.ssp entirely, so the run would "
+        "not model the environment you supplied. Pass the Munk profile as "
+        "data via SoundSpeedProfile if you want it, and pick an "
+        "interpolation of 'linear', 'n2linear', 'pchip' or 'spline'.",
+        code='choice.unknown', parameter='interp_ssp')
+
+
+def _refuse_unknown_ssp_interp(interp_ssp, names, *,
+                               who: Optional[str] = None,
+                               none_means: str) -> None:
+    """The one check of an ``interp_ssp`` name on an AT deck, with
+    ``code='choice.unknown'``: ``None`` passes; ``'analytic'`` is refused
+    with its reason (:func:`_refuse_analytic_ssp_interp`), any other name
+    (any case) outside ``names`` with the list ``who`` takes (the deck's
+    when ``None``) and what ``None`` means there (``none_means``)."""
+    if interp_ssp is None:
+        return
+    _refuse_analytic_ssp_interp(interp_ssp)
+    if str(interp_ssp).lower() in names:
+        return
+    raise ConfigurationError(
+        f"{who + ': ' if who else ''}interp_ssp={interp_ssp!r} not "
+        f"recognised; {who or 'the deck'} takes {list(names)}, or None for "
+        f"{none_means}.",
+        remediation=f"Pass one of {list(names)}.",
+        code='choice.unknown', parameter='interp_ssp')
+
+
 def reject_unsupported_ssp_interp(model: str, interp_ssp) -> None:
     """Reject an SSP interpolation the shared AT ``EvaluateSSP`` cannot read,
     naming the values ``model`` takes (:data:`EVALUATE_SSP_INTERPS`).
@@ -352,19 +390,14 @@ def reject_unsupported_ssp_interp(model: str, interp_ssp) -> None:
     option')``. ``'Q'`` is Bellhop's external 2-D ``.ssp`` scheme, so every
     model that reads its deck through ``EvaluateSSP`` has to refuse it here —
     otherwise it surfaces as a bare Fortran fatal with no diagnostic. A name
-    uacpy does not know is refused with this model's list; ``'analytic'``
-    reaches :func:`resolve_ssp_topopt`, which says why it is refused.
+    uacpy does not know is refused with this model's list, and
+    ``'analytic'`` with the reason (the ``'A'`` profile is the Munk curve
+    hard-coded in ``misc/munk.f90``, which ignores ``env.ssp``), both with
+    ``code='choice.unknown'`` (:func:`_refuse_unknown_ssp_interp`).
     """
     if interp_ssp is None:
         return
-    key = str(interp_ssp).lower()
-    if key not in EVALUATE_SSP_INTERPS + ('analytic', 'q', 'quad',
-                                          'quadratic'):
-        raise ConfigurationError(
-            f"{model}: interp_ssp={interp_ssp!r} not recognised; {model} "
-            f"takes {list(EVALUATE_SSP_INTERPS)}, or None for 'linear'.",
-            remediation=f"Pass one of {list(EVALUATE_SSP_INTERPS)}.")
-    if key in ('q', 'quad', 'quadratic'):
+    if str(interp_ssp).lower() in ('q', 'quad', 'quadratic'):
         # A model-capability refusal, not a bad argument: 'quad' is a real
         # uacpy interpolation that Bellhop honours, so the caller's recourse
         # is another interpolation or another model — the choice
@@ -376,22 +409,42 @@ def reject_unsupported_ssp_interp(model: str, interp_ssp) -> None:
             alternatives=[repr(name) for name in EVALUATE_SSP_INTERPS],
             alternatives_label='SSP interpolations',
         )
+    _refuse_unknown_ssp_interp(interp_ssp, EVALUATE_SSP_INTERPS, who=model,
+                               none_means="'linear'")
 
 
-def _refuse_attenuation_past_at_ceiling(env: Environment, who: str) -> None:
+def _bounce_seabed(env: Environment):
+    """``(layers, halfspace)``: the seabed media a BOUNCE deck writes for
+    ``env``, the sediment layers of a range-independent seabed (none on a
+    range-dependent one) and the half-space at range 0."""
+    layered = env.bottom.is_layered and not env.bottom.is_range_dependent
+    return ((writable_layers(env.bottom) if layered else []),
+            env.bottom.halfspace_at(range=0.0))
+
+
+def _refuse_attenuation_past_at_ceiling(env: Environment, who: str, *,
+                                        bounce: bool = False) -> None:
     """Refuse an attenuation the Acoustics-Toolbox solvers abort on
     (``misc/AttenMod.f90:116-120``, :func:`require_attenuation_in_range`):
     every geoacoustic seabed layer and half-space, a geoacoustic surface,
-    and a constant water absorption. The carriers keep such a value with a
-    warning, since OASES and RAM take it; the AT deck is where it fails."""
-    columns = env.bottom.columns
+    and a constant water absorption; on a BOUNCE deck (``bounce``), the
+    seabed media it writes alone (:func:`_bounce_seabed`), since it omits
+    the water column and the surface. The carriers keep such a value with
+    a warning, since OASES and RAM take it; the AT deck is where it fails."""
     media = []
-    for c, column in enumerate(columns):
-        where = f"bottom column {c}" if len(columns) > 1 else "bottom"
-        media += [(f"{where} layer {i}", layer)
-                  for i, layer in enumerate(column.layers)]
-        media.append((f"{where} half-space", column.halfspace))
-    media += [("surface", node) for node in env.surface.nodes]
+    if bounce:
+        layers, halfspace = _bounce_seabed(env)
+        media += [(f"bottom layer {i}", layer)
+                  for i, layer in enumerate(layers)]
+        media.append(("bottom half-space", halfspace))
+    else:
+        columns = env.bottom.columns
+        for c, column in enumerate(columns):
+            where = f"bottom column {c}" if len(columns) > 1 else "bottom"
+            media += [(f"{where} layer {i}", layer)
+                      for i, layer in enumerate(column.layers)]
+            media.append((f"{where} half-space", column.halfspace))
+        media += [("surface", node) for node in env.surface.nodes]
     for label, medium in media:
         kind = getattr(medium, 'acoustic_type', None)
         if kind is not None and not BoundaryType.from_string(
@@ -400,7 +453,7 @@ def _refuse_attenuation_past_at_ceiling(env: Environment, who: str) -> None:
         for name in ('attenuation', 'shear_attenuation'):
             require_attenuation_in_range(getattr(medium, name),
                                          f"{who}: {label} {name}")
-    absorption = _absorption_law(env.absorption)
+    absorption = None if bounce else _absorption_law(env.absorption)
     if isinstance(absorption, ConstantAbsorption):
         require_attenuation_in_range(
             absorption.value,
@@ -821,25 +874,12 @@ def resolve_ssp_topopt(env: Environment, model_interp) -> str:
     informational — the unset scheme resolves the same on every kind
     (:func:`resolve_ssp_interp`).
     """
-    key = resolve_ssp_interp(env, model_interp)
-    if key == 'analytic':
-        raise ConfigurationError(
-            "interp_ssp='analytic' selects the Acoustics-Toolbox 'A' profile, "
-            "which is a hard-coded Munk curve on a fixed 5000 m grid "
-            "(misc/munk.f90) — it ignores env.ssp entirely, so the run would "
-            "not model the environment you supplied. Pass the Munk profile as "
-            "data via SoundSpeedProfile if you want it, and pick an "
-            "interpolation of 'linear', 'n2linear', 'pchip' or 'spline'."
-        )
-    if key not in SSP_INTERP_CODES:
-        # The decks read through EvaluateSSP refuse an unknown name first,
-        # with their own list (reject_unsupported_ssp_interp); this list is
-        # Bellhop's, the one deck that also takes 'quad'.
-        raise ConfigurationError(
-            f"interp_ssp={model_interp!r} not recognised. Valid: "
-            f"{list(SSP_INTERP_CODES)} (or None for auto)"
-        )
-    return SSP_INTERP_CODES[key]
+    # The decks read through EvaluateSSP refuse an unknown name first, with
+    # their own list (reject_unsupported_ssp_interp); this list is Bellhop's,
+    # the one deck that also takes 'quad'.
+    _refuse_unknown_ssp_interp(model_interp, tuple(SSP_INTERP_CODES),
+                               none_means='auto')
+    return SSP_INTERP_CODES[resolve_ssp_interp(env, model_interp)]
 
 
 def get_top_bc_code(env: Environment) -> str:
@@ -1924,10 +1964,10 @@ def write_multi_profile_env(
     ConfigurationError
         ``source.no_frequencies``,
         ``attenuation.above_ceiling`` (a seabed, surface or constant water
-        attenuation over the AT solvers' 54.6 dB/λ); without a code: a multi-frequency Source, a ``c_high`` count other than
+        attenuation over the AT solvers' 54.6 dB/λ), ``choice.unknown``
+        (an unknown or ``'analytic'`` ``interp_ssp``); without a code: a multi-frequency Source, a ``c_high`` count other than
         one or one per profile, a negative ``n_mesh``, profiles of unequal
-        geometry that cannot be padded, an unknown ``interp_ssp`` or
-        ``'analytic'``, more media or SSP rows than the engines hold, biological
+        geometry that cannot be padded, more media or SSP rows than the engines hold, biological
         layers the deck cannot state, no ``rmax`` and no receiver range.
 
     Warns
@@ -2653,7 +2693,8 @@ def write_kraken_env_file(
     ConfigurationError
         ``source.no_frequencies``,
         ``attenuation.above_ceiling`` (an attenuation over the AT solvers'
-        54.6 dB/λ); without a code: an unknown or ``'analytic'`` ``interp_ssp``,
+        54.6 dB/λ), ``choice.unknown`` (an unknown or ``'analytic'``
+        ``interp_ssp``); without a code:
         a range-dependent ``env.ssp``, more media or SSP rows than the engines
         hold, biological layers the deck cannot state, an ``n_mesh`` sequence not one
         per medium, no ``rmax`` and no receiver range.
@@ -2738,7 +2779,8 @@ def write_scooter_env_file(
     ConfigurationError
         ``source.no_frequencies``,
         ``attenuation.above_ceiling`` (an attenuation over the AT solvers'
-        54.6 dB/λ); without a code: an unknown or ``'analytic'`` ``interp_ssp``,
+        54.6 dB/λ), ``choice.unknown`` (an unknown or ``'analytic'``
+        ``interp_ssp``); without a code:
         a range-dependent ``env.ssp``, more media or SSP rows than the engines
         hold, biological layers the deck cannot state, an ``n_mesh`` sequence not one
         per medium, no ``rmax`` and no receiver range.
@@ -2781,6 +2823,30 @@ def write_scooter_env_file(
         c_low=c_low, c_high=c_high)
 
 
+def _refuse_a_boundary_sparc_cannot_spell(env: Environment) -> None:
+    """Refuse a sea surface or seabed of ``env`` that is neither vacuum nor
+    rigid: GETPAR stops on any other boundary condition
+    (``Scooter/sparc.f90:101-104``)."""
+    surface_type, bottom_type = _env_boundary_types(env)
+    for btype, boundary, carrier in ((surface_type, 'surface', env.surface),
+                                     (bottom_type, 'bottom', env.bottom)):
+        if BOUNDARY_CODES[btype] not in ('V', 'R'):
+            raise UnsupportedFeatureError(
+                'SPARC',
+                f"a {btype.value} {boundary} — "
+                f"GETPAR stops with 'SPARC only allows Vacuum or Rigid "
+                f"boundary conditions' (sparc.f90:101-104). Got "
+                f"{carrier!r}",
+                alternatives=[
+                    f"set the {boundary} to 'vacuum' (pressure-release) or "
+                    f"'rigid'",
+                    "Scooter or Kraken for a broadband run that keeps the "
+                    "half-space, then transform to the time domain",
+                ],
+                alternatives_label='options',
+            )
+
+
 def write_sparc_env_file(
     filepath: Union[str, Path],
     env: Environment,
@@ -2818,8 +2884,8 @@ def write_sparc_env_file(
         The receiver.
     interp_ssp : str, optional
         SSP interpolation name, as :class:`~uacpy.Kraken` takes it. Default is None: ``'linear'``.
-    output_mode : {'R', 'D', 'S'}, optional
-        Horizontal array, vertical array or snapshot. Default is None: ``'R'``.
+    output_mode : {'horizontal', 'vertical', 'snapshot'}, optional
+        Horizontal array, vertical array or snapshot. Default is None: ``'horizontal'``.
     n_mesh : int or sequence of int, optional
         Mesh points per medium, water first, or one for all; 0 for automatic. Default is None: 0.
     rmax : float, optional
@@ -2854,12 +2920,14 @@ def write_sparc_env_file(
     ConfigurationError
         ``source.no_frequencies``,
         ``attenuation.above_ceiling`` (an attenuation over the AT solvers'
-        54.6 dB/λ); without a code: an unknown or ``'analytic'`` ``interp_ssp``,
-        a range-dependent ``env.ssp``, more media or SSP rows than the engines
+        54.6 dB/λ), ``choice.unknown`` (an unknown or ``'analytic'``
+        ``interp_ssp``, an ``output_mode`` outside its words); without a
+        code: a range-dependent ``env.ssp``, more media or SSP rows than the engines
         hold, biological layers the deck cannot state, an ``n_mesh`` sequence not one
         per medium, no ``rmax`` and no receiver range, receiver ranges colliding at the deck's 1 mm.
     UnsupportedFeatureError
-        ``interp_ssp='quad'`` (Bellhop only), a rough interface, a half-space boundary.
+        ``feature.unsupported``: ``interp_ssp='quad'`` (Bellhop only), a rough
+        interface, a half-space boundary.
 
     Warns
     -----
@@ -2901,6 +2969,8 @@ def write_sparc_env_file(
                            if convection_velocity is None
                            else convection_velocity)
     output_mode = SPARC_OUTPUT_MODE if output_mode is None else output_mode
+    output_code = option_code('write_sparc_env_file', 'output_mode',
+                              output_mode, SPARC_OUTPUT_MODE_CODES)
     warn_first_frequency_only(
         'write_sparc_env_file', source,
         remedy="SPARC evaluates the media's loss at that frequency "
@@ -2935,29 +3005,13 @@ def write_sparc_env_file(
             f"deck is valid but the seabed is smooth to SPARC.",
             FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
     bottom_code = BOUNDARY_CODES[bottom_type]
-    for btype, boundary, carrier in ((surface_type, 'surface', env.surface),
-                                     (bottom_type, 'bottom', env.bottom)):
-        if BOUNDARY_CODES[btype] not in ('V', 'R'):
-            raise UnsupportedFeatureError(
-                'SPARC',
-                f"a {btype.value} {boundary} — "
-                f"GETPAR stops with 'SPARC only allows Vacuum or Rigid "
-                f"boundary conditions' (sparc.f90:101-104). Got "
-                f"{carrier!r}",
-                alternatives=[
-                    f"set the {boundary} to 'vacuum' (pressure-release) or "
-                    f"'rigid'",
-                    "Scooter or Kraken for a broadband run that keeps the "
-                    "half-space, then transform to the time domain",
-                ],
-                alternatives_label='options',
-            )
+    _refuse_a_boundary_sparc_cannot_spell(env)
 
     with open(filepath, 'w') as f:
         # SPARC's TopOpt(5:5) is its output mode. The V/R guard above means
         # there is no top half-space row and no .trc to stage.
         write_header(f, env, source, ssp_code, surface_type,
-                     pos5=output_mode, filepath=filepath)
+                     pos5=output_code, filepath=filepath)
         water_mesh, layer_mesh = _water_and_layer_mesh(
             n_mesh, 'write_sparc_env_file', env)
         write_ssp_section(f, env, env.depth, n_mesh=water_mesh,
@@ -3049,6 +3103,11 @@ def write_sparc_source_time_series(filepath, source, waveform, sample_rate,
     --------
     uacpy.io.write_sparc_env_file : The deck that reads it.
 
+    Notes
+    -----
+    SPARC band-passes the series with an FFT over the whole record, so a
+    pulse at row 0 wraps around the window edge: lead it with zeros.
+
     Examples
     --------
     >>> import os, tempfile
@@ -3108,9 +3167,10 @@ def write_bounce_input_file(
 ) -> None:
     """Write a BOUNCE input deck (``.env``), the seabed seen from the water.
 
-    The water column is omitted: the top is a half-space at the seafloor's
-    water speed, densities are written relative to the water's, and a bare
-    half-space seabed is ``NMedia = 0``. No source or receiver block.
+    The water column is omitted, and with it ``env.absorption``: the top is
+    a half-space at the seafloor's water speed, densities are written
+    relative to the water's, and a bare half-space seabed is
+    ``NMedia = 0``. No source or receiver block.
 
     Parameters
     ----------
@@ -3137,18 +3197,13 @@ def write_bounce_input_file(
     ------
     ConfigurationError
         ``source.no_frequencies``,
-        ``attenuation.above_ceiling`` (a seabed, surface or constant water
-        attenuation over the AT solvers' 54.6 dB/λ); without a code: a multi-frequency Source, an unknown ``interp_ssp`` or
-        ``'analytic'``, a range-dependent ``env.ssp``, more media than the
-        engines hold, biological layers the deck cannot state, an ``n_mesh``
-        count per layer that does not match.
+        ``attenuation.above_ceiling`` (a seabed attenuation the deck writes
+        over the AT solvers' 54.6 dB/λ), ``choice.unknown`` (an unknown or
+        ``'analytic'`` ``interp_ssp``); without a code: a multi-frequency
+        Source, a range-dependent ``env.ssp``, more media than the
+        engines hold, an ``n_mesh`` count per layer that does not match.
     UnsupportedFeatureError
         ``interp_ssp='quad'`` (Bellhop only).
-
-    Warns
-    -----
-    FallbackWarning
-        A band deck whose depth-varying absorption the ``'F'`` row approximates.
 
     See Also
     --------
@@ -3175,13 +3230,13 @@ def write_bounce_input_file(
         'write_bounce_input_file', source,
         why="BOUNCE reads one frequency, the deck's frequency record "
             "(ReadEnvironment, Kraken/bounce.f90:26, :32)")
-    _refuse_attenuation_past_at_ceiling(env, 'write_bounce_input_file')
+    _refuse_attenuation_past_at_ceiling(env, 'write_bounce_input_file',
+                                        bounce=True)
     ssp_topopt = _single_profile_ssp_topopt('write_bounce_input_file', env,
                                            interp_ssp)
     _surface_type, bottom_type = _env_boundary_types(env)
     seafloor = float(env.depth)
-    layered = env.bottom.is_layered and not env.bottom.is_range_dependent
-    layers = writable_layers(env.bottom) if layered else []
+    layers, _ = _bounce_seabed(env)
 
     # Reference medium for the incident wave: the water at the seafloor.
     water_top = BoundaryProperties(
@@ -3192,6 +3247,11 @@ def write_bounce_input_file(
     )
     bounce_env = env.copy()
     bounce_env.surface = Surface(nodes=[water_top])
+    # The water's absorption goes with the water column: BOUNCE would add a
+    # TopOpt(4) law (ReadTopOpt, misc/ReadEnvironmentMod.f90) to every
+    # sediment medium and half-space it tabulates instead (UpdateSSPLoss and
+    # UpdateHSLoss, misc/sspMod.f90, through CRCI, misc/AttenMod.f90).
+    bounce_env.absorption = None
 
     with open(filepath, 'w') as f:
         write_header(

@@ -11,7 +11,6 @@ and ``test_comms_equalizers.py``; the constellation/BER plotters are covered in
 ``test_carrier_plot_methods.py`` callers and the doc figure gates.
 """
 
-import inspect
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -420,10 +419,8 @@ def test_a_second_measured_curve_does_not_clip_the_first(theory_first):
 
 def test_a_theory_curve_is_a_record_it_draws_dashed():
     """``ber_theory_curve`` is ``ber_theory`` on the caller's grid; its
-    ``.plot()`` is ``plot_ber_curve(curve)``, a dashed black line, and the
-    plotter has no ``scheme=`` that would compute one."""
+    ``.plot()`` is ``plot_ber_curve(curve)``, a dashed black line."""
     from uacpy import comms
-    from uacpy.plot import plot_ber_curve
     grid = np.linspace(0.0, 10.0, 11)
     theory = comms.ber_theory_curve('16qam', grid)
     np.testing.assert_array_equal(theory.ber, comms.ber_theory('16qam', grid))
@@ -433,7 +430,6 @@ def test_a_theory_curve_is_a_record_it_draws_dashed():
     assert (line.get_linestyle(), line.get_color()) == ('--', 'k')
     assert line.get_label() == '16qam theory'
     plt.close(fig)
-    assert 'scheme' not in inspect.signature(plot_ber_curve).parameters
 
 
 def test_two_curves_on_one_axes_are_named_apart():

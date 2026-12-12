@@ -36,7 +36,7 @@ __all__ = [
     'SPARC_CONVECTION_VELOCITY',
     'OASES_PRESSURE_LETTER',
     'OAST_INTEGRATION_OFFSET',
-    'OAST_RANGE_MIN',
+    'OAST_RMIN',
     'OAST_VREC',
     'OASN_INTEGRATION_OFFSET',
     'OASP_INTEGRATION_OFFSET',
@@ -53,8 +53,9 @@ __all__ = [
 #: The slow phase-speed edge every wavenumber-integration engine derives when
 #: ``c_low`` is unpinned (Scooter, SPARC, OAST, OASP, OASS, OASSP, OASN and
 #: their deck writers) is this factor on the slowest wave speed of the whole
-#: problem (:func:`default_c_low`): ``scooter.f90:258``, ``cMin = 0.90 * cMin
-#: ! phase speed must be some 10% below slowest acoustic speed``. Jensen et
+#: problem (:func:`default_c_low`). The rule is uacpy's, after
+#: ``scooter.f90:258``, ``cMin = 0.90 * cMin ! phase speed must be some 10%
+#: below slowest acoustic speed``. Jensen et
 #: al. (*Computational Ocean Acoustics*, ch. 4 App. 1): "the highest
 #: significant spatial frequency in the horizontal corresponds to the lowest
 #: wave speed in the problem. It is, therefore, in general, conservative to
@@ -179,7 +180,7 @@ def default_c_low(env):
             medium(top, "the top half-space")
     c_min, where = min(speeds, key=lambda s: s[0])
     rule = (f"{C_LOW_FACTOR:g} × {c_min:g} m/s, {where} — the slowest speed "
-            f"of every medium (scooter.f90:193-259)")
+            f"of every medium (uacpy's rule, after scooter.f90:258)")
     waves = scholte_waves(env)
     if waves:
         wave = min(waves, key=lambda w: w.speed)
@@ -187,14 +188,15 @@ def default_c_low(env):
             return C_LOW_FACTOR * wave.speed, (
                 f"{C_LOW_FACTOR:g} × {wave.speed:.1f} m/s, the Scholte "
                 f"wave {wave.where} (Brekhovskikh & Lysanov "
-                f"§3.4.2, eq. 3.4.29; scooter.f90:258), slower than every "
+                f"§3.4.2, eq. 3.4.29), slower than every "
                 f"medium (the slowest: {where}, {c_min:g} m/s)")
     return C_LOW_FACTOR * c_min, rule
 
 #: Bellhop's beam type: geometric hat, Cartesian (BELLHOP's own default:
 #: doc/bellhop.htm OPTION(2:2) "'G' Geometric hat beams in Cartesian
-#: coordinates (default)"; ReadEnvironmentBell.f90:393-395).
-BELLHOP_BEAM_TYPE = 'G'
+#: coordinates (default)"; ReadEnvironmentBell.f90:393-395), the word of
+#: :data:`~uacpy.io.at_codes.BELLHOP_BEAM_TYPE_CODES`.
+BELLHOP_BEAM_TYPE = 'hat'
 
 #: Bellhop's beam count: 0 lets Bellhop pick it (doc/bellhop.htm NBEAMS: "use
 #: 0 to have the program calculate a value automatically, but
@@ -214,7 +216,7 @@ BELLHOP_RAY_STEP = 0.0
 
 #: Bellhop's receiver grid: rectilinear (doc/bellhop.htm OPTION(5:5): "'R'
 #: rectilinear grid (default)").
-BELLHOP_GRID_TYPE = 'R'
+BELLHOP_GRID_TYPE = 'rectilinear'
 
 #: Bellhop's ``.bty`` interpolation. Piecewise linear, as doc/ATI_BTY_File.htm
 #: advises for both boundary files: "Generally the piecewise linear option
@@ -254,9 +256,10 @@ SPARC_N_MESH = 0
 #: 10, :103-105).
 BOUNCE_N_MESH = 0
 
-#: SPARC's output: a horizontal array of receivers. uacpy guidance (no value
-#: in the manual: doc/sparc.htm lists 'S', 'R' and 'D' and names no default).
-SPARC_OUTPUT_MODE = 'R'
+#: SPARC's output: a horizontal array of receivers, the range stack ('R').
+#: uacpy guidance (no value in the manual: doc/sparc.htm lists 'S', 'R' and
+#: 'D' and names no default).
+SPARC_OUTPUT_MODE = 'horizontal'
 
 #: SPARC's integration scheme, ``ALPHA BETA V`` (sparc.f90:161-168): a lumped
 #: mass matrix, the standard explicit march and no convection velocity — the
@@ -287,7 +290,7 @@ OASES_PRESSURE_LETTER = 'K'
 OAST_INTEGRATION_OFFSET = 0.0
 
 #: OAST's first output range (m): 0, the manual's worked deck (oast.tex:489).
-OAST_RANGE_MIN = 0.0
+OAST_RMIN = 0.0
 
 #: OAST's receiver speed (m/s). uacpy guidance (no value in the manual): a
 #: stationary source and receiver; OAST reads the token only under option

@@ -116,15 +116,6 @@ class TestSSPReadWriteRoundtrip:
         with pytest.raises(ConfigurationError, match="2-D"):
             write_ssp(out, np.array([0.0, 5.0]), np.zeros(5))
 
-    def test_write_ssp_names_its_profiles_sound_speed(self, tmp_path):
-        from uacpy.io.oalib_writer import write_ssp
-        out = tmp_path / "named.ssp"
-        write_ssp(out, ranges=[0.0, 1000.0],
-                  sound_speed=np.full((2, 2), 1500.0))
-        assert out.read_text().splitlines()[0] == '2'
-        with pytest.raises(TypeError, match="unexpected keyword argument 'c'"):
-            write_ssp(out, [0.0, 1000.0], c=np.full((2, 2), 1500.0))
-
     def test_write_ssp_takes_nested_lists(self, tmp_path):
         from uacpy.io.oalib_writer import write_ssp
         out = tmp_path / "list.ssp"
@@ -1513,7 +1504,9 @@ class TestATEnvTopBlockRecordOrder:
         assert _floats(lines[4])[:2] == [0.0, 3500.0], (
             f"the top half-space row must follow TopOpt; got {lines[4]!r}")
 
-    def test_bounce_deck_orders_topopt_absorption_halfspace(self, tmp_path):
+    def test_a_bounce_deck_has_no_absorption_rows(self, tmp_path):
+        """A BOUNCE deck omits the water column and its absorption with it:
+        no TopOpt(4) letter, and the top half-space row follows TopOpt."""
         from uacpy.core import BoundaryProperties
         from uacpy.io.oalib_writer import write_bounce_input_file
         src, _ = _src_rcv()
@@ -1523,8 +1516,11 @@ class TestATEnvTopBlockRecordOrder:
                                 surface=BoundaryProperties(acoustic_type='vacuum')),
             src, interp_ssp='linear', n_mesh=0, c_low=1400.0,
             c_high=2000.0, rmax=5000.0)
+        lines = out.read_text().splitlines()
+        assert lines[3] == "'CAW   '", f"TopOpt carries a letter: {lines[3]}"
         # BOUNCE's top half-space is the water at the seafloor, not the ice.
-        self._assert_bio_then_halfspace(out.read_text(), cp=1500.0)
+        assert _floats(lines[4])[:2] == [0.0, 1500.0], (
+            f"the top half-space row must follow TopOpt; got {lines[4]!r}")
 
     def test_multi_profile_deck_orders_every_profile(self, tmp_path):
         from uacpy.io.oalib_writer import write_multi_profile_env
@@ -1584,7 +1580,7 @@ class TestSparcBoundaryRestriction:
         src, rcv = _src_rcv()
         write_sparc_env_file(
             path, env, src, rcv, interp_ssp='linear',
-            output_mode='R', n_mesh=0, rmax=5000.0,
+            output_mode='horizontal', n_mesh=0, rmax=5000.0,
             c_low=1400.0, c_high=2000.0, pulse_type='P', freq_min=50.0,
             freq_max=400.0, n_time_samples=20, time_max=1.0, march_start=0.0, courant_factor=1.0)
 
@@ -2235,7 +2231,6 @@ class TestIrregularReceiverGrid:
         assert irr.shape == (len(_PAIRED_RANGES_KM),)
         assert irr.aux_coords['receiver_depth'][0] == 'range'
         assert irr.aux_coords['receiver_depth'][1].tolist() == _PAIRED_DEPTHS
-        assert 'receiver_depths' not in irr.metadata
         exported = irr.to_xarray()
         assert exported.coords['receiver_depth'].dims == ('range',)
         assert exported.coords['receiver_depth'].values.tolist() == _PAIRED_DEPTHS
@@ -2247,7 +2242,7 @@ class TestIrregularReceiverGrid:
         from uacpy.io.oalib_reader import read_arr_file
 
         irr = read_arr_file(self._run(tmp_path, 'airr', 'A   I')
-                            .with_suffix('.arr'), grid_type='I')
+                            .with_suffix('.arr'), grid_type='irregular')
         rect = read_arr_file(self._run(tmp_path, 'arect', 'A   R')
                              .with_suffix('.arr'))
 
@@ -2272,7 +2267,7 @@ class TestIrregularReceiverGrid:
         with pytest.raises(FileFormatError, match='could not parse'):
             read_arr_file(path)
 
-    def test_grid_type_I_requires_paired_header_counts(self, tmp_path):
+    def test_an_irregular_grid_requires_paired_header_counts(self, tmp_path):
         """Bellhop/ReadEnvironmentBell.f90:414 ERROUTs unless NRz == NRr on an
         irregular deck, so a header with unequal counts is not one."""
         from uacpy.io.oalib_reader import read_arr_file
@@ -2282,7 +2277,7 @@ class TestIrregularReceiverGrid:
                             _PAIRED_DEPTHS[:3], _PAIRED_RANGES_KM[:5])
         _run_at('bellhop.exe', 'lop', tmp_path)
         with pytest.raises(FileFormatError, match='pairs them one-to-one'):
-            read_arr_file(tmp_path / 'lop.arr', grid_type='I')
+            read_arr_file(tmp_path / 'lop.arr', grid_type='irregular')
 
 
 class TestArrivalsGridTypeValidation:
@@ -2291,8 +2286,9 @@ class TestArrivalsGridTypeValidation:
 
         path = tmp_path / 'x.arr'
         path.write_text("'2D'\n")
-        with pytest.raises(ConfigurationError, match="grid_type='X'"):
+        with pytest.raises(ConfigurationError) as excinfo:
             read_arr_file(path, grid_type='X')
+        assert excinfo.value.code == 'choice.unknown'
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -2821,7 +2817,7 @@ def test_read_flp_accepts_list_directed_records_and_sorts(tmp_path):
     sduct = pathlib.Path('uacpy/third_party/Acoustics-Toolbox/tests/'
                          'sduct/sductK.flp')
     if sduct.exists():
-        d = read_flp(str(sduct))   # used to raise: invalid literal '9999,'
+        d = read_flp(str(sduct))  # the deck writes '9999,' with its comma
         assert np.all(np.diff(d.receiver_depths) >= 0)
     deck = tmp_path / 'unsorted.flp'
     deck.write_text(
@@ -3002,7 +2998,7 @@ def _cell(result):
 
 def _read_merged(path, merge=True):
     """Read a ``.arr`` with the AddArr merge applied — these tests exercise the
-    merge machinery itself, which the reader no longer applies by default."""
+    merge machinery itself, which the reader does not apply by default."""
     from uacpy.io.oalib_reader import read_arr_file
     return read_arr_file(path, merge=merge)
 
@@ -3480,7 +3476,7 @@ class TestTheSparcDeckRefusesRoughInterfaces:
         write_sparc_env_file(
             tmp_path / 's.env', env, Source(depths=50.0, frequencies=100.0),
             Receiver(depths=[50.0], ranges=[1000.0]),
-            interp_ssp='linear', output_mode='R', n_mesh=200,
+            interp_ssp='linear', output_mode='horizontal', n_mesh=200,
             rmax=2000.0, c_low=1400.0, c_high=1700.0, pulse_type='P',
             freq_min=50.0, freq_max=200.0, n_time_samples=256, time_max=2.0, march_start=0.0,
             courant_factor=1.0)

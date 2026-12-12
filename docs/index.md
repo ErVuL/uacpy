@@ -24,6 +24,7 @@ never redistributed), `--force` (rebuild), `--no-models` (pure Python) and
 `--data LIST` (the offline ocean-data cache); `./install.sh --help` lists
 them all.
 
+<!-- figure-script: index.py -->
 ## Quick start
 
 A Pekeris waveguide, a source at 50 m and 100 Hz, and a grid of receivers:
@@ -46,6 +47,8 @@ field = uacpy.Bellhop().run(env, source, receiver)
 field.plot(env=env, source=source)
 print(field.dB.shape)                     # (101, 200): TL on depth x range
 ```
+
+![The transmission loss of the Pekeris waveguide, 100 Hz, source at 50 m](guide/figures/quickstart_tl.png)
 
 `field` holds complex pressure for a unit source at 1 m; `field.dB` is the
 transmission loss. `uacpy.Kraken()` or `uacpy.Scooter()` run on the same line.
@@ -71,35 +74,26 @@ A coherent field dips at every interference null, so a detection budget takes
   parameters, defaults, units, refusals and warnings.
 - [Propagation models](reference/models/index.md): choosing an engine, and
   what each one reads.
-- The guides, from [conventions](guide/conventions.md) (units, signs,
-  coordinates, troubleshooting) to [results](guide/results.md) and
-  [sonar](guide/sonar.md).
+- The [guides](guide/index.md), from [conventions](guide/conventions.md)
+  (units, signs, coordinates, troubleshooting) to
+  [results](guide/results.md) and [sonar](guide/sonar.md).
 - The [examples](examples.md): the numbered scripts in `uacpy/examples/`.
 
 ```{toctree}
 :maxdepth: 2
 
 reference/index
-examples
 ```
 
 ```{toctree}
-:caption: Guides
 :hidden:
 
-guide/results
-guide/plotting
-guide/environment
-guide/source-receiver
-guide/io
-guide/utilities
-guide/reproducibility
-guide/signal
-guide/sonar
-guide/data
-guide/comms
-guide/arrays
-guide/noise
-guide/conventions
+guide/index
+```
+
+```{toctree}
+:maxdepth: 2
+
+examples
 ```
 

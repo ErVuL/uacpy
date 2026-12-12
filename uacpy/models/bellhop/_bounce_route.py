@@ -10,7 +10,6 @@ from typing import NamedTuple, Optional
 from uacpy.core.environment import Bottom, BoundaryProperties, Environment
 from uacpy.core.run_settings import RunMode
 from uacpy.core.surface import Surface
-from uacpy.io.at_codes import writes_alpha_per_ssp_row
 from uacpy.models.base import PropagationModel, StageInputs
 from uacpy.models.bellhop._plan import launch_source
 from uacpy.core.exceptions import FallbackWarning, NumericsWarning
@@ -68,7 +67,7 @@ def bounce_route_notices(env, mode, fc, bounce_origin, *, model_name):
             and env.bottom.is_layered):
         # BOUNCE tabulates R(theta) at the one frequency it is
         # handed (fc). A layer stack's R(theta) changes with
-        # frequency (its nulls move with f*sin(theta)), so every bin
+        # frequency (its nulls move with frequency and angle), so every bin
         # of the band then carries fc's reflection loss.
         notices.append(
             message_notice(f"{model_name}: {mode.name} over a layered bottom "
@@ -115,17 +114,14 @@ def bounce_producer(knobs: _BounceKnobs, *, verbose, user_collapse,
 
 def bounce_view(env):
     """``env`` as BOUNCE is handed it: without its surface, its altimetry
-    and an absorption law the water rows carry
-    (:func:`~uacpy.io.at_codes.writes_alpha_per_ssp_row`), which BOUNCE
-    never reads — its deck omits the water column and puts the water's
-    seafloor sound speed in the top half-space
+    and its absorption, which BOUNCE never reads — its deck omits the water
+    column and puts the water's seafloor sound speed in the top half-space
     (``oalib_writer.write_bounce_input_file``) — so it has nothing of them
     to drop; Bellhop's own deck carries the water's absorption."""
     view = env.copy()
     view.altimetry = None
     view.surface = Surface.coerce(None)
-    if writes_alpha_per_ssp_row(view.absorption):
-        view.absorption = None
+    view.absorption = None
     return view
 
 

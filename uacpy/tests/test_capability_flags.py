@@ -1,7 +1,7 @@
 """Every engine's capability surface, held to its saved record.
 
 What each registered engine declares (``spec``: run modes, capability flags,
-source geometries, collapse defaults, ``EngineTraits``) and what a default
+source geometries, ``EngineTraits``) and what a default
 instance resolves from it (its run modes, every ``_supports_*`` flag, its
 source geometries, its collapse policy, its default run mode, what a
 multi-depth ``Source`` meets in that mode) is saved in
@@ -116,8 +116,8 @@ def test_the_saved_records_cover_the_registered_engines():
 
 @pytest.mark.parametrize('key', _SPEC_KEYS)
 def test_an_engine_declares_its_saved_spec(key):
-    """``spec`` — run modes in order, capability flags, source geometries,
-    collapse defaults and every ``EngineTraits`` field — equals the saved
+    """``spec`` — run modes in order, capability flags, source geometries
+    and every ``EngineTraits`` field — equals the saved
     one. Read off the class: nothing is constructed."""
     cls = ENGINES[key].load()
     assert _saved_records()[key]['class'] == cls.__name__
@@ -213,8 +213,8 @@ def test_sparc_honours_no_source_geometry():
     # A source geometry is a weighting inside the wavenumber->range Hankel
     # transform, and only the snapshot mode runs one (``SPARC._to_result``
     # hands ``source_type`` to ``GreensFunction.snapshot_to_time_field``). The
-    # default ``output_mode='R'`` and ``'D'`` are range- / depth-native and
-    # never reach it, so they honour no geometry beyond a point source.
+    # default ``output_mode='horizontal'`` and ``'vertical'`` are range- /
+    # depth-native and never reach it, so they honour no geometry beyond a point source.
     try:
         assert set(SPARC()._supported_source_types) == {'point'}
     except ExecutableNotFoundError:

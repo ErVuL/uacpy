@@ -89,7 +89,8 @@ def model_copy(model, overrides: dict):
         raise ConfigurationError(
             f"{type(model).__name__}.copy: unknown override(s) "
             f"{sorted(unknown)}; valid parameters are "
-            f"{sorted(valid_names)}."
+            f"{sorted(valid_names)}.",
+            code='knob.unknown', parameter=sorted(unknown)[0]
         )
 
     kwargs.update(overrides)
@@ -118,13 +119,14 @@ def model_copy(model, overrides: dict):
         values = ", ".join(f"{name}={kwargs[name]!r}" for name in taken)
         reset = ", ".join(f"{name}=None" for name in taken)
         one = len(taken) == 1
-        raise ConfigurationError(
-            exc.message,
-            remediation=(
-                f"{values} {'was' if one else 'were'} taken from the "
-                f"replayed run's record; pass {reset} to derive "
-                f"{'it' if one else 'them'} again."
-                + (f" {exc.remediation}" if exc.remediation else ""))) from exc
+        # The constructor's own refusal, its class, code and parameter
+        # kept; its remediation leads with where the values came from.
+        exc.remediation = (
+            f"{values} {'was' if one else 'were'} taken from the replayed "
+            f"run's record; pass {reset} to derive "
+            f"{'it' if one else 'them'} again."
+            + (f" {exc.remediation}" if exc.remediation else ""))
+        raise
     if pinned:
         copy._pinned_from_record = frozenset(pinned)
     return copy
