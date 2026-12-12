@@ -135,7 +135,7 @@ class TestVolumeAttenuation:
             self, shallow_env, shallow_env_thorp):
         """Every RAM backend applies ``env.absorption`` through a water
         block in dB per wavelength
-        (reference/models/ram.md §Gotchas "a dB/λ profile on the water").
+        (reference/models/index.md §Capability "dB-per-wavelength profile on the water").
         At 10 kHz Thorp is
         ``absorption_thorp(f)/1000 · c/f`` per wavelength, the block runs at
         absolute depths from the surface to the seafloor (no row below it

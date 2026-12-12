@@ -131,5 +131,15 @@ class FrozenRecord(FieldsRepr):
         return hash(repr(self.to_dict()))
 
     def to_dict(self) -> Dict[str, Any]:
+        """Every field as plain Python data, the form equality compares.
+
+        Arrays become flat lists, complex numbers ``[re, im]`` pairs, a
+        ``str`` enum member its value, a mapping a dict and a path a string.
+
+        Returns
+        -------
+        dict
+            Field name to value.
+        """
         return {f.name: _plain(getattr(self, f.name))
                 for f in dataclasses.fields(self)}

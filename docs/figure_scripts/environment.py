@@ -6,6 +6,7 @@ code, held to it line by line, so a figure cannot drift from its snippet.
 
 from __future__ import annotations
 
+import matplotlib.pyplot as plt
 import numpy as np
 
 
@@ -60,6 +61,33 @@ def overview():
     return fig
 
 
+def munk_profile():
+    """The canonical Munk profile, one of four ways the page builds one."""
+    summer = uacpy.SoundSpeedProfile.from_pairs(  # noqa: F841
+        [(0.0, 1523.0), (30.0, 1512.0), (60.0, 1497.0), (200.0, 1493.0)])
+    munk = uacpy.SoundSpeedProfile.from_munk(5000.0)
+    ctd = uacpy.SoundSpeedProfile.from_temperature_salinity(
+        np.array([0.0, 50.0, 200.0]), [18.0, 12.0, 8.0], 35.0)
+    section = uacpy.SoundSpeedProfile.from_casts(
+        [0.0, 10_000.0], [[(0.0, 1520.0), (200.0, 1495.0)],
+                          [(0.0, 1510.0), (200.0, 1492.0)]])
+    print(section.is_range_dependent, ctd.sound_speed_at([50.0]))
+    munk.plot()
+    return plt.gcf()
+
+
+def absorption():
+    """The Francois-Garrison absorption coefficient against frequency."""
+    warm = uacpy.FrancoisGarrison(temperature=20.0, salinity=35.0, pH=8.0)
+    absorbing = uacpy.Environment(bathymetry=100.0, ssp=1500.0, bottom='sand',  # noqa: F841
+                                  absorption=warm)
+    alpha = warm.table(np.logspace(2, 5, 100), depths=50.0)
+    alpha.plot()
+    return plt.gcf()
+
+
 FIGURES = {
     'env_overview': overview,
+    'env_ssp_munk': munk_profile,
+    'env_absorption': absorption,
 }

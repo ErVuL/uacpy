@@ -11,10 +11,12 @@ comparable with the TL images on those pages.
 from __future__ import annotations
 
 import matplotlib.pyplot as plt
+import numpy as np
 
 from figure_scripts._common import shallow_water
 
 import uacpy
+from uacpy import acoustics
 from uacpy.metrics import tl_bias, tl_max_error, tl_rmse
 from uacpy.models import Bellhop, Kraken, RunMode
 
@@ -66,6 +68,19 @@ def cross_model_metrics():
     return fig
 
 
+def bottom_loss():
+    """The reflection coefficient of a sand seabed against grazing angle."""
+    print(acoustics.sound_speed_mackenzie(10.0, 35.0, depth=1000.0))
+    print(acoustics.density(10.0, 35.0))                   # g/cm³
+    print(acoustics.critical_angle_deg(1650.0))            # degrees, grazing
+    loss = acoustics.bottom_loss_curve('sand')
+    loss.plot()
+    print(acoustics.sum_levels_dB(60.0, 60.0))             # two equal levels: +3 dB
+    print(acoustics.spl(np.full(1000, 2.0)))               # 2 Pa rms, dB re 1 µPa
+    return plt.gcf()
+
+
 FIGURES = {
     'util_metrics': cross_model_metrics,
+    'util_bottom_loss': bottom_loss,
 }

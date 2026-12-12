@@ -1,7 +1,9 @@
-"""The letter codes of a Bellhop deck and what each influence routine
+"""The run-type letters of a Bellhop deck and what each influence routine
 implements: the ``RunType(1:1)`` letter of each run mode, the run types and
-receiver grids each ``beam_type`` can run, and whether a ``grid_type`` pairs
-the receiver depths with the ranges."""
+receiver grids each ``beam_type`` word can run, and whether a ``grid_type``
+pairs the receiver depths with the ranges. The tables keyed by beam type
+take its words (:data:`~uacpy.io.at_codes.BELLHOP_BEAM_TYPE_CODES`); the
+comments cite the Fortran by its ``RunType(2:2)`` letters."""
 
 from uacpy.core.run_settings import RunMode
 
@@ -10,11 +12,12 @@ from uacpy.core.run_settings import RunMode
 #: 'A' amplitude-delay ascii, 'a' amplitude-delay binary, 'C' coherent TL,
 #: 'I' incoherent TL, 'S' semicoherent TL.
 #:
-#: This is position 1 and shares its alphabet with position 2 (``beam_type``),
-#: where the same characters name influence routines instead: 'C' is coherent
-#: TL here but Cerveny-Cartesian there, 'S' is semicoherent here but Bucker's
-#: simple Gaussian there, and 'R' is a ray trace here but Cerveny ray-centred
-#: there. Never resolve a letter without knowing which position it sits in.
+#: This is position 1 and shares its alphabet with position 2, the letter of
+#: ``beam_type``, where the same characters name influence routines instead:
+#: 'C' is coherent TL here but Cerveny-Cartesian there, 'S' is semicoherent
+#: here but Bucker's simple Gaussian there, and 'R' is a ray trace here but
+#: Cerveny ray-centred there. Never resolve a letter without knowing which
+#: position it sits in.
 _RUN_MODE_TO_BELLHOP_TYPE = {
     RunMode.COHERENT_TL: 'C',
     RunMode.INCOHERENT_TL: 'I',
@@ -47,23 +50,25 @@ _RUN_MODE_TO_INFLUENCE_LETTER = {
 # because bellhop.f90:288 writes the trajectory and never calls an influence
 # routine.
 _BEAM_TYPE_RUN_TYPES = {
-    'G': frozenset({'C', 'I', 'S', 'E', 'A', 'R'}),
-    'B': frozenset({'C', 'I', 'S', 'E', 'A', 'R'}),
-    'g': frozenset({'C', 'I', 'S', 'E', 'A', 'R'}),
-    'S': frozenset({'C', 'E', 'R'}),
-    'C': frozenset({'C', 'I', 'S', 'R'}),
-    'R': frozenset({'C', 'I', 'S', 'R'}),
+    'hat': frozenset({'C', 'I', 'S', 'E', 'A', 'R'}),
+    'gaussian': frozenset({'C', 'I', 'S', 'E', 'A', 'R'}),
+    'hat_raycentered': frozenset({'C', 'I', 'S', 'E', 'A', 'R'}),
+    'simple_gaussian': frozenset({'C', 'E', 'R'}),
+    'cerveny': frozenset({'C', 'I', 'S', 'R'}),
+    'cerveny_raycentered': frozenset({'C', 'I', 'S', 'R'}),
 }
 _INFLUENCE_ROUTINE = {
-    'G': 'InfluenceGeoHatCart', 'B': 'InfluenceGeoGaussianCart',
-    'g': 'InfluenceGeoHatRayCen', 'S': 'InfluenceSGB',
-    'C': 'InfluenceCervenyCart', 'R': 'InfluenceCervenyRayCen',
+    'hat': 'InfluenceGeoHatCart', 'gaussian': 'InfluenceGeoGaussianCart',
+    'hat_raycentered': 'InfluenceGeoHatRayCen',
+    'simple_gaussian': 'InfluenceSGB',
+    'cerveny': 'InfluenceCervenyCart',
+    'cerveny_raycentered': 'InfluenceCervenyRayCen',
 }
 # Beam types whose influence routine re-reads the paired receiver depth when
 # RunType(5:5)=='I' (influence.f90:461-465 and :581-585). The other four index
 # the depth by the depth-loop counter, which bellhop.f90:202-204 has pinned to
 # NRz_per_range == 1, so every paired receiver is evaluated at Pos%Rz(1).
-_IRREGULAR_GRID_BEAM_TYPES = frozenset({'G', 'B'})
+_IRREGULAR_GRID_BEAM_TYPES = frozenset({'hat', 'gaussian'})
 # Beam types that form the receiver index as
 # INT( ( r - Pos%Rr(1) ) / Pos%Delta_r ) + 1 — influence.f90:92 ('R'), :223-224
 # ('C'), :339 and :351 ('g'), each flagged "assumes uniform spacing in Pos%r".
@@ -72,7 +77,8 @@ _IRREGULAR_GRID_BEAM_TYPES = frozenset({'G', 'B'})
 # ir with a bracket test and 'S' compares rB > Pos%Rr(ir) directly, so all three
 # take an arbitrary range vector — doc/bellhop.htm's list is wrong twice, both
 # including 'R' and omitting 'S'.
-_UNIFORM_RANGE_BEAM_TYPES = frozenset({'g', 'C', 'R'})
+_UNIFORM_RANGE_BEAM_TYPES = frozenset({'hat_raycentered', 'cerveny',
+                                       'cerveny_raycentered'})
 
 # RunType(1:1) letters a beam type's influence routine implements but the
 # wrapper refuses, because the level they return is not a transmission loss.
@@ -83,8 +89,8 @@ _UNIFORM_RANGE_BEAM_TYPES = frozenset({'g', 'C', 'R'})
 # its root as sqrt(N), and Dalpha as 1/N, so the pressure falls as
 # N**-0.5: 4.77 dB per tripling of n_beams.
 _BEAM_TYPE_REFUSED_RUN_TYPES = {
-    'C': frozenset({'I', 'S'}),
-    'R': frozenset({'I', 'S'}),
+    'cerveny': frozenset({'I', 'S'}),
+    'cerveny_raycentered': frozenset({'I', 'S'}),
 }
 
 # Beam types whose receiver loop reaches a receiver at r = 0, the range every
@@ -95,7 +101,7 @@ _BEAM_TYPE_REFUSED_RUN_TYPES = {
 # irA >= 1 (:223, :228; :334, :373), hat and Gaussian Cartesian at the first
 # Pos%Rr > rA (:419, :528). Their r = 0 column keeps the U = 0.0 the grid
 # starts from (bellhop.f90:240-241).
-_ORIGIN_EVALUATING_BEAM_TYPES = frozenset({'S'})
+_ORIGIN_EVALUATING_BEAM_TYPES = frozenset({'simple_gaussian'})
 
 
 def writes_origin_column(source_type, beam_type) -> bool:
@@ -113,12 +119,12 @@ def writes_origin_column(source_type, beam_type) -> bool:
 
 
 def grid_is_paired(grid_type) -> bool:
-    """``grid_type='I'`` writes RunType(5:5)='I', where BELLHOP walks the
-    depth and range arrays together (one receiver per index) rather than
+    """``grid_type='irregular'`` writes RunType(5:5)='I', where BELLHOP walks
+    the depth and range arrays together (one receiver per index) rather than
     over their Cartesian product — the pairing the ``'I'`` deck also
     enforces by requiring equal lengths
     (:func:`~uacpy.models.bellhop._checks.reject_unequal_paired_grid`).
     BELLHOP sorts each array on read (``SourceReceiverPositions.f90:224``, ``:268``),
     so the pairs are always a monotone diagonal.
     """
-    return str(grid_type).upper() == 'I'
+    return grid_type == 'irregular'

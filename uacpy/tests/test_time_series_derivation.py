@@ -36,7 +36,9 @@ from uacpy.core.results import SoundSpeeds
 from uacpy.core.run_settings import RunMode
 from uacpy.models.bellhop import Bellhop
 import uacpy
-from uacpy.tests.conftest import recorded_warnings
+from uacpy.tests.conftest import (
+    build_engine, engine_entry, engine_params, recorded_warnings,
+)
 
 
 C_WATER = 1500.0
@@ -141,7 +143,7 @@ class TestResolveTimeSeriesFrequencies:
     def _kraken_time_series_settings():
         from uacpy.acoustic_signal import lfm_chirp
         from uacpy.models import Kraken
-        _, pulse = lfm_chirp(80.0, 120.0, 0.1, sample_rate=1000.0)
+        pulse = lfm_chirp(80.0, 120.0, 0.1, sample_rate=1000.0)
         env = uacpy.Environment(bathymetry=100.0, ssp=1500.0, bottom='sand')
         source = uacpy.Source(depths=36.0)
         receiver = uacpy.Receiver(depths=50.0, ranges=3000.0)
@@ -194,14 +196,22 @@ class TestResolveTimeSeriesFrequencies:
     def test_raises_on_zero_waveform(self):
         from uacpy.models._band import time_series_band
         wf = np.zeros(100)
-        with pytest.raises(ConfigurationError, match='identically zero'):
+        with pytest.raises(ConfigurationError, match='identically zero') as exc:
             time_series_band(wf, FS, model_name='Scooter')
+        assert exc.value.code == 'source_waveform.no_band'
 
 
 def _burst(n_cycles, f0=80.0, fs=2000.0):
     """A rectangular tone burst of ``n_cycles`` cycles."""
     n = int(round(n_cycles / f0 * fs))
     return np.sin(2.0 * np.pi * f0 * np.arange(n) / fs), fs
+
+
+#: The registered engines with a TIME_SERIES mode, as ``engine_params``
+#: gives them.
+_TIME_SERIES_ENGINES = [
+    p for p in engine_params('name')
+    if RunMode.TIME_SERIES in engine_entry(p.values[0]).load().spec.modes]
 
 
 class TestARecordingPassedAsThePulseIsNoticed:
@@ -309,6 +319,40 @@ class TestARecordingPassedAsThePulseIsNoticed:
         with pytest.raises(ConfigurationError,
                            match='measuring the band of the 16000-sample'):
             _band.time_series_band(wf, fs, model_name='Scooter')
+
+    @pytest.mark.parametrize('name', _TIME_SERIES_ENGINES)
+    def test_a_long_output_duration_is_refused_before_the_pad(
+            self, name, monkeypatch, launch_spy):
+        """A 64-sample pulse padded to a 1e4 s record at 1 kHz is 1e7
+        samples, 80 MB once padded: each entry point refuses it from its
+        length, before the pad allocates, and nothing launches."""
+        import tracemalloc
+        from uacpy.models import _budget
+        monkeypatch.setattr(_budget, 'available_memory_bytes',
+                            lambda: 64 << 20)
+        model = build_engine(name)
+        launches = launch_spy(model)
+        bottom = dict(engine_entry(name).example_bottom) or dict(
+            acoustic_type='half-space', sound_speed=1700.0, density=1.8,
+            attenuation=0.5)
+        env = uacpy.Environment(bathymetry=100.0, ssp=1500.0,
+                                bottom=BoundaryProperties(**bottom))
+        rcv = uacpy.Receiver(depths=[20.0, 50.0], ranges=[200.0, 400.0])
+        fs = 1000.0
+        pulse = np.hanning(64) * np.sin(2 * np.pi * 100.0 * np.arange(64) / fs)
+        for entry in (model.validate_inputs, model.run_settings, model.run):
+            tracemalloc.start()
+            try:
+                with pytest.raises(ConfigurationError,
+                                   match='band of the 10000000-sample'):
+                    entry(env, uacpy.Source(depths=50.0), rcv,
+                          RunMode.TIME_SERIES, source_waveform=pulse,
+                          sample_rate=fs, output_duration=1e4)
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            assert peak < 8e6, (entry.__name__, peak)
+        assert launches == []
 
 
 class TestTheRecordOpensJustBeforeTheFirstArrival:
@@ -2510,13 +2554,12 @@ class TestAComplexPulseIsRefusedByTheOneWaveformRule:
         assert pulse.dtype == np.float64
         assert np.array_equal(pulse, _waveform())
 
-    @pytest.mark.parametrize('bad', ['tuple', 'two_rows', 'column'])
+    @pytest.mark.parametrize('bad', ['two_rows', 'column'])
     def test_a_waveform_that_is_not_one_dimensional_is_refused(self, bad):
         wf = np.asarray(_waveform())
-        wf = {'tuple': (np.arange(wf.size) / 1000.0, wf),
-              'two_rows': np.vstack([wf, wf]),
+        wf = {'two_rows': np.vstack([wf, wf]),
               'column': wf[:, None]}[bad]
-        with pytest.raises(ConfigurationError, match=r'lfm_chirp\(\.\.\.\)\[1\]'):
+        with pytest.raises(ConfigurationError, match='must be a 1-D signal'):
             require_timeseries_signal(
                 'Bellhop', RunMode.TIME_SERIES, wf, 1000.0)
 
@@ -2879,10 +2922,9 @@ class TestEveryWaveformEntryPointAppliesTheOneRule:
             self._entry_points()[entry](self._pulse())
 
     @pytest.mark.parametrize('bad,match', [
-        ('tuple', r'lfm_chirp\(\.\.\.\)\[1\]'),
-        ('two_rows', r'lfm_chirp\(\.\.\.\)\[1\]'),
-        ('one_row', r'lfm_chirp\(\.\.\.\)\[1\]'),
-        ('column', r'lfm_chirp\(\.\.\.\)\[1\]'),
+        ('two_rows', 'must be a 1-D signal'),
+        ('one_row', 'must be a 1-D signal'),
+        ('column', 'must be a 1-D signal'),
         ('complex', r'np\.real'),
         ('nan', 'non-finite')])
     @pytest.mark.parametrize('entry', [
@@ -2891,8 +2933,7 @@ class TestEveryWaveformEntryPointAppliesTheOneRule:
         'array synthesize_time_series'])
     def test_every_other_waveform_is_refused_alike(self, entry, bad, match):
         wf = self._pulse()
-        wf = {'tuple': (np.arange(wf.size) / self._FS, wf),
-              'two_rows': np.vstack([wf, wf]),
+        wf = {'two_rows': np.vstack([wf, wf]),
               'one_row': wf[None, :],
               'column': wf[:, None],
               'complex': wf + 0j,
@@ -3229,7 +3270,7 @@ class TestTheReceivedSignalIsAtTheCallersRate:
     def test_every_route_samples_the_direct_sum_at_fs(self, df):
         fs = 8000.0
         field, f, H = self._field(df)
-        _, x = uacpy.acoustic_signal.lfm_chirp(
+        x = uacpy.acoustic_signal.lfm_chirp(
             freq_start=500.0, freq_end=1000.0, duration=0.05, sample_rate=fs)
         x = x * np.hanning(x.size)
         S = uacpy.acoustic_signal.waveform_spectrum_at(x, fs, f)
@@ -3414,7 +3455,7 @@ class TestTheImpulseResponseOfEveryCell:
     def test_one_cell_applied_lands_on_absolute_time(self):
         field, f, r = self._grid()
         fs = 4000.0
-        _, x = uacpy.acoustic_signal.lfm_chirp(
+        x = uacpy.acoustic_signal.lfm_chirp(
             freq_start=300.0, freq_end=1000.0, duration=0.1, sample_rate=fs)
         x = x * np.hanning(x.size)
         cell = field.impulse_response(sample_rate=fs).at(range=6000.0)

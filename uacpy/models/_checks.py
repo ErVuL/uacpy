@@ -259,8 +259,8 @@ def warn_on_ssp_start(model_name: str, env: 'Environment') -> None:
             f"not at the sea surface; its shallowest row "
             f"({np.min(speeds):g}"
             + (f"-{np.max(speeds):g}" if np.ptp(speeds) > 0 else "")
-            + f" m/s) is held up to z = 0. Supply a sample at 0 m to "
-              f"control the near-surface water.",
+            + " m/s) is held up to z = 0. Supply a sample at 0 m to "
+              "control the near-surface water.",
             FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
 
@@ -718,8 +718,8 @@ def require_timeseries_signal(model_name: str, run_mode: 'RunMode',
 
     The waveform rule is the one every waveform entry point applies
     (:func:`~uacpy.models._band._real_pulse`): a real, finite, 1-D array.
-    A complex waveform is refused whatever its imaginary part, and a
-    ``(time, signal)`` pair or a 2-D array with the pair hint.
+    A complex waveform is refused whatever its imaginary part, and so is a
+    2-D array.
 
     Used by every TIME_SERIES wrapper — Bellhop's delay-and-sum and the
     IFFT engines (Kraken, OASP, OASSP, RAM, Scooter) — and by SPARC for the

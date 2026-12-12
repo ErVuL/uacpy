@@ -387,8 +387,9 @@ def plot_arrivals(
     ax : matplotlib.axes.Axes, optional
         Target axes. Default is None: a new figure.
     receiver : (float, float), optional
-        ``(depth, range)`` of the cell, as ``Arrivals.at_receiver`` takes it;
-        needed when the set spans several cells. Default is None.
+        ``(depth, range)`` (m): the nearest receiver, as
+        :meth:`~uacpy.Arrivals.at` picks it. Needed when the set spans several
+        cells. Default is None.
     figsize : (float, float), optional
         New figure size (inches). Default is (10, 4).
     title : str, optional

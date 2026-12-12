@@ -56,17 +56,18 @@ source = uacpy.Source(depths=75.0, frequencies=100.0)
 receiver = uacpy.Receiver(depths=np.linspace(10, 450, 50),
                           ranges=np.linspace(300, 30000, 150))
 
-gaussian = uacpy.Bellhop(backend='fortran', beam_type='B', n_beams=500,
+gaussian = uacpy.Bellhop(backend='fortran', beam_type='gaussian', n_beams=500,
                          launch_angles_deg=(-85, 85)).run(env, source, receiver)
 
 cerveny = uacpy.Bellhop(
-    backend='fortran', beam_type='C', n_beams=500, launch_angles_deg=(-85, 85),
+    backend='fortran', beam_type='cerveny', n_beams=500,
+    launch_angles_deg=(-85, 85),
     beam_width_type='M', beam_curvature='Z', eps_multiplier=0.7,
     r_loop=10000.0, n_image=2, ib_win=4, beam_shift=True).run(
     env, source, receiver)
 
 # Line source: geometry lives on the Source (Cartesian spreading, not cylindrical)
-line = uacpy.Bellhop(backend='fortran', beam_type='B', n_beams=500).run(
+line = uacpy.Bellhop(backend='fortran', beam_type='gaussian', n_beams=500).run(
     env, uacpy.Source(depths=source.depths, frequencies=source.frequencies,
                       source_type='line'),
     receiver)
@@ -101,13 +102,13 @@ print(f"  phased array: {array_depths.size} elements {spacing_m:.0f} m apart "
       f"({spacing_wavelengths:.1f} λ), steered {STEER_DEG:.0f}° down → "
       f"median TL {np.nanmedian(steered.dB):.1f} dB")
 
-rays = uacpy.Bellhop(backend='fortran', beam_type='g', n_beams=50,
+rays = uacpy.Bellhop(backend='fortran', beam_type='hat_raycentered', n_beams=50,
                      beam_shift=True).run(
     env, source, receiver, run_mode=uacpy.RunMode.RAYS)
 
 # Directional source: a sinc lobe BEAMWIDTH wide between its -3 dB points,
 # tilted TILT_DEG below the horizontal (positive angles point down:
-# source_receiver.md §Gotchas "Beam-pattern angles are positive downward")
+# source_receiver.md §Pitfalls "Beam-pattern angles are positive downward")
 pattern_angles = np.linspace(-90.0, 90.0, 721)
 lobe = 0.442946 * (pattern_angles - TILT_DEG) / (0.5 * BEAMWIDTH_DEG)
 pattern_levels = 20.0 * np.log10(
@@ -116,7 +117,7 @@ pattern_levels = 20.0 * np.log10(
 directional_source = uacpy.Source(
     depths=source.depths, frequencies=source.frequencies,
     beam_pattern=np.column_stack([pattern_angles, pattern_levels]))
-directional = uacpy.Bellhop(backend='fortran', beam_type='B', n_beams=500,
+directional = uacpy.Bellhop(backend='fortran', beam_type='gaussian', n_beams=500,
                             launch_angles_deg=(-85, 85)).run(
     env, directional_source, receiver)
 

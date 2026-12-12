@@ -1,4 +1,4 @@
-# Ocean data
+# Getting ocean data
 
 `uacpy.data` builds an {py:class}`uacpy.Environment` for a real place and
 date out of public ocean databases: bathymetry, sound speed, seabed, sea
@@ -70,7 +70,7 @@ A grain size (in φ) gives the geoacoustic properties of a sediment, and a set
 of samples near a transect gives a range-dependent {py:class}`uacpy.Bottom`.
 
 ```python
-geo = uacpy.data.grain_size_to_geoacoustics(2.0)          # medium sand
+geo = uacpy.data.grain_size_to_geoacoustics(2.0)          # fine sand, φ = 2
 print({name: round(value, 3) for name, value in geo.items()})
 bottom = uacpy.data.bottom_from_samples(
     lats=[45.00, 45.01, 45.00], lons=[-6.00, -5.60, -5.10],

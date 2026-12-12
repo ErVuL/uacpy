@@ -78,6 +78,21 @@ _KEY_PARAMS = [pytest.param(key, id=key, marks=[
     getattr(pytest.mark, f'requires_{install}')
     for install in ENGINES[key].requires]) for key in _KEYS]
 
+#: OASSP runs the OASP mean field before its own binary, so its example run
+#: takes minutes: a test here that launches an engine marks that case
+#: ``slow`` (:func:`_launching`); its launch-free cases stay in the fast tier.
+_SLOW_RUNS = frozenset({'oassp'})
+
+
+def _slow_run(key):
+    """``[pytest.mark.slow]`` for an engine of :data:`_SLOW_RUNS`, else ``[]``."""
+    return [pytest.mark.slow] if key in _SLOW_RUNS else []
+
+
+def _launching(keys):
+    """``keys`` as parameters for a test that launches the engine."""
+    return [pytest.param(key, id=key, marks=_slow_run(key)) for key in keys]
+
 
 def _numeric_knobs():
     """``(key, knob)`` for every numeric constructor knob of every
@@ -141,7 +156,7 @@ def test_the_knob_checks_read_numbers_by_the_one_rule(value, whole, real):
 @pytest.mark.parametrize('cls_name, knob', [
     ('Kraken', 'c_high'), ('Kraken', 'n_modes'), ('Scooter', 'rmax_factor'),
     ('SPARC', 'window_sound_speed'), ('Bounce', 'n_angles'), ('RAM', 'dr'),
-    ('RAM', 'accuracy'), ('Bellhop', 'r_box'), ('OAST', 'range_max'),
+    ('RAM', 'accuracy'), ('Bellhop', 'r_box'), ('OAST', 'rmax'),
     ('OASN', 'white_noise_level_dB'), ('OASP', 'fc'),
     ('OASSP', 'rms_roughness'), ('OASS', 'correlation_length'),
     ('OASR', 'plot_angle_step')])
@@ -569,6 +584,7 @@ _ILLEGAL_CALLS = (
     'unsupported mode',
     'multi-frequency Source on a single-frequency mode',
     'a keyword no mode reads',
+    'attenuation over the Acoustics-Toolbox ceiling',
 )
 
 def _illegal_call(key, model, label):
@@ -596,6 +612,21 @@ def _illegal_call(key, model, label):
         if 'sample_rate' not in model._run_keywords_never_consumed():
             return None
         return None, dict(sample_rate=1000.0), (env, src, rcv)
+    if label == 'attenuation over the Acoustics-Toolbox ceiling':
+        # Every AT solver aborts past it (misc/AttenMod.f90 CRCI); OASES
+        # and RAM take any attenuation. A seabed with no half-space carries
+        # it on a sediment layer.
+        if ENGINES[key].load().provenance_id != 'acoustics_toolbox':
+            return None
+        lossy = dict(sound_speed=1700.0, density=1.8, attenuation=60.0)
+        seabed = (uacpy.SeabedColumn(
+            layers=[uacpy.SedimentLayer(thickness=10.0, **lossy)],
+            halfspace=env.bottom.columns[0].halfspace)
+            if ENGINES[key].example_bottom
+            else uacpy.BoundaryProperties(acoustic_type='half-space',
+                                          **lossy))
+        return None, {}, (uacpy.Environment(bathymetry=100.0, ssp=1500.0,
+                                            bottom=seabed), src, rcv)
     raise KeyError(label)
 
 
@@ -630,6 +661,25 @@ def test_the_three_entry_points_answer_a_call_alike(key, label, launch_spy):
                                                           **kw))
                 for call in ('validate_inputs', 'run_settings', 'run')]
     assert len(set(outcomes)) == 1, outcomes
+
+
+def test_the_three_entry_points_refuse_a_half_space_sea_surface_on_sparc(
+        launch_spy):
+    """SPARC's deck spells a vacuum or rigid boundary only
+    (``Scooter/sparc.f90:101-104``), so a half-space sea surface is refused
+    alike by the three entry points, and nothing launches."""
+    model = _engine('sparc')
+    launches = launch_spy(model)
+    env, src, rcv = _carriers('sparc')
+    env = uacpy.Environment(
+        bathymetry=100.0, ssp=1500.0, bottom=env.bottom,
+        surface=uacpy.BoundaryProperties(acoustic_type='half-space',
+                                         sound_speed=340.0, density=0.0012))
+    for call in (model.validate_inputs, model.run_settings, model.run):
+        with pytest.raises(UnsupportedFeatureError,
+                           match='half-space surface'):
+            call(env, src, rcv)
+    assert launches == []
 
 
 # ── settings ────────────────────────────────────────────────────────────
@@ -806,7 +856,7 @@ def test_a_result_its_slices_and_its_reload_carry_the_run_settings(key):
         result.run_settings = None
 
 
-@pytest.mark.parametrize('key', _TIME_SERIES_KEYS)
+@pytest.mark.parametrize('key', _launching(_TIME_SERIES_KEYS))
 def test_a_time_series_and_every_snapshot_of_it_answer_coherence_alike(
         key):
     """A TIME_SERIES trace takes the ``coherent`` its engine declares
@@ -974,7 +1024,8 @@ def _known_break(check, case_id):
     return [pytest.mark.xfail(strict=True, reason=reason)] if reason else []
 
 
-_MODE_CASES = [pytest.param(key, mode, id=f'{key}-{mode.name}')
+_MODE_CASES = [pytest.param(key, mode, id=f'{key}-{mode.name}',
+                            marks=_slow_run(key))
                for key in _KEYS for mode in ENGINES[key].load().spec.modes]
 
 
@@ -1014,7 +1065,8 @@ def test_every_mode_returns_its_declared_output(key, mode):
 
 @pytest.mark.parametrize('key,mode', [
     pytest.param(key, mode, id=f'{key}-{mode.name}',
-                 marks=_known_break('stamped_settings', f'{key}-{mode.name}'))
+                 marks=_known_break('stamped_settings', f'{key}-{mode.name}')
+                 + _slow_run(key))
     for key in _KEYS for mode in ENGINES[key].load().spec.modes])
 def test_every_mode_stamps_the_settings_run_settings_resolves(key, mode):
     """The record a result carries is the one ``run_settings`` resolves,
@@ -1060,7 +1112,7 @@ def test_every_result_a_run_returns_records_the_environment_it_read(key,
         assert part.data_sources == (_data_record(),), type(part).__name__
 
 
-@pytest.mark.parametrize('key', _KEYS)
+@pytest.mark.parametrize('key', _launching(_KEYS))
 def test_a_result_names_the_engine_and_the_source_it_ran(key):
     from uacpy.core.results import Field
     for part in _per_source_depth(_run(key)):
@@ -1070,7 +1122,7 @@ def test_a_result_names_the_engine_and_the_source_it_ran(key):
             np.testing.assert_array_equal(part.source_depths, [50.0])
 
 
-@pytest.mark.parametrize('key', _FIELD_DEFAULT_KEYS)
+@pytest.mark.parametrize('key', _launching(_FIELD_DEFAULT_KEYS))
 def test_a_two_depth_source_returns_one_field_over_the_single_depth_runs(key):
     """In a field mode a two-depth Source returns one Field whose leading
     ``source_depth`` axis holds, at each depth, the single-depth run at that
@@ -1104,7 +1156,7 @@ def test_a_two_depth_source_returns_one_field_over_the_single_depth_runs(key):
                                singles[0].data - singles[1].data) < tolerance
 
 
-@pytest.mark.parametrize('key', _FIELD_DEFAULT_KEYS)
+@pytest.mark.parametrize('key', _launching(_FIELD_DEFAULT_KEYS))
 def test_a_single_depth_weight_scales_the_unit_run(key):
     """``Source(weights=w)`` on one depth returns ``w`` times the unit
     field and records the depth and weight; a dB field has lost the phase a
@@ -1153,7 +1205,8 @@ def _mask_run(key):
 
 
 @pytest.mark.parametrize('key', [
-    pytest.param(key, marks=_known_break('requested_grid', key))
+    pytest.param(key, marks=_known_break('requested_grid', key)
+                 + _slow_run(key))
     for key in _FIELD_RESULT_KEYS])
 def test_a_field_keeps_the_requested_depth_and_range_axes(key):
     field, _ = _mask_run(key)
@@ -1161,7 +1214,7 @@ def test_a_field_keeps_the_requested_depth_and_range_axes(key):
     np.testing.assert_array_equal(field.coords['range'], _MASK_RANGES)
 
 
-@pytest.mark.parametrize('key', _FIELD_RESULT_KEYS)
+@pytest.mark.parametrize('key', _launching(_FIELD_RESULT_KEYS))
 def test_a_field_masks_the_cells_no_engine_can_fill(key):
     """The source is at range zero, and a point-source
     field is singular on its own axis, so the r = 0 column is NaN, with a
@@ -1171,7 +1224,9 @@ def test_a_field_masks_the_cells_no_engine_can_fill(key):
     field, messages = _mask_run(key)
     data = np.asarray(field.data)
     finite = np.isfinite(data).all(axis=tuple(range(2, data.ndim)))
-    assert np.isnan(data[:, 0, ...]).all()
+    assert np.isnan(data[:, 0, ...]).all(), (
+        f"{key}: the r = 0 column holds a value; _to_result should pass the "
+        f"field through models/_extract.mask_source_axis")
     assert any(re.search(r'r\s*<?=\s*0', m) for m in messages)
     assert finite[0, 1:].all()
     assert finite[1, 1:].all() or not finite[1, 1:].any(), finite[1]
@@ -1209,7 +1264,7 @@ def test_the_declared_engine_answers_what_the_built_engine_answers(key):
                        if _illegal_call(key, model, label) is not None}
 
 
-@pytest.mark.parametrize('key', _KEYS)
+@pytest.mark.parametrize('key', _launching(_KEYS))
 def test_an_engine_declaring_a_field_default_returns_a_depth_range_field(
         key):
     """``_FIELD_RESULT_KEYS`` holds the engines whose default run returns a
@@ -1220,7 +1275,7 @@ def test_an_engine_declaring_a_field_default_returns_a_depth_range_field(
         isinstance(field, Field) and {'depth', 'range'} <= set(field.coords))
 
 
-@pytest.mark.parametrize('key', _KEYS)
+@pytest.mark.parametrize('key', _launching(_KEYS))
 def test_an_unpinned_run_leaves_no_directory_behind(key, tmp_path):
     """``tempfile`` points at ``tmp_path`` here (``conftest``), where an
     unpinned run makes its scratch directory; the run removes it."""
@@ -1235,7 +1290,7 @@ def test_an_unpinned_run_leaves_no_directory_behind(key, tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.parametrize('key', _KEYS)
+@pytest.mark.parametrize('key', _launching(_KEYS))
 def test_a_pinned_run_that_keeps_its_files_leaves_the_deck(key, tmp_path):
     work = tmp_path / 'wd'
     model = _engine(key, work_dir=work, cleanup=False)
@@ -1248,7 +1303,7 @@ def test_a_pinned_run_that_keeps_its_files_leaves_the_deck(key, tmp_path):
     assert any(path.is_file() for path in work.rglob('*'))
 
 
-@pytest.mark.parametrize('key', _KEYS)
+@pytest.mark.parametrize('key', _launching(_KEYS))
 def test_a_failed_launch_releases_its_work_dir(key, tmp_path, launch_spy):
     """A launch that raises removes an unpinned scratch directory and
     releases a pinned one, so the next run may claim it."""
@@ -1265,7 +1320,7 @@ def test_a_failed_launch_releases_its_work_dir(key, tmp_path, launch_spy):
             pinned.run(env, src, rcv)
 
 
-@pytest.mark.parametrize('key', _KEYS)
+@pytest.mark.parametrize('key', _launching(_KEYS))
 def test_a_launch_past_its_timeout_is_killed_and_named(key, launch_spy):
     """Every engine's launch route hands the timeout on as
     ``ModelExecutionError(timed_out=True)``, after the launched process
@@ -1337,12 +1392,13 @@ def test_copy_carries_every_constructor_knob(key):
 
 @pytest.mark.parametrize('key', _KEYS)
 def test_copy_refuses_a_knob_the_model_does_not_have(key):
-    with pytest.raises(uacpy.ConfigurationError,
-                       match=r"copy: unknown override\(s\) \['n_beamz'\]"):
+    with pytest.raises(uacpy.ConfigurationError) as excinfo:
         _engine(key).copy(n_beamz=1)
+    assert excinfo.value.code == 'knob.unknown'
+    assert excinfo.value.parameter == 'n_beamz'
 
 
-@pytest.mark.parametrize('key', _KEYS)
+@pytest.mark.parametrize('key', _launching(_KEYS))
 def test_run_parallel_returns_what_a_direct_run_returns(key):
     from uacpy.parallel import Job, run_parallel
     model = _engine(key)
@@ -1466,7 +1522,7 @@ def test_every_constructor_refuses_a_timeout_no_launch_can_use(key, timeout):
                   'timeout': 0.5}).timeout == 0.5
 
 
-@pytest.mark.parametrize('key', _KEYS)
+@pytest.mark.parametrize('key', _launching(_KEYS))
 def test_a_timeout_of_none_launches_with_no_limit(key, launch_spy):
     """``timeout=None`` reaches every launch as ``communicate``'s own "no
     limit": the engine's launch route hands ``None`` to the subprocess."""

@@ -182,8 +182,8 @@ def land_polygons(resolution='50m', *, url=None, timeout=40.0, verbose=False):
                   f"delete that file and re-run `./install.sh --data "
                   f"coastline`, or pass basemap=False."
                   if cache_fault else
-                  f"Run `./install.sh --data coastline` to cache it offline, "
-                  f"or pass basemap=False.")
+                  "Run `./install.sh --data coastline` to cache it offline, "
+                  "or pass basemap=False.")
         _plot_warn(
             f"coastline backdrop unavailable ({type(exc).__name__}); the "
             f"map renders without land. {remedy}", FallbackWarning)

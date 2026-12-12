@@ -768,7 +768,7 @@ class OASS(_ScatteringPostProcessor):
         self._check_knobs()
         self.roughness_spectrum = str(roughness_spectrum).lower()
 
-        # Run modes, capability flags and collapse defaults come from the
+        # Run modes and capability flags come from the
         # class-level ``spec`` (applied by PropagationModel.__init__).
         # install.sh's ``POSSIBLE_OASES_BINS`` loop copies the raw executable;
         # its compatibility symlinks cover oasn/oasp/oasr/oast but none for oass.

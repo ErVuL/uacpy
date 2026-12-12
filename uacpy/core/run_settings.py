@@ -46,8 +46,8 @@ __all__ = [
 class RunMode(str, Enum):
     """What a run computes; a member equals its value string.
 
-    ``RunMode.COHERENT_TL == 'coherent_tl'``, so a mode read back from a file
-    compares equal. An engine runs the modes its ``supported_modes`` lists.
+    ``RunMode.COHERENT_TL == 'coherent_tl'``; a result read back from a file
+    holds the member. An engine runs the modes its ``supported_modes`` lists.
 
     Parameters
     ----------

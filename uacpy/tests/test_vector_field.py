@@ -3096,7 +3096,7 @@ def test_a_plane_wave_has_the_characteristic_impedance_along_its_direction():
 def test_the_plane_wave_check_is_one_on_every_axes():
     # abs(p) / norm(ρc·v) = √(e_p/e_k) = 1 for one plane wave, whatever
     # the axes: cylindrical, rotated or north, east, down (Fahy, Sound
-    # Intensity, §4.4, p.55).
+    # Intensity, §4.4).
     for declination in (0.0, 20.0, 75.0):
         vf = _plane_wave(declination)
         for axes in (vf, vf.to_sensor_axes(30.0),
@@ -3122,7 +3122,7 @@ def _spherical(frequency, depths, ranges, source_depth=40.0):
 
 
 def test_a_spherical_wave_gives_rho_c_j_k_r_over_one_plus_j_k_r():
-    # Garrett, Understanding Acoustics, §12.2.1, Eq. 12.13, p.581: the
+    # Garrett, Understanding Acoustics, §12.2.1, Eq. 12.13: the
     # specific impedance of the outgoing spherical wave, along R. At the
     # source's depth the radial axis is R. The stencil reads (kh)²/6 low.
     frequency = 25.0
@@ -3291,7 +3291,7 @@ def _spherical_traces(ranges=(100.0, 200.0), range_at=100.0):
     grid, and its traces at one cell for a 60-180 Hz chirp."""
     from uacpy.acoustic_signal import lfm_chirp
     vf = _spherical_band(TRACE_BAND, [40.0], list(ranges))
-    chirp = lfm_chirp(60.0, 180.0, 0.05, sample_rate=TRACE_FS)[1]
+    chirp = lfm_chirp(60.0, 180.0, 0.05, sample_rate=TRACE_FS)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         traces = vf.to_time_trace(sample_rate=TRACE_FS,
@@ -3326,7 +3326,7 @@ def _recording(t, pressure, radial, vertical):
 
 
 def test_the_impedance_of_traces_is_a_spherical_waves_in_the_chirps_band():
-    # Garrett, Understanding Acoustics, §12.2.1, Eq. 12.13, p.581; the
+    # Garrett, Understanding Acoustics, §12.2.1, Eq. 12.13; the
     # source waveform cancels in p/v. The 1/100 wavelength stencil reads
     # (kh)²/6 low, at 100 Hz of the order 1e-5; the pin allows 1e-2.
     _, traces = _spherical_traces()
@@ -3388,7 +3388,7 @@ def test_the_impedance_of_traces_is_the_ratio_of_their_spectra(
 def test_the_impedance_of_traces_keeps_every_other_axis():
     vf = _spherical_band(TRACE_BAND, [40.0, 60.0], [100.0, 200.0])
     from uacpy.acoustic_signal import lfm_chirp
-    chirp = lfm_chirp(60.0, 180.0, 0.05, sample_rate=TRACE_FS)[1]
+    chirp = lfm_chirp(60.0, 180.0, 0.05, sample_rate=TRACE_FS)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         traces = vf.synthesize_time_series(source_waveform=chirp,
@@ -3405,7 +3405,7 @@ def test_the_impedance_of_traces_keeps_every_other_axis():
 def test_the_impedance_of_a_gated_arrival_is_that_of_its_own_wave():
     # Two plane waves, 20° and 60° above the horizontal, 0.1 s apart, one
     # pulse: the radial ratio of one wave is ρc/cos θ (Fahy, Sound
-    # Intensity, §3.7.3, p.39); a record holding both is a mixture.
+    # Intensity, §3.7.3); a record holding both is a mixture.
     rho_c = 1000.0 * WATER * C
     t = np.arange(0.0, 0.4, 1.0 / TRACE_FS)
 
@@ -3492,7 +3492,7 @@ def test_the_energy_density_equals_the_formula_on_the_recorded_media():
     vf = _derived()
     density, speed = _media_at(vf)
     rho = 1000.0 * density
-    # Fahy, Sound Intensity, §4.6.2, Eq. 4.48, p.67.
+    # Fahy, Sound Intensity, §4.6.2, Eq. 4.48.
     wants = {'potential': (np.abs(vf.pressure.data) ** 2
                            / (4 * rho * speed ** 2)),
              'kinetic': rho * (np.abs(vf.radial.data) ** 2
@@ -3870,19 +3870,6 @@ def _oblique_plane_wave(amplitude=2.0, declination=20.0):
         pinned={'frequency': 100.0}, density=RHO / 1000.0, sound_speed=C)
 
 
-def _range_dependent():
-    """100 m of water whose speed rises from 1500 to 1520 m/s with range,
-    over a half-space of 1700 m/s and 1.5 g/cm³."""
-    ssp = SoundSpeedProfile(
-        depths=[0.0, 100.0],
-        sound_speed=[[1500.0, 1520.0], [1500.0, 1520.0]],
-        ranges=[0.0, 10000.0])
-    return uacpy.Environment(
-        bathymetry=100.0, ssp=ssp,
-        bottom=BoundaryProperties(acoustic_type='half-space',
-                                  sound_speed=1700.0, density=1.5))
-
-
 #: Each refusal: the call on the broadband velocity ``vf``, its code and
 #: parameter.
 _DIRECTION_REFUSALS = {
@@ -3933,7 +3920,7 @@ class TestLengthAndDirection:
     @pytest.mark.parametrize('ratio', [1.0, 1 / np.sqrt(2)])
     def test_orthogonal_plane_waves_turn_active_and_reactive_apart(
             self, ratio):
-        # Fahy, Sound Intensity, §4.6.1, p.64.
+        # Fahy, Sound Intensity, §4.6.1.
         xi = np.array([0.3, 1.0, 2.5, 3.6, 5.0])
         coords = {'range': np.arange(5.0)}
         pinned = {'depth': 10.0, 'frequency': 100.0}
@@ -4099,7 +4086,7 @@ _ENERGY_REFUSALS = {
 class TestEnergyDensity:
 
     def test_plane_wave_energy_splits_equally(self):
-        # Rossing (ed.), Springer Handbook of Acoustics, Eq. 3.277, p.78.
+        # Rossing (ed.), Springer Handbook of Acoustics, Eq. 3.277.
         vf = _oblique_plane_wave()
         potential = vf.energy_density(part='potential')
         kinetic = vf.energy_density(part='kinetic')
@@ -4112,7 +4099,7 @@ class TestEnergyDensity:
                                    C * total.data, rtol=1e-12)
 
     def test_interference_energy_and_flux_follow_reflection(self):
-        # Fahy, Sound Intensity, §4.6.2, p.69.
+        # Fahy, Sound Intensity, §4.6.2.
         a, r = 2.0, 0.5
         ranges = np.array([100.0, 101.3, 102.9, 104.4])
         p = a * (np.exp(-1j * K * ranges) + r * np.exp(1j * K * ranges))
@@ -4136,13 +4123,13 @@ class TestEnergyDensity:
             C * (1 - r ** 2) / (1 + r ** 2), rtol=1e-12)
 
     def test_active_and_reactive_squares_equal_energy_product(self):
-        # Fahy, Sound Intensity, p.179.
+        # Fahy, Sound Intensity, §8.4.2.
         vf = _broadband_velocity()
         rho = 1027.0
         for name in ('radial', 'vertical'):
             c = complex_intensity(vf.pressure.data, vf.parts[name].data)
             # The potential energy and the kinetic share of this component
-            # (Fahy, Sound Intensity, §4.6.2, Eq. 4.48, p.67).
+            # (Fahy, Sound Intensity, §4.6.2, Eq. 4.48).
             e_p = np.abs(vf.pressure.data) ** 2 / (4 * rho * C ** 2)
             e_k = rho * np.abs(vf.parts[name].data) ** 2 / 4
             np.testing.assert_allclose(c.real ** 2 + c.imag ** 2,
@@ -4151,7 +4138,7 @@ class TestEnergyDensity:
                 e_p, vf.energy_density(part='potential').data, rtol=1e-14)
 
     def test_reactive_divergence_is_twice_omega_energy_difference(self):
-        # Fahy, Sound Intensity, §4.6.2, Eq. 4.48, p.67-68.
+        # Fahy, Sound Intensity, §4.6.2, Eq. 4.48.
         env, f = _deep_water(), 100.0
         sensors = Receiver(depths=[10.0, 25.0, 40.0], ranges=[3.0, 6.0, 12.0])
         h = C / f / 100
@@ -4195,7 +4182,6 @@ class TestEnergyDensity:
         {}, {'depth': 50.0}, {'range': 10000.0},
         {'depth': 150.0, 'range': 0.0}, {'frequency': 200.0}])
     def test_each_cell_reads_its_own_medium(self, cut):
-        env = _range_dependent()
         coords = {'source_depth': np.array([10.0, 20.0]),
                   'depth': np.array([-1.0, 50.0, 150.0]),
                   'range': np.array([0.0, 10000.0]),

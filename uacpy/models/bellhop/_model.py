@@ -24,9 +24,10 @@ from uacpy.core.results import PhaseReference, Result
 from uacpy.core.run_settings import Notice, OutputSpec, RunMode
 from uacpy.core.source import Source
 from uacpy.io.bellhop_writer import (
-    CERVENY_DEFAULTS, altimetry_file_needed, bathymetry_file_needed,
-    write_bellhop_env_file,
+    CERVENY_BEAM_TYPES, CERVENY_DEFAULTS, altimetry_file_needed,
+    bathymetry_file_needed, write_bellhop_env_file,
 )
+from uacpy.io import oalib_writer
 from uacpy.io.oalib_writer import (
     reject_biological_edges_under_neighbour_interp,
 )
@@ -64,11 +65,10 @@ from uacpy.models.bellhop._output import (
 from uacpy.models._band import BAND_MODES
 from uacpy.models._budget import work_dir_is_memory_backed
 from uacpy.models.bellhop._plan import (
-    band_origin, beam_type_run_mode_notice, carrier_frequency,
-    carrier_source, deck_receiver, gaussian_beam_band_notice,
+    band_origin, beam_type_run_mode_notice, carrier_source, deck_receiver, gaussian_beam_band_notice,
     geometry_notices, launch_source,
     line_source_sgb_notice, pad_receiver_ranges, pulse_samples,
-    resolve_cerveny_knobs, resolve_interp_ssp, resolve_ray_box,
+    resolve_cerveny_knobs, resolve_fc, resolve_interp_ssp, resolve_ray_box,
     resolve_ray_step, ray_step_origin, ray_storage_remedy,
 )
 from uacpy.models.bellhop._settings import BellhopSettings
@@ -106,10 +106,10 @@ class Bellhop(PropagationModel):
         installed of cuda, cxx, fortran.
     dimension : {'2D', '3D'}, optional
         Propagation geometry; ``'3D'`` is refused. Default is ``'2D'``.
-    beam_type : {'G', 'g', 'B', 'R', 'C', 'S'}, optional
-        Geometric hat (``G`` Cartesian, ``g`` ray-centred), geometric Gaussian
-        ``B``, Cerveny ``R`` / ``C``, simple Gaussian ``S``. Default is
-        ``'G'``.
+    beam_type : {'hat', 'hat_raycentered', 'gaussian', 'simple_gaussian', 'cerveny', 'cerveny_raycentered'}, optional
+        Geometric hat beams (Cartesian or ray-centred), geometric Gaussian,
+        simple Gaussian, or Cerveny Gaussian (Cartesian or ray-centred).
+        Default is ``'hat'``.
     n_beams : int, optional
         Beams in the fan, at least 0; 0 lets BELLHOP choose. Default is 0.
     single_beam : int, optional
@@ -127,12 +127,12 @@ class Bellhop(PropagationModel):
     r_box : float, optional
         Range past which a ray is dropped, m. Default is None: 1.2 x
         the farthest receiver range, 10 km at range 0.
-    carrier_frequency : float, optional
+    fc : float, optional
         Frequency a ``BROADBAND`` / ``TIME_SERIES`` band is traced at, Hz,
         positive. Default is None: the band's centre, or the one frequency.
-    grid_type : {'R', 'I'}, optional
+    grid_type : {'rectilinear', 'irregular'}, optional
         Receivers rectilinear, or paired depth by range after BELLHOP sorts each
-        list. Default is ``'R'``.
+        list. Default is ``'rectilinear'``.
     interp_ssp : {'linear', 'n2linear', 'pchip', 'spline', 'quad'}, optional
         Sound-speed interpolation. Default is None: ``'quad'`` over a
         range-dependent profile, ``'linear'`` otherwise.
@@ -156,9 +156,9 @@ class Bellhop(PropagationModel):
         Cerveny image count, at least 0. Default is None: 1.
     ib_win : int, optional
         Cerveny beam-windowing parameter, at least 0. Default is None: 5.
-    component : {'P', 'V', 'H'}, optional
-        Cerveny ray-centred component; only ``'P'``, pressure, returns a field.
-        Default is ``'P'``.
+    component : {'pressure', 'vertical', 'horizontal'}, optional
+        Cerveny ray-centred component; only ``'pressure'`` returns a field.
+        Default is ``'pressure'``.
     beam_shift : bool, optional
         Apply the beam displacement on boundary reflections. Default is False.
     auto_bounce : bool, optional
@@ -184,17 +184,19 @@ class Bellhop(PropagationModel):
     ------
     ConfigurationError
         A knob out of range: ``value.not_a_number``, ``knob.not_finite``,
-        ``knob.not_positive``, ``knob.not_a_whole_count``, ``knob.not_boolean``.
-        Without a code: an unknown ``backend``, beam letter (``'b'`` included)
-        or ``grid_type``, a fan not ascending, a ray box not positive,
-        ``single_beam`` past ``n_beams``; at run, a Cerveny beam on
+        ``knob.not_positive``, ``knob.not_a_whole_count``, ``knob.not_boolean``;
+        ``choice.unknown``: an ``interp_ssp``, ``beam_type``, ``grid_type``
+        or ``component`` outside its set, and ``interp_ssp='analytic'``, the
+        Munk curve hard-coded in ``misc/munk.f90``.
+        Without a code: an unknown ``backend``, a fan not ascending, a ray box
+        not positive, ``single_beam`` past ``n_beams``; at run, a Cerveny beam on
         ``INCOHERENT_TL`` / ``SEMICOHERENT_TL``, a mode or receiver grid the beam
         type cannot run, unequal paired lists, a source on or outside a boundary
-        at range 0, a beam pattern narrower than the fan,
-        ``interp_ssp='analytic'``.
+        at range 0, a beam pattern narrower than the fan.
     UnsupportedFeatureError
-        ``feature.unsupported``: ``dimension='3D'``, ``component`` ``'V'`` or
-        ``'H'`` on ``'R'``, a ``'precalc'`` surface or bottom.
+        ``feature.unsupported``: ``dimension='3D'``, ``component``
+        ``'vertical'`` or ``'horizontal'`` on ``'cerveny_raycentered'``, a
+        ``'precalc'`` surface or bottom.
     ExecutableNotFoundError
         ``executable.not_found``: a binary, or the ``backend`` asked for,
         missing.
@@ -210,8 +212,8 @@ class Bellhop(PropagationModel):
         range 0; an SSP short of the receivers.
     ValidityWarning
         A ray box short of the seafloor or a receiver; a first range at 0;
-        ``'S'`` eigenrays, or a Fortran line source on ``'S'``; a ``'B'`` band
-        past half ``fc``.
+        ``'simple_gaussian'`` eigenrays, or a Fortran line source on
+        ``'simple_gaussian'``; a ``'gaussian'`` band past half ``fc``.
     NumericsWarning
         A receiver outside the fan; a large eigenray file; an unfilled first
         range; a band on one BOUNCE table or with absorption off its law; a
@@ -224,6 +226,12 @@ class Bellhop(PropagationModel):
     uacpy.PropagationModel.run : The run protocol and the refusals every engine shares.
     Bounce : The reflection table of a layered seabed.
     Kraken : Normal modes, at low frequency.
+
+    Notes
+    -----
+    ``single_beam`` keeps the width the beam has in the full fan, which
+    ``n_beams=1`` does not. The ``v_z`` of a Bellhop field is unreliable:
+    take it from Kraken, Scooter or OASP.
 
     Examples
     --------
@@ -393,13 +401,13 @@ class Bellhop(PropagationModel):
         z_box: Optional[float] = None,
         r_box: Optional[float] = None,
         # The frequency a band's rays are traced at
-        carrier_frequency: Optional[float] = None,
+        fc: Optional[float] = None,
         # Receiver grid and environment interpolation
         grid_type: str = BELLHOP_GRID_TYPE,
         interp_ssp: Optional[str] = None,
         interp_bathymetry: Optional[str] = None,
         interp_altimetry: Optional[str] = None,
-        # Cerveny beam shape (written only for beam_type 'C' / 'R')
+        # Cerveny beam shape (written only for the two Cerveny beam types)
         beam_width_type: Optional[str] = None,
         beam_curvature: Optional[str] = None,
         eps_multiplier: Optional[float] = None,
@@ -421,7 +429,7 @@ class Bellhop(PropagationModel):
         """
         super().__init__(**_host_options(locals()))
 
-        # Run modes, capability flags and collapse defaults come from the
+        # Run modes and capability flags come from the
         # class-level ``spec`` (applied by PropagationModel.__init__); the
         # range-dependent-SSP capability is read off ``interp_ssp``
         # (:attr:`_features`).
@@ -432,7 +440,7 @@ class Bellhop(PropagationModel):
         self.ray_step = ray_step
         self.z_box = z_box
         self.r_box = r_box
-        self.carrier_frequency = carrier_frequency
+        self.fc = fc
         self.grid_type = grid_type
         self.interp_ssp = interp_ssp
         self.interp_bathymetry = interp_bathymetry
@@ -600,8 +608,7 @@ class Bellhop(PropagationModel):
             )
         boolean_knob('Bellhop: beam_shift', self.beam_shift)
         boolean_knob('Bellhop: auto_bounce', self.auto_bounce, optional=True)
-        positive_finite('Bellhop: carrier_frequency (Hz)',
-                        self.carrier_frequency, optional=True)
+        positive_finite('Bellhop: fc (Hz)', self.fc, optional=True)
         if (getattr(self, '_exe', None) is not None
                 and self.executable is None and self.backend is not None
                 and self.backend != self._resolved_backend):
@@ -614,7 +621,7 @@ class Bellhop(PropagationModel):
             n_beams=self.n_beams, grid_type=self.grid_type,
             launch_angles_deg=self.launch_angles_deg,
             ray_step=self.ray_step, z_box=self.z_box, r_box=self.r_box,
-            single_beam=self.single_beam)
+            single_beam=self.single_beam, interp_ssp=self.interp_ssp)
 
     def _validate_engine(self, env, source, receiver, run_mode, *,
                          request=None) -> None:
@@ -622,7 +629,8 @@ class Bellhop(PropagationModel):
         the deck would carry, a beam type whose
         influence routine cannot run the mode or index the receiver grid,
         an irregular grid of unequal depth and range lists, a source beam
-        pattern narrower than the launch fan.
+        pattern narrower than the launch fan, an attenuation past the
+        Acoustics-Toolbox ceiling (the deck writers' own refusal).
         Checked before the backend is chosen, so all three backends refuse
         alike: the ports implemented branches the Fortran lacks, which
         otherwise makes the answer depend on which binaries install.sh
@@ -639,6 +647,7 @@ class Bellhop(PropagationModel):
         if source.beam_pattern is not None:
             check_beam_pattern_spans_the_fan(source.beam_pattern,
                                              launch_angles_deg=self.launch_angles_deg)
+        oalib_writer._refuse_attenuation_past_at_ceiling(env, self.model_name)
 
     # ── stage 3: the settings of the deck ──────────────────────────────
 
@@ -654,8 +663,7 @@ class Bellhop(PropagationModel):
         band = band_origin(mode, source)
         n_pulse = pulse_samples(mode, kw)
         run_type = _RUN_MODE_TO_INFLUENCE_LETTER[mode]
-        fc, fc_origin = carrier_frequency(source, mode,
-                                          carrier=self.carrier_frequency)
+        fc, fc_origin = resolve_fc(source, mode, carrier=self.fc)
         z_box, z_box_origin, r_box, r_box_origin = resolve_ray_box(
             env, receiver, z_box=self.z_box, r_box=self.r_box)
         step = resolve_ray_step(env, ray_step=self.ray_step, r_box=r_box,
@@ -701,15 +709,15 @@ class Bellhop(PropagationModel):
             self._boundary_interpolation(env, request, route,
                                          given_env=given_env))
         notices.extend(unused)
-        if (self.carrier_frequency is not None and mode not in BAND_MODES
-                and float(self.carrier_frequency) != fc):
+        if (self.fc is not None and mode not in BAND_MODES
+                and float(self.fc) != fc):
             # A single-frequency mode traces the source frequency; the knob
             # names the frequency a band is traced at.
             notices.append(Notice(
-                "carrier_frequency not used",
-                f"{self.model_name}: carrier_frequency="
-                f"{self.carrier_frequency!r} is not used: a {mode.name} run "
-                f"traces the source frequency, {fc:g} Hz.", FallbackWarning))
+                "fc not used",
+                f"{self.model_name}: fc={self.fc!r} is not used: a "
+                f"{mode.name} run traces the source frequency, {fc:g} Hz.",
+                FallbackWarning))
         cerveny = resolve_cerveny_knobs(
             beam_type=self.beam_type, beam_width_type=self.beam_width_type,
             beam_curvature=self.beam_curvature,
@@ -873,7 +881,7 @@ class Bellhop(PropagationModel):
             # (ReadEnvironmentBell.f90:195-216); the constructor states it
             # is ignored elsewhere (check_component).
             component=(self.component
-                       if self.beam_type.upper() in ('C', 'R') else None),
+                       if self.beam_type in CERVENY_BEAM_TYPES else None),
             beam_shift=self.beam_shift,
             interp_ssp=engine.interp_ssp,
             interp_bathymetry=_resolved(engine.interp_bathymetry,
@@ -1109,6 +1117,12 @@ class Bellhop(PropagationModel):
         ValidityWarning
             A ``c_low`` above the water speed at the seafloor, so the table starts
             above 0 degrees grazing.
+
+        Notes
+        -----
+        It has no preview: ``run_settings`` and ``validate_inputs`` take none of
+        ``c_low``, ``c_high``, ``rmax``, so ``result.run_settings.engine.bounce``
+        states BOUNCE's settings only after the run.
         """
         call = self._check_call(
             env, source, receiver, run_mode,

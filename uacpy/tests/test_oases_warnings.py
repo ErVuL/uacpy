@@ -95,9 +95,9 @@ class TestOASTWarnings:
                 rcv)
         said = [str(w.message) for w in rec
                 if 'native FFT range grid' in str(w.message)]
-        # The one-wavelength threshold is labelled as uacpy's guidance; the
-        # measured errors live in
-        # reference/models/oases.md §Gotchas "OAST interpolates in dB".
+        # The one-wavelength threshold is labelled as uacpy's guidance, with
+        # no measured error in the message
+        # (reference/models/oases.md §Pitfalls "OAST interpolates in dB").
         assert "uacpy's guidance" in said[0] and 'p90' not in said[0]
 
 

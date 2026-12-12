@@ -487,7 +487,7 @@ class TestTheRunModeIsOneOfTheRunModes:
         from uacpy.core.run_settings import RunMode
         for mode in RunMode:
             assert _field(run_mode=mode).run_mode is mode
-            assert _field(run_mode=mode.value).run_mode == mode
+            assert _field(run_mode=mode.value).run_mode is mode
         values = [m.value for m in RunMode]
         with pytest.raises(ConfigurationError,
                            match="run_mode='Coherent_TL'") as excinfo:

@@ -40,11 +40,15 @@ from uacpy.core.exceptions import (
     MissingFileError, UnsupportedFeatureError,
 )
 from uacpy.core.units import km_to_m
-from uacpy.io.bellhop_writer import BELLHOP_SSP_GUARD_RANGE_FACTOR
+from uacpy.io.bellhop_writer import (
+    BELLHOP_SSP_GUARD_RANGE_FACTOR, CERVENY_BEAM_TYPES,
+)
 from uacpy.core.deck_limits import AT_DB_PER_NEPER, AT_LAST_SSP_POINT_EPS
 from uacpy.io.at_codes import (
-    BELLHOP_RUN_TYPES, BOUNDARY_TYPES_BY_CODE, GEOMETRY_INTERP_BY_CODE,
-    SSP_INTERP_BY_CODE, AttenuationUnits,
+    BELLHOP_BEAM_TYPE_BY_CODE, BELLHOP_COMPONENT_BY_CODE,
+    BELLHOP_GRID_TYPE_BY_CODE, BELLHOP_RUN_TYPES, BOUNDARY_TYPES_BY_CODE,
+    GEOMETRY_INTERP_BY_CODE, SPARC_OUTPUT_MODE_BY_CODE, SSP_INTERP_BY_CODE,
+    AttenuationUnits,
 )
 from uacpy.io._fortran_records import (
     PARSE_ERRORS, _read_vector_values, expand_repeat_counts, fortran_float,
@@ -540,11 +544,6 @@ def _sibling_flp(flp: Path):
     return opt[0], opt[3] == '*', None, km_to_m(ranges_km)
 
 
-#: SPARC's output modes, TopOpt(5): snapshot, vertical array, horizontal
-#: array (``Scooter/sparc.f90:281-302``).
-_SPARC_OUTPUT_MODES = ('S', 'D', 'R')
-
-
 def _next_record_is_quoted(fid) -> bool:
     """Whether the next non-blank record opens with a quoted literal; the
     file position is left where it was."""
@@ -562,7 +561,8 @@ def _sparc_tail(fid, path,
     pulse code, ``fMin fMax``, the receiver ranges (km), the output times
     and ``tStart tMult alpha beta V``. Returns the receiver ranges (m) and
     the rest under the keywords
-    :func:`~uacpy.io.oalib_writer.write_sparc_env_file` takes.
+    :func:`~uacpy.io.oalib_writer.write_sparc_env_file` takes, the
+    ``TopOpt(5)`` letter ``output_mode`` as its word.
 
     That writer states the output times as ``0 .. time_max`` evenly
     spaced, so a deck outside that form cannot be written back and raises
@@ -590,7 +590,7 @@ def _sparc_tail(fid, path,
             alternatives=["output times from 0, evenly spaced"],
             alternatives_label='decks')
     return km_to_m(ranges_km), dict(
-        output_mode=output_mode, pulse_type=pulse,
+        output_mode=SPARC_OUTPUT_MODE_BY_CODE[output_mode], pulse_type=pulse,
         freq_min=float(freq_min), freq_max=float(freq_max),
         n_time_samples=int(n),
         time_max=float(times[-1]) if n > 1 else 0.0,
@@ -625,7 +625,9 @@ def _kraken_tail(fid, path, topopt: str) -> Dict[str, Any]:
         'receiver_depths': np.sort(_vector(fid, 'receiver depths', path)),
         'receiver_ranges': None,
     }
-    if (topopt[4] in _SPARC_OUTPUT_MODES
+    # SPARC's TopOpt(5): snapshot, vertical array, horizontal array
+    # (Scooter/sparc.f90:281-302).
+    if (topopt[4] in SPARC_OUTPUT_MODE_BY_CODE
             and _next_record_is_quoted(fid)):
         tail['receiver_ranges'], sparc_options = _sparc_tail(
             fid, path, topopt[4])
@@ -712,10 +714,22 @@ def _bellhop_tail(fid, path, topopt: str) -> Dict[str, Any]:
         fid, 3, 'STEP ZBOX RBOX', path)
     # ReadRunType keeps RunType(2) only when it is one of C R S b B g and
     # sets 'G' otherwise (ReadEnvironmentBell.f90:380-395).
-    beam = run[1] if run[1] in ('C', 'R', 'S', 'b', 'B', 'g') else 'G'
+    letter = run[1] if run[1] in ('C', 'R', 'S', 'b', 'B', 'g') else 'G'
+    if letter == 'b':
+        raise UnsupportedFeatureError(
+            'read_env', f"{path}: RunType(2) 'b', geometric Gaussian beams "
+            f"in ray-centred coordinates, which PickEpsilon stops on "
+            f"(Bellhop/bellhop.f90:403); no beam_type word writes it",
+            alternatives=[repr(word) for word
+                          in BELLHOP_BEAM_TYPE_BY_CODE.values()],
+            alternatives_label='beam_type values')
+    beam = BELLHOP_BEAM_TYPE_BY_CODE[letter]
     options = dict(
         run_type=run[0], beam_type=beam, source_type=run[3],
-        grid_type=run[4], source_beam_pattern=run[2] == '*',
+        # ReadRunType reads every RunType(5) but 'I' as 'R'
+        # (ReadEnvironmentBell.f90:408-419).
+        grid_type=BELLHOP_GRID_TYPE_BY_CODE.get(run[4], 'rectilinear'),
+        source_beam_pattern=run[2] == '*',
         beam_shift=run[6] == 'S', n_beams=n_beams,
         launch_angles_deg=(float(angles[0]), float(angles[-1])), ray_step=float(step),
         z_box=float(z_box), r_box=float(km_to_m(r_box_km)))
@@ -724,7 +738,7 @@ def _bellhop_tail(fid, path, topopt: str) -> Dict[str, Any]:
     # ReadEnvironmentBell.f90:192-221 reads the two Cerveny records for a
     # 'C'/'R' beam unless the run is a ray trace; uacpy's writer emits them
     # for a ray trace too, so there they are read when present.
-    if beam in ('C', 'R') and (run[0] != 'R' or _skip_blank(fid)):
+    if beam in CERVENY_BEAM_TYPES and (run[0] != 'R' or _skip_blank(fid)):
         shape, shape_values = _option_and_values(
             _record(fid, 'beam shape', path), 2)
         eps, r_loop_km = shape_values[:2]
@@ -735,8 +749,11 @@ def _bellhop_tail(fid, path, topopt: str) -> Dict[str, Any]:
             eps_multiplier=eps, r_loop=float(km_to_m(r_loop_km)),
             n_image=int(fortran_float(tokens[0])),
             ib_win=int(fortran_float(tokens[1])),
-            component=(strip_fortran_quotes(tokens[2])
-                       if len(tokens) > 2 else 'P'))
+            # InfluenceCervenyRayCen reads any letter but 'V' and 'H' as
+            # pressure (influence.f90:120-130).
+            component=BELLHOP_COMPONENT_BY_CODE.get(
+                strip_fortran_quotes(tokens[2]) if len(tokens) > 2 else 'P',
+                'pressure'))
     tail['options'] = options
     tail['run'] = run
     return tail
@@ -796,15 +813,16 @@ def read_env(
     Raises
     ------
     MissingFileError
-        No file at ``filepath`` (a ``ConfigurationError``).
+        ``file.missing``: no file at ``filepath`` (a ``ConfigurationError``).
     FileFormatError
         A truncated or malformed deck, naming the file and record.
     UnsupportedFeatureError
-        What an Environment cannot hold: Np/m or dB/m attenuation, an analytic
-        or hexahedral SSP, BELLHOP3D, a gradient sediment, a depth-varying water
-        density, a water attenuation column under a volume law, a long-format
-        ``.ati`` under ``'A'``, a BOUNCE deck, a multi-profile KRAKEN deck, a
-        SPARC tail or Bellhop fan no writer reproduces, an unknown code.
+        ``feature.unsupported``: what an Environment cannot hold: Np/m or dB/m
+        attenuation, an analytic or hexahedral SSP, BELLHOP3D, a gradient
+        sediment, a depth-varying water density, a water attenuation column
+        under a volume law, a long-format ``.ati`` under ``'A'``, a BOUNCE deck,
+        a multi-profile KRAKEN deck, a SPARC tail or Bellhop fan no writer
+        reproduces, a Bellhop ``'b'`` beam letter, an unknown code.
     ConfigurationError
         Without a code: ``model`` not ``'kraken'``, ``'bellhop'`` or None; values
         a carrier refuses (a receiver above the surface, a water density in kg/m³).

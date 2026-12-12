@@ -5,33 +5,6 @@ from five swappable submodels, a ship's radiated and monopole source levels
 after ISO 17208, a mean merchant-ship spectrum, and marine-mammal
 frequency weighting.
 
-## Example
-
-The ambient spectrum at 15 kn of wind in shallow water with heavy shipping,
-its band level over 500-2000 Hz, and the source level of one ship measured
-at 300 m.
-
-```python
-import numpy as np
-from uacpy.noise import (WenzNoise, monopole_source_level,
-                         nominal_source_depth, radiated_noise_level,
-                         ship_source_level_wales_heitmeyer)
-
-noise = WenzNoise(np.geomspace(10.0, 100e3, 200), wind_speed_kn=15.0,
-                  shipping_level='high', water_depth='shallow')
-print('band 500-2000 Hz', round(noise.band_level(500.0, 2000.0), 1),
-      'dB re 1 uPa^2')
-noise.plot()
-
-# A 120 dB decidecade reading at 1 kHz, 300 m away, 8 m draught.
-rnl = radiated_noise_level(120.0, 300.0)
-sl = monopole_source_level(rnl, 1000.0, nominal_source_depth(8.0))
-print('RNL', round(float(rnl), 1), 'SL', round(float(sl), 1),
-      'dB re 1 uPa^2 m^2')
-print('fleet mean', round(float(ship_source_level_wales_heitmeyer(1000.0)), 1),
-      'dB re 1 uPa^2 m^2/Hz')
-```
-
 ## Theory
 
 The components are independent, so their powers add:
@@ -72,58 +45,41 @@ $$
 [1] D. A. Abraham, *Underwater Acoustic Signal Processing*, 2019.
 [2] M. A. Ainslie, *Principles of Sonar Performance Modelling*, 2010.
 
-## Gotchas
-
-- **Spectral, not band, levels.** Every `WenzNoise` spectrum is per hertz;
-  differencing it against a band source level is a $10\log_{10} w$ error,
-  20 dB over a 100 Hz band (`uacpy.sonar.noise_background` states the
-  rule). `band_level` re-evaluates the submodels at 100 points per decade
-  inside the band, so it does not depend on the spectrum's grid and keeps
-  the slope the flat $\text{NL} + 10\log_{10} w$ shortcut drops.
-- **A calm sea is silent.** `wind_speed_kn=0` gives $-\infty$ dB of wind
-  noise. The DRDC report returns 0 dB at $u = 0$, a 1 µPa²/Hz floor in an
-  incoherent sum, so expect that one mismatch when diffing against it. The
-  Coates wind has no term that vanishes with the wind and would give about
-  44 dB at 1 kHz; it is silenced the same way.
-- **Knots, matched names.** The wind is in knots at 10 m, the unit of the
-  fit (DRDC eq. 8) and of `chapman_harris_surface`; a m/s reading converts
-  with `uacpy.units.mps_to_knots`. `water_depth` is matched exactly:
-  `'Shallow'` is refused rather than read as `'deep'`, which at 50 Hz
-  stands 3.0 dB from the shallow spectrum asked for.
-- **A knob no submodel reads warns.** Neither Coates form has a depth term,
-  so `water_depth='shallow'` with both Coates submodels changes nothing and
-  raises a `FallbackWarning`; with the Coates wind alone the default Wenz
-  shipping still reads the depth, and nothing warns. A callable is
-  credited with reading every knob, as its signature cannot show it.
-- **Where the report and its code differ, the equations win.** DRDC's
-  Annex A listing computes turbulence as $108.5 - 32.5\log_{10} f$,
-  1.5-2.9 dB above §2.1 over 1-100 Hz; uacpy follows §2.1, the $-10$
-  dB/octave within the $-8$ to $-10$ dB/octave Wenz, Urick and Nichols &
-  Bradley cite. The rain cubic of eq. 21 takes kHz, as its coefficients and
-  the listing do, and holds to about 7 kHz, melded above.
-- **Registrations are process-wide.** `register_noise_model` changes every
-  `WenzNoise` of the process and refuses a shipped name, which would change
-  the defaults; a `WenzNoise` with a callable submodel cannot be saved by
-  `to_dict`, which records names.
-- **The fleet mean is not a ship.** It has no speed or length term; one
-  ship's spectrum moves with its speed (the *Overseas Harriette* of Fig.
-  8.16), and the mean of Scrimger and Heitmeyer (1991), 50 ships off Genoa
-  at 7.2 m/s, lies 6-12 dB above it, a difference Ainslie attributes in
-  part to the propagation loss each subtracted [2, §8.3.1.3]. A decidecade
-  band level is about the level at the centre plus
-  $10\log_{10}(\text{bandwidth})$; `uacpy.acoustics.band_level`
-  integrates it. Below 30 Hz eq. 8.195 is unmeasured, above 15 kHz the
-  extrapolation has nothing to agree with: both are evaluated, with a
-  `ValidityWarning`.
-- **Lloyd's mirror.** $\Delta L \to -3.01$ dB at high frequency, source and
-  image adding incoherently, and grows large and positive at low frequency,
-  where the surface dipole suppresses radiation.
-- **Weighting a spectrum.** `weighted_level` takes a level density and
-  sums bins reaching to the midpoints of their neighbours, an end bin as far
-  outward as inward: the sum `band_levels` and SEL make, which does not
-  scale with the number of bins. The frequencies may come in any order but
-  not repeat; a DC bin, `welch`'s first, carries no weight. A level per
-  frequency, not per hertz, takes `apply_weighting`.
+## API
 
 ```{api-page}
 ```
+
+## Example
+
+The ambient spectrum at 15 kn of wind in shallow water with heavy shipping,
+its band level over 500-2000 Hz, and the source level of one ship measured
+at 300 m.
+
+```python
+import numpy as np
+from uacpy.noise import (WenzNoise, monopole_source_level,
+                         nominal_source_depth, radiated_noise_level,
+                         ship_source_level_wales_heitmeyer)
+
+noise = WenzNoise(np.geomspace(10.0, 100e3, 200), wind_speed_kn=15.0,
+                  shipping_level='high', water_depth='shallow')
+print('band 500-2000 Hz', round(noise.band_level(500.0, 2000.0), 1),
+      'dB re 1 uPa^2')
+noise.plot()
+
+# A 120 dB decidecade reading at 1 kHz, 300 m away, 8 m draught.
+rnl = radiated_noise_level(120.0, 300.0)
+sl = monopole_source_level(rnl, 1000.0, nominal_source_depth(8.0))
+print('RNL', round(float(rnl), 1), 'SL', round(float(sl), 1),
+      'dB re 1 uPa^2 m^2')
+print('fleet mean', round(float(ship_source_level_wales_heitmeyer(1000.0)), 1),
+      'dB re 1 uPa^2 m^2/Hz')
+```
+
+## Pitfalls
+
+- **Spectral, not band, levels.** Every `WenzNoise` spectrum and the
+  fleet-mean ship level are per hertz. Against a band level they are off by
+  $10\log_{10} w$ for a band of $w$ Hz, 20 dB for 100 Hz: integrate them
+  first, with `band_level` or `uacpy.acoustics.band_level`.

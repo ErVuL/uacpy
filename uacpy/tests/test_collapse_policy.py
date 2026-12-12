@@ -1,5 +1,5 @@
-"""Tests for the collapse policy: per-key validation, per-model defaults via
-``_set_collapse_defaults``, and the two orthogonal bottom axes
+"""Tests for the collapse policy: per-key validation, the user's overrides
+of the package defaults, and the two orthogonal bottom axes
 ``bottom_range`` (which column) / ``bottom_layers`` (how the layer stack
 flattens).
 
@@ -29,29 +29,22 @@ from uacpy.models._projection import (
 
 
 # ---------------------------------------------------------------------
-# Per-model defaults
+# The defaults and the user's overrides
 # ---------------------------------------------------------------------
 
-# Each engine's collapse defaults (``spec.collapse``) and the policy a default
-# instance resolves from them are held to the saved engine records
-# (``tests/data/engine_specs.json``, ``test_capability_flags.py``).
+# The policy a default instance of each engine resolves is held to the saved
+# engine records (``tests/data/engine_specs.json``,
+# ``test_capability_flags.py``).
 
 def test_every_model_reduces_a_seabed_to_its_median_column():
-    """One rule for the seabed column: the global default is 'median' and
-    no model overrides it, so one environment reduces to the same seabed
-    whichever engine runs it."""
-    from uacpy.models._registry import engine_classes
+    """One rule for the seabed column: the package default is 'median', so
+    one environment reduces to the same seabed whichever engine runs it."""
     assert DEFAULT_COLLAPSE['bottom_range'] == 'median'
-    overriding = sorted(cls.__name__ for cls in engine_classes().values()
-                        if 'bottom_range' in cls.spec.collapse)
-    assert not overriding, (
-        f"{overriding} override collapse['bottom_range']; the seabed column "
-        f"is one rule for every engine")
 
 
 @pytest.mark.requires_binary  # constructs a concrete model
-def test_user_collapse_overrides_per_model_defaults():
-    """User ``collapse={...}`` always wins over model defaults."""
+def test_user_collapse_overrides_the_package_default():
+    """User ``collapse={...}`` wins over the package default."""
     from uacpy.models import Bounce
     bn = Bounce(verbose=False, collapse={'bottom_range': 'r0'})
     assert bn._collapse['bottom_range'] == 'r0'  # not the global 'median'

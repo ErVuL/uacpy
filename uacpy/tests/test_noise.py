@@ -13,7 +13,7 @@ about them:
   because every comparison against NaN is False. The worst of them was
   ``WenzNoise(wind_speed_kn=nan)``: the NaN failed the wind model's
   ``blend > 0`` test, the wind component landed on the documented -inf
-  switched-off sentinel, and ``.total`` came back all-finite and up to 63 dB
+  switched-off sentinel, and ``.total_dB`` came back all-finite and up to 63 dB
   below the true level with no warning. Each guard is now written as the
   negation of the admissible condition, with its legitimate zero pinned
   beside it.
@@ -79,7 +79,7 @@ def test_compute_windnoise_takes_the_wind_speed_by_its_unit_name(freqs):
         wind_noise_level(freqs, u=10.0)
     np.testing.assert_array_equal(
         wind_noise_level(freqs, wind_speed_kn=10.0),
-        WenzNoise(freqs, wind_speed_kn=10.0, wind_model='merklinger').wind)
+        WenzNoise(freqs, wind_speed_kn=10.0, wind_model='merklinger').wind_dB)
 
 
 def test_compute_windnoise_increases_with_wind(freqs):
@@ -124,7 +124,7 @@ def test_wenznoise_high_freq_only_no_rain_meld_crash():
     """Rain melding only fires when both <7kHz and >7kHz frequencies exist."""
     freq_max = np.logspace(4.0, 5.0, 30)  # all > 7 kHz
     wenz = WenzNoise(freq_max, wind_speed_kn=10, rain_rate='moderate')
-    assert np.all(np.isfinite(wenz.rain))
+    assert np.all(np.isfinite(wenz.rain_dB))
 
 
 # ─── WenzNoise — invariants ─────────────────────────────────────────────────
@@ -132,17 +132,19 @@ def test_wenznoise_high_freq_only_no_rain_meld_crash():
 
 def test_wenznoise_default_attributes(freqs):
     """Inactive bands are carried as ``-inf`` in each component array;
-    ``.total`` stays finite as long as at least one source is active
+    ``.total_dB`` stays finite as long as at least one source is active
     at every frequency."""
     wenz = WenzNoise(freqs, wind_speed_kn=10)
-    for attr in ('total', 'shipping', 'wind', 'rain', 'thermal', 'turbulence'):
+    for attr in ('total_dB', 'shipping_dB', 'wind_dB', 'rain_dB',
+                 'thermal_dB', 'turbulence_dB'):
         v = getattr(wenz, attr)
         assert v.shape == freqs.shape
     # The total is the incoherent sum — must be finite when any of the
     # five components is active at each frequency (it is, for these inputs).
-    assert np.all(np.isfinite(wenz.total))
+    assert np.all(np.isfinite(wenz.total_dB))
     # Components are allowed to be -inf when inactive but never NaN.
-    for attr in ('shipping', 'wind', 'rain', 'thermal', 'turbulence'):
+    for attr in ('shipping_dB', 'wind_dB', 'rain_dB', 'thermal_dB',
+                 'turbulence_dB'):
         v = getattr(wenz, attr)
         assert not np.any(np.isnan(v)), f"{attr} contains NaN"
 
@@ -160,39 +162,39 @@ def test_wenznoise_constructor_defaults():
     default = WenzNoise(f, wind_speed_kn=10)
     explicit = WenzNoise(f, wind_speed_kn=10, shipping_level='medium',
                          rain_rate='no', water_depth='deep')
-    np.testing.assert_array_equal(default.total, explicit.total)
-    assert np.all(np.isneginf(default.rain))
+    np.testing.assert_array_equal(default.total_dB, explicit.total_dB)
+    assert np.all(np.isneginf(default.rain_dB))
 
 
 def test_wenznoise_components_named(freqs):
     wenz = WenzNoise(freqs, wind_speed_kn=10, shipping_level='medium',
                      rain_rate='moderate')
     c = wenz.components
-    assert c._fields == ('total', 'wind', 'shipping', 'rain',
-                         'thermal', 'turbulence')
+    assert c._fields == ('total_dB', 'wind_dB', 'shipping_dB', 'rain_dB',
+                         'thermal_dB', 'turbulence_dB')
     assert len(c) == 6
-    np.testing.assert_array_equal(c.total, wenz.total)
-    np.testing.assert_array_equal(c.shipping, wenz.shipping)
-    np.testing.assert_array_equal(c.wind, wenz.wind)
-    np.testing.assert_array_equal(c.rain, wenz.rain)
-    np.testing.assert_array_equal(c.thermal, wenz.thermal)
-    np.testing.assert_array_equal(c.turbulence, wenz.turbulence)
+    np.testing.assert_array_equal(c.total_dB, wenz.total_dB)
+    np.testing.assert_array_equal(c.shipping_dB, wenz.shipping_dB)
+    np.testing.assert_array_equal(c.wind_dB, wenz.wind_dB)
+    np.testing.assert_array_equal(c.rain_dB, wenz.rain_dB)
+    np.testing.assert_array_equal(c.thermal_dB, wenz.thermal_dB)
+    np.testing.assert_array_equal(c.turbulence_dB, wenz.turbulence_dB)
 
 
 def test_wenznoise_total_geq_components(freqs):
     wenz = WenzNoise(freqs, wind_speed_kn=10, shipping_level='medium',
                      rain_rate='moderate')
-    components = np.column_stack([wenz.shipping, wenz.wind, wenz.rain,
-                                  wenz.thermal, wenz.turbulence])
+    components = np.column_stack([wenz.shipping_dB, wenz.wind_dB, wenz.rain_dB,
+                                  wenz.thermal_dB, wenz.turbulence_dB])
     # Total in dB must be ≥ each individual component everywhere.
-    assert np.all(wenz.total + 1e-6 >= components.max(axis=1))
+    assert np.all(wenz.total_dB + 1e-6 >= components.max(axis=1))
 
 
 def test_wenznoise_shipping_levels_ordered(freqs):
     band = (freqs >= 30) & (freqs <= 200)
-    low = WenzNoise(freqs, wind_speed_kn=5, shipping_level='low').total[band]
-    med = WenzNoise(freqs, wind_speed_kn=5, shipping_level='medium').total[band]
-    high = WenzNoise(freqs, wind_speed_kn=5, shipping_level='high').total[band]
+    low = WenzNoise(freqs, wind_speed_kn=5, shipping_level='low').total_dB[band]
+    med = WenzNoise(freqs, wind_speed_kn=5, shipping_level='medium').total_dB[band]
+    high = WenzNoise(freqs, wind_speed_kn=5, shipping_level='high').total_dB[band]
     assert np.mean(low) < np.mean(med) < np.mean(high)
 
 
@@ -202,7 +204,7 @@ def test_wenznoise_as_psd_is_pa2_per_hz_of_the_db_levels(freqs):
     import inspect
     wenz = WenzNoise(freqs, wind_speed_kn=10)
     pa2 = wenz.as_psd()
-    np.testing.assert_allclose(10 * np.log10(pa2 / 1e-12), wenz.total,
+    np.testing.assert_allclose(10 * np.log10(pa2 / 1e-12), wenz.total_dB,
                                rtol=0, atol=1e-9)
     # ``ref`` names only a dB reference, so a linear output takes none.
     assert list(inspect.signature(wenz.as_psd).parameters) == []
@@ -221,12 +223,12 @@ def test_wenznoise_band_level_integrates_the_spectrum_over_the_band():
     assert coarse.band_level(500.0, 2000.0) == pytest.approx(expected,
                                                              abs=1e-3)
     # The flat shortcut is off by the slope the band spans.
-    flat = float(WenzNoise(np.array([1000.0]), wind_speed_kn=10.0).total[0])
+    flat = float(WenzNoise(np.array([1000.0]), wind_speed_kn=10.0).total_dB[0])
     assert abs(flat + 10.0 * np.log10(1500.0) - expected) > 0.1
     # A narrow band is the spectral level times its width.
     narrow = coarse.band_level(999.5, 1000.5)
     assert narrow == pytest.approx(flat, abs=1e-3)
-    wind = 10.0 * np.log10(np.trapezoid(10.0 ** (dense.wind / 10.0), f))
+    wind = 10.0 * np.log10(np.trapezoid(10.0 ** (dense.wind_dB / 10.0), f))
     assert coarse.band_level(500.0, 2000.0, component='wind') == \
         pytest.approx(wind, abs=1e-3)
 
@@ -246,11 +248,11 @@ def test_wenznoise_band_level_is_the_same_whatever_grid_it_was_built_on(
 
 
 @pytest.mark.parametrize('read', [
-    lambda n: n.total, lambda n: n.wind, lambda n: n.shipping,
-    lambda n: n.rain, lambda n: n.thermal, lambda n: n.turbulence,
+    lambda n: n.total_dB, lambda n: n.wind_dB, lambda n: n.shipping_dB,
+    lambda n: n.rain_dB, lambda n: n.thermal_dB, lambda n: n.turbulence_dB,
     lambda n: n.components, lambda n: n.as_psd(), lambda n: n.plot(),
-], ids=['total', 'wind', 'shipping', 'rain', 'thermal', 'turbulence',
-        'components', 'as_psd', 'plot'])
+], ids=['total_dB', 'wind_dB', 'shipping_dB', 'rain_dB', 'thermal_dB',
+        'turbulence_dB', 'components', 'as_psd', 'plot'])
 def test_a_wenznoise_without_a_grid_refuses_its_spectrum_naming_frequencies(
         read):
     """Built with no ``frequencies=`` it holds band levels only; every
@@ -359,31 +361,31 @@ def test_wenznoise_total_matches_linear_sum_of_components(freqs):
                      rain_rate='moderate', water_depth='deep')
     # Treat -inf rigorously: 10**(-inf/10) = 0.
     lin_sum = (
-        10.0 ** (wenz.shipping / 10.0)
-        + 10.0 ** (wenz.wind / 10.0)
-        + 10.0 ** (wenz.rain / 10.0)
-        + 10.0 ** (wenz.thermal / 10.0)
-        + 10.0 ** (wenz.turbulence / 10.0)
+        10.0 ** (wenz.shipping_dB / 10.0)
+        + 10.0 ** (wenz.wind_dB / 10.0)
+        + 10.0 ** (wenz.rain_dB / 10.0)
+        + 10.0 ** (wenz.thermal_dB / 10.0)
+        + 10.0 ** (wenz.turbulence_dB / 10.0)
     )
     expected = 10.0 * np.log10(lin_sum)
-    np.testing.assert_allclose(wenz.total, expected, rtol=1e-10, atol=1e-10)
+    np.testing.assert_allclose(wenz.total_dB, expected, rtol=1e-10, atol=1e-10)
 
 
 def test_wenznoise_zero_wind_drops_wind_from_total(freqs):
     """``wind_speed_kn=0`` makes the wind component ``-inf`` so it drops out
-    of ``.total``; the total equals the sum of the four remaining
+    of ``.total_dB``; the total equals the sum of the four remaining
     components."""
     wenz = WenzNoise(freqs, wind_speed_kn=0, shipping_level='medium',
                      rain_rate='moderate', water_depth='deep')
-    assert np.all(np.isneginf(wenz.wind))
+    assert np.all(np.isneginf(wenz.wind_dB))
     lin_no_wind = (
-        10.0 ** (wenz.shipping / 10.0)
-        + 10.0 ** (wenz.rain / 10.0)
-        + 10.0 ** (wenz.thermal / 10.0)
-        + 10.0 ** (wenz.turbulence / 10.0)
+        10.0 ** (wenz.shipping_dB / 10.0)
+        + 10.0 ** (wenz.rain_dB / 10.0)
+        + 10.0 ** (wenz.thermal_dB / 10.0)
+        + 10.0 ** (wenz.turbulence_dB / 10.0)
     )
     expected = 10.0 * np.log10(lin_no_wind)
-    np.testing.assert_allclose(wenz.total, expected, rtol=1e-10, atol=1e-10)
+    np.testing.assert_allclose(wenz.total_dB, expected, rtol=1e-10, atol=1e-10)
 
 
 def test_thermal_overtakes_wind_near_110_khz_at_10_knots():
@@ -394,13 +396,13 @@ def test_thermal_overtakes_wind_near_110_khz_at_10_knots():
     calm the crossover drops to 32.0 kHz."""
     f = np.logspace(5.0, 5.1, 201)                # 100.0 - 125.9 kHz
     wenz = WenzNoise(f, wind_speed_kn=10.0, shipping_level='no')
-    d = wenz.thermal - wenz.wind
+    d = wenz.thermal_dB - wenz.wind_dB
     crossing = np.flatnonzero((d[:-1] < 0) & (d[1:] >= 0))
     assert crossing.size == 1
     assert 105e3 < f[crossing[0]] < 120e3
     f_calm = np.logspace(4.45, 4.6, 201)          # 28.2 - 39.8 kHz
     calm = WenzNoise(f_calm, wind_speed_kn=1.0, shipping_level='no')
-    d_calm = calm.thermal - calm.wind
+    d_calm = calm.thermal_dB - calm.wind_dB
     crossing_calm = np.flatnonzero((d_calm[:-1] < 0) & (d_calm[1:] >= 0))
     assert crossing_calm.size == 1
     assert 30e3 < f_calm[crossing_calm[0]] < 34e3
@@ -504,10 +506,10 @@ class TestMarineMammalWeighting:
         import numpy as np
         f = np.logspace(1.0, 5.0, 1200)
         wenz = WenzNoise(f, wind_speed_kn=10.0, shipping_level='medium')
-        unweighted = 10.0 * np.log10(np.trapezoid(10.0 ** (wenz.total / 10.0), f))
+        unweighted = 10.0 * np.log10(np.trapezoid(10.0 ** (wenz.total_dB / 10.0), f))
         assert unweighted == pytest.approx(97.5772, abs=5e-3)
-        assert weighted_level(wenz.total, frequency=f, weighting="LF") == pytest.approx(94.0292, abs=5e-3)
-        assert weighted_level(wenz.total, frequency=f, weighting="VHF") == pytest.approx(83.5095, abs=5e-3)
+        assert weighted_level(wenz.total_dB, frequency=f, weighting="LF") == pytest.approx(94.0292, abs=5e-3)
+        assert weighted_level(wenz.total_dB, frequency=f, weighting="VHF") == pytest.approx(83.5095, abs=5e-3)
 
     def test_apply_and_weighted_level(self):
         from uacpy.noise import apply_weighting, weighted_level, auditory_weighting
@@ -691,14 +693,14 @@ class TestWenzNoiseRefusesNonFiniteWind:
     def test_zero_wind_gives_the_switched_off_wind_component(self):
         # u == 0 is the documented sentinel and must keep working: it is what
         # the NaN was silently impersonating.
-        assert np.all(np.isfinite(np.asarray(WenzNoise(_GUARD_FREQS, wind_speed_kn=0.0).total)))
+        assert np.all(np.isfinite(np.asarray(WenzNoise(_GUARD_FREQS, wind_speed_kn=0.0).total_dB)))
 
     def test_the_zero_wind_spectrum_it_impersonated_is_tens_of_dB_low(self):
-        # Pre-fix, WenzNoise(wind_speed_kn=nan).total equalled the wind=0 spectrum
+        # Pre-fix, WenzNoise(wind_speed_kn=nan).total_dB equalled the wind=0 spectrum
         # exactly; this pins the size of the error that hid behind that.
         f = np.logspace(1, 5, 200)
-        deficit = (np.asarray(WenzNoise(f, wind_speed_kn=10.0).total)
-                   - np.asarray(WenzNoise(f, wind_speed_kn=0.0).total))
+        deficit = (np.asarray(WenzNoise(f, wind_speed_kn=10.0).total_dB)
+                   - np.asarray(WenzNoise(f, wind_speed_kn=0.0).total_dB))
         assert deficit.max() > 40.0
 
     def test_nan_frequency_bin_raises(self):
@@ -753,8 +755,8 @@ class TestWenzNoiseNamesItsWindSpeedUnit:
     def test_a_metres_per_second_reading_read_as_knots_is_quiet_not_equal(self):
         """The error the name prevents, measured: 10 m/s is 19.44 kn."""
         f = np.array([100.0, 1000.0, 10000.0])
-        wrong = N.WenzNoise(f, wind_speed_kn=10.0).total
-        right = N.WenzNoise(f, wind_speed_kn=10.0 * 1.9438445).total
+        wrong = N.WenzNoise(f, wind_speed_kn=10.0).total_dB
+        right = N.WenzNoise(f, wind_speed_kn=10.0 * 1.9438445).total_dB
         deficit = right - wrong
         assert deficit == pytest.approx([0.803, 5.740, 5.768], abs=0.01)
 
@@ -828,8 +830,8 @@ class TestWindNoiseModelsAgreeAtZeroWind:
     def test_totals_match_the_default_model_at_zero_wind(self):
         default = N.WenzNoise(self.F, wind_speed_kn=0.0)
         coates = N.WenzNoise(self.F, wind_speed_kn=0.0, wind_model='coates')
-        assert np.all(np.isneginf(coates.wind))
-        np.testing.assert_allclose(coates.total, default.total)
+        assert np.all(np.isneginf(coates.wind_dB))
+        np.testing.assert_allclose(coates.total_dB, default.total_dB)
 
     def test_a_nineteen_knot_coates_wind_lands_between_60_and_75_dB(self):
         w = N.WIND_MODELS['coates'](np.array([1000.0]), wind_speed_kn=19.4)[0]

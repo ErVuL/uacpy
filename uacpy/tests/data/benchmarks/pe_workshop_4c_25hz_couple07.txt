@@ -32,7 +32,8 @@
 # 454 m below the seafloor to a pressure-release boundary at 5000 m. Built with gfortran
 # -std=legacy and stubs for the Lahey TIMER/DATE intrinsics; runtime 53 min. COUPLE printed
 # every 50 m; every second row is kept. Only this generated table is shipped: the COUPLE
-# source carries no licence.
+# source carries no licence. The same input run with one-way pressure matching (IOUT = 1)
+# sits 4.1 dB below this table on the shelf at 150 m.
 # 
 # TL is dB re 1 m. Beyond ~192 km the 700 m receiver lies in the sediment.
 # 

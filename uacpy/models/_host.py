@@ -91,8 +91,7 @@ def set_host_options(
     """Validate the host options a constructor of ``model`` forwards and
     store them: each as the attribute of its name, ``cleanup`` resolved,
     and the resolved collapse policy as ``model._collapse`` (the defaults
-    under the user's keys, which ``model._user_collapse`` keeps so the
-    spec's defaults cannot override them)."""
+    under the user's keys, which ``model._user_collapse`` keeps)."""
     _resolve_threshold(verbose)  # validate up front
     name = type(model).__name__
     use_tmpfs = boolean_knob(f"{name}: use_tmpfs", use_tmpfs)

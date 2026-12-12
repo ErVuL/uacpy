@@ -976,6 +976,12 @@ class FRF(SettingsRepr):
     FRFResult : What :meth:`compute` returns.
     frf_welch : The default estimator.
 
+    Notes
+    -----
+    An ``'lsfir'`` order longer than the band the input excites makes the
+    normal equations numerically singular: match it to the response length,
+    or let a criterion pick it.
+
     Examples
     --------
     >>> import numpy as np

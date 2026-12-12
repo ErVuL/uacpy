@@ -513,6 +513,11 @@ class BoundaryProperties(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     SeabedColumn : Layers over a half-space.
     BoundaryType : The boundary types.
 
+    Notes
+    -----
+    No propagation engine reads ``grain_size_phi``;
+    :meth:`uacpy.sonar.BottomParameters.from_bottom` does.
+
     Examples
     --------
     >>> import uacpy

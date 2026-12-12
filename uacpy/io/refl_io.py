@@ -64,7 +64,7 @@ def read_reflection_coefficient(
     Raises
     ------
     MissingFileError
-        The file is absent.
+        ``file.missing``: the file is absent.
     FileFormatError
         A malformed file, decreasing angles, a non-finite angle or a negative magnitude.
 
@@ -211,7 +211,7 @@ def read_source_beam_pattern(filepath: Union[str, Path]) -> BeamPatternTable:
     Raises
     ------
     MissingFileError
-        No ``.sbp`` at the path (a ``ConfigurationError``).
+        ``file.missing``: no ``.sbp`` at the path (a ``ConfigurationError``).
     FileFormatError
         A malformed file.
 

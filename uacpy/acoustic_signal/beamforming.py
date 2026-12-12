@@ -282,7 +282,7 @@ def bartlett(covariance, weights, *, normalize: Optional[str] = None):
     See Also
     --------
     mvdr : The adaptive processor on the same layout.
-    uacpy.sonar.bartlett : The same over a Replicas set, as a Field.
+    uacpy.sonar.mfp_bartlett : The same over a Replicas set, as a Field.
 
     Examples
     --------
@@ -386,7 +386,7 @@ def mvdr(covariance, weights, *,
     See Also
     --------
     bartlett : The conventional processor.
-    uacpy.sonar.mvdr : The same over a Replicas set, as a Field.
+    uacpy.sonar.mfp_mvdr : The same over a Replicas set, as a Field.
 
     Examples
     --------
@@ -687,6 +687,11 @@ class BeamformedField(PlottedResult, _BeamformedFields):
     @property
     def best_angle_deg(self):
         """Look angle (degrees) that won at each point; NaN at a blank cell.
+
+        Notes
+        -----
+        On a field of several modes it can hop between ±θ: each mode is an
+        up- and a down-going pair, and their interference picks the winner.
         """
         power = self.power
         angle = np.asarray(self.angles_deg, dtype=float)[
@@ -761,6 +766,7 @@ class BeamformedField(PlottedResult, _BeamformedFields):
                 "BeamformedField.snr_dB: every beam output is zero (an "
                 "all-zero pressure?), so the SNR is -inf at every angle.",
                 ValidityWarning, skip_file_prefixes=USER_FRAME_SKIP)
+        # The level Acoustics-Toolbox Matlab/beamform.m:20 computes.
         with np.errstate(divide='ignore'):
             return (20.0 * np.log10(mag) + float(source_level_dB)
                     - float(noise_level_dB))
@@ -990,7 +996,7 @@ def beamform_field(pressure, angles_deg, *, positions=None, frequency=None,
     --------
     BeamformedField : The result.
     steering_vectors : The replicas it scans.
-    uacpy.sonar.bartlett : Matched-field processing of a covariance.
+    uacpy.sonar.mfp_bartlett : Matched-field processing of a covariance.
 
     Examples
     --------

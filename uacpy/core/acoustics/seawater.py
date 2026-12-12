@@ -303,9 +303,9 @@ def sound_speed_unesco(temperature=REFERENCE_TEMPERATURE,
     Warns
     -----
     ValidityWarning
-        Water outside the fit: temperature outside -3 to 40 °C, salinity
-        above 40 PSU or below 0 (the result is NaN), pressure outside 0 to
-        10000 dbar.
+        Water outside the fit: temperature outside -3 to 40 °C (the fit
+        starts at 0 °C; uacpy warns from -3), salinity above 40 PSU or
+        below 0 (the result is NaN), pressure outside 0 to 10000 dbar.
     FallbackWarning
         ``latitude`` given with no ``depth``: it is not used.
 
@@ -314,6 +314,11 @@ def sound_speed_unesco(temperature=REFERENCE_TEMPERATURE,
     sound_speed_teos10 : The equation that superseded it.
     sound_speed_at_depth : Any of the four equations on a cast held in depth.
     uacpy.SoundSpeedProfile.from_temperature_salinity : A profile from T and S.
+
+    Notes
+    -----
+    The Chen-Millero polynomial carries pressure-dependent biases, over-predicting
+    at depth.
 
     Examples
     --------
@@ -440,8 +445,9 @@ def sound_speed_delgrosso(temperature=REFERENCE_TEMPERATURE,
     Warns
     -----
     ValidityWarning
-        Water outside the fit: temperature outside -3 to 35 °C, salinity
-        outside 29 to 43 ppt, pressure outside 0 to 9807 dbar.
+        Water outside the fit: temperature outside -3 to 35 °C (the fit
+        starts at 0 °C; uacpy warns from -3), salinity outside 29 to
+        43 ppt, pressure outside 0 to 9807 dbar.
     FallbackWarning
         ``latitude`` given with no ``depth``: it is not used.
 

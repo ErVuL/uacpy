@@ -143,6 +143,8 @@ def ph_to_nbs(pH, scale, *, temperature, salinity):
         return float(p) if np.ndim(p) == 0 else p
     t_k = water['temperature'] + 273.15
     s = water['salinity']
+    # Takahashi's f_H rather than Marion's Pitzer-model offset: the 1970s
+    # atlas data were electrode readings against NBS buffers.
     f_h = 1.2948 - 0.002036 * t_k + (0.0004607 - 0.000001475 * t_k) * s * s
     out = p - np.log10(f_h)
     return float(out) if np.ndim(out) == 0 else out
@@ -363,6 +365,11 @@ def convert_attenuation_units(
     --------
     uacpy.AbsorptionCoefficient : A tabulated attenuation that converts itself.
 
+    Notes
+    -----
+    The Acoustics Toolbox's ``'m'`` (a frequency power law) and ``'F'``
+    (dB/(m·kHz)) units are not converted: pass them to the toolbox directly.
+
     Examples
     --------
     >>> from uacpy.acoustics import convert_attenuation_units
@@ -410,6 +417,9 @@ def convert_attenuation_units(
                         "was measured in, or convert between dB/km, dB/m and "
                         "Nepers/m, which carry no sound speed.")
 
+    # The Acoustics Toolbox converts the same units to nepers/m
+    # (misc/AttenMod.f90:57-80): Q as omega/(2 c Q), L as L omega/c. Its 'm'
+    # (a frequency power law) and 'F' (dB/(m kHz)) have no counterpart here.
     if from_unit == 'dB/km':
         alpha_dB_m = alpha / 1000.0
     elif from_unit == 'dB/m':

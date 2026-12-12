@@ -113,11 +113,18 @@ class Altimetry(_RangeProfile):
         """
         if value is None or isinstance(value, Altimetry):
             return value
+        # The third positional slot of Environment: a seabed passed there
+        # by position lands here, so the refusal names the slot and bottom=.
+        slot = ("Altimetry: altimetry= (Environment's third positional "
+                "argument, after bathymetry and ssp) takes (range, height) "
+                "pairs of shape (N, 2) or an Altimetry")
+        seabed = ("A seabed goes in bottom=, by keyword: Environment("
+                  "bathymetry, ssp, bottom=...). altimetry=None is a flat "
+                  "sea surface.")
         arr = real_array_or_none(value)
         if arr is None:
             raise ConfigurationError(
-                f"Altimetry: must be shape (N, 2) as [(range, height), ...]; "
-                f"got non-numeric {value!r}.")
+                f"{slot}; got non-numeric {value!r}.", remediation=seabed)
         refuse_two_columns(
             value, who='Altimetry', name='altimetry',
             columns='ranges, heights', pair='range, height',
@@ -125,9 +132,11 @@ class Altimetry(_RangeProfile):
             remediation="Pass altimetry=np.column_stack([ranges, heights]) "
                         "or Altimetry(ranges=ranges, heights=heights).")
         if arr.ndim != 2 or arr.shape[1] != 2:
+            # A table of the wrong width is an altimetry mistake; a scalar
+            # or a vector is what a seabed passed by position looks like.
             raise ConfigurationError(
-                f"Altimetry: must have shape (N, 2) as [(range, height), "
-                f"...]; got shape {arr.shape}.")
+                f"{slot}; got shape {arr.shape}.",
+                remediation=seabed if arr.ndim < 2 else None)
         return cls(ranges=arr[:, 0], heights=arr[:, 1])
 
     @classmethod

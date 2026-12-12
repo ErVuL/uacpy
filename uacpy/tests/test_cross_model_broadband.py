@@ -357,7 +357,7 @@ def test_synthesize_time_series_honors_user_sample_rate():
 
 @pytest.mark.parametrize('model_cls', [Bellhop, Kraken, Scooter])
 def test_single_frequency_broadband_auto_expands_the_band(model_cls):
-    """source_receiver.md §Gotchas "One frequency on a broadband mode is a band":
+    """source_receiver.md §Pitfalls "One frequency on a broadband mode is a band":
     for BROADBAND a single-element frequency
     is a *centre* frequency, expanded to ``fc·(1 ± bandwidth_factor/2)`` — 128
     uniform bins over ``[0.75·fc, 1.25·fc]`` with the shared defaults
@@ -431,8 +431,8 @@ def test_sparc_pn_n_pulse_deconvolves_onto_kraken_broadband_at_0_dB():
     z_src, z_rcv = 20.0, 65.0
     ranges = np.array([800.0, 1000.0, 1200.0])
     time_max = 4.0                       # bins at n/4 Hz — targets land exactly
-    ts = SPARC(verbose=False, pulse_type='PN+N', output_mode='R',
-               carrier_frequency=fc, rmax_factor=7.0, timeout=600.0).run(
+    ts = SPARC(verbose=False, pulse_type='PN+N', output_mode='horizontal',
+               fc=fc, rmax_factor=7.0, timeout=600.0).run(
         env, Source(depths=z_src, frequencies=[5.0, 75.0]),
         Receiver(depths=np.array([z_rcv]), ranges=ranges),
         run_mode=RunMode.TIME_SERIES, output_duration=time_max)

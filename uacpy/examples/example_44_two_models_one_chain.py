@@ -34,7 +34,7 @@ FREQ, C_REF = 200.0, 1500.0          # Hz, m/s
 N_EL, ARRAY_DEPTH = 24, 120.0        # elements at lambda/2 about this depth (m)
 TARGET_DEPTH = 60.0                  # m
 SL, NL = 120.0, 75.0                 # band-integrated: dB re 1 µPa² m², dB re 1 µPa²
-PD, PF = 0.5, 1e-4                   # Pf of the whole scan
+PD, PFA = 0.5, 1e-4                  # Pf of the whole scan
 BW_HZ, INT_S = 10.0, 10.0
 SIGMA_DB = 8.0
 R_SHOT, FS = 5000.0, 2000.0          # broadband reception: range (m), sample rate (Hz)
@@ -76,7 +76,7 @@ pressure = {'Kraken': kraken.run(env, array_as_sources, plane).p,
 # The same detection chain on each
 n_looks = independent_beams(elements, angles, FREQ, sound_speed=C_REF,
                             weights=taper)
-dt = detection_threshold_energy(pd=PD, pf=per_look_false_alarm(PF, n_looks),
+dt = detection_threshold_energy(pd=PD, pfa=per_look_false_alarm(PFA, n_looks),
                                 bandwidth=BW_HZ, integration_time=INT_S)
 se, pd_map, r_by_z = {}, {}, {}
 for label, p_map in pressure.items():
@@ -117,7 +117,7 @@ H = bellhop.run(env, uacpy.Source(depths=TARGET_DEPTH, frequencies=band),
                 run_mode=uacpy.RunMode.BROADBAND)
 beams = beamform_field(H.at(range=R_SHOT), angles, sound_speed=C_REF,
                        weights=taper)
-_, pulse = tone_burst(FREQ, 10, sample_rate=FS)
+pulse = tone_burst(FREQ, 10, sample_rate=FS)
 t_start = R_SHOT / float(np.max(env.ssp.sound_speed))   # fastest water path
 look = float(angles[int(np.argmax(beams.power.mean(axis=1)))])
 

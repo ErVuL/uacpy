@@ -40,7 +40,7 @@ print(f"  H{H.data.shape} over "
 
 # A 5-cycle Hann-windowed tone burst at the centre frequency.
 fs = 4000.0
-_, pulse = tone_burst(f_center, 5, sample_rate=fs)
+pulse = tone_burst(f_center, 5, sample_rate=fs)
 
 waveform = H.synthesize_time_series(source_waveform=pulse, sample_rate=fs)
 print(f"  p(t){waveform.data.shape}, dt={waveform.dt * 1e3:.3f} ms, "

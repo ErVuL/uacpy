@@ -6,12 +6,14 @@ model fills. This page shows how to place them, run several sources or a band,
 aim a directional source, and what comes back below the seabed. Every argument
 is in the [source and receiver reference](../reference/source_receiver.md).
 
+<!-- figure-script: srcrcv.py -->
 ## Place a source and a receiver grid
 
 Depths are in metres, positive down; ranges are measured from the source, which
 sits at range zero. The field comes back on the receiver grid, depth by range,
 and an axis of one element is kept: a vertical array gives a `(n, 1)` field.
-The field at range zero is singular, so a receiver there is `NaN`.
+The engines' solutions are singular at range zero, so a receiver there is
+`NaN`.
 
 ```python
 import numpy as np
@@ -37,6 +39,8 @@ print(model.run(env, source, grid).data.shape)     # (50, 100)
 print(model.run(env, source, array).data.shape)    # (9, 1)
 env.plot(source=source, receiver=grid)
 ```
+
+![The channel with the source at 25 m and the receiver grid drawn over it](figures/srcrcv_geometry.png)
 
 A glider track or another set of points is a grid run indexed: run on the
 grid of its distinct depths and ranges, and pick the cells.
@@ -70,6 +74,7 @@ centre = model.run(env, source, array, run_mode=RunMode.BROADBAND)
 print(centre.n_frequencies)                        # the default band about 200 Hz
 ```
 
+<!-- figure-script: srcrcv.py -->
 ## Aim a directional source
 
 `beam_pattern` is a table of `[angle_deg, level_dB]` rows, the angle from the
@@ -84,6 +89,8 @@ beamed.plot_beam_pattern()
 model.run(env, beamed, grid).plot(env=env, source=beamed)
 ```
 
+![The source's beam pattern: 0 dB inside the 30° beam aimed 10° down, -30 dB outside](figures/srcrcv_beam_pattern.png)
+
 A `source_type` of `'line'` is an infinite coherent line source (cylindrical
 spreading) for the engines that list it in `spec.source_types`.
 
@@ -92,7 +99,7 @@ spreading) for the engines that list it in `spec.source_types`.
 
 A receiver deeper than the seabed is accepted, with a `ValidityWarning`, and
 each engine answers with what its method computes there; a source below the
-seabed is refused, since no engine models energy injected outside its domain.
+seabed is refused.
 
 - OASES computes the transmitted or evanescent field in the sediment.
 - Kraken does the same in a fluid sediment, returns `NaN` in or below an

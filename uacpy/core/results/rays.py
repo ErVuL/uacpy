@@ -16,7 +16,8 @@ from uacpy.core.acoustics.ray_geometry import polyline_miss_distance
 from uacpy.core._export import (FrozenDict, FrozenList, _from_json,
                                 _to_json, read_only)
 
-from uacpy.core._grid import axis_match_tolerance
+from uacpy.core._grid import (axis_match_tolerance, finite_scalar_label,
+                              nearest_index_on_axis, off_axis_notice)
 from uacpy.core.results._base import (PhaseReference, Result, _count,
                                       _window_pair, coordinate_axis)
 from uacpy.core.results.quantities import coordinate_unit
@@ -1029,8 +1030,8 @@ class Arrivals(Result):
         Parameters
         ----------
         receiver : (float, float), optional
-            ``(depth, range)`` (m) of the cell, on the receiver axes. Default is
-            None: the arrivals must sit in one cell.
+            ``(depth, range)`` (m): the nearest receiver, as :meth:`at` picks it.
+            Default is None: the arrivals must sit in one cell.
 
         Returns
         -------
@@ -1042,8 +1043,8 @@ class Arrivals(Result):
         ------
         ConfigurationError
             The cell refusals: arrivals spanning several cells without ``receiver=``, several
-            source depths, a ``receiver`` that is not a pair or not on the axes, a
-            cell with no arrivals; and the refusal of
+            source depths, a ``receiver`` that is not a pair or that :meth:`at`
+            refuses, a cell with no arrivals; and the refusal of
             :attr:`received_amplitudes`.
         """
         # Deferred: acoustic_signal pulls scipy, and uacpy's public
@@ -1066,8 +1067,8 @@ class Arrivals(Result):
             Share of the received energy the span holds, in (0, 1]; the default
             leaves a thousandth, 30 dB down, outside. Default is 0.999.
         receiver : (float, float), optional
-            ``(depth, range)`` (m) of the cell, on the receiver axes. Default is
-            None: the arrivals must sit in one cell.
+            ``(depth, range)`` (m): the nearest receiver, as :meth:`at` picks it.
+            Default is None: the arrivals must sit in one cell.
 
         Returns
         -------
@@ -1193,28 +1194,109 @@ class Arrivals(Result):
 
     # Communications view -------------------------------------------------
 
-    def at_receiver(self, receiver=None) -> 'Arrivals':
-        """The arrivals of one receiver cell.
+    def at(self, *, depth=None, range=None) -> 'Arrivals':
+        """The arrivals at the receivers nearest to the labels given, as :meth:`~uacpy.Field.at` selects.
+
+        On an irregular grid a depth and a range name one receiver, matched as
+        given, and one label alone keeps every receiver at its nearest value.
 
         Parameters
         ----------
-        receiver : (float, float), optional
-            ``(depth, range)`` (m) of the cell, on the receiver axes. Default is
-            None: accepted only when every arrival sits in one cell.
+        depth : float, optional
+            Receiver depth (m). Default is None: every depth.
+        range : float, optional
+            Receiver range (m). Default is None: every range.
 
         Returns
         -------
         Arrivals
-            Empty for a cell nothing reaches.
+            On the chosen receivers' depths and ranges, as a run on those
+            receivers returns them, every source kept; empty where nothing
+            arrives; with no label, these arrivals unchanged.
 
         Raises
         ------
         ConfigurationError
-            Several cells without ``receiver=``, several source depths, a
-            ``receiver`` that is not a pair or not on the axes.
+            A label that is not one finite real number, or one so large it absorbs
+            the axis, or one for an empty receiver axis; on an irregular grid, a
+            depth and range of no receiver.
+
+        Warns
+        -----
+        FallbackWarning
+            A label more than half the edge step past the axis: the edge receiver
+            is returned.
         """
-        return self._one_cell(receiver, 'Arrivals.at_receiver',
-                              allow_empty=True)
+        return self._at(depth, range, "Arrivals.at", used='returned')
+
+    def _at(self, depth, range, who: str, *, used: str) -> 'Arrivals':
+        """:meth:`at`, its refusals and warnings naming ``who`` and saying the
+        edge receiver is ``used``: the one selection rule of ``at`` and of
+        every ``receiver=`` (:meth:`_one_cell`)."""
+        if depth is None and range is None:
+            return self._rows(np.arange(self._n_rows))
+        # An Arrivals assembled by hand may have no receiver axis, and no
+        # nearest sample exists on an empty one.
+        for name, axis, label in (('depth', self.receiver_depths, depth),
+                                  ('range', self.receiver_ranges, range)):
+            if label is not None and axis.size == 0:
+                raise ConfigurationError(
+                    f"{who}: these arrivals carry no receiver {name} axis "
+                    f"to select on: receiver_{name}s is empty.",
+                    remediation=f"Build the Arrivals with the receiver_"
+                                f"{name}s its rows index.")
+        if self._paired_grid:
+            # One receiver per range index: (receiver_depths[i],
+            # receiver_ranges[i]); a value may repeat on either axis.
+            if depth is not None and range is not None:
+                keep = [_pair_index(
+                    self.receiver_depths, self.receiver_ranges,
+                    finite_scalar_label(depth, 'depth', who=who),
+                    finite_scalar_label(range, 'range', who=who), who)]
+            else:
+                name, axis, label = (('depth', self.receiver_depths, depth)
+                                     if range is None else
+                                     ('range', self.receiver_ranges, range))
+                samples = np.unique(axis)
+                chosen = samples[_nearest_label(samples, label, name, who,
+                                                used)]
+                keep = np.flatnonzero(np.abs(axis - chosen)
+                                      <= axis_match_tolerance(axis, chosen))
+            return self._narrowed([0], keep)
+        depth_cells = (np.arange(self.receiver_depths.size) if depth is None
+                       else [_nearest_label(self.receiver_depths, depth,
+                                            'depth', who, used)])
+        range_cells = (np.arange(self.receiver_ranges.size) if range is None
+                       else [_nearest_label(self.receiver_ranges, range,
+                                            'range', who, used)])
+        return self._narrowed(depth_cells, range_cells)
+
+    def _narrowed(self, depth_cells, range_cells) -> 'Arrivals':
+        """These arrivals on the receiver cells ``depth_cells`` x
+        ``range_cells`` (ascending indices on the depth and range axes; on an
+        irregular grid ``[0]`` and the receivers), renumbered from 0 with the
+        receiver axes and the grid narrowed to them, the source axis kept:
+        what a run on those receivers returns."""
+        depth_cells = np.asarray(depth_cells, dtype=int)
+        range_cells = np.asarray(range_cells, dtype=int)
+        picked = np.flatnonzero(
+            np.isin(self._cell_index('depth_idx'), depth_cells)
+            & np.isin(self._cell_index('range_idx'), range_cells))
+        columns = {name: np.asarray(values)[picked]
+                   for name, values in self._columns.items()}
+        for name, cells in (('depth_idx', depth_cells),
+                            ('range_idx', range_cells)):
+            if name in columns:
+                columns[name] = np.searchsorted(
+                    cells, columns[name]).astype(columns[name].dtype)
+        return self._with_columns(
+            columns,
+            grid_shape=(None if self._grid_shape is None
+                        else (self._grid_shape[0], depth_cells.size,
+                              range_cells.size)),
+            receiver_depths=self.receiver_depths[
+                range_cells if self._paired_grid else depth_cells],
+            receiver_ranges=self.receiver_ranges[range_cells])
 
     @property
     def _paired_grid(self) -> bool:
@@ -1230,12 +1312,12 @@ class Arrivals(Result):
         """The arrivals of one receiver cell.
 
         ``receiver=None`` is accepted only when every arrival sits in one
-        cell; otherwise ``receiver=(depth, range)`` picks a cell by the
-        coordinates on the result's receiver axes (on an irregular grid,
-        the one receiver at that depth AND range). An empty cell — a shadow
-        zone — is an empty ``Arrivals`` with ``allow_empty`` (the channel
-        products: the empty sum, a silent receiver) and refused without it
-        (the statistics, which have no value on an empty profile).
+        cell; otherwise ``receiver=(depth, range)`` picks the cell as
+        ``at(depth=depth, range=range)`` does (:meth:`_at`) and returns it on
+        a one-cell grid of that receiver's depth and range. An empty cell —
+        a shadow zone — is an empty ``Arrivals`` with ``allow_empty`` (the
+        channel products: the empty sum, a silent receiver) and refused
+        without it (the statistics, which have no value on an empty profile).
         """
         src = self._cell_index('src_idx')
         depth_index = self._cell_index('depth_idx')
@@ -1249,7 +1331,8 @@ class Arrivals(Result):
                     f"cells ({self.receiver_depths.size} depths x "
                     f"{self.receiver_ranges.size} ranges), and a channel "
                     f"is one receiver's. Pass receiver=(depth, range) "
-                    f"to choose the cell, or filter to one first.")
+                    f"to choose the cell, or select it first with "
+                    f"at(depth=..., range=...).")
             if not cells and not allow_empty:
                 raise ConfigurationError(
                     f"{who}: no arrivals — nothing reaches this cell, and "
@@ -1261,27 +1344,20 @@ class Arrivals(Result):
             raise ConfigurationError(
                 f"{who}: receiver= must be a (depth, range) pair; got "
                 f"{receiver!r}.") from exc
-        if self._paired_grid:
-            d_idx = 0
-            r_idx = _pair_index(self.receiver_depths, self.receiver_ranges,
-                                depth, rng, who)
-        else:
-            d_idx = _axis_index(self.receiver_depths, depth, who, "depth")
-            r_idx = _axis_index(self.receiver_ranges, rng, who, "range")
+        cell = self._at(depth, rng, who, used='used')
         sources = sorted({c[0] for c in cells})
         if len(sources) > 1:
             raise ConfigurationError(
                 f"{who}: these arrivals come from {len(sources)} source "
                 f"depths, and a channel is one source's too. Filter on "
                 f"'src_idx' first: arr.filter(lambda a: a['src_idx'] == 0).")
-        picked = np.flatnonzero((depth_index == d_idx)
-                                & (range_index == r_idx))
-        if not picked.size and not allow_empty:
+        if not cell._n_rows and not allow_empty:
             raise ConfigurationError(
-                f"{who}: no arrivals at receiver depth {depth:g} m, range "
-                f"{rng:g} m — nothing reaches this cell, and {who} has no "
-                f"value on an empty arrival list.")
-        return self._rows(picked)
+                f"{who}: no arrivals at receiver depth "
+                f"{cell.receiver_depths[0]:g} m, range "
+                f"{cell.receiver_ranges[0]:g} m — nothing reaches this cell, "
+                f"and {who} has no value on an empty arrival list.")
+        return cell
 
     def transfer_function(self, frequencies, *, receiver=None) -> "Field":
         """The transfer function ``H(f)`` of these arrivals, as a Field over frequency.
@@ -1297,9 +1373,10 @@ class Arrivals(Result):
             Frequencies (Hz), finite and non-negative; a 0 Hz bin carries no
             absorption.
         receiver : (float, float), optional
-            ``(depth, range)`` (m) of one cell, zero if nothing reaches it. Default
-            is None: every cell of :attr:`by_receiver` (an empty one zero), or the
-            one cell of a list without a grid.
+            ``(depth, range)`` (m): the nearest receiver, as :meth:`at` picks it.
+            Zero if nothing reaches it. Default is None: every cell of
+            :attr:`by_receiver` (an empty one zero), or the one cell of a list
+            without a grid.
 
         Returns
         -------
@@ -1315,7 +1392,7 @@ class Arrivals(Result):
             An empty, non-finite or negative grid, a non-finite delay, several
             source depths, several cells of a list without a grid and no
             ``receiver=``, an empty list, and a ``receiver`` that is not a pair or
-            not on the axes.
+            that :meth:`at` refuses.
         """
         who = "Arrivals.transfer_function"
         freqs = np.atleast_1d(np.asarray(frequencies, dtype=float)).ravel()
@@ -1454,8 +1531,9 @@ class Arrivals(Result):
             Start (s) of the shared window. Default is None: the earliest arrival
             less a tenth of the pulse.
         receiver : (float, float), optional
-            ``(depth, range)`` (m) of one cell. Default is None: every cell of
-            :attr:`by_receiver`, or the one cell of a list without a grid.
+            ``(depth, range)`` (m): the nearest receiver, as :meth:`at` picks it.
+            Default is None: every cell of :attr:`by_receiver`, or the one cell
+            of a list without a grid.
 
         Returns
         -------
@@ -1540,8 +1618,9 @@ class Arrivals(Result):
             ``(low, high)`` (Hz) where ``H`` is kept, zero outside. Default is None:
             0 Hz to the Nyquist frequency.
         receiver : (float, float), optional
-            ``(depth, range)`` (m) of one cell. Default is None: every cell of
-            :attr:`by_receiver`, or the one cell of a list without a grid.
+            ``(depth, range)`` (m): the nearest receiver, as :meth:`at` picks it.
+            Default is None: every cell of :attr:`by_receiver`, or the one cell
+            of a list without a grid.
 
         Returns
         -------
@@ -1696,15 +1775,17 @@ class Arrivals(Result):
     def _cell_coordinates(self, cell: 'Arrivals', receiver):
         """``(depth, range)`` of the one-cell arrivals ``cell``.
 
-        The arrivals carry indices into the receiver axes, so the labels come
-        from the axes when they are populated. An ``Arrivals`` assembled by
-        hand may have neither, and a transfer function is still defined for
-        it — the coordinates are then the caller's ``receiver=`` or zero,
-        which is a placement on the Field's axes and not a claim about
+        With ``receiver=`` given, ``cell`` is the receiver :meth:`_one_cell`
+        chose, on one-sample axes holding its coordinates, which may differ
+        from the ones asked for. Otherwise the arrivals carry indices into
+        the receiver axes, so the labels come from the axes when they are
+        populated. An ``Arrivals`` assembled by hand may have neither, and a
+        transfer function is still defined for it — the coordinates are then
+        zero, which is a placement on the Field's axes and not a claim about
         geometry.
         """
         if receiver is not None:
-            return float(receiver[0]), float(receiver[1])
+            return float(cell.receiver_depths[0]), float(cell.receiver_ranges[0])
         d_idx = int(cell._cell_index('depth_idx')[0])
         r_idx = int(cell._cell_index('range_idx')[0])
         depths = np.atleast_1d(np.asarray(self.receiver_depths, dtype=float))
@@ -1752,8 +1833,8 @@ class Arrivals(Result):
         span : int, optional
             Pulse length in symbols; ignored for ``'nearest'``. Default is 8.
         receiver : (float, float), optional
-            ``(depth, range)`` (m) of the cell. Default is None: the arrivals must
-            sit in one cell.
+            ``(depth, range)`` (m): the nearest receiver, as :meth:`at` picks it.
+            Default is None: the arrivals must sit in one cell.
         normalize : bool, optional
             Scale the taps to unit energy, ``sum |h|^2 = 1``, for a slicer with no
             equaliser. Default is False.
@@ -1845,8 +1926,8 @@ class Arrivals(Result):
             An explicit ``k > 0`` in place of ``convention``, refused together with
             one. Default is None.
         receiver : (float, float), optional
-            ``(depth, range)`` (m) of the cell, on the receiver axes. Default is
-            None: the arrivals must sit in one cell.
+            ``(depth, range)`` (m): the nearest receiver, as :meth:`at` picks it.
+            Default is None: the arrivals must sit in one cell.
 
         Returns
         -------
@@ -1871,7 +1952,7 @@ class Arrivals(Result):
     def channel_regime(self, symbol_rate: float, *,
                        convention: Optional[str] = None,
                        factor: Optional[float] = None,
-                       rolloff: float = 0.0,
+                       rolloff: float = 0.25,
                        receiver=None) -> ChannelRegime:
         """Whether a modem at ``symbol_rate`` sees this channel as flat or frequency-selective.
 
@@ -1889,10 +1970,10 @@ class Arrivals(Result):
             As on :meth:`coherence_bandwidth`. Default is None.
         rolloff : float, optional
             Excess bandwidth of the pulse, in [0, 1]; 0 takes the Nyquist bandwidth,
-            the symbol rate. Default is 0.0.
+            the symbol rate. Default is 0.25.
         receiver : (float, float), optional
-            ``(depth, range)`` (m) of the cell, on the receiver axes. Default is
-            None: the arrivals must sit in one cell.
+            ``(depth, range)`` (m): the nearest receiver, as :meth:`at` picks it.
+            Default is None: the arrivals must sit in one cell.
 
         Returns
         -------
@@ -1919,18 +2000,17 @@ class Arrivals(Result):
             factor=factor, rolloff=rolloff, who=who)
 
 
-def _axis_index(axis: np.ndarray, value: float, who: str, name: str) -> int:
-    """Index of ``value`` on ``axis``, matched within
-    :func:`~uacpy.core._grid.axis_match_tolerance`."""
-    axis = np.asarray(axis, dtype=float).ravel()
-    hits = np.flatnonzero(np.abs(axis - value)
-                          <= axis_match_tolerance(axis, value))
-    if hits.size != 1:
-        raise ConfigurationError(
-            f"{who}: receiver {name} {value:g} m is not on this result's "
-            f"{name} axis {np.array2string(axis, max_line_width=60)}; "
-            f"pass one of its values.")
-    return int(hits[0])
+def _nearest_label(axis: np.ndarray, label, name: str, who: str,
+                   used: str) -> int:
+    """Index of the sample of ``axis`` nearest to ``label``, by the rule of
+    :meth:`~uacpy.Field.at`: its label refusals, and a
+    ``FallbackWarning`` when the label lies more than half the edge step past
+    the axis, saying the edge sample is ``used``."""
+    index = nearest_index_on_axis(axis, label, name, who=who)
+    said = off_axis_notice(axis, float(label), name, who=who, used=used)
+    if said is not None:
+        warnings.warn(said, FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
+    return index
 
 
 def _first_arrival_speeds(ranges, first_delays):

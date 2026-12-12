@@ -125,9 +125,11 @@ class ResultTuple(Exportable):
 
     @property
     def units(self) -> Dict[str, Optional[str]]:
-        """The unit of each field, by field name: a string (``''`` for a
-        dimensionless value), or ``None`` for a value calibrated to no
-        unit."""
+        """The unit of each field, by field name.
+
+        A string (``''`` for a dimensionless value), or ``None`` for a value
+        calibrated to no unit.
+        """
         return dict(self._field_units())
 
     # ── the export protocol ───────────────────────────────────────────
@@ -231,23 +233,53 @@ class ResultTuple(Exportable):
         return attrs
 
     def to_xarray(self):
-        """The result as an ``xarray.Dataset`` (optional extra
-        ``uacpy[xarray]``): every numeric field as a variable or a
-        coordinate in its unit, the attributes in ``attrs``, and the field
-        names in ``attrs['uacpy_result_fields']`` — a field held as ``None``
-        is listed there and not written. :meth:`from_xarray` reads it
-        back."""
+        """Convert the result to an ``xarray.Dataset``.
+
+        It needs the optional extra ``uacpy[xarray]``. :meth:`from_xarray`
+        reads it back.
+
+        Returns
+        -------
+        xarray.Dataset
+            Every numeric field as a variable or a coordinate in its unit,
+            the attributes in ``attrs``, and the field names in
+            ``attrs['uacpy_result_fields']``: a field held as ``None`` is
+            listed there and not written.
+
+        Raises
+        ------
+        ConfigurationError
+            xarray not installed.
+        """
         dataset = super().to_xarray()
         dataset.attrs[RESULT_FIELDS_ATTR] = ','.join(self._fields)
         return dataset
 
     @classmethod
     def from_xarray(cls, obj):
-        """The result :meth:`to_xarray` wrote: each field from the
-        variable or coordinate of its name, each attribute from ``attrs``.
-        A field the object's ``uacpy_result_fields`` lists and does not hold
-        is ``None`` (:meth:`to_xarray` lists a field held as ``None``); one
-        it neither holds nor lists is refused."""
+        """Rebuild the result :meth:`to_xarray` wrote.
+
+        Each field comes from the variable or coordinate of its name, each
+        attribute from ``attrs``. A field the object's
+        ``uacpy_result_fields`` lists and does not hold is ``None``
+        (:meth:`to_xarray` lists a field held as ``None``).
+
+        Parameters
+        ----------
+        obj : xarray.Dataset
+            What :meth:`to_xarray` writes, or what ``xarray.open_dataset``
+            reads back from a NetCDF file.
+
+        Returns
+        -------
+        object
+            Of this class.
+
+        Raises
+        ------
+        ConfigurationError
+            A field the object neither holds nor lists.
+        """
         obj = join_complex(obj)
         held = {str(name) for name in obj.variables}
         listed = set(str(obj.attrs.get(RESULT_FIELDS_ATTR, '')).split(','))
@@ -279,9 +311,16 @@ class ResultTuple(Exportable):
                          f"fields {', '.join(cls._fields)}."))
 
     def to_dict(self) -> Dict[str, Any]:
-        """The fields and the attributes, by name (arrays copied).
+        """The fields and the attributes, by name.
+
         ``np.savez(path, **r.to_dict())`` saves it; :meth:`from_dict` of
-        ``dict(np.load(path, allow_pickle=True))`` reads it back."""
+        ``dict(np.load(path, allow_pickle=True))`` reads it back.
+
+        Returns
+        -------
+        dict
+            Field or attribute name to value, arrays copied.
+        """
         out = {name: (value.copy() if isinstance(value, np.ndarray)
                       else value)
                for name, value in zip(self._fields, self)}
@@ -290,10 +329,25 @@ class ResultTuple(Exportable):
 
     @classmethod
     def from_dict(cls, d) -> 'ResultTuple':
-        """The result :meth:`to_dict` wrote; ``d`` may be the mapping
-        ``np.load(path, allow_pickle=True)`` returns. A mapping that holds
-        no entry for a field is refused (:meth:`to_dict` writes every field,
-        ``None`` included)."""
+        """Rebuild the result :meth:`to_dict` wrote.
+
+        Parameters
+        ----------
+        d : mapping
+            What :meth:`to_dict` returns, or the mapping ``np.load(path,
+            allow_pickle=True)`` returns.
+
+        Returns
+        -------
+        object
+            Of this class.
+
+        Raises
+        ------
+        ConfigurationError
+            A mapping that holds no entry for a field (:meth:`to_dict` writes
+            every field, ``None`` included).
+        """
         d = {k: unwrap_0d(v) for k, v in dict(d).items()}
         cls._refuse_missing_fields(
             [name for name in cls._fields if name not in d], d, 'from_dict')
@@ -325,10 +379,23 @@ class PlottedResult(ResultTuple):
         return self._plotter
 
     def plot(self, **kwargs):
-        """Draw this result through the :mod:`uacpy.visualization` plotter
-        it calls for. ``kwargs`` reach the plotter; the attributes that say
-        what the result holds are passed too unless given. Returns
-        ``(fig, ax)``, as every plotter in the package does."""
+        """Draw this result with the ``uacpy.plot`` plotter it calls for.
+
+        The attributes that say what the result holds are passed too, unless
+        given.
+
+        Parameters
+        ----------
+        **kwargs
+            Passed to the plotter.
+
+        Returns
+        -------
+        fig : matplotlib.figure.Figure
+            The figure.
+        ax : matplotlib.axes.Axes
+            Its axes, as every plotter in the package returns them.
+        """
         draw = plotter(self._plotter_name())
         for attr in self._plot_defaults:
             kwargs.setdefault(attr, getattr(self, attr))

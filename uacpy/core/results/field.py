@@ -706,14 +706,17 @@ class Field(Result):
 
     @property
     def shape(self) -> Tuple[int, ...]:
+        """The shape of ``data``, one length per axis."""
         return self.data.shape
 
     @property
     def axes(self) -> List[str]:
+        """The axis names, the keys of ``coords`` in ``data``'s axis order."""
         return list(self.coords)
 
     @property
     def is_complex(self) -> bool:
+        """Whether ``data`` is complex."""
         return bool(np.iscomplexobj(self.data))
 
     @property
@@ -1458,7 +1461,7 @@ class Field(Result):
         (:attr:`~uacpy.core.results.quantities.Quantity.one_sided`, the
         received spectrum) is weighed by bin, ``E_f = 2|X|²`` with ``|X|²``
         at 0 Hz and at the Nyquist frequency :attr:`sample_rate`/2, which
-        have no negative twin (Pierce, *Acoustics*, §2.8.2, p.129), so that
+        have no negative twin (Pierce, *Acoustics*, §2.8.2), so that
         ``Σ E_f·Δf`` over the record's bins is its ``∫p²dt``."""
         spec = _quantities.quantity(self.kind)
         if spec.level is None:
@@ -1547,8 +1550,9 @@ class Field(Result):
                 f"its values in {self.unit!r} are .data.")
         if not self.is_complex:
             raise AttributeError(
-                "Field.p: data is real; complex pressure unavailable."
-            )
+                f"Field.p: this field's data is real, so it holds no complex "
+                f"pressure (no phase); its values in {self.unit!r} are "
+                f".data.")
         self._warn_if_weights_unapplied('p')
         # Hand back a read-only view: callers must not mutate the field's
         # internal pressure array in place (``p = field.p; p *= k`` would
@@ -1718,16 +1722,19 @@ class Field(Result):
 
     @property
     def n_depths(self) -> int:
+        """The number of depths, 0 without a ``depth`` axis."""
         z = self.coords.get('depth')
         return int(z.size) if z is not None else 0
 
     @property
     def n_ranges(self) -> int:
+        """The number of ranges, 0 without a ``range`` axis."""
         r = self.coords.get('range')
         return int(r.size) if r is not None else 0
 
     @property
     def n_times(self) -> int:
+        """The number of time samples, 0 without a ``time`` axis."""
         t = self.coords.get('time')
         return int(t.size) if t is not None else 0
 
@@ -2621,9 +2628,11 @@ class Field(Result):
             ``field.no_intensity_sum``: an incoherent sum of a kind that is no
             power behind a loss or level (a difference, a probability, a signal
             excess, a peak, an ambiguity, an impulse response, a received
-            spectrum). Without a code: no ``source_depth`` axis, weights of the
-            wrong length or not finite; coherently, real frequency-domain data, a
-            complex weight on traces or on data with no phase reference;
+            spectrum); coherently, ``weights.no_phase`` (real
+            frequency-domain data), ``weights.complex_on_real`` (a complex
+            weight on time traces), ``weights.no_phase_reference`` (a complex
+            weight on data with no phase reference). Without a code: no
+            ``source_depth`` axis, weights of the wrong length or not finite;
             incoherently, time traces and their snapshots.
         UnavailableViewError
             ``field.no_level``: an incoherent sum of real data in a linear unit.
@@ -2774,6 +2783,12 @@ class Field(Result):
             pressure cell with no velocity on an axis, and each limit the run
             record names (an engine mesh, mpiramS ranges, a Collins RAM range
             grid, Bellhop's travel times and ``v_z``).
+
+        Notes
+        -----
+        Run on ``sensors.with_gradient_stencil(depth_spacing=h, range_spacing=h)``,
+        ``h`` about λ/50 at the top frequency and the slowest speed, and derive
+        with ``receiver=sensors``.
         """
         from uacpy.core.results._velocity_derivation import derive
         return derive(self, env, receiver=receiver,
@@ -3492,6 +3507,11 @@ class Field(Result):
         ValidityWarning
             :attr:`no_mode_bins` taken as zero; a weighting table leaving most of
             the energy outside its span.
+
+        Notes
+        -----
+        Pass ``source_waveform``, not an ``rfft`` interpolated onto the axis: the
+        waveform keeps ``SEL = ESL - loss`` exact.
         """
         who = "Field.broadband_loss"
         self._require_family(
@@ -3598,8 +3618,7 @@ class Field(Result):
         Parameters
         ----------
         source_waveform : ndarray
-            The 1-D signal (a generator returns ``(time, signal)``: pass
-            ``lfm_chirp(...)[1]``), the source pressure (Pa) at 1 m.
+            The 1-D signal, the source pressure (Pa) at 1 m.
         sample_rate : float
             Rate (Hz) of the waveform and of the result: ``sample_rate/Δf``
             samples a record, rounded up.
@@ -3640,6 +3659,11 @@ class Field(Result):
             No speed stamped: the record is placed on 1500 m/s.
         ValidityWarning
             :attr:`no_mode_bins` taken as zero, the empty modal sum.
+
+        Notes
+        -----
+        Keep ``window='boxcar'`` for a level; ``'hann'`` shows ``h(t)`` without
+        the band-edge ringing.
         """
         return self._synthesized(source_waveform, sample_rate,
                                  t_start=t_start, window=window,

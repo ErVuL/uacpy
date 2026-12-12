@@ -17,11 +17,16 @@ from uacpy.core.exceptions import (
 )
 from uacpy.core.run_settings import RunMode
 from uacpy.io.bellhop_writer import (
-    BELLHOP_RAY_BOX_FACTOR, cerveny_knobs, validate_beam_shape,
-    validate_beam_type,
+    BELLHOP_RAY_BOX_FACTOR, CERVENY_BEAM_TYPES, cerveny_knobs,
+    validate_beam_shape,
 )
 from uacpy.core._validate import equally_spaced, whole_count
 from uacpy.models._knobs import is_real_number
+from uacpy.io.at_codes import (
+    BELLHOP_BEAM_TYPE_CODES, BELLHOP_GRID_TYPE_CODES, SSP_INTERP_CODES,
+    option_code,
+)
+from uacpy.io.oalib_writer import _refuse_unknown_ssp_interp
 from uacpy.io.refl_io import read_source_beam_pattern
 from uacpy.io.input_checks import launch_angle_limits
 from uacpy.models.bellhop._plan import _STEP_PER_DEPTH
@@ -35,20 +40,24 @@ from uacpy.models.bellhop._tables import (
 def check_knobs(*, beam_type, beam_width_type, beam_curvature, component,
                 eps_multiplier, r_loop, n_image, ib_win,
                 n_beams, grid_type, launch_angles_deg, ray_step, z_box, r_box,
-                single_beam=None) -> None:
-    """Refuse a constructor knob no run could use: an unknown beam type
-    or beam shape letter, a Cerveny ``eps_multiplier`` / ``r_loop`` that is
+                single_beam=None, interp_ssp=None) -> None:
+    """Refuse a constructor knob no run could use: a beam type, grid type
+    or component outside its words
+    (:func:`~uacpy.io.at_codes.option_code`), an unknown beam shape letter,
+    a Cerveny ``eps_multiplier`` / ``r_loop`` that is
     not one real number, an ``n_image`` / ``ib_win`` that is not a whole
     number >= 0, a particle-velocity ``component`` on the ray-centred
     beam (:func:`check_component`), a beam count that is not a whole
-    number >= 0, a grid type other than 'R'/'I', a launch fan that is not
+    number >= 0, an ``interp_ssp`` outside
+    the deck writer's names (:data:`~uacpy.io.at_codes.SSP_INTERP_CODES`,
+    any case; ``'analytic'`` with the reason), a launch fan that is not
     an ascending pair of numbers, a negative or non-finite step, a ray box
     that is not a positive number.
 
     Run at construction and again by every run (stage 2), since the
     attributes can be reassigned in between.
     """
-    validate_beam_type(beam_type, 'Bellhop')
+    option_code('Bellhop', 'beam_type', beam_type, BELLHOP_BEAM_TYPE_CODES)
     for name, value in (('eps_multiplier', eps_multiplier),
                         ('r_loop', r_loop)):
         if value is not None and not (is_real_number(value)
@@ -61,12 +70,12 @@ def check_knobs(*, beam_type, beam_width_type, beam_curvature, component,
     for name, value in (('n_image', n_image), ('ib_win', ib_win)):
         if value is not None:
             whole_count(f'Bellhop: {name}', value, 0)
-    if str(beam_type).upper() == 'R':
-        check_component(component=component, beam_type=beam_type)
     shape = cerveny_knobs(beam_width_type=beam_width_type,
                           beam_curvature=beam_curvature, component=component)
     validate_beam_shape(shape['beam_width_type'], shape['beam_curvature'],
                         shape['component'], 'Bellhop')
+    if beam_type == 'cerveny_raycentered':
+        check_component(component=component, beam_type=beam_type)
     # The deck writer emits int(n_beams), so a fraction would truncate in
     # silence; angleMod.f90:38 auto-estimates the beam count only on an
     # exact 0, and a negative count reaches ALLOCATE unchecked.
@@ -83,11 +92,11 @@ def check_knobs(*, beam_type, beam_width_type, beam_curvature, component,
                 f"n_beams={n_beams}: angleMod.f90:80-83 stops with 'Selected "
                 f"beam, iSingle_alpha not in [ 1, Angles%Nalpha ]'.",
                 remediation=f"Pick a beam in 1..{n_beams}, or raise n_beams.")
-    if grid_type not in ('R', 'I'):
-        raise ConfigurationError(
-            f"Bellhop(grid_type={grid_type!r}) is not valid. Use "
-            f"'R' (rectilinear) or 'I' (irregular paired depth/range)."
-        )
+    option_code('Bellhop', 'grid_type', grid_type, BELLHOP_GRID_TYPE_CODES)
+    _refuse_unknown_ssp_interp(
+        interp_ssp, tuple(SSP_INTERP_CODES), who='Bellhop',
+        none_means="'quad' over a range-dependent profile and 'linear' "
+                   "otherwise")
     alpha_lo, alpha_hi = launch_angle_limits('Bellhop', launch_angles_deg)
     if not (alpha_lo < alpha_hi):
         raise ConfigurationError(
@@ -128,14 +137,15 @@ def check_component(*, component, beam_type) -> None:
 
     ``Beam%Component`` has exactly one use site in the solver:
     ``influence.f90:120-130``, inside ``InfluenceCervenyRayCen`` —
-    ``beam_type='R'``. ``InfluenceCervenyCart`` (``'C'``,
-    ``influence.f90:157-289``) never reads it, and no geometric routine
-    does either: on ``'C'`` the deck carries the letter and the ``.prt``
-    echoes it back, so the run looks configured and returns pressure; on
-    the other beam types the deck does not carry it.
+    ``beam_type='cerveny_raycentered'``. ``InfluenceCervenyCart``
+    (``'cerveny'``, ``influence.f90:157-289``) never reads it, and no
+    geometric routine does either: on ``'cerveny'`` the deck carries the
+    letter and the ``.prt`` echoes it back, so the run looks configured and
+    returns pressure; on the other beam types the deck does not carry it.
 
-    Where the letter *is* honoured the ``.shd`` holds the vertical ('V') or
-    horizontal ('H') component of the pressure gradient (Pa/m), assembled
+    Where the letter *is* honoured the ``.shd`` holds the vertical
+    (``'vertical'``) or horizontal (``'horizontal'``) component of the
+    pressure gradient (Pa/m), assembled
     beam by beam from each ray's normal and tangential derivatives
     (``influence.f90:120-130``): not the
     ``velocity_radial`` / ``velocity_vertical`` kinds a
@@ -147,17 +157,17 @@ def check_component(*, component, beam_type) -> None:
     velocity is derived from the pressure field instead
     (:meth:`Field.particle_velocity <uacpy.core.results.Field.particle_velocity>`).
     """
-    component = str(component).upper()
-    if component == 'P':
+    if component == 'pressure':
         return
-    if beam_type.upper() != 'R':
+    if beam_type != 'cerveny_raycentered':
         warnings.warn(
             f"Bellhop(component={component!r}) is ignored for "
             f"beam_type={beam_type!r}: Beam%Component is read only by "
             f"InfluenceCervenyRayCen (influence.f90:120-130), the "
-            f"beam_type='R' routine, so the field returned is pressure"
+            f"beam_type='cerveny_raycentered' routine, so the field "
+            f"returned is pressure"
             + (" (the letter reaches the deck and the .prt echoes it)."
-               if beam_type.upper() == 'C' else
+               if beam_type == 'cerveny' else
                " (the deck does not carry the letter for this beam type)."),
             FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
@@ -165,7 +175,8 @@ def check_component(*, component, beam_type) -> None:
     raise UnsupportedFeatureError(
         model_name='Bellhop',
         feature=(
-            f"component={component!r} on beam_type='R' — the .shd "
+            f"component={component!r} on "
+            f"beam_type='cerveny_raycentered' — the .shd "
             f"would then hold the vertical or horizontal component of the "
             f"pressure gradient (Pa/m), assembled beam by beam from each "
             f"ray's normal and tangential derivatives (influence.f90:120-130), "
@@ -173,7 +184,7 @@ def check_component(*, component, beam_type) -> None:
             f"particle velocity (m/s) a Field's velocity kinds hold"
         ),
         alternatives=[
-            "Bellhop(component='P') for the pressure field",
+            "Bellhop(component='pressure') for the pressure field",
             "Field.particle_velocity(env) on that pressure field for v_r "
             "and v_z",
         ],
@@ -183,14 +194,15 @@ def check_component(*, component, beam_type) -> None:
 def warn_on_ignored_cerveny_knobs(*, beam_type, beam_width_type,
                                   beam_curvature, eps_multiplier, r_loop,
                                   n_image, ib_win) -> None:
-    """The Cerveny beam knobs are written only for ``beam_type`` in
-    {'C', 'R'} (ReadEnvironmentBell.f90). Warn if any is set while a
-    non-Cerveny beam is selected, since the run does not use it.
+    """The Cerveny beam knobs are written only for a ``beam_type`` in
+    :data:`~uacpy.io.bellhop_writer.CERVENY_BEAM_TYPES`
+    (ReadEnvironmentBell.f90). Warn if any is set while a non-Cerveny beam
+    is selected, since the run does not use it.
 
     ``component`` is narrower still — ray-centred Cerveny only — and is
     handled by :func:`check_component` on every beam type.
     """
-    if beam_type.upper() in ('C', 'R'):
+    if beam_type in CERVENY_BEAM_TYPES:
         return
     # ``component`` is handled by check_component on every beam type.
     knobs = {'beam_width_type': beam_width_type,
@@ -202,7 +214,8 @@ def warn_on_ignored_cerveny_knobs(*, beam_type, beam_width_type,
         warnings.warn(
             f"Bellhop: Cerveny beam knobs {', '.join(ignored)} are "
             f"ignored for beam_type={beam_type!r} (they apply only "
-            f"to Cerveny beams, beam_type 'C' or 'R').",
+            f"to Cerveny beams, beam_type 'cerveny' or "
+            f"'cerveny_raycentered').",
             FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
 
@@ -315,8 +328,9 @@ def check_beam_type_supports_run_mode(run_mode, *, beam_type) -> None:
     """Reject ``beam_type`` × ``run_mode`` pairs the influence routine cannot
     run — see :data:`_BEAM_TYPE_RUN_TYPES` for the enumeration and its
     authority. Untrapped, the arrivals/eigenray pairs corrupt the heap
-    (``bellhop.exe`` aborts with SIGABRT) and ``beam_type='S'`` with an
-    incoherent run returns a field that is mostly NaN.
+    (``bellhop.exe`` aborts with SIGABRT) and
+    ``beam_type='simple_gaussian'`` with an incoherent run returns a field
+    that is mostly NaN.
 
     Also reject the pairs :data:`_BEAM_TYPE_REFUSED_RUN_TYPES` lists: a
     Cerveny beam with INCOHERENT_TL / SEMICOHERENT_TL runs, but returns
@@ -337,9 +351,9 @@ def check_beam_type_supports_run_mode(run_mode, *, beam_type) -> None:
             f"n_beams**-0.5, 4.8 dB per tripling of the beam count, so "
             f"it is no transmission loss.",
             remediation=(
-                f"Use a geometric beam, beam_type='G', 'B' or 'g', for "
-                f"{run_mode.name}; keep beam_type={beam_type!r} for "
-                f"COHERENT_TL."),
+                f"Use a geometric beam, beam_type='hat', 'gaussian' or "
+                f"'hat_raycentered', for {run_mode.name}; keep "
+                f"beam_type={beam_type!r} for COHERENT_TL."),
         )
     if letter in _BEAM_TYPE_RUN_TYPES[beam_type]:
         return
@@ -352,9 +366,9 @@ def check_beam_type_supports_run_mode(run_mode, *, beam_type) -> None:
         f"{run_mode.name}: {_INFLUENCE_ROUTINE[beam_type]} "
         f"(Bellhop/influence.f90) has no RunType(1:1)=='{letter}' branch, "
         f"so the run either corrupts the pressure matrix or returns NaN.",
-        remediation=f"Use beam_type='G' or 'B' for {run_mode.name}, or "
-                    f"keep beam_type={beam_type!r} and one of "
-                    f"{usable}.",
+        remediation=f"Use beam_type='hat' or 'gaussian' for "
+                    f"{run_mode.name}, or keep beam_type={beam_type!r} and "
+                    f"one of {usable}.",
     )
 
 
@@ -367,13 +381,14 @@ def check_beam_type_supports_receiver_grid(receiver, *, beam_type,
     if (grid_is_paired(grid_type)
             and beam_type not in _IRREGULAR_GRID_BEAM_TYPES):
         raise ConfigurationError(
-            f"Bellhop(grid_type='I', beam_type={beam_type!r}) would "
+            f"Bellhop(grid_type='irregular', beam_type={beam_type!r}) would "
             f"evaluate every paired receiver at receiver.depths[0]: "
             f"bellhop.f90:202-204 pins NRz_per_range to 1 for an irregular "
             f"grid and {_INFLUENCE_ROUTINE[beam_type]} indexes the "
             f"depth by the depth-loop counter.",
-            remediation="Use beam_type='G' or 'B' with grid_type='I', or "
-                        "grid_type='R' for a rectilinear grid.",
+            remediation="Use beam_type='hat' or 'gaussian' with "
+                        "grid_type='irregular', or "
+                        "grid_type='rectilinear' for a rectilinear grid.",
         )
     ranges = np.atleast_1d(receiver.ranges)
     if beam_type in _UNIFORM_RANGE_BEAM_TYPES and ranges.size == 1:
@@ -385,8 +400,8 @@ def check_beam_type_supports_receiver_grid(receiver, *, beam_type,
             f"whole ray — the run exits 0 with a field of exact zeros "
             f"(a loss of +inf, no energy), zero eigenrays and zero "
             f"arrivals.",
-            remediation="Use beam_type='G' or 'B', which walk the range "
-                        "index with a bracket test, or give "
+            remediation="Use beam_type='hat' or 'gaussian', which walk the "
+                        "range index with a bracket test, or give "
                         "receiver.ranges at least two equally spaced "
                         "entries.",
         )
@@ -400,14 +415,14 @@ def check_beam_type_supports_receiver_grid(receiver, *, beam_type,
             f"alone ({float(ranges[-1] - ranges[-2]):.6g} m here against a "
             f"first gap of {float(ranges[1] - ranges[0]):.6g} m).",
             remediation="Use np.linspace for receiver.ranges, or "
-                        "beam_type='G', 'B' or 'S', which take an "
-                        "arbitrary range vector.",
+                        "beam_type='hat', 'gaussian' or 'simple_gaussian', "
+                        "which take an arbitrary range vector.",
         )
 
 
 def reject_unequal_paired_grid(receiver, *, grid_type) -> None:
-    """Refuse a paired grid (``grid_type='I'``) whose depth and range
-    lists differ in length."""
+    """Refuse a paired grid (``grid_type='irregular'``) whose depth and
+    range lists differ in length."""
     # Irregular receiver grid ('I' in RunType position 5) requires the
     # receiver.depths and receiver.ranges arrays to have the same
     # length (they are paired point-by-point, after BELLHOP sorts each
@@ -419,13 +434,13 @@ def reject_unequal_paired_grid(receiver, *, grid_type) -> None:
         and len(receiver.depths) != len(receiver.ranges)
     ):
         raise ConfigurationError(
-            f"Bellhop grid_type='I' (irregular) requires "
+            f"Bellhop grid_type='irregular' requires "
             f"len(receiver.depths) == len(receiver.ranges); got "
             f"{len(receiver.depths)} depths and "
             f"{len(receiver.ranges)} ranges. BELLHOP sorts both lists "
-            f"before pairing (SourceReceiverPositions.f90:224, :268), so an 'I' "
-            f"grid is always a monotone diagonal, shallow-near to "
-            f"deep-far. Use grid_type='R' for a rectilinear "
+            f"before pairing (SourceReceiverPositions.f90:224, :268), so an "
+            f"irregular grid is always a monotone diagonal, shallow-near to "
+            f"deep-far. Use grid_type='rectilinear' for a rectilinear "
             f"(Cartesian-product) grid — and Field.at for arbitrary "
             f"points — or rebuild the Receiver with matched arrays."
         )

@@ -11,7 +11,7 @@ uacpy calls it demonstrates are named in its own docstring.
 
 The Bellhop examples pin `Bellhop(backend='fortran')`, the single-threaded
 build whose `.shd` field is byte-identical run to run where the default
-build's is not (see the [Bellhop gotchas](reference/models/bellhop.md#gotchas)), for reproducible
+build's is not (see the [Bellhop pitfalls](reference/models/bellhop.md#pitfalls)), for reproducible
 figures; in your own work `Bellhop()` takes the fastest build installed.
 
 <!-- generated: examples -->

@@ -69,7 +69,7 @@ def sparc_pulse(
 
     Returns
     -------
-    s : ndarray
+    ndarray
         The pulse, the shape of ``times``.
     pulse_title : str
         The pulse's name.
@@ -121,6 +121,12 @@ def sparc_pulse(
                         "sine, 'R' the Ricker wavelet, 'G' the Gaussian (see "
                         "the docstring for every code).")
     pulse_key = pulse_type.upper()
+    # The coefficients, the omega*T - 5 Ricker centring and the
+    # approximate-Ricker window are Acoustics-Toolbox Matlab/waveforms/cans.m's;
+    # the Fortran tslib/cans.f90:24-93 has no 'E' case. Both gate every pulse
+    # to t > 0 (tslib/cans.f90:24), where the sinc here is two-sided. Their
+    # labels describe the spectrum: tslib/cans.f90:47-48 labels the single
+    # sine "support [0, infinity]" while gating it to t <= 1/F.
 
     if pulse_key == "P":  # Pseudo gaussian
         ii = (times > 0) & (times <= 1 / F)
@@ -217,7 +223,7 @@ def sparc_pulse(
 
 def ricker_wavelet(times: np.ndarray, frequency: float,
                    delay: Optional[float] = None) -> np.ndarray:
-    """Return the Acoustics Toolbox Ricker wavelet, the negated second derivative of a Gaussian.
+    """Return the Acoustics Toolbox Ricker wavelet, the second derivative of a Gaussian.
 
     Centred at ``4/(pi*frequency)``, a trough of -0.443, unless ``delay``
     places it; offset in time from :func:`sparc_pulse`'s ``'R'``.
@@ -323,7 +329,7 @@ def gaussian_pulse(times: np.ndarray, delay: float,
 
 def lfm_chirp(
     freq_start: float, freq_end: float, duration: float, *, sample_rate: float
-) -> Tuple[np.ndarray, np.ndarray]:
+) -> np.ndarray:
     """Return a linear frequency-modulated (LFM) sweep ``sin(2*pi*phi(t))``.
 
     The instantaneous frequency ramps linearly from ``freq_start`` at 0 to
@@ -343,10 +349,8 @@ def lfm_chirp(
 
     Returns
     -------
-    time : ndarray
-        Sample times, s, ``round(duration*sample_rate)`` of them.
-    s : ndarray
-        The pulse.
+    ndarray
+        The pulse, ``round(duration*sample_rate)`` samples, the first at 0 s.
 
     Raises
     ------
@@ -362,9 +366,9 @@ def lfm_chirp(
     Examples
     --------
     >>> from uacpy.acoustic_signal import lfm_chirp
-    >>> t, s = lfm_chirp(100.0, 1000.0, 1.0, sample_rate=10000.0)
-    >>> s.shape, float(t[1])
-    ((10000,), 0.0001)
+    >>> s = lfm_chirp(100.0, 1000.0, 1.0, sample_rate=10000.0)
+    >>> s.shape
+    (10000,)
     """
     duration = require_positive_finite_scalar(duration, "lfm_chirp",
                                               "duration", " s")
@@ -398,13 +402,13 @@ def lfm_chirp(
     f_avg = freq_start + (freq_end - freq_start) * time / (2 * T)
     s = np.sin(2.0 * np.pi * f_avg * time)
 
-    return time, s
+    return s
 
 
 def tone_burst(
     frequency: float, n_cycles: int, *, sample_rate: float,
     window: Optional[str] = 'hann',
-) -> Tuple[np.ndarray, np.ndarray]:
+) -> np.ndarray:
     """Return a tone burst, a sinusoid of whole cycles under a window.
 
     Parameters
@@ -421,10 +425,9 @@ def tone_burst(
 
     Returns
     -------
-    time : ndarray
-        Sample times, s, ``round(n_cycles/frequency*sample_rate)`` of them.
-    s : ndarray
-        The burst.
+    ndarray
+        The burst, ``round(n_cycles/frequency*sample_rate)`` samples, the
+        first at 0 s.
 
     Raises
     ------
@@ -445,15 +448,15 @@ def tone_burst(
     Examples
     --------
     >>> from uacpy.acoustic_signal import tone_burst
-    >>> t, s = tone_burst(1000.0, 5, sample_rate=48000.0)
+    >>> s = tone_burst(1000.0, 5, sample_rate=48000.0)
     >>> s.shape
     (240,)
     """
 
     # ``T`` is the requested burst duration in seconds; the sample count
     # ``N`` is the *nearest* integer that keeps ``n_cycles`` faithful at
-    # the given ``sample_rate``. ``time`` is built as
-    # ``np.arange(N) / sample_rate`` so ``dt == 1 / sample_rate`` exactly.
+    # the given ``sample_rate``. The phase runs on ``np.arange(N) /
+    # sample_rate`` so ``dt == 1 / sample_rate`` exactly.
     frequency = require_positive_finite_scalar(frequency, "tone_burst",
                                                "frequency", " Hz")
     n_cycles = require_positive_finite_scalar(n_cycles, "tone_burst",
@@ -478,12 +481,12 @@ def tone_burst(
     s = s * _taper('hann' if window is None else window, N, who='tone_burst',
                    given=window not in (None, 'hann'))
 
-    return time, s
+    return s
 
 
 def hfm_chirp(
     freq_start: float, freq_end: float, duration: float, *, sample_rate: float
-) -> Tuple[np.ndarray, np.ndarray]:
+) -> np.ndarray:
     """Return a hyperbolic frequency-modulated (HFM, linear-period) sweep.
 
     The period changes at a constant rate, which makes it Doppler tolerant.
@@ -502,10 +505,8 @@ def hfm_chirp(
 
     Returns
     -------
-    time : ndarray
-        Sample times, s, ``round(duration*sample_rate)`` of them.
-    s : ndarray
-        The pulse.
+    ndarray
+        The pulse, ``round(duration*sample_rate)`` samples, the first at 0 s.
 
     Raises
     ------
@@ -521,7 +522,7 @@ def hfm_chirp(
     Examples
     --------
     >>> from uacpy.acoustic_signal import hfm_chirp
-    >>> t, s = hfm_chirp(1000.0, 5000.0, 0.1, sample_rate=48000.0)
+    >>> s = hfm_chirp(1000.0, 5000.0, 0.1, sample_rate=48000.0)
     >>> s.shape
     (4800,)
     """
@@ -549,12 +550,13 @@ def hfm_chirp(
             f"got duration={duration}, sample_rate={sample_rate}.")
     time = np.arange(N) / sample_rate
 
-    # b < 0 for an up-sweep; see the sign convention in the docstring.
+    # b < 0 for an up-sweep; see the sign convention in the docstring. The
+    # phase law is Acoustics-Toolbox Matlab/waveforms/hfm.m:15-17's.
     b = (freq_start - freq_end) / (freq_start * freq_end * T)
     P1 = 1 / freq_start
     s = np.sin((2 * np.pi / b) * np.log(1 + b * time / P1))
 
-    return time, s
+    return s
 
 
 def nwave(times: np.ndarray, frequency: float) -> np.ndarray:
@@ -596,6 +598,7 @@ def nwave(times: np.ndarray, frequency: float) -> np.ndarray:
     omega = 2 * np.pi * frequency
     s = np.sin(omega * times) - 0.5 * np.sin(2 * omega * times)
 
+    # The N-wave of Acoustics-Toolbox Matlab/waveforms/Nwave.m:11-16.
     # Zero outside [0, 1/frequency]. np.where rather than mask assignment: a
     # scalar `times` makes `s` 0-d, which does not support item assignment, and
     # ricker_wavelet/sparc_pulse both take scalars.
@@ -823,7 +826,9 @@ def m_sequence(n_register: int, taps=None) -> np.ndarray:
             remediation="Pass taps=None for the preset primitive polynomial "
                         "(n_register <= 15), or a known primitive tap set "
                         "(e.g. [5,2], [5,3], [6,1], [6,5], [7,6]).")
-    # Standard BPSK mapping: bit 0 -> +1, bit 1 -> -1.
+    # Standard BPSK mapping: bit 0 -> +1, bit 1 -> -1, the negative of
+    # Acoustics-Toolbox Matlab/waveforms/mseq.m:48 (bit 0 -> -1); the
+    # autocorrelation is the same.
     return 1.0 - 2.0 * bits[1:].astype(float)
 
 
@@ -894,6 +899,8 @@ def make_mseq_probe(freq_min: float, freq_max: float, duration: float, *,
             f"reaches {fc + chip_rate:g} Hz (= freq_max), at or above the "
             f"Nyquist frequency sample_rate/2 = {sample_rate / 2:g} Hz, so "
             f"the sampled probe aliases.")
+    # The chip rate is half the band (Matlab/waveforms/makemseq.m:15), so the
+    # sinc nulls at fc +/- chip_rate land on the band edges.
     # A chip is a whole number of samples (as in bpsk.m), so the band width
     # 2*chip_rate has to be 2*sample_rate/m for a whole m.
     m = _samples_per_chip(sample_rate, chip_rate)
@@ -983,10 +990,8 @@ def synthesize_noise_from_psd(psd, frequencies, duration=1, *,
 
     Returns
     -------
-    t : ndarray
-        Sample times, s, ``arange(n)/sample_rate``.
-    x : ndarray
-        The signal, ``n = round(duration*sample_rate)`` samples.
+    ndarray
+        The signal, ``round(duration*sample_rate)`` samples, the first at 0 s.
 
     Raises
     ------
@@ -1011,9 +1016,9 @@ def synthesize_noise_from_psd(psd, frequencies, duration=1, *,
     >>> import numpy as np
     >>> from uacpy.acoustic_signal import synthesize_noise_from_psd
     >>> f = np.logspace(0, 4, 64)
-    >>> t, x = synthesize_noise_from_psd(1e-6 / (1 + (f / 100) ** 2), f,
-    ...                                  sample_rate=40000.0, method='log',
-    ...                                  rng=np.random.default_rng(0))
+    >>> x = synthesize_noise_from_psd(1e-6 / (1 + (f / 100) ** 2), f,
+    ...                               sample_rate=40000.0, method='log',
+    ...                               rng=np.random.default_rng(0))
     >>> x.shape
     (40000,)
     """
@@ -1112,7 +1117,6 @@ def synthesize_noise_from_psd(psd, frequencies, duration=1, *,
     num_chunks = int(np.ceil(samples_needed / (chunk_size - overlap_size)))
 
     x_total = np.zeros(samples_needed)
-    t_total = np.arange(samples_needed) / sample_rate
     rng = require_generator(rng, "synthesize_noise_from_psd")
 
     for i in range(num_chunks):
@@ -1145,7 +1149,7 @@ def synthesize_noise_from_psd(psd, frequencies, duration=1, *,
 
         x_total[start_idx:end_idx] += chunk[: end_idx - start_idx]
 
-    return t_total, x_total
+    return x_total
 
 
 def _resample_psd(Pxx, Fxx, f_target, method):
@@ -1272,7 +1276,7 @@ def make_bandlimited_noise(
     ref: float = REFERENCE_PRESSURE_WATER,
     n_channels: int = 1,
     rng=None
-) -> Tuple[np.ndarray, np.ndarray]:
+) -> np.ndarray:
     """Return band-limited Gaussian noise, unit-RMS or at an absolute spectral level.
 
     White noise through a zero-phase 4th-order Butterworth bandpass whose
@@ -1303,11 +1307,9 @@ def make_bandlimited_noise(
 
     Returns
     -------
-    time : ndarray
-        Sample times, s, ``np.arange(N)/sample_rate``.
-    noise : ndarray
-        ``round(duration*sample_rate)`` samples: unit RMS per channel, or Pa
-        at ``psd_level_dB``.
+    ndarray
+        ``round(duration*sample_rate)`` samples, the first at 0 s: unit RMS
+        per channel, or Pa at ``psd_level_dB``.
 
     Raises
     ------
@@ -1321,12 +1323,18 @@ def make_bandlimited_noise(
     synthesize_noise_from_psd : Noise of any spectrum.
     uacpy.comms.awgn : Noise relative to a signal's power.
 
+    Notes
+    -----
+    The filter runs forward and backward, which squares its response: the
+    band edges are -6 dB points, and ``psd_level_dB`` is scaled by the
+    noise-equivalent bandwidth, not by ``bandwidth``.
+
     Examples
     --------
     >>> import numpy as np
     >>> from uacpy.acoustic_signal import make_bandlimited_noise
-    >>> t, n = make_bandlimited_noise(10000.0, 5000.0, 1.0, sample_rate=48000.0,
-    ...                               n_channels=2, rng=np.random.default_rng(0))
+    >>> n = make_bandlimited_noise(10000.0, 5000.0, 1.0, sample_rate=48000.0,
+    ...                            n_channels=2, rng=np.random.default_rng(0))
     >>> n.shape, round(float(np.sqrt(np.mean(n[:, 0] ** 2))), 6)
     ((48000, 2), 1.0)
     """
@@ -1360,15 +1368,14 @@ def make_bandlimited_noise(
     draws = [_bandlimited_noise_samples(
         fc, bandwidth, n_samples, sample_rate, rng=rng,
         who="make_bandlimited_noise") for _ in range(channels)]
-    time = draws[0][0]
     if channels == 1:
-        return time, draws[0][1] * scale
-    return time, np.column_stack([d[1] for d in draws]) * scale
+        return draws[0] * scale
+    return np.column_stack(draws) * scale
 
 
 def _bandlimited_noise_samples(fc, bandwidth, n_samples, sample_rate, *,
                                rng=None, who):
-    """``(time, noise)`` of exactly ``n_samples`` band-limited unit-RMS samples.
+    """Exactly ``n_samples`` band-limited unit-RMS samples.
 
     The sample count is the argument rather than a duration because
     ``int(duration*sample_rate)`` is one short of ``round(duration*sample_rate)``
@@ -1387,7 +1394,6 @@ def _bandlimited_noise_samples(fc, bandwidth, n_samples, sample_rate, *,
             f"zero-phase bandpass, which pads by {padlen} samples on each "
             f"end; it needs more than {padlen}. Lengthen the record or "
             f"raise the sample rate.")
-    time = np.arange(n_samples) / sample_rate
     rng = require_generator(rng, who)
     noise = rng.standard_normal(n_samples)
     filtered_noise = sosfiltfilt(sos, noise)
@@ -1400,4 +1406,4 @@ def _bandlimited_noise_samples(fc, bandwidth, n_samples, sample_rate, *,
     if rms > 0:
         filtered_noise = filtered_noise / rms
 
-    return time, filtered_noise
+    return filtered_noise

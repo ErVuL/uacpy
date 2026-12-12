@@ -2,7 +2,7 @@
 
 ``test_capability_flags.py`` compares, field by field, the record each
 registered engine gives now with the one saved here: its ``ModelSpec`` (run
-modes, capability flags, source geometries, collapse defaults, every
+modes, capability flags, source geometries, every
 ``EngineTraits`` field) and what a default instance resolves from it (its run
 modes, every capability flag, its source geometries, its collapse policy, its
 default run mode, and what a two-depth ``Source`` meets in that mode). A
@@ -48,15 +48,14 @@ def _plain(value):
 def spec_record(cls) -> dict:
     """What engine class ``cls`` declares in ``cls.spec``: its run modes in
     declaration order (the first is the default unless the class overrides
-    ``_default_run_mode``), its capability flags, source geometries and
-    collapse defaults, and every ``EngineTraits`` field."""
+    ``_default_run_mode``), its capability flags and source geometries, and
+    every ``EngineTraits`` field."""
     from dataclasses import fields
     spec = cls.spec
     return {
         'modes': [m.name for m in spec.modes],
         'supports': _plain(frozenset(spec.supports)),
         'source_types': _plain(frozenset(spec.source_types)),
-        'collapse': _plain(dict(spec.collapse)),
         'traits': {f.name: _plain(getattr(spec.traits, f.name))
                    for f in fields(spec.traits)},
     }

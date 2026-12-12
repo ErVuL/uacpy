@@ -1,4 +1,4 @@
-# Plotting
+# Making figures
 
 Every result and every carrier (environment, profile, seabed, source pattern)
 draws itself with `.plot()`; `uacpy.plot` holds the plotters those calls
@@ -63,6 +63,8 @@ pressure.at(depth=60.0).plot()              # one depth: TL against range
 tl.at(range=3000.0).plot()                  # one range: TL against depth
 ```
 
+![The pressure map drawn as the magnitude of the pressure, in pascals](figures/plot_field_values.png)
+
 <!-- figure-script: plotting.py -->
 ## Draw the seafloor, source and receivers
 
@@ -87,6 +89,7 @@ tl.plot(env=env, source=source, receiver=receiver, ax=axes[2],
 
 ![The same loss map bare, with the seafloor, and with the source and receivers](figures/plot_overlays.png)
 
+<!-- figure-script: plotting.py -->
 ## Fix the colour scale
 
 The default colour window fits each map, so two maps side by side are not on
@@ -105,6 +108,12 @@ kraken.plot(env=env, ax=axes[1], vmin=40.0, vmax=90.0, show_colorbar=False,
 shared_colorbar(fig, axes, label='TL (dB)')
 ```
 
+```{image} figures/plot_colour_scale.png
+:alt: The Bellhop and Kraken loss maps on one colour window, with one colour bar
+:width: 100%
+```
+
+<!-- figure-script: plotting.py -->
 ## Compare models
 
 {py:func}`uacpy.plot.compare` draws several one-axis fields on one axes;
@@ -122,6 +131,9 @@ uacpy.plot.compare_models([tl, kraken], labels=['Bellhop', 'Kraken'],
 uacpy.plot.plot_field_difference(tl_difference(tl, kraken), env=env)
 ```
 
+![The Bellhop minus Kraken difference map, the last of the three figures](figures/plot_model_difference.png)
+
+<!-- figure-script: plotting.py -->
 ## Compose a figure
 
 Every plotter takes `ax=`, so carriers, results and free plotters share one
@@ -137,6 +149,12 @@ ax_tl.axhline(40.0, color='white', lw=1.0, ls='--')
 fig.savefig('tl_and_profile.png')
 ```
 
+```{image} figures/plot_composition.png
+:alt: The sound-speed profile beside the loss map, with a dashed line at 40 m
+:width: 100%
+```
+
+<!-- figure-script: plotting.py -->
 ## Plot arrays
 
 The signal-processing, communications and noise plotters take arrays, as the
@@ -147,7 +165,7 @@ constellation.
 from uacpy.acoustic_signal import lfm_chirp, spectrogram, welch
 
 sample_rate = 4000.0
-t, chirp = lfm_chirp(150.0, 450.0, 0.5, sample_rate=sample_rate)
+chirp = lfm_chirp(150.0, 450.0, 0.5, sample_rate=sample_rate)
 f_s, t_s, S = spectrogram(chirp, sample_rate, nperseg=256)
 f_p, P = welch(chirp, sample_rate, nperseg=1024)
 
@@ -157,6 +175,12 @@ uacpy.plot.plot_spectrogram(f_s, t_s, S, ax=axes[1], freq_max=800.0)
 uacpy.plot.plot_psd(f_p, P, ax=axes[2])
 ```
 
+```{image} figures/plot_arrays.png
+:alt: A chirp's waveform, spectrogram and power spectral density
+:width: 100%
+```
+
+<!-- figure-script: plotting.py -->
 ## Plot a vector field
 
 A {py:class}`uacpy.VectorField` draws its velocity as arrows over the level,
@@ -177,6 +201,8 @@ vf = model.run(env, tone, grid).particle_velocity(
 vf.plot(env=env)                            # arrows at phase 0, over |v|
 vf.intensity().plot(env=env)                # the power flow
 ```
+
+![The particle velocity of a 50 Hz tone as arrows at phase 0, over its level](figures/plot_vector_field.png)
 
 ## Animate a field
 

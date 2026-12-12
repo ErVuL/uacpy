@@ -37,7 +37,7 @@ class ScooterSettings(EngineSettings):
         deck's ``cLow`` / ``cHigh``. Unpinned, ``c_low`` is 0.90 × the
         slowest wave of the problem: every medium's compressional and shear
         speed (half-spaces included) and every Scholte wave
-        (``scooter.f90:258``; Brekhovskikh & Lysanov eq. 3.4.29;
+        (uacpy's rule; Brekhovskikh & Lysanov eq. 3.4.29;
         :func:`~uacpy.core.engine_defaults.default_c_low`), and ``c_high``
         is the unbounded ``DEFAULT_C_MAX_UNBOUNDED`` (1e9 m/s, ``k_min = 0``,
         Jensen et al., ch. 4 App. 1) over every seabed.

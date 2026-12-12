@@ -132,6 +132,11 @@ def rayleigh_parameter(frequency, rms_roughness, grazing_deg, sound_speed=DEFAUL
     coherent_reflection_factor : The loss ``P`` implies for the mean field.
     perturbative_grazing_limit : The angle at which ``P`` reaches 1.
 
+    Notes
+    -----
+    Abraham (*Underwater Acoustic Signal Processing*, eq. 3.140) calls ``P²``
+    the Rayleigh parameter.
+
     Examples
     --------
     A 0.5 m RMS sea at 10 degrees grazing: a mirror at 100 Hz, a scatterer at
@@ -398,6 +403,12 @@ def lambert_bottom(grazing_deg, mu_dB: float = LAMBERT_MU_DB):
     --------
     uacpy.sonar.apl_uw_bottom_backscatter : The TR 9407 model for 10-100 kHz,
         with the frequency and sediment dependence this law lacks.
+
+    Notes
+    -----
+    For silt to coarse sand, measured ``mu_dB`` lies between -25 and -35 dB;
+    -29 dB is a common first guess (Jensen et al., *Computational Ocean
+    Acoustics*, §1.7.2).
 
     Examples
     --------

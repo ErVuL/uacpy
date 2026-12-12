@@ -15,7 +15,7 @@ from uacpy.tests.conftest import build_engine, engine_params
 
 @pytest.mark.requires_binary
 def test_copy_override_changes_only_target():
-    model = uacpy.models.Bellhop(n_beams=100, beam_type='G')
+    model = uacpy.models.Bellhop(n_beams=100, beam_type='hat')
     clone = model.copy(n_beams=777)
     assert clone.n_beams == 777
     assert clone.beam_type == model.beam_type

@@ -237,6 +237,7 @@ class AbsorptionCoefficient(CarrierExport):
 
     @property
     def is_depth_dependent(self) -> bool:
+        """Whether the table has a depth axis: ``depths`` is set."""
         return self.depths is not None
 
     # The export protocol: alpha on (depth, frequency) or (frequency).
@@ -257,10 +258,12 @@ class AbsorptionCoefficient(CarrierExport):
 
     @property
     def n_frequencies(self) -> int:
+        """The number of frequencies of the table."""
         return int(np.size(self.frequencies))
 
     @property
     def n_depths(self) -> int:
+        """The number of depths of the table, 0 without a depth axis."""
         return 0 if self.depths is None else int(np.size(self.depths))
 
     @classmethod
@@ -767,6 +770,11 @@ class Thorp(Absorption):
     ----------
     data_sources : tuple of DataProvenance, optional
         Where the law came from. Default is ``()``.
+
+    Raises
+    ------
+    TypeError
+        A positional argument, or a keyword outside the signature.
 
     See Also
     --------

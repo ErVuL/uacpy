@@ -847,7 +847,7 @@ class OASP(OASES):
         if self.n_wavenumbers is not None:
             self._log(_pinned_count_note('OASP', self.n_wavenumbers))
 
-        # Run modes, capability flags and collapse defaults come from the
+        # Run modes and capability flags come from the
         # class-level ``spec`` (applied by PropagationModel.__init__).
         self._exe = self._resolve_executable(
             executable, lambda: self._find_binary('oasp'),

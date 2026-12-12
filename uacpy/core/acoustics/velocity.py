@@ -125,6 +125,12 @@ def particle_velocity(pressure, *, depths, ranges, frequency, density,
     complex_intensity : The intensity of a pressure and its velocity.
     uacpy.Field.particle_velocity : The same on a Field.
 
+    Notes
+    -----
+    Pass ``medium=`` for a field that spans the seabed: the pressure is
+    continuous across a fluid-fluid interface, but its depth derivative jumps
+    with the density.
+
     Examples
     --------
     >>> import numpy as np
@@ -658,7 +664,7 @@ def _mean_energy_density(pressure, velocity, *, density, sound_speed
                          ) -> tuple[np.ndarray, np.ndarray]:
     """Cycle-mean potential and kinetic energy density (J/m³) of complex
     amplitudes (peak phasors): ``|p|²/(4ρc²)`` and ``ρ·Σ|vₖ|²/4`` (Fahy,
-    *Sound Intensity*, §4.6.2, Eq. 4.48, p.67). A plane wave splits its
+    *Sound Intensity*, §4.6.2, Eq. 4.48). A plane wave splits its
     energy equally between the two.
 
     The formulas are a fluid's: in an elastic medium they leave out the
@@ -693,8 +699,8 @@ def _mean_energy_density(pressure, velocity, *, density, sound_speed
 def _instantaneous_energy_density(pressure, velocity, *, density, sound_speed
                                   ) -> tuple[np.ndarray, np.ndarray]:
     """Potential and kinetic energy density (J/m³) of real traces:
-    ``p²/(2ρc²)`` and ``ρ·Σvₖ²/2`` (Zotter & Frank, *Ambisonics*, §A.6.2,
-    p.210; Kim, *Sound Propagation*, Eq. 5.1, p.292). The square of an
+    ``p²/(2ρc²)`` and ``ρ·Σvₖ²/2`` (Zotter & Frank, *Ambisonics*, §A.6.2;
+    Kim, *Sound Propagation*, Eq. 5.1). The square of an
     analytic or baseband signal is not the energy of its trace, so the
     traces are real (a VectorField refuses complex ones,
     ``energy.complex_trace``). The arguments and the formulas' reach are

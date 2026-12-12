@@ -652,7 +652,7 @@ def _coherence_from_spread(spread: float, k: float) -> float:
 
 def channel_regime(delays, powers, symbol_rate: float, *,
                    convention: Optional[str] = None, factor=None,
-                   rolloff: float = 0.0) -> ChannelRegime:
+                   rolloff: float = 0.25) -> ChannelRegime:
     """Whether a modem at ``symbol_rate`` sees a power delay profile as flat or frequency-selective.
 
     Selective when ``(1 + rolloff) * symbol_rate`` exceeds the
@@ -673,7 +673,7 @@ def channel_regime(delays, powers, symbol_rate: float, *,
         As on :func:`coherence_bandwidth`. Default is None.
     rolloff : float, optional
         Excess bandwidth of the pulse, in ``[0, 1]``; 0 is the Nyquist
-        bandwidth. Default is 0.0.
+        bandwidth. Default is 0.25.
 
     Returns
     -------
@@ -710,7 +710,7 @@ def channel_regime(delays, powers, symbol_rate: float, *,
 
 def _channel_regime(delays, powers, symbol_rate: float, *,
                    convention: Optional[str] = None, factor=None,
-                   rolloff: float = 0.0,
+                   rolloff: float = 0.25,
                    who: str = "channel_regime") -> ChannelRegime:
     """:func:`channel_regime` reporting its refusals as ``who``."""
     symbol_rate = require_positive_finite_scalar(

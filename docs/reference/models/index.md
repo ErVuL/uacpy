@@ -48,7 +48,7 @@ six programs.
 | Range-dep. bottom | ✅ | ✅ | ✗ | ✗ | ✅ | ✗ | ✗ |
 | Sea-surface altimetry | ✅ | ✗ | ✗ | ✗ | ✅⁹ | ✗ | ✗ |
 | Layered bottom | ✅¹ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Rough surface/bottom (`sigma`) | ✗ | ✅ | ✅⁴ | ✗ | ✗ | ✗ | ✅ |
+| Rough surface/bottom (`sigma`) | ✗ | ✅ | ✅⁴ | ✗ | ✗ | ✗ | ✅¹⁰ |
 | Elastic media (shear) | ✅¹ | ✅² | ✅ | ✗ | ✅³ | ✅ | ✅ |
 | Multiple source depths | ✅ | ✅⁷ | ✅⁷ | ✗ | ✗ | ✗ | ✗ |
 | Water-column absorption (`env.absorption`) | ✅ | ✅ | ✅ | ✗⁸ | ✅⁵ | ✗ | ✅⁶ |
@@ -59,17 +59,17 @@ six programs.
   collapsed to one range-independent column.
 - ² `backend='krakenc'`, chosen automatically.
 - ³ The `rams` backend.
-- ⁴ The sea surface only, under a pressure-release surface; OASSP takes one
-  rough seabed interface.
+- ⁴ The sea surface only, under a pressure-release surface.
 - ⁵ A dB-per-wavelength profile on the water wavenumber, per bin on a band.
 - ⁶ Each water layer's dB per wavelength at one frequency, re-applied at every
-  frequency of a multi-frequency deck (`oaseun31.f:1522`); OASR's water is
-  lossless.
+  frequency of a multi-frequency deck; OASR's water is lossless.
 - ⁷ The TL modes, and Kraken's `MODES`; `BROADBAND` and `TIME_SERIES` loop
   per depth.
-- ⁸ SPARC's march is lossless (`sparc.f90:221`).
+- ⁸ See [SPARC](sparc.md#pitfalls).
 - ⁹ Depressions only, through `ramsurf`; a crest is clamped to the mean sea
   level.
+- ¹⁰ OASSP scatters from one rough seabed interface and refuses a rough sea
+  surface.
 
 ## Per-engine summary
 
@@ -119,6 +119,8 @@ One row per engine, each OASES program on its own row. "Range-dep." is the horiz
 
 validation
 ```
+
+## API
 
 ```{api-page}
 ```

@@ -596,7 +596,7 @@ class TestScooterDeckResolution:
         assert (engine.c_low, engine.c_high) == pytest.approx((1350.0, 1700.0))
         assert engine.c_low_origin == (
             '0.9 × 1500 m/s, the water — the slowest speed of every medium '
-            '(scooter.f90:193-259)')
+            "(uacpy's rule, after scooter.f90:258)")
         assert engine.c_high_origin == 'Scooter(c_high=…)'
 
     def test_c_low_over_an_elastic_seabed_sits_under_the_scholte_wave(
@@ -627,7 +627,6 @@ class TestScooterDeckResolution:
     def test_documented_factor_is_the_code_factor(self):
         # the Scooter docstring states 0.90; this
         # pins the constant so doc-vs-code drift fails a test.
-        # scooter.f90:258 is the factor.
         from uacpy.core.engine_defaults import C_LOW_FACTOR
         assert C_LOW_FACTOR == 0.90
 
@@ -654,9 +653,8 @@ class TestScooterSpectrumOption:
 
 class TestNMeshSilentFloor:
     """``scooter.f90:110`` floors ``n_mesh`` at 100 points per medium without
-    any echo of the override, so sub-100 values change nothing
-    (reference/models/scooter.md §Gotchas "below 100 does nothing"):
-    40 and 100 give bit-identical TL and only
+    any echo of the override, so sub-100 values change nothing (the Warns
+    of ``Scooter`` say so): 40 and 100 give bit-identical TL and only
     a value above the floor moves the answer."""
 
     @staticmethod

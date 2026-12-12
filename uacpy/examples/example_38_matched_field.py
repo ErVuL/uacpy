@@ -16,7 +16,7 @@ array, a source hidden at (62 m, 3.2 km) seen through 50 snapshots at 10 dB
 SNR, localized by the Bartlett (linear) and MVDR (Capon) processors.
 
 Uses: Kraken.compute_modes · sonar.synthesize_replica / replica_bank · csdm ·
-bartlett · mvdr · comms.awgn · Field.max · plot.plot_matched_field ·
+mfp_bartlett · mfp_mvdr · comms.awgn · Field.max · plot.plot_matched_field ·
 plot.shared_colorbar
 """
 
@@ -27,7 +27,8 @@ import numpy as np
 import matplotlib.pyplot as plt
 import uacpy
 from uacpy import comms
-from uacpy.sonar import bartlett, csdm, mvdr, replica_bank, synthesize_replica
+from uacpy.sonar import (csdm, mfp_bartlett, mfp_mvdr, replica_bank,
+                         synthesize_replica)
 
 OUT = Path(os.environ.get('UACPY_EXAMPLE_OUTPUT')
            or Path(__file__).parent / 'output')
@@ -70,8 +71,8 @@ bank = replica_bank(modes,
 # default) sets the trade-off: smaller sharpens the Capon peak but makes it
 # brittle to environmental mismatch, larger relaxes the surface back toward
 # Bartlett.
-surfaces = {'Bartlett': bartlett(covariance, bank),
-            'MVDR': mvdr(covariance, bank)}
+surfaces = {'Bartlett': mfp_bartlett(covariance, bank),
+            'MVDR': mfp_mvdr(covariance, bank)}
 
 print(f"  hidden source at {true_depth:.0f} m, {true_range / 1e3:.1f} km")
 for name, surface in surfaces.items():

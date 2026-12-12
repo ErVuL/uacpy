@@ -130,7 +130,10 @@ def snapshot_frequency_component(
                         "SPARC run: raise n_time_samples or shorten "
                         "time_max).")
     # The transform at ``frequency`` itself, off-bin, phase referenced to
-    # t = 0 of ``times``.
+    # t = 0 of ``times``. SPARC's snapshot is complex-typed
+    # (Scooter/sparc.f90:42, written at Scooter/sparc.f90:283-289) but the
+    # response to a real pulse, so a tone's amplitude is twice its
+    # one-sided component.
     if source_waveform is None:
         win = np.hanning(nt)
         return (2.0 * dtft_at(snapshots, times, frequency, window=win)
@@ -452,6 +455,10 @@ def _hankel_sum(G_src, k, ranges, *, contour_attenuation, source_type,
     # precision only.
     dt = G_src.dtype if G_src.dtype == np.complex64 else np.complex128
 
+    # The three branches are those of the Acoustics Toolbox's MATLAB
+    # transform: 'line', 'point' and 'scaled' are its 'X', 'R' and 'S'
+    # (Matlab/Scooter/fieldsco.m:121-138); its exact-Bessel 'H'
+    # (Matlab/Scooter/fieldsco.m:139) has no counterpart here.
     if source_type == 'line':
         # Line source: no √k weighting, no phase shift, 1/√(2π).
         factor1 = np.ones_like(ck)

@@ -1687,7 +1687,7 @@ class TestElasticCLowDefault:
         receiver 15 m from the bed, inside its 41.3 m wavelength at 30 Hz,
         the run says so (measured: 140.9 / 231.2 dB at 1 / 2 km against
         OAST's 66.6 / 72.8;
-        reference/models/kraken.md §Gotchas "against OAST's 66.6 / 72.8")."""
+        reference/models/kraken.md §Pitfalls "leaves out the Scholte wave")."""
         said = self._limestone_notices(15.0, [15.0])
         assert len(said) == 1, said
         assert said[0].startswith(
@@ -2813,7 +2813,6 @@ class TestModeFileSizeWarning:
     def test_the_warning_sits_on_the_estimate(self, monkeypatch, threshold,
                                               warns):
         env = _pekeris(depth=100.0)
-        model = Kraken()
         monkeypatch.setattr(_grid, '_MOD_FILE_WARNING_BYTES', threshold)
         # 101 depths spanning 100 m, one 1500 Hz bin in 1500 m/s water:
         # 200 modes x 101 depths x 8 bytes = 161600.
@@ -3220,7 +3219,6 @@ class TestBeamPatternOnMultipleFrequencies:
             self, tmp_path):
         """``field.f90:240`` writes the marker after ``FreqLoop`` and before the
         clean-up block, so its absence means the run died while computing."""
-        model = Kraken(work_dir=tmp_path, cleanup=False)
         prt = tmp_path / 'field.prt'
         prt.write_text(' some output\n Field completed successfully\n')
         assert _launch.field_reached_completion(tmp_path)
@@ -3580,12 +3578,10 @@ class TestModesPathHonoursTheCollapseTheCallerSet:
                 model_name=model.model_name)
         return reduced, ' '.join(str(w.message) for w in caught)
 
-    def test_the_spec_declares_no_ssp_collapse(self):
+    def test_the_modes_path_takes_the_track_mean(self):
         """The field path segments the SSP (``range_dependent_ssp``) and the
         MODES path takes the package default, the track mean, as every
-        engine that solves one profile does: the spec declares no SSP
-        method of its own."""
-        assert 'ssp' not in Kraken.spec.collapse
+        engine that solves one profile does."""
         assert 'range_dependent_ssp' in Kraken.spec.supports
         model = Kraken(verbose=False)
         assert model.supports_feature('range_dependent_ssp') is True
@@ -5581,6 +5577,8 @@ class TestTheThreeEntryPointsRefuseAlike:
          'incoherent addition'),
         ("interp_ssp='quad'", dict(interp_ssp='quad'),
          lambda: _pekeris(depth=100.0), {}, UnsupportedFeatureError, 'quad'),
+        ("interp_ssp='analytic'", dict(interp_ssp='analytic'),
+         lambda: _pekeris(depth=100.0), {}, ConfigurationError, 'Munk'),
         ('window inverted by a pinned c_low', dict(c_low=2000.0),
          lambda: _pekeris(depth=100.0), {}, ConfigurationError,
          'c_low < c_high'),
@@ -6388,13 +6386,13 @@ class TestEveryRouteRunsItsOwnSteps:
 
 def test_krakens_steep_path_notice_points_to_the_docs():
     """The notice states the cut the window makes (``arccos(c/c_high)``) and
-    where the docs measure what it costs, quoting no other model's level."""
+    where the docs state what it costs, quoting no other model's level."""
     settings = Kraken(verbose=False).run_settings(
         _pekeris(depth=100.0), Source(depths=50.0, frequencies=200.0),
         Receiver(depths=[75.0], ranges=[100.0, 400.0]))
     (message,) = [n.message for n in settings.engine.notices
                   if n.note and 'steeper than' in n.note]
-    assert 'docs/reference/models/kraken.md §Gotchas' in message
+    assert 'docs/reference/models/kraken.md §Pitfalls' in message
     assert 'against Scooter' not in message and ' dB' not in message
 
 

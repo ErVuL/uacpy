@@ -16,8 +16,9 @@ from typing import Optional, Union
 from uacpy._log import log_message
 from uacpy.core.absorption import ConstantAbsorption, _absorption_law
 from uacpy.io.at_codes import (
-    BELLHOP_GRID_TYPES, BELLHOP_RUN_TYPES, GEOMETRY_INTERP_CODES,
-    boundary_code, writes_alpha_per_ssp_row,
+    BELLHOP_BEAM_TYPE_CODES, BELLHOP_COMPONENT_CODES, BELLHOP_GRID_TYPE_CODES,
+    BELLHOP_RUN_TYPES, GEOMETRY_INTERP_CODES, boundary_code, option_code,
+    writes_alpha_per_ssp_row,
 )
 from uacpy.core.exceptions import (
     ConfigurationError, FallbackWarning, UnsupportedFeatureError,
@@ -78,8 +79,9 @@ BELLHOP_SSP_GUARD_RANGE_FACTOR = 1.1
 #: from beyond the farthest receiver need room to turn. On the ASA ideal wedge
 #: (25 Hz, receivers to 3 km, apex at 4 km), Bellhop against the analytic
 #: field reads median |dTL| 3.06 dB with r_box = 1.01 x 3 km, whose up-slope
-#: rays are killed before they turn, and 0.57 dB with 1.2 x; a ray-centred
-#: 'R' beam's last column at 1.2 km moves 0.1-0.3 dB between the two. The
+#: rays are killed before they turn, and 0.57 dB with 1.2 x; a
+#: ``'cerveny_raycentered'`` beam's last column at 1.2 km moves 0.1-0.3 dB
+#: between the two. The
 #: documented alternative is doc/bellhop.htm's "Make ZBOX, RBOX a bit (say
 #: 1%) roomy too make sure rays are not killed the moment they hit the
 #: bottom or are just reaching your furthest receiver." (the toolbox's decks
@@ -87,17 +89,23 @@ BELLHOP_SSP_GUARD_RANGE_FACTOR = 1.1
 BELLHOP_RAY_BOX_FACTOR = 1.2
 
 
-#: The advanced Cerveny beam knobs (``beam_type`` 'C' or 'R') and the
+#: The two Cerveny beam types, the only ones whose deck carries the beam-shape
+#: records (``CASE ( 'R', 'C' )``, ReadEnvironmentBell.f90:195-216).
+CERVENY_BEAM_TYPES = frozenset({'cerveny', 'cerveny_raycentered'})
+
+#: The advanced Cerveny beam knobs (:data:`CERVENY_BEAM_TYPES`) and the
 #: values an unset one takes: the only ``**kwargs`` the beam block of
 #: :func:`write_bellhop_env_file` reads (``None`` reads this table), and what
 #: :class:`~uacpy.models.Bellhop`'s ``None`` defaults resolve to.
-#: ``eps_multiplier`` 1, ``n_image`` 1, ``ib_win`` 5, ``component`` 'P' and
-#: the curvature 'S' are BELLHOP's own built-in values (bellhopMod.f90:22-25,
+#: ``eps_multiplier`` 1, ``n_image`` 1, ``ib_win`` 5, ``component``
+#: ``'pressure'`` and the curvature 'S' are BELLHOP's own built-in values
+#: (bellhopMod.f90:22-25,
 #: ``Type = 'G S '``). The width 'F' (space filling) is uacpy guidance,
 #: measured: the documented alternative is the 'M' (minimum width) every
 #: Cerveny deck of the toolbox writes, whose width is set at the range
 #: ``r_loop`` (bellhop.f90:378-380). On a 100 m Pekeris guide at 100 Hz to
-#: 5 km, median TL off KRAKENC ('C' / 'R' beams): 'F' 5.90 / 5.46 dB; 'M' with
+#: 5 km, median TL off KRAKENC (``'cerveny'`` / ``'cerveny_raycentered'``
+#: beams): 'F' 5.90 / 5.46 dB; 'M' with
 #: ``r_loop`` 1 km 11.1 / 10.5 dB, 5 km 6.97 / 6.30, 100 km 5.93 / 5.48 — 'M'
 #: needs ``r_loop`` near 100 km to match 'F'; the curvature and window change
 #: nothing there. ``r_loop`` has no built-in value (read in km; used only by
@@ -105,7 +113,7 @@ BELLHOP_RAY_BOX_FACTOR = 1.2
 #: is uacpy guidance, the toolbox's calib decks (5 km receivers) — its 100 km
 #: Munk / Dickins decks write 25-100 km.
 CERVENY_DEFAULTS = {
-    'beam_width_type': 'F', 'beam_curvature': 'S', 'component': 'P',
+    'beam_width_type': 'F', 'beam_curvature': 'S', 'component': 'pressure',
     'eps_multiplier': 1.0, 'r_loop': 1000.0, 'n_image': 1, 'ib_win': 5,
 }
 
@@ -116,59 +124,24 @@ def cerveny_knobs(**given) -> dict:
     return dict(CERVENY_DEFAULTS,
                 **{k: v for k, v in given.items() if v is not None})
 
-# Beam-type letters honoured by the Bellhop env reader (case-significant).
-# Anything else maps to the geometric-hat DEFAULT case in
-# ReadEnvironmentBell.f90:387-395.
-_VALID_BEAM_TYPES = frozenset({'B', 'R', 'C', 'g', 'G', 'S'})
-
-# RunType(4:4) and (5:5) (BELLHOP_GRID_TYPES, at_codes). Both have a silent
-# CASE DEFAULT (ReadEnvironmentBell.f90:403-404 and :416-419), so a typo is
-# never reported by the binary — it is overridden, and the deck no longer says
-# what ran.
+# RunType(4:4). Its CASE DEFAULT is silent (ReadEnvironmentBell.f90:403-404),
+# so a typo is never reported by the binary — it is overridden, and the deck
+# no longer says what ran.
 _VALID_SOURCE_TYPES = frozenset({'R', 'X'})
 
 # Cerveny beam-shape letters (ReadEnvironmentBell.f90:178-185).
 _VALID_BEAM_WIDTH_TYPES = frozenset({'F', 'M', 'W'})
 _VALID_BEAM_CURVATURES = frozenset({'D', 'S', 'Z'})
 
-# Field component selected in InfluenceCerveny* (influence.f90:120-130).
-_VALID_COMPONENTS = frozenset({'P', 'V', 'H'})
-
-
-def validate_beam_type(beam_type: str, who: str) -> None:
-    """Reject beam-type letters the solver cannot honour.
-
-    ``'b'`` (geometric Gaussian in ray-centred coordinates) is advertised by
-    ``ReadEnvironmentBell.f90:387-395`` but ``bellhop.f90``'s ``PickEpsilon``
-    (:403) calls ``ERROUT`` for it, and the C++/CUDA ports drop ``'b'`` from
-    ``IsRayCen()`` (``bellhopcuda/src/runtype.hpp:54``) so they silently run
-    the Cartesian variant instead.
-    """
-    if beam_type == 'b':
-        raise ConfigurationError(
-            f"{who}(beam_type='b') is not implemented: Bellhop's "
-            f"PickEpsilon aborts on 'b' (geometric Gaussian beams in "
-            f"ray-centered coordinates), and the C++/CUDA ports silently "
-            f"substitute the Cartesian beam. Use beam_type='B' (geometric "
-            f"Gaussian, Cartesian)."
-        )
-    if beam_type not in _VALID_BEAM_TYPES:
-        raise ConfigurationError(
-            f"{who}(beam_type={beam_type!r}) is not a known beam type. "
-            f"Choose one of {sorted(_VALID_BEAM_TYPES)} "
-            f"(case-significant; Bellhop would otherwise silently fall "
-            f"back to a geometric-hat beam)."
-        )
-
-
 def validate_beam_shape(
     beam_width_type: str, beam_curvature: str, component: str, who: str,
 ) -> None:
-    """Reject Cerveny beam-shape letters the solver does not implement.
+    """Reject Cerveny beam-shape letters the solver does not implement, and
+    a ``component`` that is not one of its words.
 
     An unknown width letter leaves ``epsilonOpt`` at zero in ``PickEpsilon``
-    (``bellhop.f90:372-390``) and an unknown component falls through to
-    pressure (``influence.f90:120-130``) — both silent.
+    (``bellhop.f90:372-390``) and an unknown component letter falls through
+    to pressure (``influence.f90:120-130``) — both silent.
     """
     if beam_width_type not in _VALID_BEAM_WIDTH_TYPES:
         raise ConfigurationError(
@@ -181,12 +154,7 @@ def validate_beam_shape(
             f"{who}(beam_curvature={beam_curvature!r}) is not valid. "
             f"Use 'D' (double), 'S' (single) or 'Z' (zero)."
         )
-    if component not in _VALID_COMPONENTS:
-        raise ConfigurationError(
-            f"{who}(component={component!r}) is not valid. Use 'P' "
-            f"(pressure), 'V' (vertical) or 'H' (horizontal); any other "
-            f"letter silently returns pressure."
-        )
+    option_code(who, 'component', component, BELLHOP_COMPONENT_CODES)
 
 
 def _bathymetry_within_mesh(bathymetry, z_max: float) -> np.ndarray:
@@ -326,14 +294,15 @@ def _check_bellhop_options(run_type, beam_type, source_type, grid_type,
                            n_beams) -> int:
     """Refuse RunType letters and beam counts Bellhop cannot honour; return
     the beam count (``None`` is 0, Bellhop's own estimate)."""
-    validate_beam_type(beam_type, 'write_bellhop_env_file')
+    option_code('write_bellhop_env_file', 'beam_type', beam_type,
+                BELLHOP_BEAM_TYPE_CODES)
+    option_code('write_bellhop_env_file', 'grid_type', grid_type,
+                BELLHOP_GRID_TYPE_CODES)
     for _value, _allowed, _name, _cite in (
         (run_type, BELLHOP_RUN_TYPES, 'run_type',
          "ReadEnvironmentBell.f90:376-377 ERROUTs any other RunType(1:1)"),
         (source_type, _VALID_SOURCE_TYPES, 'source_type',
          "ReadEnvironmentBell.f90:403-404 silently overrides RunType(4:4) to 'R'"),
-        (grid_type, BELLHOP_GRID_TYPES, 'grid_type',
-         "ReadEnvironmentBell.f90:416-419 silently overrides RunType(5:5) to 'R'"),
     ):
         if str(_value) not in _allowed:
             raise ConfigurationError(
@@ -404,14 +373,14 @@ def _check_irregular_grid(receiver, grid_type) -> None:
     """``ReadEnvironmentBell.f90:414`` ERROUTs an irregular grid whose
     receiver-depth and receiver-range counts differ, so refuse it here
     rather than emit a deck bellhop.exe rejects at READIN."""
-    if (grid_type == 'I'
+    if (grid_type == 'irregular'
             and len(receiver.depths) != len(receiver.ranges)):
         raise ConfigurationError(
-            f"grid_type='I' (irregular) requires len(receiver.depths) == "
+            f"grid_type='irregular' requires len(receiver.depths) == "
             f"len(receiver.ranges); got {len(receiver.depths)} depths and "
             f"{len(receiver.ranges)} ranges.",
-            remediation="Use grid_type='R' for a rectilinear "
-                        "(Cartesian-product) grid, or rebuild the "
+            remediation="Use grid_type='rectilinear' for a "
+                        "Cartesian-product grid, or rebuild the "
                         "Receiver with matched arrays.",
         )
 
@@ -673,14 +642,15 @@ def _bellhop_run_type(run_type: str, beam_type: str, *,
 
     Positions (ReadEnvironmentBell.f90:358-429):
 
-    1. ``run_type`` (C/I/S/A/a/E/R) and 2. ``beam_type`` (B/R/C/S/g/G), both
-       case significant: 'A' vs 'a' picks ASCII vs binary arrivals
-       (:372-375) and lowercase 'g' the ray-centred geometric-hat beam
-       (:387-395), so neither is upper-cased.
+    1. ``run_type`` (C/I/S/A/a/E/R), case significant: 'A' vs 'a' picks
+       ASCII vs binary arrivals (:372-375), so it is not upper-cased.
+    2. the letter of the ``beam_type`` word
+       (:data:`~uacpy.io.at_codes.BELLHOP_BEAM_TYPE_CODES`).
     3. ``'*'`` for a source beam pattern: bellhop.f90:137 copies it to
        SBPFlag and misc/beampattern.f90:22 opens <base>.sbp only on '*'.
-    4. ``source_type`` (R/X) and 5. ``grid_type`` (R/I), each checked to be
-       one of its letters before the file opened.
+    4. ``source_type`` (R/X), checked to be one of its letters before the
+       file opened, and 5. the letter of the ``grid_type`` word
+       (:data:`~uacpy.io.at_codes.BELLHOP_GRID_TYPE_CODES`).
     6. the dimension, a blank: see below.
     7. ``'S'`` for beam shift (Beam%Type(4:4), :159), else blank.
 
@@ -705,15 +675,18 @@ def _bellhop_run_type(run_type: str, beam_type: str, *,
     position_3 = '*' if source_beam_pattern else ' '
     position_6 = ' '
     position_7 = 'S' if beam_shift else ' '
-    return (f"{run_type}{beam_type}{position_3}"
-            f"{source_type}{grid_type}{position_6}{position_7}")
+    position_2 = BELLHOP_BEAM_TYPE_CODES[beam_type]
+    position_5 = BELLHOP_GRID_TYPE_CODES[grid_type]
+    return (f"{run_type}{position_2}{position_3}"
+            f"{source_type}{position_5}{position_6}{position_7}")
 
 
 def _write_beam_block(f, beam_type: str, *, n_beams: int, launch_angles_deg, ray_step,
                       z_box, r_box, cerveny, single_beam=None) -> None:
     """The beam count (and, with ``single_beam``, the index of the one beam
     to trace, ``angleMod.f90:32-33``), the launch-angle fan, the step and
-    ray box, and the two Cerveny lines when ``beam_type`` is 'C' or 'R'.
+    ray box, and the two Cerveny lines when ``beam_type`` is one of
+    :data:`CERVENY_BEAM_TYPES`.
     ``cerveny`` holds the Cerveny knobs given; the rest take
     :data:`CERVENY_DEFAULTS`."""
     f.write(f"{int(n_beams)}\n" if single_beam is None
@@ -736,10 +709,8 @@ def _write_beam_block(f, beam_type: str, *, n_beams: int, launch_angles_deg, ray
 
     # Cerveny beam parameters.  ReadEnvironmentBell.f90 reads the two
     # extra lines only for 'R'/'C'; 'S' (simple Gaussian) shares the
-    # no-extra-read case with 'G'/'g'/'^'/'B'.  Test case-insensitively
-    # without destroying the original beam_type ('g' is a distinct
-    # ray-centered variant).
-    if beam_type.upper() not in ('C', 'R'):
+    # no-extra-read case with 'G'/'g'/'^'/'B'.
+    if beam_type not in CERVENY_BEAM_TYPES:
         return
     knobs = cerveny_knobs(**cerveny)
     validate_beam_shape(knobs['beam_width_type'], knobs['beam_curvature'],
@@ -751,29 +722,30 @@ def _write_beam_block(f, beam_type: str, *, n_beams: int, launch_angles_deg, ray
             f"{knobs['eps_multiplier']:.6f} {r_loop_km:.6f}\n")
     # Line 2: n_image, ib_win, component
     f.write(f"{int(knobs['n_image'])} {int(knobs['ib_win'])} "
-            f"'{knobs['component']}'\n")
+            f"'{BELLHOP_COMPONENT_CODES[knobs['component']]}'\n")
 
 
 def _warn_if_cerveny_knobs_unread(beam_type: str, cerveny: dict) -> None:
     """``FallbackWarning`` naming the Cerveny knobs given (not ``None``) for a
     beam type that reads none: Bellhop reads the two beam-shape records only
     under ``CASE ( 'R', 'C' )`` (``ReadEnvironmentBell.f90:195-216``), and
-    the deck writes them only then. A ``component`` of ``'P'``, the deck's
-    default, is not counted: the Bellhop model passes its component on every
-    run."""
-    if beam_type.upper() in ('C', 'R'):
+    the deck writes them only then. A ``component`` of ``'pressure'``, the
+    deck's default, is not counted: the Bellhop model passes its component on
+    every run."""
+    if beam_type in CERVENY_BEAM_TYPES:
         return
     given = sorted(
         name for name, value in cerveny.items()
         if value is not None
-        and not (name == 'component' and str(value).upper() == 'P'))
+        and not (name == 'component' and value == 'pressure'))
     if given:
         warnings.warn(
             f"write_bellhop_env_file: Cerveny beam knob(s) "
             f"{', '.join(given)} are not used: beam_type={beam_type!r} reads "
             f"no Cerveny beam records, which Bellhop reads only for "
-            f"beam_type 'C' or 'R' (ReadEnvironmentBell.f90:195-216), so the "
-            f"deck does not carry them.",
+            f"beam_type 'cerveny' or 'cerveny_raycentered' "
+            f"(ReadEnvironmentBell.f90:195-216), so the deck does not carry "
+            f"them.",
             FallbackWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
 
@@ -843,12 +815,12 @@ def write_bellhop_env_file(
         Receiver depths and ranges.
     run_type : str, optional
         RunType(1), case-significant: ``C``/``I``/``S`` TL, ``A``/``a`` ASCII/binary arrivals, ``E`` eigenrays, ``R`` rays. Default is None: ``'C'``.
-    beam_type : str, optional
-        RunType(2), case-significant: ``B``, ``R``, ``C``, ``g``, ``G``, ``S``. Default is None: ``'G'``.
+    beam_type : {'hat', 'hat_raycentered', 'gaussian', 'simple_gaussian', 'cerveny', 'cerveny_raycentered'}, optional
+        RunType(2), the beam type. Default is None: ``'hat'``.
     source_type : str, optional
         RunType(4), ``'R'`` point or ``'X'`` line. Default is None: the Source's.
-    grid_type : str, optional
-        RunType(5), ``'R'`` rectilinear or ``'I'`` irregular. Default is None: ``'R'``.
+    grid_type : {'rectilinear', 'irregular'}, optional
+        RunType(5), the receiver grid. Default is None: ``'rectilinear'``.
     interp_ssp : str, optional
         ``'linear'``, ``'pchip'``, ``'spline'``, ``'quad'`` or ``'n2linear'``. Default is
         None: ``'quad'`` for a range-dependent SSP, else ``'linear'``.
@@ -877,17 +849,19 @@ def write_bellhop_env_file(
     backend : {'fortran', 'cxx', 'cuda'}, optional
         The binary the deck is for. Default is None: ``'fortran'``.
     **kwargs
-        Cerveny beam knobs, read for beam types ``C`` and ``R``:
-        ``beam_width_type`` ``'F'``, ``beam_curvature`` ``'S'``,
-        ``eps_multiplier`` 1, ``r_loop`` 1000 m, ``n_image`` 1, ``ib_win`` 5,
-        ``component`` ``'P'``.
+        Cerveny beam knobs, read for beam types ``'cerveny'`` and
+        ``'cerveny_raycentered'``: ``beam_width_type`` ``'F'``,
+        ``beam_curvature`` ``'S'``, ``eps_multiplier`` 1, ``r_loop`` 1000 m,
+        ``n_image`` 1, ``ib_win`` 5, ``component`` ``'pressure'``.
 
     Raises
     ------
     ConfigurationError
         ``source.no_frequencies``,
         ``attenuation.above_ceiling`` (an attenuation over the AT solvers'
-        54.6 dB/λ); without a code: an unknown or ``'b'`` beam type, Cerveny letters or
+        54.6 dB/λ), ``choice.unknown`` (a ``beam_type``, ``grid_type``,
+        ``component`` or ``interp_ssp`` outside its words, ``interp_ssp``
+        ``'analytic'``); without a code: Cerveny letters or
         option letters outside their sets, an unknown keyword, a multi-frequency
         Source, ``source_type`` or ``source_beam_pattern`` contradicting the
         Source, a negative ``n_beams``, one beam on an influence run,

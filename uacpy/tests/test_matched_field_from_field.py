@@ -5,7 +5,7 @@ The contract tests are binary-free: they build :class:`Field` objects (one
 over a ``source_depth`` axis, as a multi-depth run returns) from known complex
 arrays and check the adapter reshapes them into the
 exact :class:`Replicas` bank (one frequency, the candidate grid, the element axis
-last) that :func:`bartlett` / :func:`mvdr` consume.
+last) that :func:`mfp_bartlett` / :func:`mfp_mvdr` consume.
 A single ``requires_binary`` test closes the physical loop: a KRAKEN ``field.exe``
 pressure run, routed through the adapter, must localize a planted source — and
 must agree with the modal-sum bank from :func:`replica_bank`.
@@ -22,8 +22,8 @@ from uacpy.sonar.matched_field import (
     replica_bank,
     replica_bank_from_field,
     csdm,
-    bartlett,
-    mvdr,
+    mfp_bartlett,
+    mfp_mvdr,
 )
 
 
@@ -205,8 +205,8 @@ def test_adapter_bank_localizes_planted_source(processor):
     iz, ir = 9, 13
     d = bank.replicas[0, iz, ir]              # noise-free data = that replica
     K = csdm(d[:, None])
-    surf = (bartlett(K, bank) if processor == "bartlett"
-            else mvdr(K, bank, diagonal_loading=1e-2))
+    surf = (mfp_bartlett(K, bank) if processor == "bartlett"
+            else mfp_mvdr(K, bank, diagonal_loading=1e-2))
     assert surf.shape == (cand_z.size, cand_r.size)
     assert np.unravel_index(np.nanargmax(surf.data), surf.shape) == (iz, ir)
 
@@ -230,7 +230,8 @@ def test_the_surface_carries_the_engine_of_its_replicas(processor):
     assert (bank.model, bank.backend, bank.model_source) == (
         'Kraken', 'krakenc', engine)
     K = csdm(bank.replicas[0, 1, 2][:, None])
-    surf = bartlett(K, bank) if processor == "bartlett" else mvdr(K, bank)
+    surf = (mfp_bartlett(K, bank) if processor == "bartlett"
+            else mfp_mvdr(K, bank))
     assert (surf.model, surf.backend, surf.model_source) == (
         'Kraken', 'krakenc', engine)
     import matplotlib.pyplot as plt
@@ -361,8 +362,9 @@ def _replicas_to_field(rep, *, freq_idx=0):
 
 
 def _assert_adapter_matches_oasn_processor(rep, *, rtol=1e-9, atol=1e-12):
-    """Adapter + our bartlett/mvdr reproduce OASN's processor on identical
-    replicas: same bank, same peak, same surface up to the known scalar.
+    """Adapter + our mfp_bartlett/mfp_mvdr reproduce OASN's processor on
+    identical replicas: same bank, same peak, same surface up to the known
+    scalar.
 
     ``rtol``/``atol`` bound the surface-value match. The decisive checks (exact
     bank reproduction, identical argmax) are tolerance-independent; the value
@@ -391,7 +393,7 @@ def _assert_adapter_matches_oasn_processor(rep, *, rtol=1e-9, atol=1e-12):
 
     # 3. Bartlett: peaks coincide; ref == ours · tr(K).
     ref_b = _linear(cov.bartlett(rep))[0, :, :, 0]
-    our_b = _linear(bartlett(K, our_bank))
+    our_b = _linear(mfp_bartlett(K, our_bank))
     assert np.unravel_index(np.argmax(our_b), our_b.shape) == (iz0, ix0)
     assert np.unravel_index(np.argmax(ref_b), ref_b.shape) == (iz0, ix0)
     np.testing.assert_allclose(our_b * np.trace(K).real, ref_b, rtol=rtol, atol=atol)
@@ -399,7 +401,7 @@ def _assert_adapter_matches_oasn_processor(rep, *, rtol=1e-9, atol=1e-12):
     # 4. MVDR (same loading): peaks coincide; ours == ref normalised to max 1.
     L = 1e-2
     ref_m = _linear(cov.mvdr(rep, diagonal_loading=L))[0, :, :, 0]
-    our_m = _linear(mvdr(K, our_bank, diagonal_loading=L))
+    our_m = _linear(mfp_mvdr(K, our_bank, diagonal_loading=L))
     assert np.unravel_index(np.argmax(our_m), our_m.shape) == (iz0, ix0)
     np.testing.assert_allclose(
         our_m, ref_m / np.nanmax(ref_m), rtol=max(rtol, 1e-6), atol=max(atol, 1e-9))
@@ -509,5 +511,5 @@ def test_adapter_matches_modal_bank_and_localizes():
     # And the field.exe bank localizes a planted source.
     iz, ir = 5, 22
     d = bank_field.replicas[0, iz, ir]
-    surf = bartlett(csdm(d[:, None]), bank_field)
+    surf = mfp_bartlett(csdm(d[:, None]), bank_field)
     assert np.unravel_index(np.nanargmax(surf.data), surf.shape) == (iz, ir)

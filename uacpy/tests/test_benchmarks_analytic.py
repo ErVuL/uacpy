@@ -363,7 +363,7 @@ def test_ram_tl_on_a_dense_range_axis_matches_pekeris_modal_sum():
     show how the error grows). Measured at the defaults (mpiramS):
     median 0.48 dB, p90 1.88 dB overall; window medians 0.24 / 0.59 /
     0.80 dB over 1-4 / 4-7 / 7-10 km: the error grows with range
-    (reference/models/ram.md §Gotchas "the error grows with range"). The
+    (reference/models/ram.md §Pitfalls "the error grows with range"). The
     bounds keep a factor-2 power error (3.01 dB in every cell) failing."""
     ranges = np.arange(1000.0, 10000.1, 25.0)
     tl = RAM(timeout=180).compute_field(
@@ -633,10 +633,10 @@ def test_bellhop_lloyd_mirror():
 
     src = Source(depths=z_s, frequencies=f)
     rcv = Receiver(depths=[z_r], ranges=ranges)
-    # Hat beams (beam_type='G') carry the geometric two-ray sum exactly; the fan is
+    # Hat beams (beam_type='hat') carry the geometric two-ray sum exactly; the fan is
     # narrowed to ±20°, which still spans the 10.2° steepest path (200 m receiver),
     # so 5001 rays resolve the near-grazing surface image at the far end.
-    tl_hat = np.asarray(Bellhop(timeout=120, beam_type='G', n_beams=5001,
+    tl_hat = np.asarray(Bellhop(timeout=120, beam_type='hat', n_beams=5001,
                                 launch_angles_deg=(-20.0, 20.0)).compute_field(env, src, rcv).dB).ravel()
     d_hat = np.abs(tl_hat - tl_ana)
     assert np.max(d_hat) < 0.05, f"max |dTL|={np.max(d_hat):.4f} dB"
@@ -681,7 +681,7 @@ def test_semicoherent_is_the_lloyd_shaded_incoherent_sum():
                                   attenuation=0.0))
     src = Source(depths=z_s, frequencies=f)
     rcv = Receiver(depths=[z_r], ranges=ranges)
-    model = Bellhop(timeout=120, beam_type='G', n_beams=5001,
+    model = Bellhop(timeout=120, beam_type='hat', n_beams=5001,
                     launch_angles_deg=(-20.0, 20.0))
     tl_inc = np.asarray(model.run(env, src, rcv,
                                   run_mode=RunMode.INCOHERENT_TL).dB).ravel()

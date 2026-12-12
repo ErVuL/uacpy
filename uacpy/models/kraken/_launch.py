@@ -267,7 +267,10 @@ def write_decks(inputs, launch: KrakenLaunch, *, interp_ssp, log) -> Path:
                    receiver_depths=receiver.depths,
                    receiver_ranges=receiver.ranges,
                    receiver_range_offsets=offsets, **flp_kwargs)
-    # field.exe reads <base>.sbp when Opt(3:3)='*'.
+    # field.exe reads <base>.sbp when Opt(3:3)='*'. It shades modes, not
+    # rays: each mode takes the pattern at its angle against a speed fixed
+    # at 1500 m/s, a slower mode is put at 0°, and only the non-negative
+    # half of the table is read (``KrakenField/field.f90:203-209``).
     if source.beam_pattern is not None:
         stage_source_beam_pattern(
             source.beam_pattern, inputs.work_dir / f'{base}.sbp')

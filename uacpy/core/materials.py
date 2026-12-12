@@ -122,7 +122,7 @@ def _entry(
 # limestone basement pass explicit values rather than this preset.
 # ``granite`` has no row in Table 1.3. It is the granite row of Ainslie,
 # *Principles of Sonar Performance Modelling* (Springer Praxis, 2010),
-# Table 4.20 p. 183, "Representative geoacoustic parameters for typical
+# Table 4.20, "Representative geoacoustic parameters for typical
 # sedimentary and igneous rocks": rho 2650 kg/m3, c_p 5750 m/s, alpha_p
 # 0.10 dB/lambda, c_s 3000 m/s, alpha_s 0.20 dB/lambda — rounded there to the
 # nearest 50 kg/m3, 50 m/s and 0.05 dB/lambda, with the text warning that "the

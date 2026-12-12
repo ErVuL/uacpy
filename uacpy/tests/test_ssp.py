@@ -613,7 +613,7 @@ class TestTheProfileAnswersItsSoundSpeedAtADepth:
 
 
 #: The linearised North Atlantic profile, depths (m) and speeds (m/s), of
-#: Jensen et al., Computational Ocean Acoustics, Table 1.1, p.42.
+#: Jensen et al., Computational Ocean Acoustics, Table 1.1.
 NORTH_ATLANTIC = ([0.0, 300.0, 1200.0, 2000.0, 5000.0],
                   [1522.0, 1501.0, 1514.0, 1496.0, 1545.0])
 

@@ -152,7 +152,7 @@ class TestWarningClasses:
                                              salinity=35.0, depth=10.0),
          'ValidityWarning'),
         (lambda: uacpy.Receiver(depths=[10.0]), 'FallbackWarning'),
-        (lambda: uacpy.sonar.albersheim_snr(pd=0.99, pf=1e-6),
+        (lambda: uacpy.sonar.albersheim_snr(pd=0.99, pfa=1e-6),
          'ValidityWarning'),
         (lambda: uacpy.comms.awgn(np.zeros(16), 10.0), 'ValidityWarning'),
         (lambda: uacpy.data.pelagic_lithology(100.0, 0.0),

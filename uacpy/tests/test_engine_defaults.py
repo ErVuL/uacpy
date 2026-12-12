@@ -99,7 +99,7 @@ def _cases():
 
 @pytest.mark.parametrize('case', range(9))
 def test_the_derived_c_low_is_the_slowest_speed_or_scholte_wave(case):
-    """0.90 (``scooter.f90:258``) × the slowest wave of the problem: the
+    """0.90 (uacpy's rule) × the slowest wave of the problem: the
     water, each sediment layer and each acoustic half-space (compressional
     and shear speeds), and every Scholte wave a liquid carries against a
     solid (Brekhovskikh & Lysanov eq. 3.4.29), which is the slowest in

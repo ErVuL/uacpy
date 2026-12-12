@@ -13,9 +13,11 @@ Scooter's 0.07 dB, and converges under no grid setting.
 
 ``RunMode.COHERENT_TL`` is therefore withdrawn. ``output_mode`` is **not** a CW
 concept: ``sparc.f90:579-609`` shows ``TopOpt(5:5)`` selecting three
-*time-domain* outputs — ``'R'`` = RTS (horizontal array), ``'D'`` = RTS
-(vertical array, ``RTSrz(ir,Itout)``), ``'S'`` = snapshot. ``'R'`` and ``'D'``
-both return received time series. ``'S'`` writes a wavenumber-domain Green's function
+*time-domain* outputs — ``'R'`` = RTS (horizontal array, uacpy's
+``'horizontal'``), ``'D'`` = RTS (vertical array, ``RTSrz(ir,Itout)``,
+``'vertical'``), ``'S'`` = snapshot (``'snapshot'``). The two arrays both
+return received time series. The snapshot writes a wavenumber-domain Green's
+function
 (``Green(Itout, irz, ik)``); ``doc/sparc.htm`` says FIELDS must be run
 afterwards to turn it into a pressure field, which uacpy does in-tree with one
 inverse Hankel transform per output time. All three modes return received time
@@ -103,12 +105,12 @@ class TestSPARCRunModeSurface:
 
 
 class TestSPARCOutputMode:
-    """'R' and 'D' are both received time series; only 'S' is unavailable."""
+    """'horizontal' and 'vertical' are both received time series."""
 
     def test_unknown_output_mode_is_rejected(self):
-        with pytest.raises(ConfigurationError,
-                           match="Invalid output_mode 'Z'"):
+        with pytest.raises(ConfigurationError) as excinfo:
             SPARC(verbose=False, output_mode='Z')
+        assert excinfo.value.code == 'choice.unknown'
 
     @pytest.mark.requires_binary
     def test_vertical_array_returns_a_time_series(self, sparc_simple_env,
@@ -116,7 +118,7 @@ class TestSPARCOutputMode:
         import warnings as _w
         with _w.catch_warnings():
             _w.simplefilter('ignore')
-            res = SPARC(verbose=False, output_mode='D').run(
+            res = SPARC(verbose=False, output_mode='vertical').run(
                 sparc_simple_env, source_25hz,
                 Receiver(depths=np.array([30.0, 50.0, 70.0]),
                          ranges=np.array([300.0])))
@@ -128,9 +130,9 @@ class TestSPARCOutputMode:
     @pytest.mark.requires_binary
     def test_vertical_and_horizontal_report_the_same_field(
             self, sparc_simple_env, source_25hz):
-        """``Scooter/sparc.f90:292`` scales 'D' by 1/sqrt(pi*Rr) where 'R'
-        carries 1/sqrt(r), so without a sqrt(pi) correction the vertical array
-        reads 1/sqrt(pi) = 0.5642 of the horizontal one for the identical
+        """``Scooter/sparc.f90:292`` scales 'D' (vertical) by 1/sqrt(pi*Rr)
+        where 'R' (horizontal) carries 1/sqrt(r), so without a sqrt(pi)
+        correction the vertical array reads 1/sqrt(pi) = 0.5642 of the horizontal one for the identical
         field. The 5% bound is set an order of magnitude below that 43.6%
         signature, so it catches a dropped or doubled sqrt(pi) while leaving
         room for the two paths' differing time interpolation.
@@ -140,10 +142,10 @@ class TestSPARCOutputMode:
         rng = np.array([750.0])
         with _w.catch_warnings():
             _w.simplefilter('ignore')
-            d = np.asarray(SPARC(verbose=False, output_mode='D').run(
+            d = np.asarray(SPARC(verbose=False, output_mode='vertical').run(
                 sparc_simple_env, source_25hz,
                 Receiver(depths=depths, ranges=rng)).data)
-            r = np.asarray(SPARC(verbose=False, output_mode='R').run(
+            r = np.asarray(SPARC(verbose=False, output_mode='horizontal').run(
                 sparc_simple_env, source_25hz,
                 Receiver(depths=depths, ranges=rng)).data)
         for i in range(len(depths)):
@@ -159,7 +161,7 @@ class TestSPARCOutputMode:
                        ranges=np.array([300.0]))
         with _w.catch_warnings():
             _w.simplefilter('ignore')
-            res = SPARC(verbose=False, output_mode='R').run(
+            res = SPARC(verbose=False, output_mode='horizontal').run(
                 sparc_simple_env, source_25hz, rcv)
         assert isinstance(res, Field)
         assert 'time' in res.coords, f"expected a time axis; got {list(res.coords)}"
@@ -191,10 +193,10 @@ class TestSPARCEnvironmentHandling:
 
     def test_a_depth_axis_past_a_pinned_cap_raises_before_any_launch(
             self, sparc_simple_env, source_50hz, monkeypatch):
-        """``output_mode='R'`` runs one subprocess per receiver depth; a
+        """``output_mode='horizontal'`` runs one subprocess per receiver depth; a
         depth axis past the caller's ``max_launches`` raises
         ``UnsupportedFeatureError`` before any binary is launched."""
-        m = SPARC(verbose=False, output_mode='R', max_launches=20)
+        m = SPARC(verbose=False, output_mode='horizontal', max_launches=20)
         monkeypatch.setattr(
             m, "_run_sparc",
             lambda *a, **k: pytest.fail("binary launched before the "
@@ -206,9 +208,9 @@ class TestSPARCEnvironmentHandling:
 
     def test_a_range_axis_past_a_pinned_cap_raises_before_any_launch(
             self, sparc_simple_env, source_50hz, monkeypatch):
-        """``'D'`` loops the binary per receiver range; the same pinned cap
+        """``'vertical'`` loops the binary per receiver range; the same pinned cap
         guards that axis."""
-        m = SPARC(verbose=False, output_mode='D', max_launches=20)
+        m = SPARC(verbose=False, output_mode='vertical', max_launches=20)
         monkeypatch.setattr(
             m, "_run_sparc",
             lambda *a, **k: pytest.fail("binary launched before the "
@@ -219,9 +221,9 @@ class TestSPARCEnvironmentHandling:
                            ranges=np.linspace(100.0, 2100.0, 21)))
 
     @pytest.mark.parametrize('output_mode, axis', [
-        ('R', dict(depths=np.linspace(10.0, 90.0, 21),
+        ('horizontal', dict(depths=np.linspace(10.0, 90.0, 21),
                    ranges=np.array([1000.0]))),
-        ('D', dict(depths=np.array([50.0]),
+        ('vertical', dict(depths=np.array([50.0]),
                    ranges=np.linspace(100.0, 2100.0, 21)))])
     def test_no_cap_by_default(self, sparc_simple_env, source_50hz,
                                output_mode, axis):
@@ -240,7 +242,7 @@ class TestSPARCEnvironmentHandling:
         """The vertical path loops the binary once per range and records the
         loop count in the result metadata."""
         import warnings as _w
-        m = SPARC(verbose=False, output_mode='D')
+        m = SPARC(verbose=False, output_mode='vertical')
         calls = {'n': 0}
         original = m._run_sparc
 
@@ -282,11 +284,12 @@ class TestSPARCEnvironmentHandling:
 
 @pytest.mark.requires_binary
 class TestSPARCSnapshot:
-    """``output_mode='S'`` — the whole field at each output time.
+    """``output_mode='snapshot'`` — the whole field at each output time.
 
     SPARC writes the wavenumber-domain field per output time; the inverse
     Hankel transform per time recovers ``p(z, r, t)`` on the receiver grid in
-    a *single* binary run, where 'R'/'D' loop per depth / per range.
+    a *single* binary run, where 'horizontal' / 'vertical' loop per depth /
+    per range.
     """
 
     @staticmethod
@@ -300,7 +303,7 @@ class TestSPARCSnapshot:
         rngs = np.linspace(200.0, 500.0, 4)
         with _w.catch_warnings():
             _w.simplefilter('ignore')
-            res = SPARC(verbose=False, output_mode='S').run(
+            res = SPARC(verbose=False, output_mode='snapshot').run(
                 self._env(), Source(depths=50.0, frequencies=25.0),
                 Receiver(depths=depths, ranges=rngs))
         assert set(res.coords) == {'depth', 'range', 'time'}
@@ -309,10 +312,10 @@ class TestSPARCSnapshot:
 
     def test_snapshot_matches_the_horizontal_array(self):
         """Same field by a different route: the snapshot Hankel-transforms the
-        wavenumber field while 'R' uses sparc.f90's own range synthesis. The
-        conventions differ by exactly -2*sqrt(pi) (measured signed ratio
-        -3.5449, std 0.0000), which the transform undoes. As in the 'D'-vs-'R'
-        check, 5% sits far below the factor a mis-applied convention would
+        wavenumber field while 'horizontal' uses sparc.f90's own range
+        synthesis. The conventions differ by exactly -2*sqrt(pi) (measured
+        signed ratio -3.5449, std 0.0000), which the transform undoes. As in
+        the 'vertical'-vs-'horizontal' check, 5% sits far below the factor a mis-applied convention would
         leave behind."""
         import warnings as _w
         depths = np.array([30.0, 50.0])
@@ -321,9 +324,9 @@ class TestSPARCSnapshot:
         rcv = Receiver(depths=depths, ranges=rngs)
         with _w.catch_warnings():
             _w.simplefilter('ignore')
-            S = np.asarray(SPARC(verbose=False, output_mode='S').run(
+            S = np.asarray(SPARC(verbose=False, output_mode='snapshot').run(
                 self._env(), src, rcv).data)
-            R = np.asarray(SPARC(verbose=False, output_mode='R').run(
+            R = np.asarray(SPARC(verbose=False, output_mode='horizontal').run(
                 self._env(), src, rcv).data)
         for i in range(len(depths)):
             for j in range(len(rngs)):

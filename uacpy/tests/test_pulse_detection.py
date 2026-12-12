@@ -28,8 +28,7 @@ FS = 20000.0
 
 
 def _chirp():
-    _, s = lfm_chirp(1000.0, 5000.0, 0.02, sample_rate=FS)
-    return s
+    return lfm_chirp(1000.0, 5000.0, 0.02, sample_rate=FS)
 
 
 class TestMatchedFilter:
@@ -191,7 +190,7 @@ class TestAmbiguity:
         (range-Doppler coupling: a Doppler-shifted echo is mis-ranged, not
         lost)."""
         fs, T, B = 4000.0, 0.05, 1000.0
-        _, s = lfm_chirp(300.0, 300.0 + B, T, sample_rate=fs)
+        s = lfm_chirp(300.0, 300.0 + B, T, sample_rate=fs)
         z = analytic_signal(s)
         doppler = np.linspace(-200.0, 200.0, 41)
         lags, dop, A = ambiguity_function(z, fs, doppler_shifts=doppler)
@@ -244,19 +243,19 @@ class TestAmbiguityFunctionCapsItsAllocation:
     def test_an_ordinary_call_produces_the_full_surface(self):
         from uacpy.acoustic_signal.detect import ambiguity_function
         from uacpy.acoustic_signal.generate import lfm_chirp
-        _, x = lfm_chirp(2000.0, 8000.0, 0.01, sample_rate=96000.0)
+        x = lfm_chirp(2000.0, 8000.0, 0.01, sample_rate=96000.0)
         result = ambiguity_function(x, 96000.0)
         assert result.amplitude.shape == (101, 2 * x.size - 1)
         assert result.amplitude.max() == pytest.approx(1.0)
 
 
 class TestCfarThreshold:
-    @pytest.mark.parametrize('pf, length', [
+    @pytest.mark.parametrize('pfa, length', [
         (1e-6, 32), (1e-2, 11), (0.5, 1), (1e-12, 2.5)])
-    def test_ca_threshold_is_abraham_8_336_and_barkat_11_18(self, pf, length):
-        h = cfar_threshold(pf, n_independent=length)
-        assert h == pytest.approx(length * (pf ** (-1 / length) - 1), rel=1e-12)
-        assert (1 + h / length) ** (-length) == pytest.approx(pf, rel=1e-10)
+    def test_ca_threshold_is_abraham_8_336_and_barkat_11_18(self, pfa, length):
+        h = cfar_threshold(pfa, n_independent=length)
+        assert h == pytest.approx(length * (pfa ** (-1 / length) - 1), rel=1e-12)
+        assert (1 + h / length) ** (-length) == pytest.approx(pfa, rel=1e-10)
 
     def test_ca_threshold_pin(self):
         assert cfar_threshold(1e-6, n_independent=32) == pytest.approx(
@@ -265,25 +264,25 @@ class TestCfarThreshold:
     def test_ca_threshold_tends_to_minus_log_pf(self):
         assert cfar_threshold(1e-6, n_independent=1e6) == pytest.approx(
             -np.log(1e-6), rel=1e-5)
-        pf = 1 - 1e-12
-        assert cfar_threshold(pf, n_independent=32) == pytest.approx(
-            -np.log(pf), rel=1e-9)
+        pfa = 1 - 1e-12
+        assert cfar_threshold(pfa, n_independent=32) == pytest.approx(
+            -np.log(pfa), rel=1e-9)
 
-    @pytest.mark.parametrize('pf, length, k', [
+    @pytest.mark.parametrize('pfa, length, k', [
         (1e-6, 32, 24), (1e-3, 40, 30), (1e-8, 100, 75), (0.1, 5, 5),
         (1e-300, 32, 2)])
-    def test_os_product_and_gamma_forms_agree(self, pf, length, k):
-        h = cfar_threshold(pf, n_independent=length,
+    def test_os_product_and_gamma_forms_agree(self, pfa, length, k):
+        h = cfar_threshold(pfa, n_independent=length,
                            method='order_statistic', rank=k)
         ls = np.arange(1, k + 1)
         assert np.prod(1 / (1 + h / (length - ls + 1))) == pytest.approx(
-            pf, rel=1e-10)
-        if pf > 1e-100:
+            pfa, rel=1e-10)
+        if pfa > 1e-100:
             # At 1e-300 h is ~3e151 and the gammaln differences cancel.
             gamma_form = np.exp(
                 gammaln(h + length + 1 - k) + gammaln(length + 1)
                 - gammaln(h + length + 1) - gammaln(length - k + 1))
-            assert gamma_form == pytest.approx(pf, rel=1e-10)
+            assert gamma_form == pytest.approx(pfa, rel=1e-10)
 
     def test_os_threshold_pin(self):
         assert cfar_threshold(1e-6, n_independent=32,
@@ -291,12 +290,12 @@ class TestCfarThreshold:
                               rank=24) == pytest.approx(
             14.398524731261793, rel=1e-10)
 
-    @pytest.mark.parametrize('pf', [1e-6, 0.1, 1e-300])
-    def test_os_one_cell_equals_ca_one_cell(self, pf):
+    @pytest.mark.parametrize('pfa', [1e-6, 0.1, 1e-300])
+    def test_os_one_cell_equals_ca_one_cell(self, pfa):
         for method in ('cell_averaging', 'order_statistic'):
-            assert cfar_threshold(pf, n_independent=1,
+            assert cfar_threshold(pfa, n_independent=1,
                                   method=method) == pytest.approx(
-                1 / pf - 1, rel=1e-12)
+                1 / pfa - 1, rel=1e-12)
 
     @pytest.mark.parametrize('length, k', [(32, 24), (5, 4), (1, 1)])
     def test_the_default_rank_is_three_quarters_of_the_window(self, length, k):
@@ -310,7 +309,7 @@ class TestCfarThreshold:
             cfar_threshold(1e-6, n_independent=32, rank=5)
 
     @pytest.mark.parametrize('args, kwargs, code, parameter', [
-        ((0.0,), dict(n_independent=32), 'probability.out_of_range', 'pf'),
+        ((0.0,), dict(n_independent=32), 'probability.out_of_range', 'pfa'),
         ((1e-6,), dict(n_independent=0.0),
          'value.not_positive', 'n_independent'),
         ((1e-6,), dict(n_independent=2.5, method='order_statistic'),
@@ -321,10 +320,10 @@ class TestCfarThreshold:
          'count.not_whole', 'rank'),
         ((1e-6,), dict(n_independent=32, method='greatest_of'),
          'choice.unknown', 'method'),
-        (([1e-6, 1e-3],), dict(n_independent=32), 'value.not_a_number', 'pf'),
+        (([1e-6, 1e-3],), dict(n_independent=32), 'value.not_a_number', 'pfa'),
         ((np.full((2, 2), 1e-6),), dict(n_independent=32),
-         'value.not_a_number', 'pf'),
-        (([],), dict(n_independent=32), 'value.not_a_number', 'pf'),
+         'value.not_a_number', 'pfa'),
+        (([],), dict(n_independent=32), 'value.not_a_number', 'pfa'),
     ])
     def test_malformed_threshold_arguments_are_refused(
             self, args, kwargs, code, parameter):
@@ -334,54 +333,54 @@ class TestCfarThreshold:
         assert excinfo.value.parameter == parameter
 
 
-_CFAR_GRID = [(pd, pf, length)
+_CFAR_GRID = [(pd, pfa, length)
               for pd in (0.1, 0.5, 0.9, 0.99)
-              for pf in (1e-2, 1e-6, 1e-10)
+              for pfa in (1e-2, 1e-6, 1e-10)
               for length in (1, 2.5, 10, 32, 1000)]
 
 
 class TestCfarLoss:
-    @pytest.mark.parametrize('pd, pf, length', _CFAR_GRID)
-    def test_ca_loss_is_abraham_8_356(self, pd, pf, length):
+    @pytest.mark.parametrize('pd, pfa, length', _CFAR_GRID)
+    def test_ca_loss_is_abraham_8_356(self, pd, pfa, length):
         ref = 10 * np.log10(
-            np.log(pd) * np.expm1(np.log(pd / pf) / length)
-            / (np.log(pd / pf) * np.expm1(np.log(pd) / length)))
-        assert cfar_loss_dB(pd, pf, n_independent=length) == pytest.approx(
+            np.log(pd) * np.expm1(np.log(pd / pfa) / length)
+            / (np.log(pd / pfa) * np.expm1(np.log(pd) / length)))
+        assert cfar_loss_dB(pd, pfa, n_independent=length) == pytest.approx(
             ref, rel=1e-9)
 
     def test_ca_loss_pin(self):
         assert cfar_loss_dB(0.9, 1e-6, n_independent=32) == pytest.approx(
             0.9706641543706728, rel=1e-10)
 
-    @pytest.mark.parametrize('pd, pf, length', _CFAR_GRID)
-    def test_ca_loss_under_bound(self, pd, pf, length):
+    @pytest.mark.parametrize('pd, pfa, length', _CFAR_GRID)
+    def test_ca_loss_under_bound(self, pd, pfa, length):
         bound = 10 * np.log10(
-            length * (pf ** (-1 / length) - 1) / (-np.log(pf)))
-        assert cfar_loss_dB(pd, pf, n_independent=length) <= bound + 1e-12
+            length * (pfa ** (-1 / length) - 1) / (-np.log(pfa)))
+        assert cfar_loss_dB(pd, pfa, n_independent=length) <= bound + 1e-12
 
     def test_ca_loss_bound_pin(self):
         bound = 10 * np.log10(32 * (1e-6 ** (-1 / 32) - 1) / (-np.log(1e-6)))
         assert bound == pytest.approx(0.9711770369317456, rel=1e-12)
 
     def test_ca_loss_reaches_one_db_at_abrahams_sample_counts(self):
-        for pf, below, above in ((1e-6, 31, 32), (1e-2, 10, 11)):
-            assert (cfar_loss_dB(0.9, pf, n_independent=below) > 1.0
-                    > cfar_loss_dB(0.9, pf, n_independent=above))
+        for pfa, below, above in ((1e-6, 31, 32), (1e-2, 10, 11)):
+            assert (cfar_loss_dB(0.9, pfa, n_independent=below) > 1.0
+                    > cfar_loss_dB(0.9, pfa, n_independent=above))
 
     def test_ca_loss_vanishes_with_a_long_window(self):
         assert cfar_loss_dB(0.9, 1e-6, n_independent=1e6) < 1e-4
 
     def test_os_loss_is_the_snr_of_abraham_8_376(self):
-        length, k, pf, pd = 32, 24, 1e-6, 0.9
-        h = cfar_threshold(pf, n_independent=length, method='order_statistic')
+        length, k, pfa, pd = 32, 24, 1e-6, 0.9
+        h = cfar_threshold(pfa, n_independent=length, method='order_statistic')
         cells = length - np.arange(k)
 
         def excess(s):
             return np.prod(1 / (1 + h / (cells * (1 + s)))) - pd
 
         s = brentq(excess, 1e-6, 1e6, xtol=1e-14, rtol=1e-14)
-        ref = 10 * np.log10(s / (np.log(pf) / np.log(pd) - 1))
-        loss = cfar_loss_dB(pd, pf, n_independent=length,
+        ref = 10 * np.log10(s / (np.log(pfa) / np.log(pd) - 1))
+        loss = cfar_loss_dB(pd, pfa, n_independent=length,
                             method='order_statistic')
         assert loss == pytest.approx(ref, rel=1e-9)
         assert loss == pytest.approx(1.451001649256753, abs=1e-9)
@@ -406,7 +405,7 @@ class TestCfarLoss:
         ((1e-6, 1e-3), dict(n_independent=32),
          'operating_point.below_chance', 'pd'),
         ((0.9, 1.0), dict(n_independent=32),
-         'probability.out_of_range', 'pf'),
+         'probability.out_of_range', 'pfa'),
         ((0.9, 1e-6),
          dict(n_independent=32, method='order_statistic', rank=40),
          'rank.out_of_range', 'rank'),
@@ -479,15 +478,15 @@ class TestCfarNormalize:
 
     def test_normalize_holds_pf_on_scaled_exponential_noise(self):
         y = 37.0 * np.random.default_rng(20261205).exponential(size=1_000_000)
-        pf = 1e-3
+        pfa = 1e-3
         for method in ('cell_averaging', 'order_statistic'):
             t = cfar_normalize(y, n_training=32, n_guard=2, method=method)
-            h = cfar_threshold(pf, n_independent=32, method=method)
+            h = cfar_threshold(pfa, n_independent=32, method=method)
             finite = np.isfinite(t)
             n = int(finite.sum())
             assert n == 999_964
-            assert abs(np.count_nonzero(t[finite] > h) - pf * n) <= (
-                5 * np.sqrt(n * pf))
+            assert abs(np.count_nonzero(t[finite] > h) - pfa * n) <= (
+                5 * np.sqrt(n * pfa))
 
     def test_normalize_works_along_an_axis(self):
         y = np.random.default_rng(5).exponential(size=(3, 200))

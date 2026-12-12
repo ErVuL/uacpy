@@ -1229,7 +1229,7 @@ class TestASignalIsPlayedThroughTapsByLinearConvolution:
     def test_a_two_path_pulse_is_the_direct_convolution(self):
         from uacpy.acoustic_signal import apply_impulse_response, tone_burst
         h = self._two_path_taps()
-        x = tone_burst(1000.0, 10, sample_rate=FS)[1]
+        x = tone_burst(1000.0, 10, sample_rate=FS)
         t, y = apply_impulse_response(h, source_waveform=x, sample_rate=FS,
                                       t_start=0.25)
         want = np.convolve(x, h)
@@ -2723,7 +2723,7 @@ class TestSynthesizeTimeSeriesOnArrays:
 
     def _setup(self, f0):
         from uacpy.acoustic_signal import tone_burst
-        _, s = tone_burst(1000.0, 10, sample_rate=self.FS)
+        s = tone_burst(1000.0, 10, sample_rate=self.FS)
         f = np.arange(f0, 3000.0, 1.0)
         return s, f
 

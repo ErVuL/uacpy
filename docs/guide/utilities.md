@@ -72,6 +72,7 @@ uacpy.metrics.tl_difference(bellhop, kraken).plot(
 
 ![Bellhop and Kraken loss maps of one channel and their difference](figures/util_metrics.png)
 
+<!-- figure-script: utilities.py -->
 ## Compute water and boundary physics
 
 `uacpy.acoustics` evaluates the closed forms the engines rest on, on plain
@@ -89,6 +90,8 @@ loss.plot()
 print(acoustics.sum_levels_dB(60.0, 60.0))             # two equal levels: +3 dB
 print(acoustics.spl(np.full(1000, 2.0)))               # 2 Pa rms, dB re 1 µPa
 ```
+
+![The magnitude of the reflection coefficient of a sand seabed against grazing angle](figures/util_bottom_loss.png)
 
 ## Run many cases in parallel
 

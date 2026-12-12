@@ -20,7 +20,6 @@ from uacpy.models._spec import (
     _SINGLE_FREQUENCY_MODES, EngineTraits, ModelSpec,
 )
 from uacpy.core.run_settings import Notice, OutputSpec, RunMode
-from uacpy.io.at_codes import writes_alpha_per_ssp_row
 from uacpy.core.acoustics.boundaries import critical_angle_deg
 from uacpy.core.boundary import BoundaryType
 from uacpy.core.results import PhaseReference, ReflectionCoefficient
@@ -36,8 +35,10 @@ from uacpy.models._window import refuse_inverted_window
 from uacpy.io.refl_io import (
     read_reflection_coefficient, dedupe_reflection_file, _scale_irc_impedance,
 )
+from uacpy.io import oalib_writer
 from uacpy.io.oalib_writer import (
-    single_profile_ssp_interp, write_bounce_input_file,
+    reject_unsupported_ssp_interp, single_profile_ssp_interp,
+    write_bounce_input_file,
 )
 from uacpy.models.bounce._plan import (
     check_knobs, refuse_precalc_seabed,
@@ -119,10 +120,15 @@ class Bounce(PropagationModel):
     ConfigurationError
         A knob out of range: ``value.not_a_number``, ``knob.not_finite``,
         ``knob.not_positive``, ``knob.not_a_whole_count``, ``knob.not_boolean``,
-        ``c_low.not_below_c_high`` (again at run, against a derived bound).
+        ``c_low.not_below_c_high`` (again at run, against a derived bound);
+        ``choice.unknown``: at run, an unknown ``interp_ssp``, and
+        ``interp_ssp='analytic'``, the Munk curve hard-coded in
+        ``misc/munk.f90``; ``attenuation.above_ceiling``: at run, a seabed
+        attenuation the deck writes over the AT solvers' 54.6 dB/λ.
         Without a code: ``n_angles`` beside ``rmax``; at run, a Source of
-        several frequencies, ``receiver=None`` with neither ``rmax`` nor
-        ``n_angles``, an ``n_angles`` no ``RMax`` the deck carries gives, fewer
+        several frequencies, ``receiver=None``
+        with neither ``rmax`` nor ``n_angles``, an ``n_angles`` no ``RMax``
+        the deck carries gives, fewer
         than two angles, an ``n_mesh`` under the reader's floor or not one per
         medium.
     UnsupportedFeatureError
@@ -136,8 +142,8 @@ class Bounce(PropagationModel):
     Warns
     -----
     FallbackWarning
-        A feature collapsed (a range-dependent bottom to its median column); a
-        water-row ``env.absorption``, which a BOUNCE deck has no rows for;
+        A feature collapsed (a range-dependent bottom to its median column);
+        any ``env.absorption``, which a BOUNCE deck omits with the water;
         ``n_mesh`` or ``interp_ssp`` over a bare half-space.
     ValidityWarning
         ``c_low`` above the water speed at the seafloor, naming the first
@@ -149,6 +155,12 @@ class Bounce(PropagationModel):
     uacpy.OASR : Reflection over a band of frequencies, and transmission.
     Bellhop : Reads the ``.brc`` table, and runs BOUNCE itself over a layered seabed.
     uacpy.ReflectionCoefficient : The ``REFLECTION`` result.
+
+    Notes
+    -----
+    Rows below the water speed read back as one, so a table can hold fewer
+    than ``n_angles`` angles. The ``.brc`` feeds Bellhop, Scooter and Kraken
+    (``krakenc``); the ``.irc`` feeds Kraken and Scooter.
 
     Examples
     --------
@@ -167,14 +179,11 @@ class Bounce(PropagationModel):
     'ReflectionCoefficient'
     """
 
-    # ``consumes_volume_absorption`` stays at the default False although
-    # TopOpt position 4 does reach the engine (AttenMod.f90 adds a lettered
-    # Thorp or biological term to every CRCI call, so to the sediment media
-    # BOUNCE tabulates): the flag also gates the lossless-water notice, and
-    # BOUNCE tabulates R(theta) at an interface whose `receiver` is read only
-    # for `range_max`, which sizes the table's angular resolution rather than
-    # describing a path. The notice would quote that knob as a propagation
-    # distance.
+    # ``consumes_volume_absorption`` stays at the default False: the deck
+    # omits the water column and ``env.absorption`` with it
+    # (``write_bounce_input_file``), so no law reaches the engine. The flag
+    # also gates the lossless-water notice, which would quote ``rmax`` as a
+    # propagation distance where it sizes the table's angular resolution.
 
     # Declarative metadata read and validated by PropagationModel. BOUNCE
     # emits only plane-wave reflection coefficients; it consumes layered and
@@ -247,7 +256,7 @@ class Bounce(PropagationModel):
         self.n_mesh = n_mesh
         self._check_knobs()
 
-        # Run modes, capability flags and collapse defaults come from the
+        # Run modes and capability flags come from the
         # class-level ``spec`` (applied by PropagationModel.__init__).
         self._exe = self._resolve_executable(
             executable, lambda: self._find_binary('bounce'),
@@ -300,11 +309,19 @@ class Bounce(PropagationModel):
         - ``receiver=None`` with nothing else to size the table
           (``rmax`` and ``n_angles`` both unset);
         - a ``'precalc'`` (``.irc``) seabed, which the binary cannot re-read
-          and rewrite in one launch.
+          and rewrite in one launch;
+        - an ``interp_ssp`` the BOUNCE deck cannot carry (an unknown name,
+          ``'analytic'``), the deck writer's own refusal;
+        - an attenuation past the Acoustics-Toolbox ceiling in the seabed
+          media the deck writes, the deck writer's own refusal (the deck
+          omits the water column and the surface).
         """
         refuse_unsized_table(receiver, rmax=self.rmax,
                              n_angles=self.n_angles)
         refuse_precalc_seabed(self.model_name, env)
+        reject_unsupported_ssp_interp('Bounce', self.interp_ssp)
+        oalib_writer._refuse_attenuation_past_at_ceiling(
+            env, self.model_name, bounce=True)
 
     def _resolve_engine_settings(self, env, source, receiver, settings, *,
                                  given_env, request=None) -> BounceSettings:
@@ -344,17 +361,15 @@ class Bounce(PropagationModel):
         n_mesh = resolve_n_mesh(env, frequency, self.n_mesh)
         self._log(f"mesh points per medium = {n_mesh}", level='debug')
         notices = [c_low_above_the_water_notice(env, c_low)]
-        if writes_alpha_per_ssp_row(env.absorption):
-            # A water-row law goes into the water SSP rows' alphaI, and a
-            # BOUNCE deck holds no water rows (the TopOpt(4) laws reach the
-            # sediment media instead).
+        if env.absorption is not None:
+            # Every law acts in the water, which a BOUNCE deck omits
+            # (write_bounce_input_file writes no TopOpt(4) letter either).
             notices.append(Notice(
                 "env.absorption not used",
                 f"{self.model_name}: env.absorption "
-                f"({type(env.absorption).__name__}) is not used: it is "
-                f"written into the water rows of a deck, and a BOUNCE deck "
-                f"holds none (only a TopOpt(4) law, Thorp or Biological, "
-                f"reaches its sediment media).", FallbackWarning))
+                f"({type(env.absorption).__name__}) is not used: it acts in "
+                f"the water, and a BOUNCE deck omits the water column.",
+                FallbackWarning))
         if self._caller_set('n_mesh') and not n_mesh:
             notices.append(Notice(
                 "n_mesh not used",

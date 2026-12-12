@@ -39,8 +39,8 @@ storm = WenzNoise(f, wind_speed_kn=units.beaufort_to_wind_speed(7),
                   shipping_level='high', rain_rate='heavy',
                   water_depth='shallow')
 print(round(units.sea_state_to_wind_speed(3), 1))
-print(round(float(np.interp(1000.0, f, storm.total)), 1),
-      round(float(np.interp(1000.0, f, wenz.total)), 1))
+print(round(float(np.interp(1000.0, f, storm.total_dB)), 1),
+      round(float(np.interp(1000.0, f, wenz.total_dB)), 1))
 ```
 
 ## Read a band level
@@ -62,7 +62,7 @@ Each component has alternative models, named in tables such as
 ```python
 print(list(uacpy.noise.WIND_MODELS))
 coates = WenzNoise(f, wind_speed_kn=10.0, wind_model='coates')
-print(round(float(np.interp(1000.0, f, coates.wind - wenz.wind)), 1))
+print(round(float(np.interp(1000.0, f, coates.wind_dB - wenz.wind_dB)), 1))
 ```
 
 ## Estimate a ship's source level
@@ -97,8 +97,8 @@ f = np.logspace(1.0, 5.0, 1200)              # 10 Hz - 100 kHz
 wenz = WenzNoise(f, wind_speed_kn=10.0, shipping_level='medium')
 in_water = ['LF', 'HF', 'VHF', 'SI', 'PCW', 'OCW']
 
-unweighted = 10.0 * np.log10(np.trapezoid(10.0 ** (wenz.total / 10.0), f))
-weighted = {g: weighted_level(wenz.total, frequency=f, weighting=g) for g in in_water}
+unweighted = wenz.band_level(10.0, 1e5)
+weighted = {g: weighted_level(wenz.total_dB, frequency=f, weighting=g) for g in in_water}
 ```
 
 ![The ambient spectrum weighted for three hearing groups, and the broadband level per group](figures/noise_weighted_soundscape.png)

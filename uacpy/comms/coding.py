@@ -176,6 +176,23 @@ def _encoded(code, bits):
     return code.encode(bits) if code is not None else np.asarray(bits, int)
 
 
+def _require_code(code, who, uses=('encode', 'decode')):
+    """Refuse a ``code`` its caller cannot run: text (a name such as
+    ``'conv'``), a class rather than an object (the bare :class:`ConvCode`),
+    or an object without the callable methods ``uses`` the caller runs it
+    through, naming what to pass. None passes."""
+    if code is None:
+        return
+    if (isinstance(code, (str, bytes, type))
+            or not all(callable(getattr(code, name, None)) for name in uses)):
+        raise ConfigurationError(
+            f"{who}: code must be a ConvCode or None; got "
+            f"{type(code).__name__} {code!r:.60}.",
+            remediation="Pass code=comms.ConvCode(...) for a convolutional "
+                        "code, or None for an uncoded link.",
+            code='code.not_a_code', parameter='code')
+
+
 def conv_encode(bits, polys=DEFAULT_POLYS, constraint_length=DEFAULT_CONSTRAINT_LENGTH):
     """Convolutional encoding at rate ``1/len(polys)``, with a zero tail flush.
 

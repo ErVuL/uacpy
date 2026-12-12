@@ -108,6 +108,8 @@ def engines_supporting(flag: str) -> List[str]:
     """Class names of the registered engines whose ``spec.supports``
     declares the capability ``flag`` (``'rough_surface'``,
     ``'source_beam_pattern'``, …), sorted — the list a notice or refusal
-    offers, so a new engine's declaration reaches it with no edit there."""
+    offers, so a new engine's declaration reaches it with no edit there.
+    It reads the class declarations, not an instance's
+    :meth:`~uacpy.models.base.PropagationModel.supports_feature`."""
     return sorted(cls.__name__ for cls in engine_classes().values()
                   if flag in cls.spec.supports)

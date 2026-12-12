@@ -109,6 +109,10 @@ DEFAULT_DOPPLER_MAX_SPEED = 5.0    # m/s search half-range (CMRE, external:param
 #: reference's Tukey window takes (external:defaults.h:55
 #: ``JANUS_TUKEY_RATIO``). :func:`scipy.signal.windows.tukey` is that window
 #: (external:utils/tukey_window.c, equal to rounding).
+# The reference modulator tapers each chip differently: a Hamming half-window
+# over lt/16 samples (6.25 %) at each end, from 0.08 rather than 0
+# (external:modulator.c:78-90). Neither window setting is sample-identical to
+# it; they differ only over the outer few percent of each chip.
 _TUKEY_RATIO = 0.05
 # Maximum-likelihood Doppler bank (_estimate_doppler): scales per grid, the
 # coarse start-offset step and the fine offset half-width (samples).

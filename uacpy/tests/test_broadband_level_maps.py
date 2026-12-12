@@ -200,7 +200,7 @@ class TestTheBandAverageIsTheLossABandwidthSees:
         field = Field(data=h[None, ...],
                       coords={'depth': [10.0], 'range': r, 'frequency': f},
                       frequencies=f)
-        waveform = tone_burst(1000.0, 20, sample_rate=RATE)[1]
+        waveform = tone_burst(1000.0, 20, sample_rate=RATE)
         for low, high in ((975.0, 1025.0), (800.0, 1200.0)):
             band = field.window(frequency=(low, high))
             assert band.broadband_loss().band == (low, high)
@@ -301,7 +301,7 @@ class TestTheBandAverageIsTheLossABandwidthSees:
         field = Field(data=np.ones((1, 1, f.size), complex),
                       coords={'depth': [0.0], 'range': [1.0],
                               'frequency': f}, frequencies=f)
-        burst = tone_burst(500.0, 5, sample_rate=8000.0)[1]
+        burst = tone_burst(500.0, 5, sample_rate=8000.0)
         weighted = field.broadband_loss(source_waveform=burst, sample_rate=8000.0)
         assert weighted.pinned['frequency'] == pytest.approx(500.0, abs=25.0)
         # and a white source still lands on the band centre
@@ -374,7 +374,7 @@ class TestAnySignalGetsItsOwnTransmissionLoss:
         df = float(np.diff(np.asarray(field.coords['frequency']))[0])
 
         def spread(cycles):
-            waveform = tone_burst(500.0, cycles, sample_rate=self.RATE)[1]
+            waveform = tone_burst(500.0, cycles, sample_rate=self.RATE)
             spectrum = np.fft.rfft(waveform)
             remixed = np.fft.irfft(
                 np.abs(spectrum) * np.exp(
@@ -387,9 +387,9 @@ class TestAnySignalGetsItsOwnTransmissionLoss:
             return abs(float(straight.tl[0, 0]) - float(phased.tl[0, 0]))
 
         for cycles in (20, 40):                     # T*df = 1.0, 2.0
-            assert (tone_burst(500.0, cycles, sample_rate=self.RATE)[1].size
+            assert (tone_burst(500.0, cycles, sample_rate=self.RATE).size
                     / self.RATE * df) == pytest.approx(round(
-                        tone_burst(500.0, cycles, sample_rate=self.RATE)[1].size
+                        tone_burst(500.0, cycles, sample_rate=self.RATE).size
                         / self.RATE * df))
             assert spread(cycles) == pytest.approx(0.0, abs=1e-9), cycles
         for cycles in (19, 21, 41):                 # 0.95, 1.05, 2.05
@@ -400,9 +400,9 @@ class TestAnySignalGetsItsOwnTransmissionLoss:
         losses = [
             float(field.broadband_loss(
                 source_waveform=w, sample_rate=self.RATE).tl[0, 0])
-            for w in (tone_burst(500.0, 5, sample_rate=self.RATE)[1],
-                      tone_burst(625.0, 5, sample_rate=self.RATE)[1],
-                      tone_burst(500.0, 20, sample_rate=self.RATE)[1])]
+            for w in (tone_burst(500.0, 5, sample_rate=self.RATE),
+                      tone_burst(625.0, 5, sample_rate=self.RATE),
+                      tone_burst(500.0, 20, sample_rate=self.RATE))]
         assert len(set(round(x, 3) for x in losses)) == 3, losses
         assert max(losses) - min(losses) > 1.0
 
@@ -428,9 +428,9 @@ class TestAnySignalGetsItsOwnTransmissionLoss:
         """
         field = self.echoing_channel()
         source_level = 190.0
-        for waveform in (tone_burst(500.0, 5, sample_rate=self.RATE)[1],
-                         tone_burst(625.0, 5, sample_rate=self.RATE)[1],
-                         tone_burst(500.0, 20, sample_rate=self.RATE)[1]):
+        for waveform in (tone_burst(500.0, 5, sample_rate=self.RATE),
+                         tone_burst(625.0, 5, sample_rate=self.RATE),
+                         tone_burst(500.0, 20, sample_rate=self.RATE)):
             duration = waveform.size / self.RATE
             scaled = (waveform / np.sqrt(np.mean(waveform ** 2))
                       * 1e-6 * 10 ** (source_level / 20.0))
@@ -446,7 +446,7 @@ class TestAnySignalGetsItsOwnTransmissionLoss:
 
     def test_the_waveform_scale_cancels(self):
         field = self.echoing_channel()
-        waveform = tone_burst(500.0, 5, sample_rate=self.RATE)[1]
+        waveform = tone_burst(500.0, 5, sample_rate=self.RATE)
         quiet = float(field.broadband_loss(
             source_waveform=waveform, sample_rate=self.RATE).tl[0, 0])
         loud = float(field.broadband_loss(
@@ -463,7 +463,7 @@ class TestAnySignalGetsItsOwnTransmissionLoss:
         """
         field = self.echoing_channel()
         freqs = np.asarray(field.coords['frequency'])
-        waveform = tone_burst(500.0, 5, sample_rate=self.RATE)[1]
+        waveform = tone_burst(500.0, 5, sample_rate=self.RATE)
         interpolated = np.interp(
             freqs, np.fft.rfftfreq(waveform.size, 1.0 / self.RATE),
             np.abs(np.fft.rfft(waveform)))
@@ -477,26 +477,20 @@ class TestAnySignalGetsItsOwnTransmissionLoss:
         with pytest.raises(ConfigurationError, match="not both"):
             field.broadband_loss(
                 source_spectrum=np.ones(field.n_frequencies),
-                source_waveform=tone_burst(500.0, 5, sample_rate=self.RATE)[1],
+                source_waveform=tone_burst(500.0, 5, sample_rate=self.RATE),
                 sample_rate=self.RATE)
 
     def test_a_waveform_without_a_sample_rate_is_refused(self):
         field = self.echoing_channel()
         with pytest.raises(ConfigurationError, match="sample_rate"):
             field.broadband_loss(
-                source_waveform=tone_burst(500.0, 5, sample_rate=self.RATE)[1])
-
-    def test_the_generators_time_signal_pair_is_refused(self):
-        field = self.echoing_channel()
-        with pytest.raises(ConfigurationError, match="1-D signal"):
-            field.broadband_loss(source_waveform=tone_burst(500.0, 5, sample_rate=self.RATE),
-                                 sample_rate=self.RATE)
+                source_waveform=tone_burst(500.0, 5, sample_rate=self.RATE))
 
 
 class TestTheExposureLevelIsTheEnergyOneTransmissionDelivers:
     @staticmethod
     def burst():
-        return tone_burst(500.0, 5, sample_rate=RATE)[1]
+        return tone_burst(500.0, 5, sample_rate=RATE)
 
     @staticmethod
     def quiet(field, waveform, **kw):
@@ -696,7 +690,7 @@ class TestTheExposureLevelIsTheEnergyOneTransmissionDelivers:
         Swept over many delays rather than one, so it cannot sit on a null
         again.
         """
-        waveform = tone_burst(500.0, 5, sample_rate=RATE)[1]
+        waveform = tone_burst(500.0, 5, sample_rate=RATE)
 
         def level(df, tau):
             f = np.arange(25.0, 4000.0, df)
@@ -863,7 +857,7 @@ class TestAWeightedMapIsTheWeightedReceivedPressure:
 
     @staticmethod
     def burst():
-        return tone_burst(500.0, 5, sample_rate=RATE)[1]
+        return tone_burst(500.0, 5, sample_rate=RATE)
 
     @staticmethod
     def quiet(call):
@@ -967,7 +961,7 @@ class TestATimeDomainFieldIntegratesTheTracesItHolds:
     @staticmethod
     def pair():
         field = free_field()
-        x = tone_burst(500.0, 5, sample_rate=RATE)[1]
+        x = tone_burst(500.0, 5, sample_rate=RATE)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             return field, x, field.synthesize_time_series(source_waveform=x,
@@ -1036,7 +1030,7 @@ class TestATrackMapSumsTheSingleEventMap:
         field = free_field(ranges=tuple(r), df=50.0, freq_max=3000.0)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            return field.sound_exposure_level(source_waveform=tone_burst(500.0, 5, sample_rate=RATE)[1],
+            return field.sound_exposure_level(source_waveform=tone_burst(500.0, 5, sample_rate=RATE),
                                               sample_rate=RATE)
 
     def test_it_is_the_plain_array_track_sum(self):
@@ -1208,7 +1202,7 @@ class TestThePeakIsTheOtherHalfOfTheDualMetric:
 
     @staticmethod
     def burst():
-        return tone_burst(500.0, 5, sample_rate=RATE)[1]
+        return tone_burst(500.0, 5, sample_rate=RATE)
 
     def test_it_is_a_level_of_its_own_kind(self):
         """Not ``'level'``: a peak map and a mean-square received-level map
@@ -1276,7 +1270,7 @@ class TestThePeakIsTheOtherHalfOfTheDualMetric:
         field = Field(data=h[None, ...],
                       coords={'depth': [10.0], 'range': r, 'frequency': f},
                       frequencies=f)
-        out = self.quiet(field, tone_burst(1000.0, 20, sample_rate=RATE)[1])
+        out = self.quiet(field, tone_burst(1000.0, 20, sample_rate=RATE))
         assert out.band == (800.0, 1200.0)
 
     def test_a_field_that_lost_its_phase_is_refused(self):
@@ -1390,7 +1384,7 @@ class TestADerivedMapStatesWhatItHolds:
 
     def test_no_real_dB_map_keeps_a_phase_convention(self):
         field = self.h_field()
-        x = tone_burst(500.0, 5, sample_rate=RATE)[1]
+        x = tone_burst(500.0, 5, sample_rate=RATE)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             traces = field.synthesize_time_series(source_waveform=x,
@@ -1415,7 +1409,7 @@ class TestADerivedMapStatesWhatItHolds:
             self, ref, sel_label, peak_label):
         from uacpy.core.results.quantities import label
         field = self.h_field()
-        x = tone_burst(500.0, 5, sample_rate=RATE)[1]
+        x = tone_burst(500.0, 5, sample_rate=RATE)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             sel = field.sound_exposure_level(source_waveform=x,
@@ -1445,7 +1439,7 @@ class TestADerivedMapStatesWhatItHolds:
 
     def test_an_exposure_map_carries_no_source_level_and_a_loss_keeps_it(self):
         field = self.h_field(source_level_dB=190.0)
-        x = tone_burst(500.0, 5, sample_rate=RATE)[1]
+        x = tone_burst(500.0, 5, sample_rate=RATE)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             traces = field.synthesize_time_series(source_waveform=x,
@@ -1461,7 +1455,7 @@ class TestADerivedMapStatesWhatItHolds:
 
     def test_a_reference_crosses_the_netcdf_round_trip(self, tmp_path):
         pytest.importorskip('netCDF4')
-        x = tone_burst(500.0, 5, sample_rate=RATE)[1]
+        x = tone_burst(500.0, 5, sample_rate=RATE)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             sel = self.h_field().sound_exposure_level(source_waveform=x,
@@ -1476,7 +1470,7 @@ class TestADerivedMapStatesWhatItHolds:
     @pytest.mark.parametrize('ref', [0.0, -1e-6, np.nan])
     def test_a_reference_that_is_not_a_positive_pressure_is_refused_on_traces(
             self, ref):
-        x = tone_burst(500.0, 5, sample_rate=RATE)[1]
+        x = tone_burst(500.0, 5, sample_rate=RATE)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             traces = self.h_field().synthesize_time_series(source_waveform=x,

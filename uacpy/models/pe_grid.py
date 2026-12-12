@@ -782,8 +782,9 @@ def optimize_grid(
         Order ``p`` of the ``[p/p]`` Padé approximant, a default RAM run's.
         Default is 8.
     alpha : float, optional
-        Depth-operator correction: 0 the three-point operator the Collins
-        binaries march, 1/12 Numerov's (none marches it). Default is 0.0.
+        Depth-operator correction: 0 the three-point operator (the Collins
+        binaries march Galerkin's, whose error has its size and the other
+        sign), 1/12 Numerov's (none marches it). Default is 0.0.
     tau_cache : dict, optional
         Memo of τ per grid and medium, shareable across calls; it changes no
         result. Default is None.
@@ -998,6 +999,11 @@ def rams_dz_shear_cap(c_shear_min: float, frequency: float,
     See Also
     --------
     rams_stable_dr : The range step rams0.5 marches without diverging.
+
+    Notes
+    -----
+    14 is the coarsest of the four worked examples of Collins (1991), whose
+    λ_s/Δz are 85, 24, 14 and 64.
 
     Examples
     --------

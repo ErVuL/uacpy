@@ -50,7 +50,8 @@ def _dB_weight_refusal(unit, *, where: str,
         f"20*log10(|w|) from the dB view yourself.",
         **({'remediation': "Add the sources in intensity, which needs no "
                            "phase: field.superpose(coherent=False)."}
-           if sources else {})
+           if sources else {}),
+        code='weights.no_phase', parameter='weights'
     )
 
 
@@ -86,7 +87,8 @@ def _check_field_weightable(field, weights, *, where: str,
             f"{where}: the data are real time-domain traces, which a "
             f"complex weight cannot scale; give a real weight (a sign flip "
             f"is -1), or run BROADBAND and weight the transfer function "
-            f"before synthesising."
+            f"before synthesising.",
+            code='weights.complex_on_real', parameter='weights'
         )
     if (field.is_complex and field.phase_reference is None
             and np.any(w.imag != 0.0)):
@@ -97,7 +99,8 @@ def _check_field_weightable(field, weights, *, where: str,
             f"complex weight would record a source phase the field cannot "
             f"carry; give a real weight to scale its level, or build the "
             f"field with a phase_reference (every coherent model mode "
-            f"stamps one)."
+            f"stamps one).",
+            code='weights.no_phase_reference', parameter='weights'
         )
 
 
@@ -534,9 +537,8 @@ def _check_one_identity(slabs, coordinate_name: str, who: str) -> None:
 
 
 #: The axes a stack places last, after the fields' own: the canonical
-#: order is ``source_depth → depth → range → frequency`` (or ``time``)
-#: (reference/results/field.md §Gotchas "The canonical order is"), the
-#: layout the synthesis and every producer use.
+#: order is ``source_depth → depth → range → frequency`` (or ``time``),
+#: the layout the synthesis and every producer use.
 _TRAILING_AXES = ('frequency', 'time')
 
 

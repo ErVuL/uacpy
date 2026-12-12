@@ -159,6 +159,8 @@ class TestThePowerDelayProfileStatisticsAreReachableWithoutArrivals:
         r = channel_regime(self.DELAYS, self.POWERS, rate)
         assert r.frequency_selective is selective
         assert (r.signal_bandwidth > r.coherence_bandwidth) is selective
+        # The default pulse is the 0.25 roll-off channel_taps builds.
+        assert r.signal_bandwidth == pytest.approx(1.25 * rate)
 
     @pytest.mark.parametrize('name', ['rms_delay_spread', 'energy_support',
                                       'coherence_bandwidth', 'channel_regime'])

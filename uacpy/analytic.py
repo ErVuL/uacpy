@@ -202,6 +202,12 @@ def free_field(source, receiver, *, sound_speed=DEFAULT_SOUND_SPEED):
     uacpy.analytic.lloyd_mirror : The same source under a pressure-release surface.
     uacpy.metrics.tl_rmse : The agreement of an engine's field with this one.
 
+    Notes
+    -----
+    No field of this module is an engine run: it holds no ``location``,
+    ``transect``, ``date`` or ``data_sources`` unless :meth:`uacpy.Field.replace`
+    gives them.
+
     Examples
     --------
     >>> import uacpy
@@ -491,8 +497,9 @@ def _pekeris_trapped_modes(f, c, rho_w, c_b, rho_b, depth, zz):
 def pekeris(env, source, receiver):
     """Isovelocity water over a lossless fluid half-space: the Pekeris trapped-mode sum.
 
-    The continuous spectrum is left out, so the field is exact only where it
-    has decayed, tens of water depths out over a lossless bottom.
+    The continuous spectrum is left out, so the field is accurate only where
+    it is insignificant, from several water depths out (Jensen et al.,
+    *Computational Ocean Acoustics*, §9.2.4).
 
     Parameters
     ----------
@@ -595,6 +602,11 @@ def pekeris_modes(env, frequency, *, depths=None):
     --------
     uacpy.Modes.modal_pressure_field : The far-field sum of these modes.
     uacpy.Kraken : The mode solver whose sets this checks.
+
+    Notes
+    -----
+    A modal sum reads a shape linearly between tabulated depths: tabulate at the
+    source and receiver depths to evaluate a field.
 
     Examples
     --------

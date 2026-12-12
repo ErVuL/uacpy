@@ -11,9 +11,9 @@ import warnings
 
 import numpy as np
 
-from uacpy.comms.coding import ConvCode, _encoded
+from uacpy.comms.coding import ConvCode, _encoded, _require_code
 from uacpy.comms.constellations import Modulator, slicer
-from uacpy.comms.equalize import DFE, complex_gain
+from uacpy.comms.equalize import DFE, _require_equalizer, complex_gain
 from uacpy.comms.ofdm import (
     _SCHMIDL_COX_THRESHOLD, _schmidl_cox_backoff, equalize_subcarriers,
     estimate_channel, ofdm_demodulate, ofdm_symbol, remove_cfo,
@@ -118,7 +118,8 @@ class Transmitter(SettingsRepr):
     Raises
     ------
     ConfigurationError
-        Without a code: an unknown ``modulation``.
+        ``code.not_a_code`` (text, a class, or no ``encode``); without a
+        code: an unknown ``modulation``.
 
     See Also
     --------
@@ -137,6 +138,7 @@ class Transmitter(SettingsRepr):
                  preamble=None):
         self.modulation = modulation
         self.modulator = Modulator(modulation)
+        _require_code(code, "Transmitter", uses=('encode',))
         self.code = code
         self.preamble = _preamble_symbols(preamble, modulation)
 
@@ -308,7 +310,9 @@ class CommsReceiver(SettingsRepr):
     Raises
     ------
     ConfigurationError
-        Without a code: an unknown ``modulation``.
+        ``code.not_a_code`` (text, a class, or no ``decode``),
+        ``equalizer.not_an_equalizer`` (no ``output_delay`` or ``equalize``
+        to run); without a code: an unknown ``modulation``.
 
     Warns
     -----
@@ -334,6 +338,8 @@ class CommsReceiver(SettingsRepr):
                  equalizer: Optional[DFE] = None, preamble=None):
         self.modulation = modulation
         self.modulator = Modulator(modulation)
+        _require_code(code, "CommsReceiver", uses=('decode',))
+        _require_equalizer(equalizer, "CommsReceiver")
         self.code = code
         self.equalizer = equalizer
         self.preamble = _preamble_symbols(preamble, modulation)
@@ -560,8 +566,9 @@ class OFDMTransmitter(SettingsRepr):
     Raises
     ------
     ConfigurationError
-        Without a code: an unknown ``modulation``, an ``n_subcarriers``
-        below 1 or odd, a ``cp_len`` outside ``0..n_subcarriers``.
+        ``code.not_a_code`` (text, a class, or no ``encode``); without a
+        code: an unknown ``modulation``, an ``n_subcarriers`` below 1 or odd,
+        a ``cp_len`` outside ``0..n_subcarriers``.
 
     See Also
     --------
@@ -583,6 +590,7 @@ class OFDMTransmitter(SettingsRepr):
         self.modulator = Modulator(modulation)
         self.n_subcarriers = int(n_subcarriers)
         self.cp_len = int(cp_len)
+        _require_code(code, "OFDMTransmitter", uses=('encode',))
         self.code = code
         self.preamble = schmidl_cox_preamble(self.n_subcarriers, self.cp_len)
         self.pilot_values = _seeded_symbols(self.n_subcarriers, _PILOT_SCHEME,
@@ -716,8 +724,9 @@ class OFDMReceiver(SettingsRepr):
     Raises
     ------
     ConfigurationError
-        Without a code: an unknown ``modulation``, an ``n_subcarriers``
-        below 1 or odd, a ``cp_len`` outside ``0..n_subcarriers``.
+        ``code.not_a_code`` (text, a class, or no ``decode``); without a
+        code: an unknown ``modulation``, an ``n_subcarriers`` below 1 or odd,
+        a ``cp_len`` outside ``0..n_subcarriers``.
 
     See Also
     --------
@@ -743,6 +752,7 @@ class OFDMReceiver(SettingsRepr):
         self.modulator = Modulator(modulation)
         self.n_subcarriers = int(n_subcarriers)
         self.cp_len = int(cp_len)
+        _require_code(code, "OFDMReceiver", uses=('decode',))
         self.code = code
         self.snr_linear = snr_linear
         self.preamble = schmidl_cox_preamble(self.n_subcarriers, self.cp_len)

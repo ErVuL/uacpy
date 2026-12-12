@@ -343,7 +343,8 @@ def mask_unwritten_first_range(slab, *, trim):
     """Return one Bellhop slab with its first receiver-range column NaN when
     the deck could not pad a range ahead of it (``trim`` starts at 0,
     :func:`~uacpy.models.bellhop._plan.pad_receiver_ranges`). The
-    ray-centred influence routines ('C', 'R', 'g') clamp the receiver index
+    ray-centred influence routines ('cerveny', 'cerveny_raycentered',
+    'hat_raycentered') clamp the receiver index
     to at least 1 and step from ``irA + 1`` (``influence.f90:223-228``), so
     they never evaluate that column: its exact zero is the grid's start
     value, not an empty beam sum. ``trim`` is ``None`` for every other beam
@@ -360,8 +361,9 @@ def mask_unwritten_first_range(slab, *, trim):
 
 def mask_paired_receivers_below_seafloor(field, receiver, env, *,
                                          model_name):
-    """NaN the no-data cells of a paired-grid (``grid_type='I'``) result
-    and put the requested depths on ``aux_coords['receiver_depth']``, along
+    """NaN the no-data cells of a paired-grid (``grid_type='irregular'``)
+    result and put the requested depths on ``aux_coords['receiver_depth']``,
+    along
     the range axis that holds the pairs.
 
     Pair ``i`` is ``(depths[i], ranges[i])``. BELLHOP clamps a depth below
@@ -400,7 +402,7 @@ def restore_arrival_depths(result, receiver, env, *, model_name,
     depth that beam tails can still reach — the arrivals counterpart of the
     TL modes' ``_restore_depths_and_mask`` in :func:`assemble` and of
     :func:`restore_broadband_depth_axis`. On a paired grid
-    (``grid_type='I'``) depth ``i`` is range cell ``i``."""
+    (``grid_type='irregular'``) depth ``i`` is range cell ``i``."""
     depths = np.atleast_1d(np.asarray(receiver.depths, dtype=float))
     ranges = np.atleast_1d(np.asarray(receiver.ranges, dtype=float))
     paired = grid_is_paired(grid_type)

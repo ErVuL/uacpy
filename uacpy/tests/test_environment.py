@@ -212,6 +212,18 @@ class TestEnvironment:
                 ssp=1500,
             )
 
+    @pytest.mark.parametrize('seabed', [
+        BoundaryProperties(sound_speed=1600.0, density=1.5, attenuation=0.5),
+        'sand', 1600.0], ids=['carrier', 'preset', 'speed'])
+    def test_a_seabed_passed_third_is_refused_naming_the_slot(self, seabed):
+        """The third positional argument is ``altimetry``: a seabed passed
+        there is refused naming that slot, and the remedy names
+        ``bottom=``."""
+        with pytest.raises(ConfigurationError,
+                           match="third positional argument") as info:
+            uacpy.Environment(100.0, 1500.0, seabed)
+        assert 'bottom=' in info.value.remediation
+
 
 class TestEnvironmentWaterDensity:
     """``Environment.water_density``: sea water by default (1.027 g/cm³),

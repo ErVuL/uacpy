@@ -7,6 +7,7 @@ GitHub workflow that runs the script: the concurrency group and the OASES
 cache its matrix jobs share (the matrix itself is pinned in
 ``test_dependencies.py``).
 """
+import datetime
 import os
 import re
 import subprocess
@@ -263,9 +264,11 @@ def _build_record_harness(tmp_path, bin_root, extra=""):
         'STATUS_RAMSURF=ok; STATUS_RAMGEO=ok; STATUS_OASES=skipped\n'
         'STATUS_DATA=skipped\n'
         + "".join(f'BIN_DIR_{name}="{bin_root}/{sub}"\n' for name, sub in (
-            ("OALIB", "oalib"), ("MPIRAMS", "mpirams"),
+            ("OALIB", "oalib"), ("BELLHOP", "bellhopcuda"),
+            ("OASES", "oases"), ("MPIRAMS", "mpirams"),
             ("RAMSURF", "ramsurf"), ("RAMGEO", "ramgeo")))
-        + _list("OALIB_REQUIRED_BASENAMES") + extra
+        + _list("OALIB_REQUIRED_BASENAMES") + _list("POSSIBLE_OASES_BINS")
+        + extra
     )
     return (
         "set -euo pipefail\n"
@@ -310,6 +313,24 @@ def test_the_build_record_lands_next_to_the_binaries(tmp_path):
     assert copied.is_file() and copied.read_text() == "make output\n", (
         "the per-run build logs were not copied next to the binaries, so they "
         "live only under $TMPDIR and do not survive a reboot")
+
+
+def test_the_build_record_dates_a_component_kept_from_an_earlier_build(
+        tmp_path):
+    """A component this run skipped whose binaries are on disk, which uacpy
+    runs, is recorded as kept from an earlier build and dated by its newest
+    executable; one this run built keeps this run's status."""
+    bin_root = tmp_path / "bin"
+    _earlier_install(bin_root / "oases", ["oast2"])
+    _executable(bin_root / "oases" / "oasr2", _EARLIER, _BEFORE + 60)
+    result = _run_bash(_build_record_harness(tmp_path, bin_root))
+    assert result.returncode == 0, result.stderr
+    text = (bin_root / "BUILD_INFO.txt").read_text(encoding="utf-8")
+    newest = datetime.datetime.fromtimestamp(
+        _BEFORE + 60, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    assert f"OASES          : kept from an earlier build ({newest})" in text, (
+        text)
+    assert "OALIB          : ok" in text, text
 
 
 def test_an_unwritable_bin_root_leaves_a_successful_install_successful(

@@ -194,19 +194,19 @@ class TestTheTwoMfpEntryPointsAgree:
         return K, cov, rep
 
     def test_bartlett_differs_by_exactly_the_covariance_trace(self):
-        from uacpy.sonar.matched_field import bartlett
+        from uacpy.sonar.matched_field import mfp_bartlett
         K, cov, rep = self._rig()
         core = _linear(cov.bartlett(rep)).ravel()
-        sonar = _linear(bartlett(K, rep)).ravel()
+        sonar = _linear(mfp_bartlett(K, rep)).ravel()
         np.testing.assert_allclose(core, sonar * np.real(np.trace(K)),
                                    rtol=1e-12)
 
     @pytest.mark.parametrize('loading', [1e-6, 1e-3, 1e-2])
     def test_mvdr_differs_by_exactly_the_surface_max(self, loading):
-        from uacpy.sonar.matched_field import mvdr
+        from uacpy.sonar.matched_field import mfp_mvdr
         K, cov, rep = self._rig()
         core = _linear(cov.mvdr(rep, diagonal_loading=loading)).ravel()
-        sonar = _linear(mvdr(K, rep, diagonal_loading=loading)).ravel()
+        sonar = _linear(mfp_mvdr(K, rep, diagonal_loading=loading)).ravel()
         np.testing.assert_allclose(core / core.max(), sonar, rtol=1e-10)
 
     @pytest.mark.parametrize('loading', [1e-6, 1e-3, 1e-2])
@@ -236,16 +236,16 @@ class TestTheTwoMfpEntryPointsAgree:
         peak (the test above)."""
         import inspect
         from uacpy.core._beamforming import MVDR_DIAGONAL_LOADING
-        from uacpy.sonar.matched_field import mvdr
+        from uacpy.sonar.matched_field import mfp_mvdr
         core_default = inspect.signature(
             Covariance.mvdr).parameters['diagonal_loading'].default
         sonar_default = inspect.signature(
-            mvdr).parameters['diagonal_loading'].default
+            mfp_mvdr).parameters['diagonal_loading'].default
         assert core_default == sonar_default == MVDR_DIAGONAL_LOADING == 1e-2
         K, cov, rep = self._rig()
         core = _linear(cov.mvdr(rep)).ravel()
         np.testing.assert_allclose(core / core.max(),
-                                   _linear(mvdr(K, rep)).ravel(), rtol=1e-10)
+                                   _linear(mfp_mvdr(K, rep)).ravel(), rtol=1e-10)
 
     def _blank(self, rep):
         """``rep`` with candidate point 1 emptied: an unpopulated ``.rpo``
@@ -266,12 +266,12 @@ class TestTheTwoMfpEntryPointsAgree:
         assert np.isfinite(np.delete(out, 1)).all()
 
     def test_both_entry_points_call_an_empty_cell_no_data(self):
-        from uacpy.sonar.matched_field import mvdr
+        from uacpy.sonar.matched_field import mfp_mvdr
         K, _cov, rep = self._rig()
         blank = self._blank(rep)
         cov = Covariance(covariance=K[None], model='OASN', frequencies=200.0)
         assert np.isnan(cov.mvdr(blank).data.ravel()[1])
-        assert np.isnan(mvdr(K, blank).data.ravel()[1])
+        assert np.isnan(mfp_mvdr(K, blank).data.ravel()[1])
 
 
 class TestTheArrayFunctionsScaleEachRowToUnitNorm:
@@ -328,7 +328,7 @@ class TestTheAmbiguityFieldKeepsItsReference:
         from uacpy.acoustic_signal import bartlett, mvdr
         cov, rep, _ = _synthetic_mfp()
         K, rows = cov.covariance[0], rep.replicas[0]
-        b, m = sonar.bartlett(K, rep), sonar.mvdr(K, rep)
+        b, m = sonar.mfp_bartlett(K, rep), sonar.mfp_mvdr(K, rep)
         assert (b.reference_unit, m.reference_unit) == ('1', '1')
         np.testing.assert_allclose(
             _linear(b), bartlett(K, rows, normalize='trace'), rtol=1e-12)

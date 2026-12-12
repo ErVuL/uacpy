@@ -85,7 +85,7 @@ def _autsam_edge(c_low: float, c_high: float, *, frequency: float,
 
 def oases_integration_edge(c_low: float, c_high: float, *,
                            automatic: bool, frequency: float,
-                           range_min: float, range_max: float,
+                           rmin: float, rmax: float,
                            source_speed: float,
                            full_hankel: bool) -> Tuple[float, str]:
     """``(edge, text)``: the slowest phase speed (m/s) OAST's wavenumber
@@ -96,7 +96,7 @@ def oases_integration_edge(c_low: float, c_high: float, *,
     ``n_wavenumbers``) the edge is AUTSAM's ``CMIN`` (:func:`_autsam_edge`,
     ``unoast31.f:1224``) on the deck's values: ``r_max = max(|XLEFT|,
     |XRIGHT|)`` and ``r_min = r_max − |XRIGHT − XLEFT|`` (``:427-428``),
-    here ``range_min`` / ``range_max`` in metres; CREFA the compressional
+    here ``rmin`` / ``rmax`` in metres; CREFA the compressional
     speed of the source's layer (``source_speed``, ``:1203``); RFAC 6
     under option ``'f'`` (``full_hankel``), else 3.
 
@@ -112,8 +112,8 @@ def oases_integration_edge(c_low: float, c_high: float, *,
     if not automatic:
         return float(c_low), (f"c_low = {c_low:.1f} m/s with a pinned "
                               f"n_wavenumbers (unoast31.f:432-433)")
-    r_max = max(abs(float(range_min)), abs(float(range_max)))
-    r_min = r_max - abs(float(range_max) - float(range_min))
+    r_max = max(abs(float(rmin)), abs(float(rmax)))
+    r_min = r_max - abs(float(rmax) - float(rmin))
     edge, nw = _autsam_edge(c_low, c_high, frequency=frequency,
                             r_min=r_min, r_max=r_max,
                             reference_speed=source_speed,

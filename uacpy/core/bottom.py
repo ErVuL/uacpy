@@ -121,6 +121,7 @@ class SeabedColumn(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 
     @property
     def is_layered(self) -> bool:
+        """Whether the column holds sediment layers above its half-space."""
         return len(self.layers) > 0
 
     @property
@@ -519,6 +520,7 @@ class Bottom(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     --------
     SeabedColumn : One column of layers over a half-space.
     uacpy.Environment : The environment that holds the bottom.
+    uacpy.plot.plot_bottom_properties : Draws it from the environment, for its seafloor depth.
 
     Examples
     --------
@@ -593,10 +595,12 @@ class Bottom(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 
     @property
     def is_layered(self) -> bool:
+        """Whether a column holds sediment layers above its half-space."""
         return any(c.is_layered for c in self.columns)
 
     @property
     def is_elastic(self) -> bool:
+        """Whether a half-space or a layer has a shear speed above 0."""
         for c in self.columns:
             if c.halfspace.shear_speed > 0 or any(
                     la.shear_speed > 0 for la in c.layers):
@@ -605,10 +609,12 @@ class Bottom(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
 
     @property
     def n_ranges(self) -> int:
+        """The number of columns, one per range node."""
         return len(self.columns)
 
     @property
     def acoustic_type(self) -> str:
+        """The ``acoustic_type`` of the first column's half-space."""
         return self.columns[0].halfspace.acoustic_type
 
     def _table(self):

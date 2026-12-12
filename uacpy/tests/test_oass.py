@@ -1032,11 +1032,10 @@ class TestRhsContract:
 
 @pytest.mark.requires_oases
 class TestCLowDirectionOfHarm:
-    """reference/models/oases.md §Gotchas "Leave it to the mean field":
-    ``c_low`` defaults to the mean field's own bound (1350
+    """Leave ``c_low`` to the mean field (the ``c_low`` of ``OASS``):
+    it defaults to the mean field's own bound (1350
     m/s here, ``oases_wavenumber_bounds`` over 1500 m/s water and a faster
-    fluid seabed — the same
-    figure the doc's measured cases quote). Pinning it differently warns with
+    fluid seabed). Pinning it differently warns with
     the direction of harm — raising truncates the scattering integral
     (measured 30.15 dB), lowering is inert (measured 1e-4 dB: REVINT bounds
     its own buffer reads, so wavenumbers past the mean field's grid
@@ -1323,7 +1322,7 @@ class TestCorrelationLengthMustSurviveTheRecordFormat:
     list-directed read runs into the next record and the deck shifts.
 
     Both live in ``_make_roughness_tail``, the funnel OASR, OASS and OASSP
-    share — OASR reaches it through the public ``interface_roughness=`` and
+    share — OASR reaches it through the public ``rms_roughness=`` and
     had no CL check of its own at all.
     """
 
@@ -1366,7 +1365,7 @@ class TestCorrelationLengthMustSurviveTheRecordFormat:
         assert float(self._tail(cl).split()[1]) > 0.0
 
     def test_oasr_inherits_the_guard_through_its_public_knob(self):
-        # OASR exposes interface_roughness=[(RG, CL, M)] and had no CL check
+        # OASR exposes rms_roughness=[(RG, CL, M)] and had no CL check
         # of its own; the funnel is what gives it one.
         with pytest.raises(ConfigurationError) as excinfo:
             self._tail(1e-5)

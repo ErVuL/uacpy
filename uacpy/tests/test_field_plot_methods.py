@@ -251,7 +251,7 @@ def test_a_trace_is_per_second_without_a_source_and_pa_with_one():
     fs = 4.0 * float(_FREQS[-1])
     bare = H.to_time_trace(sample_rate=fs)
     assert (bare.kind, bare.unit) == ('impulse_response', '1/s')
-    _, s = tone_burst(float(_FREQS[_FREQS.size // 2]), 5, sample_rate=fs)
+    s = tone_burst(float(_FREQS[_FREQS.size // 2]), 5, sample_rate=fs)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         driven = H.to_time_trace(source_waveform=s, sample_rate=fs)

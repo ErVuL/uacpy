@@ -312,10 +312,10 @@ def environment_projection(env: 'Environment', *, model_name: str,
 
     if e.altimetry is not None and 'altimetry' not in supported:
         method = collapse["altimetry"]
-        # Defensive: unreachable through either entry point, since a
-        # user's ``collapse=`` and a subclass's ``ModelSpec.collapse`` are
-        # both checked against ``VALID_COLLAPSE_METHODS['altimetry']``,
-        # which holds only 'drop'. Only mutating the private
+        # Defensive: unreachable through the constructor, since a user's
+        # ``collapse=`` is checked against
+        # ``VALID_COLLAPSE_METHODS['altimetry']``, which holds only
+        # 'drop'. Only mutating the private
         # ``_collapse`` gets here. Kept because it becomes live the day a
         # second altimetry method is added, and raising (not asserting)
         # keeps it under ``python -O``.

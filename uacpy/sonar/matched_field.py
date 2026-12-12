@@ -22,20 +22,20 @@ Typical use::
     bank  = replica_bank(modes, array_depths=zs, candidate_depths=cz,
                          candidate_ranges=cr)   # Replicas on (depth, range)
     K     = csdm(measured_snapshots)          # (n_rcv, n_snap) -> (n_rcv, n_rcv)
-    amb   = bartlett(K, bank)                 # ambiguity Field, dB re peak
+    amb   = mfp_bartlett(K, bank)             # ambiguity Field, dB re peak
     best  = amb.max()                         # the estimate, with its coords
 
 Against ``acoustic_signal.beamforming``
 ---------------------------------------
-:func:`bartlett` and :func:`mvdr` here are
+:func:`mfp_bartlett` and :func:`mfp_mvdr` are
 :func:`uacpy.acoustic_signal.bartlett` / :func:`~uacpy.acoustic_signal.mvdr`
 over a :class:`~uacpy.core.results.Replicas` bank, returned as an ambiguity
-Field; :meth:`uacpy.core.results.Covariance.mvdr` calls :func:`mvdr` once
-per frequency of an OASN covariance. The normalisation is theirs:
+Field; :meth:`uacpy.core.results.Covariance.mvdr` calls the array function
+once per frequency of an OASN covariance. The normalisation is theirs:
 Bartlett here is ``normalize='trace'`` (a perfect match to a rank-one CSDM
 scores 1) and MVDR ``normalize='max'``, where the array functions default to
 ``None`` (the power in the covariance's units). The MVDR loading defaults to
-``MVDR_DIAGONAL_LOADING`` (1e-2, uacpy guidance; see :func:`mvdr`).
+``MVDR_DIAGONAL_LOADING`` (1e-2, uacpy guidance; see :func:`mfp_mvdr`).
 :func:`csdm` is the covariance estimate, with optional ``diagonal_loading``.
 """
 
@@ -56,8 +56,8 @@ __all__ = [
     "replica_bank",
     "replica_bank_from_field",
     "csdm",
-    "bartlett",
-    "mvdr",
+    "mfp_bartlett",
+    "mfp_mvdr",
 ]
 
 _ArrayLike = Union[float, np.ndarray]
@@ -102,6 +102,10 @@ def synthesize_replica(
     --------
     replica_bank : The replicas over a grid of candidate positions.
     uacpy.acoustics.modal_field : The modal sum evaluated.
+
+    Notes
+    -----
+    Valid for ``k_m r >> 1``: not a near-source field.
 
     Examples
     --------
@@ -195,7 +199,7 @@ def replica_bank(
     See Also
     --------
     replica_bank_from_field : A bank from any model's coherent field.
-    uacpy.sonar.bartlett : Matches a CSDM against the bank.
+    uacpy.sonar.mfp_bartlett : Matches a CSDM against the bank.
 
     Examples
     --------
@@ -365,8 +369,8 @@ def csdm(snapshots: np.ndarray, *,
 
     See Also
     --------
-    uacpy.sonar.bartlett : The linear processor on ``K``.
-    uacpy.sonar.mvdr : The adaptive processor, which loads ``K`` itself.
+    uacpy.sonar.mfp_bartlett : The linear processor on ``K``.
+    uacpy.sonar.mfp_mvdr : The adaptive processor, which loads ``K`` itself.
 
     Examples
     --------
@@ -391,14 +395,13 @@ def _single_frequency_bank(covariance, replicas, who):
     if not isinstance(replicas, Replicas):
         raise ConfigurationError(
             f"{who}: replicas must be a Replicas set (replica_bank or "
-            f"replica_bank_from_field); got {type(replicas).__name__}. For a "
-            f"bare weight array use uacpy.acoustic_signal.{who}, which "
-            f"returns the linear surface.")
+            f"replica_bank_from_field); got {type(replicas).__name__}.")
     if replicas.n_frequencies != 1:
         raise ConfigurationError(
             f"{who}: a CSDM is one frequency, but the replicas hold "
-            f"{replicas.n_frequencies}; pick one, or use Covariance.{who} "
-            f"for a covariance per frequency.")
+            f"{replicas.n_frequencies}; pick one, or use "
+            f"Covariance.{who.removeprefix('mfp_')} for a covariance per "
+            f"frequency.")
     K = np.asarray(covariance, dtype=np.complex128)
     if K.shape != (replicas.n_receivers, replicas.n_receivers):
         raise ConfigurationError(
@@ -408,7 +411,7 @@ def _single_frequency_bank(covariance, replicas, who):
     return K, replicas.replicas[0]
 
 
-def bartlett(covariance: np.ndarray, replicas):
+def mfp_bartlett(covariance: np.ndarray, replicas):
     """Return the Bartlett matched-field ambiguity surface of a CSDM over a replica bank.
 
     ``P_B = e^H K e / tr K`` over unit-norm replicas ``e``, so a replica
@@ -441,7 +444,7 @@ def bartlett(covariance: np.ndarray, replicas):
 
     See Also
     --------
-    uacpy.sonar.mvdr : The adaptive processor on the same inputs.
+    uacpy.sonar.mfp_mvdr : The adaptive processor on the same inputs.
     uacpy.acoustic_signal.bartlett : The processor on weight rows.
     uacpy.Covariance.bartlett : The same over an OASN covariance, unnormalised.
 
@@ -463,13 +466,13 @@ def bartlett(covariance: np.ndarray, replicas):
     >>> data = synthesize_replica(modes, source_depth=40.0, ranges=2000.0,
     ...                           array_depths=array)
     >>> K = csdm(data[:, None])
-    >>> from uacpy.sonar import bartlett
-    >>> bartlett(K, bank).max().pinned
+    >>> from uacpy.sonar import mfp_bartlett
+    >>> mfp_bartlett(K, bank).max().pinned
     {'depth': 40.0, 'range': 2000.0}
     """
     from uacpy.acoustic_signal.beamforming import bartlett as power
     from uacpy.core.results import ambiguity_field
-    K, rows = _single_frequency_bank(covariance, replicas, 'bartlett')
+    K, rows = _single_frequency_bank(covariance, replicas, 'mfp_bartlett')
     return ambiguity_field(
         power(K, rows, normalize='trace'), replicas.candidates,
         reference_unit='1', frequencies=replicas.frequencies,
@@ -478,7 +481,7 @@ def bartlett(covariance: np.ndarray, replicas):
                                       **environment_identity(replicas))
 
 
-def mvdr(
+def mfp_mvdr(
     covariance: np.ndarray, replicas, *,
     diagonal_loading: float = MVDR_DIAGONAL_LOADING
 ):
@@ -501,7 +504,7 @@ def mvdr(
     Returns
     -------
     Field
-        As :func:`bartlett`; ``reference`` is 1, the peak, and a candidate the
+        As :func:`mfp_bartlett`; ``reference`` is 1, the peak, and a candidate the
         processor cannot evaluate is NaN.
 
     Raises
@@ -519,7 +522,7 @@ def mvdr(
 
     See Also
     --------
-    uacpy.sonar.bartlett : The linear processor.
+    uacpy.sonar.mfp_bartlett : The linear processor.
     uacpy.acoustic_signal.mvdr : The processor on weight rows.
     uacpy.Covariance.mvdr : The same per frequency of an OASN covariance.
 
@@ -541,13 +544,13 @@ def mvdr(
     >>> data = synthesize_replica(modes, source_depth=40.0, ranges=2000.0,
     ...                           array_depths=array)
     >>> K = csdm(data[:, None])
-    >>> from uacpy.sonar import mvdr
-    >>> mvdr(K, bank).max().pinned
+    >>> from uacpy.sonar import mfp_mvdr
+    >>> mfp_mvdr(K, bank).max().pinned
     {'depth': 40.0, 'range': 2000.0}
     """
     from uacpy.acoustic_signal.beamforming import mvdr as power
     from uacpy.core.results import ambiguity_field
-    K, rows = _single_frequency_bank(covariance, replicas, 'mvdr')
+    K, rows = _single_frequency_bank(covariance, replicas, 'mfp_mvdr')
     return ambiguity_field(
         power(K, rows, diagonal_loading=diagonal_loading, normalize='max'),
         replicas.candidates, reference_unit='1',

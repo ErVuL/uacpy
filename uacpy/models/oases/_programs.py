@@ -403,9 +403,9 @@ def _offset_ignored_notice(model_name, integration_offset, n_wavenumbers,
     reasons = []
     if auto_sampling_zeroes_offset and n_wavenumbers is None:
         reasons.append(
-            f"automatic wavenumber sampling (n_wavenumbers=None) zeroes "
-            f"the contour offset and applies the kernel's own default — pin "
-            f"n_wavenumbers >= 1 to use the value")
+            "automatic wavenumber sampling (n_wavenumbers=None) zeroes "
+            "the contour offset and applies the kernel's own default — pin "
+            "n_wavenumbers >= 1 to use the value")
     if not set(str(options)) & set(offset_letters):
         reasons.append(
             f"the option line for this run ({str(options)!r}) carries none of "
@@ -417,7 +417,7 @@ def _offset_ignored_notice(model_name, integration_offset, n_wavenumbers,
     return message_notice(
         f"{model_name}(integration_offset={integration_offset:g}) has no "
         f"effect: " + "; ".join(reasons) + ". Drop integration_offset to "
-        f"silence this.", FallbackWarning)
+        "silence this.", FallbackWarning)
 
 
 #: The settings fields of OASS and OASSP that ``from_run_settings`` does not

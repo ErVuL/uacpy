@@ -7,11 +7,11 @@ engine, a frequency or a source depth.
 
 References
 ----------
-Etter, *Underwater Acoustic Modeling and Simulation*, §3.7-3.9, p.122-133.
+Etter, *Underwater Acoustic Modeling and Simulation*, §3.7-3.9.
 Jensen, Kuperman, Porter and Schmidt, *Computational Ocean Acoustics*,
-§1.4.2.2-1.4.2.3, p.41-44.
+§1.4.2.2-1.4.2.3.
 Hodges, *Underwater Acoustics: Analysis, Design and Performance of Sonar*,
-§5.5, p.96.
+§5.5.
 """
 
 from dataclasses import dataclass
@@ -152,7 +152,7 @@ def _duct_cutoff(z, c, c_h):
 
     Exact sum, segment by segment, of the integral in the longest trapped
     wavelength ``(8*sqrt(2)/3) * int sqrt(c_h/c(z) - 1) dz`` (Etter, §3.7.3,
-    Eq. 3.9, p.130-131). With ``sin(phi) = sqrt(c/c_h)`` the integral over a
+    Eq. 3.9). With ``sin(phi) = sqrt(c/c_h)`` the integral over a
     segment of gradient ``g`` is ``(c_h/g)`` times the change of
     ``phi + sin(phi) cos(phi)``. The change is written through
     ``sd = sin(phi_b - phi_a)`` and ``den = sin(phi_a + phi_b)``, so that
@@ -189,7 +189,7 @@ def _critical_depth(z, c, axis, c_layer):
 def _convergence_zone_range(z, c, layer, c_v, z_c, last):
     """Range (m) of the loop of the ray horizontal at the layer, from node
     ``layer`` down to the critical depth ``z_c`` in segment ``last``
-    (Jensen et al., Eq. 1.34, p.42, summed over every constant-gradient
+    (Jensen et al., Eq. 1.34, summed over every constant-gradient
     segment): ``cos(theta) = c/c_v``, each segment adds
     ``(c_v/|g|) |sin(theta_a) - sin(theta_b)|`` (``dz (c/c_v)/sin(theta)``
     when flat), and the loop is twice the sum. Each segment is written as

@@ -1083,12 +1083,8 @@ def source_waveform_problem(source_waveform) -> Optional[str]:
     the Field synthesis methods, :func:`~uacpy.acoustic_signal.synthesize_time_series`
     and a model's TIME_SERIES run: a real, finite, 1-D array of pressure
     samples. The synthesis is ``2·Re`` of a one-sided sum over the waveform's
-    spectrum, so a complex waveform has no meaning there, and a
-    ``(time, signal)`` pair or a stacked 2-D array would be read as one
-    flattened signal."""
-    if isinstance(source_waveform, tuple):
-        return ("source_waveform must be the 1-D signal, not a (time, "
-                "signal) pair — pass lfm_chirp(...)[1].")
+    spectrum, so a complex waveform has no meaning there, and a stacked
+    2-D array would be read as one flattened signal."""
     wf = np.asarray(source_waveform)
     if np.iscomplexobj(wf):
         return ("source_waveform must be a real pressure pulse; got a "
@@ -1096,8 +1092,7 @@ def source_waveform_problem(source_waveform) -> Optional[str]:
                 "pulse you mean.")
     if wf.ndim != 1:
         return (f"source_waveform must be a 1-D signal; got an array of "
-                f"shape {wf.shape}. The generators return a (time, signal) "
-                f"pair, so pass lfm_chirp(...)[1].")
+                f"shape {wf.shape}.")
     if wf.dtype.kind not in 'biuf':
         return (f"source_waveform must hold numbers; got an array of dtype "
                 f"{wf.dtype}.")

@@ -30,6 +30,7 @@ se = budget.signal_excess(tl)
 print(sonar.detection_ranges(ranges, signal_excess_dB=se))
 ```
 
+<!-- figure-script: sonar.py -->
 ## Map signal excess over a modelled field
 
 A run whose {py:class}`uacpy.Source` carries a source level gives the
@@ -41,10 +42,11 @@ import uacpy
 from uacpy.models import Kraken, RunMode
 from uacpy.plot import plot_signal_excess
 
-shelf = uacpy.Environment(bathymetry=100.0, ssp=1500.0, bottom='sand')
+sand = uacpy.BoundaryProperties.from_preset('sand', elastic=False)
+shelf = uacpy.Environment(bathymetry=100.0, ssp=1500.0, bottom=sand)
 target = uacpy.Source(depths=25.0, frequencies=200.0, source_level_dB=125.0)
 grid = uacpy.Receiver(depths=np.linspace(1.0, 99.0, 50),
-                      ranges=np.linspace(100.0, 10_000.0, 200))
+                      ranges=np.linspace(250.0, 10_000.0, 200))
 tl_field = Kraken().run(shelf, target, grid, run_mode=RunMode.INCOHERENT_TL)
 se_field = sonar.passive_signal_excess_field(
     tl_field, noise_level_dB=75.0, directivity_index_dB=15.0,
@@ -54,16 +56,18 @@ pd = sonar.transition_probability_field(se_field, sigma_dB=5.6)
 plot_signal_excess(se_field, env=shelf)
 ```
 
+![The passive signal excess over the shelf, with its 0 dB contour](figures/sonar_signal_excess.png)
+
 ## Set a detection threshold
 
 The detection threshold follows from the false-alarm and detection
 probabilities a sonar is designed for, and from what its detector integrates.
 
 ```python
-pf = sonar.per_look_false_alarm(1e-3, 100)          # 100 beams per scan
-dt = sonar.detection_threshold_energy(0.5, pf, bandwidth=100.0,
+pfa = sonar.per_look_false_alarm(1e-3, 100)         # 100 beams per scan
+dt = sonar.detection_threshold_energy(0.5, pfa, bandwidth=100.0,
                                       integration_time=1.0)
-snr = sonar.square_law_snr(0.9, pf, fluctuation='gaussian')
+snr = sonar.square_law_snr(0.9, pfa, fluctuation='gaussian')
 roc = sonar.roc_curve(10.0)
 print(round(dt, 2), round(snr, 2))
 roc.plot()
@@ -120,7 +124,7 @@ env = uacpy.Environment(
 source = uacpy.Source(depths=25.0, frequencies=200.0)
 source.source_level_dB = ACTIVE_SL
 receiver = uacpy.Receiver(depths=np.linspace(1.0, 99.0, 60),
-                          ranges=np.linspace(200.0, 30_000.0, 300))
+                          ranges=np.linspace(400.0, 30_000.0, 300))
 tl_field = Kraken().run(env, source, receiver,
                         run_mode=RunMode.INCOHERENT_TL)
 ranges = receiver.ranges
@@ -151,6 +155,7 @@ cuts = [se.at(depth=CUT_DEPTH) for se in (se_noise, se_both)]
 {py:func}`uacpy.plot.plot_sonar_budget` draws the levels and
 {py:func}`uacpy.plot.compare` the two signal-excess cuts.
 
+<!-- figure-script: sonar.py -->
 ## Locate a source by matched-field processing
 
 Replicas of the field an array would see from every candidate position are
@@ -171,10 +176,12 @@ rng = np.random.default_rng(0)
 noise = 0.1 * np.abs(signal).mean() * (rng.standard_normal((16, 50))
                                        + 1j * rng.standard_normal((16, 50)))
 K = sonar.csdm(signal[:, None] + noise)
-surface = sonar.bartlett(K, bank)
-print(surface.max().pinned, sonar.mvdr(K, bank).max().pinned)
+surface = sonar.mfp_bartlett(K, bank)
+print(surface.max().pinned, sonar.mfp_mvdr(K, bank).max().pinned)
 plot_matched_field(surface, true_position=(3200.0, 62.0))
 ```
+
+![The Bartlett ambiguity surface, its peak on the true source at 3.2 km and 62 m](figures/sonar_matched_field.png)
 
 The noise level of a budget comes from the [noise guide](noise.md); array
 gain and beamforming from the [arrays guide](arrays.md).

@@ -265,10 +265,11 @@ _DOCUMENTED_METADATA: Dict[Tuple[str, str], Tuple[type, str]] = {
     ),
     # ───────── SPARC (time-domain FFP) ─────────
     ('SPARC', 'grn_file'): (
-        str, "SPARC Green's-function snapshot (.grn, output_mode='S')."
+        str, "SPARC Green's-function snapshot (.grn, output_mode='snapshot')."
     ),
     ('SPARC', 'rts_file'): (
-        str, "SPARC received-time-series output (.rts, output_mode='R'/'D')."
+        str, "SPARC received-time-series output (.rts, output_mode="
+        "'horizontal'/'vertical')."
     ),
     # Snapshot-mode SPARC attaches the GreensFunction transform keys when
     # the snapshot path computes p(z, r) via time-FFT + Hankel transform.
@@ -478,9 +479,12 @@ _POSITION_AXES = ('depth', 'range')
 def saved_model_source(value):
     """A ``model_source`` as a save handed it back: ``np.savez`` stores a
     tuple of records as a 1-D object array (and a lone record as a 0-d
-    one), which is the tuple (the record) again."""
+    one), which the decode step reads back as a list; either is the tuple
+    (the record) again."""
     if isinstance(value, np.ndarray) and value.dtype == object:
         return value.item() if value.ndim == 0 else tuple(value.tolist())
+    if isinstance(value, list):
+        return tuple(value)
     return value
 
 
@@ -617,7 +621,8 @@ class Result(DeepCopyMixin, Exportable):
         file); an id the catalogue lacks is kept. Default is None.
     run_mode : RunMode or str, optional
         The :class:`~uacpy.RunMode` of the run, stamped by ``run`` and carried
-        onto derived results. Default is None: not a model run.
+        onto derived results; a value string is held as its member. Default is
+        None: not a model run.
     source_level_dB : float, optional
         The ``Source`` drive level (dB re 1 µPa² m²), so
         ``Field.at_source_level`` needs no argument. Default is None.
@@ -720,7 +725,11 @@ class Result(DeepCopyMixin, Exportable):
                 f"{type(self).__name__}: run_mode={run_mode!r} must be a "
                 f"RunMode member or its string value, one of "
                 f"{[m.value for m in RunMode]}.")
-        self.run_mode: Optional[str] = run_mode
+        # Held as the member, so a result read from a file (which stores the
+        # value string) is the same object as the run's: ``is`` and
+        # ``isinstance`` hold, not only ``==``.
+        self.run_mode: Optional[RunMode] = (None if run_mode is None
+                                            else RunMode(run_mode))
         self.backend = backend if backend is not None else (model.lower() if model else "")
         # Provenance of the engine that produced this result (a
         # ``uacpy.models.provenance.ModelProvenance``, a tuple of them for a
@@ -872,6 +881,7 @@ class Result(DeepCopyMixin, Exportable):
 
     @property
     def n_frequencies(self) -> int:
+        """The number of frequencies, 0 without ``frequencies``."""
         return 0 if self.frequencies is None else int(len(self.frequencies))
 
     @property
@@ -1602,7 +1612,7 @@ def load(path) -> Result:
         Another suffix; a class that is not a uacpy result; ``.nc`` without
         the ``xarray`` extra.
     MissingFileError
-        No file at ``path``.
+        ``file.missing``: no file at ``path``.
     FileFormatError
         An ``.npz`` that ``save`` did not write (``np.savez`` of ``to_dict`` is
         read by the class's ``from_dict``), a damaged one, or one holding a

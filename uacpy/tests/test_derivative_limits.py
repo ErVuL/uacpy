@@ -112,7 +112,7 @@ def _ram(backend, *grids, depth_decimation=1, receiver_ranges=RANGES,
 def _bellhop(run_type):
     return BellhopSettings(
         backend='fortran', executable=None, run_type=run_type, fc=100.0,
-        fc_origin='the source frequency', beam_type='G', n_beams=0, launch_angles_deg=(-80.0, 80.0),
+        fc_origin='the source frequency', beam_type='hat', n_beams=0, launch_angles_deg=(-80.0, 80.0),
         ray_step=2.0, ray_step_origin='test', z_box=120.0,
         z_box_origin='test', r_box=6000.0, r_box_origin='test',
         interp_ssp='linear', interp_bathymetry=None, interp_altimetry=None,

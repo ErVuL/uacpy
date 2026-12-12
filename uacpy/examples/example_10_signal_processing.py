@@ -26,15 +26,15 @@ OUT = Path(os.environ.get('UACPY_EXAMPLE_OUTPUT')
 OUT.mkdir(parents=True, exist_ok=True)
 
 fs, duration = 10000, 0.5
-t_lfm, lfm = lfm_chirp(freq_start=100, freq_end=1000, duration=duration, sample_rate=fs)
-_, hfm = hfm_chirp(freq_start=100, freq_end=1000, duration=duration, sample_rate=fs)
-t = np.arange(int(round(fs * duration))) / fs      # the (t, x) builders' step
+lfm = lfm_chirp(freq_start=100, freq_end=1000, duration=duration, sample_rate=fs)
+hfm = hfm_chirp(freq_start=100, freq_end=1000, duration=duration, sample_rate=fs)
+t = np.arange(lfm.size) / fs                       # the chirps' sample times
 ricker = ricker_wavelet(t, frequency=500)
 gaussian = gaussian_pulse(t, delay=duration / 2, half_width=0.1)
 sequence = m_sequence(7)                               # 127 bits
 # A 100-1100 Hz m-sequence probe: 500 chips/s after a 0.2 s leader
 probe = make_mseq_probe(100, 1100, 2.5, sample_rate=fs)
-print(f"  {t_lfm.size} samples per chirp @ {fs} Hz, "
+print(f"  {lfm.size} samples per chirp @ {fs} Hz, "
       f"m-sequence length {sequence.size}")
 
 fig, axes = plt.subplots(3, 3, figsize=(18, 11))

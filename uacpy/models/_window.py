@@ -93,12 +93,12 @@ def resolve_phase_speed_bounds(
     The derived ``c_low`` is the documented rule: 0.90 × the slowest wave
     of the problem — every medium's speed, shear speeds and half-spaces
     included, and every Scholte wave solved from Brekhovskikh
-    & Lysanov eq. 3.4.29 (``scooter.f90:258``; Jensen et al.,
+    & Lysanov eq. 3.4.29 (uacpy's rule; Jensen et al.,
     *Computational Ocean Acoustics*, ch. 4 App. 1 step 1, "the lowest wave
     speed in the problem"; :func:`~uacpy.core.engine_defaults.default_c_low`).
     Over an elastic seabed the Scholte wave is then in the window, at
-    the cost of wavenumbers: ``Nk`` grows as ``1/c_low``
-    (reference/models/scooter.md §Gotchas "costs wavenumbers (15× a water-only window on elastic sand)").
+    the cost of wavenumbers: ``Nk`` grows as ``1/c_low`` (15× a water-only
+    window on elastic sand).
     """
     if c_low is not None and c_high is not None:
         return float(c_low), float(c_high)
@@ -476,8 +476,7 @@ def scholte_wave_notice(env, source, receiver, edge: float,
     interface. The one-wavelength reach is uacpy guidance, set by the
     measurement it rests on: far from the bed leaving the wave out costs
     nothing measurable (0.004 dB for a source 75 m above an elastic sand
-    seabed); 1 m above it, up to 2.4 dB
-    (reference/models/scooter.md §Gotchas "up to 2.4 dB 1 m above it").
+    seabed); 1 m above it, up to 2.4 dB.
 
     Under automatic sampling OAST, OASP and OASN integrate the kernel past
     ``2πf/c_low`` under a Hann taper that falls to zero at their edge
@@ -540,7 +539,7 @@ def scholte_wave_notice(env, source, receiver, edge: float,
             f"{wavelength:.3g} m wavelength at {float(frequency):g} Hz, "
             f"where it carries energy (up to 2.4 dB measured 1 m above an "
             f"elastic sand seabed; 33 dB at 1 km on the limestone preset "
-            f"in 30 m of water, docs/reference/models/scooter.md). {remediation}",
+            f"in 30 m of water). {remediation}",
             NumericsWarning)
     return None
 

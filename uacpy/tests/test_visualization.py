@@ -3271,12 +3271,12 @@ class TestAnExampleTitleQuotesTheDeckThatRan:
         titles = self._titles_in_example()
         assert len(titles) == 3, titles
         written = [
-            self._written_run_type(run_type='C', beam_type='B',
-                                   grid_type='R'),
-            self._written_run_type('line', run_type='C', beam_type='B',
-                                   grid_type='R'),
-            self._written_run_type(run_type='R', beam_type='g',
-                                   grid_type='R', beam_shift=True),
+            self._written_run_type(run_type='C', beam_type='gaussian',
+                                   grid_type='rectilinear'),
+            self._written_run_type('line', run_type='C', beam_type='gaussian',
+                                   grid_type='rectilinear'),
+            self._written_run_type(run_type='R', beam_type='hat_raycentered',
+                                   grid_type='rectilinear', beam_shift=True),
         ]
         assert titles == written, (titles, written)
 
@@ -6035,7 +6035,7 @@ def test_plot_wenz_lists_only_the_curves_it_draws_and_spells_its_unit():
     yet the legend listed 'Rain noise (no rain)'. The level axis reads
     'dB re 1 µPa²/Hz' as every other level axis, and Wenz is a name."""
     wenz = WenzNoise(np.logspace(1, 5, 40), wind_speed_kn=10.0)
-    assert not np.any(np.isfinite(wenz.rain))
+    assert not np.any(np.isfinite(wenz.rain_dB))
     fig, ax = plot_wenz(wenz)
     try:
         labels = [t.get_text() for t in ax.get_legend().get_texts()]
@@ -10019,7 +10019,7 @@ class TestTheWaveformPlotterDrawsWhatItIsAsked:
     @classmethod
     def _burst(cls):
         from uacpy.acoustic_signal import tone_burst
-        return tone_burst(cls.F0, 80, sample_rate=cls.FS)[1]
+        return tone_burst(cls.F0, 80, sample_rate=cls.FS)
 
     @staticmethod
     def _drawn(ax):
@@ -10170,15 +10170,6 @@ class TestTheWaveformPlotterDrawsWhatItIsAsked:
         with pytest.raises(ConfigurationError, match=message):
             uacpy.plot.plot_waveform(self._burst(), self.FS,
                                               **kwargs)
-
-    def test_it_refuses_the_pair_the_generators_return(self):
-        """``tone_burst`` and friends return ``(time, signal)``. Read as a
-        signal the pair draws the TIME VECTOR as the waveform — a rising
-        ramp, which looks like data."""
-        from uacpy.acoustic_signal import tone_burst
-        with pytest.raises(ConfigurationError, match='not a .time, signal.'):
-            uacpy.plot.plot_waveform(
-                tone_burst(self.F0, 80, sample_rate=self.FS), self.FS)
 
     @pytest.mark.parametrize('reference', ['peak', None, 2.0])
     def test_it_refuses_a_silence_in_decibels(self, reference):
@@ -11443,19 +11434,30 @@ class TestArrivalsPlotIsOneReceiversChannel:
         assert ax.get_title() == 'Arrivals at 60 m depth, 1 km'
         assert len(ax.collections) == 1
 
-    def test_the_title_names_the_matched_cell_not_the_request(self):
-        """A request matches a cell to 1e-6 of the axis span
-        (``rays._axis_index``), so the title prints the cell's own labels;
-        the request is added only when it reads differently, which no
-        matching request can."""
-        _, ax = self._two_cells().plot(receiver=(60.00004, 1000.0009))
+    def test_the_title_names_the_nearest_cell_and_a_request_read_differently(self):
+        """``receiver=`` takes the nearest receiver, as ``Arrivals.at`` does;
+        the title prints that cell's own labels, and the request after them
+        only when it reads differently."""
+        two = self._two_cells()
+        _, ax = two.plot(receiver=(60.00004, 1000.0009))
+        assert ax.get_title() == 'Arrivals at 60 m depth, 1 km'
+        _, ax = two.plot(receiver=(58.0, 1000.0))
+        assert ax.get_title() == ('Arrivals at 60 m depth, 1 km '
+                                  '(requested 58 m, 1 km)')
+
+    def test_a_cell_chosen_by_at_is_titled_with_its_receiver(self):
+        """The cell ``at`` returns is a one-receiver result, drawn without
+        ``receiver=`` under its own depth and range."""
+        _, ax = self._two_cells().at(depth=60.0, range=1000.0).plot()
         assert ax.get_title() == 'Arrivals at 60 m depth, 1 km'
 
-    def test_a_request_off_every_cell_is_refused(self):
-        from uacpy.core.exceptions import ConfigurationError
-        with pytest.raises(ConfigurationError,
-                           match="58 m is not on this result's depth axis"):
-            self._two_cells().plot(receiver=(58.0, 1000.0))
+    def test_a_request_past_the_axis_draws_the_edge_cell_and_warns(self):
+        from uacpy.core.exceptions import FallbackWarning
+        with pytest.warns(FallbackWarning,
+                          match="the edge sample depth=60 is used"):
+            _, ax = self._two_cells().plot(receiver=(90.0, 1000.0))
+        assert len(ax.collections) == 1
+        assert ax.get_title().startswith('Arrivals at 60 m depth, 1 km')
 
 
 class TestATrackPlanViewDrawsTheMapAroundItsLine:

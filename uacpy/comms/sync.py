@@ -513,6 +513,11 @@ def compensate_doppler(signal, scale):
     estimate_doppler_scale : Estimates ``scale``.
     doppler_from_speed : ``scale`` from a speed.
 
+    Notes
+    -----
+    The record is read as one period of its Fourier series: one that does
+    not start and end in silence rings at its edges (Gibbs).
+
     Examples
     --------
     >>> import numpy as np

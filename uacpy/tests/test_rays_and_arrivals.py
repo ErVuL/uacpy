@@ -1176,12 +1176,12 @@ class TestArrivalsChannelView:
     def test_factor_sets_any_positive_divisor(self, k, expect):
         arr = self._one_ms_spread()
         assert arr.coherence_bandwidth(factor=k) == pytest.approx(expect)
-        regime = arr.channel_regime(expect + 1.0, factor=k)
+        regime = arr.channel_regime(expect + 1.0, factor=k, rolloff=0.0)
         assert regime.frequency_selective
         assert regime.coherence_bandwidth == pytest.approx(expect)
         assert regime.convention == f"factor={k:g}"
         assert f"[factor={k:g}]" in str(regime)
-        below = arr.channel_regime(expect - 1.0, factor=k)
+        below = arr.channel_regime(expect - 1.0, factor=k, rolloff=0.0)
         assert not below.frequency_selective
 
     @pytest.mark.parametrize("k", [0.0, -5.0, np.nan, np.inf])
@@ -1226,14 +1226,15 @@ class TestArrivalsChannelView:
                       {'delay': 2e-3, 'amplitude': 1.0}],
             receiver_depths=[1.0], receiver_ranges=[1.0],
             model='Test', frequencies=None)   # coherence bandwidth 1000 Hz
-        flat = arr.channel_regime(999.0)
-        selective = arr.channel_regime(1001.0)
+        flat = arr.channel_regime(999.0, rolloff=0.0)
+        selective = arr.channel_regime(1001.0, rolloff=0.0)
         assert not flat.frequency_selective
         assert selective.frequency_selective
-        assert not arr.channel_regime(1000.0).frequency_selective
-        # A 25 % excess bandwidth widens the signal past the same threshold.
-        assert arr.channel_regime(850.0, rolloff=0.25).frequency_selective
-        assert not arr.channel_regime(750.0, rolloff=0.25).frequency_selective
+        assert not arr.channel_regime(1000.0, rolloff=0.0).frequency_selective
+        # The default 25 % excess bandwidth widens the signal past the same
+        # threshold, as channel_taps builds the pulse.
+        assert arr.channel_regime(850.0).frequency_selective
+        assert not arr.channel_regime(750.0).frequency_selective
         assert selective.isi_symbols == pytest.approx(1.001)
         assert selective.symbol_duration == pytest.approx(1 / 1001.0)
         assert selective.coherence_bandwidth == pytest.approx(1000.0)
@@ -1243,9 +1244,9 @@ class TestArrivalsChannelView:
         assert str(flat).startswith("frequency-flat")
         # The stricter convention moves the boundary, not the verdict logic.
         assert arr.channel_regime(
-            201.0, convention='rappaport_0.5').frequency_selective
+            201.0, convention='rappaport_0.5', rolloff=0.0).frequency_selective
         assert not arr.channel_regime(
-            199.0, convention='rappaport_0.5').frequency_selective
+            199.0, convention='rappaport_0.5', rolloff=0.0).frequency_selective
 
     @pytest.mark.parametrize("rate", [0.0, -1.0, np.nan])
     def test_a_non_positive_symbol_rate_is_refused(self, rate):
@@ -1279,8 +1280,13 @@ class TestArrivalsChannelView:
         three = arr.channel_taps(1000.0, fc=100.0,
                                  receiver=(50.0, 1000.0), pulse='nearest')
         assert three.first_arrival == 0.1
-        with pytest.raises(ConfigurationError, match="range axis"):
-            arr.channel_taps(1000.0, fc=100.0, receiver=(50.0, 1500.0))
+        # The nearest receiver, as at() picks it.
+        assert arr.channel_taps(1000.0, fc=100.0, receiver=(50.0, 1800.0),
+                                pulse='nearest').first_arrival == 0.4
+        from uacpy.core.exceptions import FallbackWarning
+        with pytest.warns(FallbackWarning,
+                          match="the edge sample range=2000 is used"):
+            arr.channel_taps(1000.0, fc=100.0, receiver=(50.0, 5000.0))
         with pytest.raises(ConfigurationError,
                            match="no arrivals at receiver"):
             arr.filter_by_bounces(kind='both').channel_taps(
@@ -1307,7 +1313,7 @@ class TestArrivalsChannelView:
         assert ir.times[0] == 0.0 and ir.reduction_speed is None
         assert shadow.impulse_response(
             sample_rate=1000.0, receiver=cell, t_start=0.25).times[0] == 0.25
-        assert shadow.at_receiver(cell).n_arrivals == 0
+        assert shadow.at(depth=50.0, range=2000.0).n_arrivals == 0
         # A grid no cell of which is reached: the same empty sum per cell.
         silent = shadow.filter_by_bounces(kind='direct')
         assert silent.n_arrivals == 0
@@ -1531,19 +1537,81 @@ class TestArrivalsSynthesiseEveryCell:
 
     def test_a_paired_grid_picks_each_receiver_by_its_own_depth_and_range(self):
         arr = self._paired()
-        np.testing.assert_array_equal(arr.at_receiver((40.0, 1500.0)).delays,
+        np.testing.assert_array_equal(
+            arr.at(depth=40.0, range=1500.0).delays, [0.9, 0.95])
+        np.testing.assert_array_equal(
+            arr.at(depth=60.0, range=2300.0).delays, [1.4])
+        # One label alone: every receiver at its nearest value.
+        np.testing.assert_array_equal(arr.at(range=1490.0).delays,
                                       [0.9, 0.95])
-        np.testing.assert_array_equal(arr.at_receiver((60.0, 2300.0)).delays,
-                                      [1.4])
+        np.testing.assert_array_equal(
+            arr.at(depth=58.0).receiver_ranges, [2300.0])
         assert arr.rms_delay_spread(receiver=(60.0, 2300.0)) == 0.0
         assert arr.transfer_function(
             self.FREQS, receiver=(40.0, 1500.0)).data.shape == (1, 1, 5)
 
     def test_a_paired_grid_refuses_a_pair_that_is_not_one_of_its_receivers(
             self):
-        with pytest.raises(ConfigurationError,
-                           match="not one of this irregular grid's 3"):
-            self._paired().at_receiver((20.0, 1500.0))
+        for pick in (lambda arr: arr.at(depth=20.0, range=1500.0),
+                     lambda arr: arr.rms_delay_spread(receiver=(20.0, 1500.0))):
+            with pytest.raises(ConfigurationError,
+                               match="not one of this irregular grid's 3"):
+                pick(self._paired())
+
+    @pytest.mark.parametrize('grid, receiver, delays', [
+        ('_grid', (20.0, 1500.0), [1.0, 1.2]),
+        ('_paired', (40.0, 1500.0), [0.9, 0.95]),
+        ('_grid', (40.0, 700.0), []),
+    ], ids=['regular', 'paired', 'empty cell'])
+    def test_a_chosen_cell_is_a_one_receiver_result(self, grid, receiver,
+                                                    delays):
+        """``at`` returns the cell on its own depth and range, as a
+        one-receiver run holds it: its axes, its grid, its repr, its round
+        trip and a second ``at()`` read that receiver."""
+        cell = getattr(self, grid)().at(depth=receiver[0], range=receiver[1])
+        np.testing.assert_array_equal(cell.receiver_depths, [receiver[0]])
+        np.testing.assert_array_equal(cell.receiver_ranges, [receiver[1]])
+        np.testing.assert_array_equal(cell.delays, delays)
+        (((only,),),) = cell.by_receiver
+        np.testing.assert_array_equal(only['delays'], delays)
+        assert (f"receiver depth {receiver[0]:g} m, receiver range "
+                f"{receiver[1]:g} m") in repr(cell)
+        for again in (Arrivals.from_dict(cell.to_dict()), cell.at()):
+            assert repr(again) == repr(cell)
+            np.testing.assert_array_equal(again.delays, delays)
+
+    def test_at_takes_the_nearest_receiver_as_field_at_does(self):
+        """A label picks the nearest sample, the edge one with a
+        FallbackWarning past the axis, and is refused when it is not one
+        finite number; a label not given keeps its axis."""
+        from uacpy.core.exceptions import FallbackWarning
+        arr = self._grid()
+        np.testing.assert_array_equal(
+            arr.at(depth=22.0, range=1490.0).delays, [1.0, 1.2])
+        with pytest.warns(FallbackWarning, match="the edge sample depth=40"):
+            deep = arr.at(depth=90.0)
+        np.testing.assert_array_equal(deep.receiver_depths, [40.0])
+        np.testing.assert_array_equal(deep.receiver_ranges, [700.0, 1500.0])
+        assert [c['n_arrivals'] for c in deep.by_receiver[0][0]] == [0, 1]
+        with pytest.raises(ConfigurationError, match="is not a finite label"):
+            arr.at(range=np.nan)
+
+    def test_a_label_on_an_empty_receiver_axis_is_refused(self):
+        """An Arrivals assembled by hand may carry no receiver axis; a label
+        for it has no nearest sample, through ``at`` and ``receiver=``."""
+        bare = self._arrivals([[[self._cell([0.5], [1e-3])]]], [], [])
+        for pick in (lambda arr: arr.at(range=700.0),
+                     lambda arr: arr.rms_delay_spread(receiver=(20.0, 700.0))):
+            with pytest.raises(ConfigurationError, match="carry no receiver"):
+                pick(bare)
+
+    def test_at_with_no_label_returns_the_arrivals_unchanged(self):
+        """As ``Field.at()`` returns the field, wherever the rows sit."""
+        for arr in (self._grid(), self._grid().filter(
+                lambda a: a['range_idx'] == 1 and a['depth_idx'] == 0)):
+            same = arr.at()
+            assert repr(same) == repr(arr)
+            np.testing.assert_array_equal(same.delays, arr.delays)
 
     def test_the_transfer_function_states_its_first_arrival_speed(self):
         # Fastest r/tau of a first arrival: 1500/0.7 over 700/0.5.

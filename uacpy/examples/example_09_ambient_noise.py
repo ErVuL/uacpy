@@ -49,7 +49,7 @@ frequencies = np.linspace(1.0, sample_rate / 2, 10000)   # up to Nyquist
 wenz = WenzNoise(frequencies, **conditions)
 rng = np.random.default_rng(0)
 fs = float(sample_rate)
-t, pressure = synthesize_noise_from_psd(
+pressure = synthesize_noise_from_psd(
     wenz.as_psd(), frequencies, sample_rate=fs,
     duration=duration, nfft=nfft, rng=rng)
 print(f"  synthesised {duration:.0f} s @ {fs / 1e3:.1f} kHz "
@@ -99,7 +99,7 @@ plt.close(fig)
 
 # Single-look bias: the dB mean sits 10·γ/ln10 = 2.51 dB under the power mean
 # (docs/reference/signal/spectral.md §Theory)
-analytic = np.interp(cq_hist.frequencies, wenz.frequencies, wenz.total)
+analytic = np.interp(cq_hist.frequencies, wenz.frequencies, wenz.total_dB)
 print(f"  constant-Q: power mean "
       f"{np.nanmedian(cq_mean.level_dB() - analytic):+.2f}"
       f" dB against the analytic curve, per-bin dB mean "

@@ -13,6 +13,7 @@ from uacpy.core.exceptions import (
 from uacpy.models._band import (
     _time_series_grid, _TIME_SERIES_THRESHOLD_DB, _TimeSeriesGrid,
     BROADBAND_THEN_SYNTHESIS, pad_waveform_to_duration, time_series_band,
+    weigh_band_measurement,
 )
 from uacpy.core.run_settings import Notice
 
@@ -26,11 +27,18 @@ _CANNED_PULSE = 'PN+B'
 
 
 # SPARC pulse_type alphabets (per Scooter/sparc.f90:126-148 GetPar SELECT CASE).
-# Pos 1: pulse shape — the 10 letters accepted by sparc.f90's parser.
-# ``T`` and ``C`` exist in tslib/cans.f90 (the pulse evaluator) but
-# sparc.f90's GetPar rejects them with "Unknown source type" before
-# cans.f90 is reached.
-_PULSE_TYPE_POS1 = set('PRASHNGFBM')
+# Pos 1: pulse shape — the 10 letters accepted by sparc.f90's parser, with
+# the name GetPar prints for each. ``T`` and ``C`` exist in tslib/cans.f90
+# (the pulse evaluator) but sparc.f90's GetPar rejects them with "Unknown
+# source type" before cans.f90 is reached.
+_PULSE_SHAPES = {
+    'P': 'pseudo-Gaussian', 'R': 'Ricker wavelet',
+    'A': 'approximate Ricker wavelet', 'S': 'single sine',
+    'H': 'Hanning-weighted four sines', 'N': 'N-wave', 'M': 'miracle wave',
+    'G': 'Gaussian', 'F': 'source time series from file',
+    'B': 'source time series reversed from file',
+}
+_PULSE_TYPE_POS1 = set(_PULSE_SHAPES)
 # Pos 2: post-processing applied to the pulse samples
 # (tslib/sourceMod.f90:69-70).
 #   'H' = pre-envelope (|analytic signal|), 'Q' = Hilbert transform.
@@ -83,8 +91,15 @@ def _validate_pulse_type(pulse_type: str) -> str:
             f"pulse_type must be a string, got {type(pulse_type).__name__}."
         )
     if len(pulse_type) > 4:
+        shapes = ', '.join(f"{letter!r} {name}"
+                           for letter, name in _PULSE_SHAPES.items())
         raise ConfigurationError(
-            f"pulse_type must be at most 4 characters, got {pulse_type!r}."
+            f"pulse_type must be at most 4 characters, got {pulse_type!r}: "
+            f"a shape letter ({shapes}; 'F' / 'B' march the run's "
+            f"source_waveform), then optionally a post-process "
+            f"{sorted(_PULSE_TYPE_POS2)}, a sign {sorted(_PULSE_TYPE_POS3)} "
+            f"and a filter {sorted(_PULSE_TYPE_POS4)} letter, e.g. 'R' or "
+            f"'PN+B'. See Acoustics-Toolbox/Scooter/sparc.f90."
         )
     pulse_type = pulse_type.ljust(4)
 
@@ -108,13 +123,15 @@ def _validate_pulse_type(pulse_type: str) -> str:
 
 class _PulseBand(NamedTuple):
     """The pulse band ``[freq_min, freq_max]`` (Hz) a run marches, with where
-    each edge came from, and the base rule's grid when the band was derived
-    from the run's waveform (``None`` otherwise)."""
+    each edge came from, and, when the band was derived from the run's
+    waveform, the base rule's grid and the memory notice of its measurement
+    (``None`` otherwise)."""
     freq_min: float
     freq_max: float
     freq_min_origin: str
     freq_max_origin: str
     grid: Optional[_TimeSeriesGrid] = None
+    memory_notice: Optional[Notice] = None
 
 
 #: The spectral support ``[0, m·F]`` ``tslib/cans.f90`` states for a canned
@@ -140,11 +157,11 @@ _BAND_FROM_WAVEFORM = (
 _BAND_FROM_FREQUENCIES = "the span of the Source's frequencies"
 
 
-def deck_frequency(source, *, carrier=None,
-                   band: Optional['_PulseBand'] = None) -> Tuple[float, str]:
+def resolve_fc(source, *, carrier=None,
+               band: Optional['_PulseBand'] = None) -> Tuple[float, str]:
     """``(frequency, origin)``: the one frequency (Hz) the SPARC deck
     carries and where it came from. It is ``carrier``, the
-    ``SPARC(carrier_frequency=…)`` knob, when set; else the centre of the
+    ``SPARC(fc=…)`` knob, when set; else the centre of the
     Source's frequencies, its one frequency or the midpoint of the band it
     lists, as Bellhop traces a band at its centre; else, for a Source
     without frequencies, the midpoint of ``band``, the pulse band the
@@ -152,7 +169,7 @@ def deck_frequency(source, *, carrier=None,
     the seabed and volume attenuation at it (``sparc.f90:96-97``) and
     builds a canned pulse on it (``sparc.f90:525``, ``tslib/cans.f90``)."""
     if carrier is not None:
-        return float(carrier), 'SPARC(carrier_frequency=…)'
+        return float(carrier), 'SPARC(fc=…)'
     if source.frequencies is None:
         return (float(0.5 * (band.freq_min + band.freq_max)),
                 "the centre of the pulse band the source waveform implies")
@@ -168,7 +185,7 @@ def canned_band_origin(pulse: str,
     """Where both edges of a canned pulse's derived band came from: the
     support ``tslib/cans.f90`` states for its shape, or the toolbox decks'
     ``[0, 3F]`` for a shape stated unbounded, on the deck frequency
-    ``F``, named ``deck_name`` (``carrier_frequency`` when that knob sets
+    ``F``, named ``deck_name`` (``fc`` when that knob sets
     it)."""
     shape = pulse[0]
     if shape in _CANNED_SUPPORT:
@@ -195,21 +212,25 @@ def resolve_pulse_type(source_waveform, *, pulse_type) -> Tuple[str, str]:
 
 
 def derived_band(deck: Optional[float], time, time_max: float, *,
-                 pulse_type,
+                 pulse_type, model_name: str,
                  deck_name: str = 'source.frequencies[0]'
                  ) -> Optional[_PulseBand]:
     """The band SPARC derives when no Source listing several frequencies
     sets it: for a pulse read from STSFIL, the
     band the base rule (:func:`_time_series_grid`) derives from the
-    waveform zero-padded to SPARC's own ``time_max`` record; for a canned
+    waveform zero-padded to SPARC's own ``time_max`` record, weighed against
+    the free memory before the pad (:func:`weigh_band_measurement`, naming
+    ``model_name``); for a canned
     pulse, ``[0, m·F]`` on the deck frequency ``F = deck``
-    (:func:`deck_frequency`, named ``deck_name`` in the origin) with ``m`` the
+    (:func:`resolve_fc`, named ``deck_name`` in the origin) with ``m`` the
     support ``tslib/cans.f90`` states for its shape
     (:data:`_CANNED_SUPPORT`, else :data:`_CANNED_SUPPORT_UNSTATED`).
     ``None`` for a waveform the base rule derives no band from."""
     waveform = None if time is None else time.source_waveform
     pulse, _origin = resolve_pulse_type(waveform, pulse_type=pulse_type)
     if pulse[0] in 'FB':
+        memory_notice = weigh_band_measurement(
+            waveform, time.sample_rate, time_max, model_name=model_name)
         grid = _time_series_grid(
             pad_waveform_to_duration(
                 waveform, time.sample_rate, time_max),
@@ -222,7 +243,7 @@ def derived_band(deck: Optional[float], time, time_max: float, *,
                                        time_max=time_max),
             _BAND_FROM_WAVEFORM.format(edge=grid.freq_max_origin,
                                        time_max=time_max),
-            grid)
+            grid, memory_notice)
     multiple = _CANNED_SUPPORT.get(pulse[0], _CANNED_SUPPORT_UNSTATED)
     origin = canned_band_origin(pulse, deck_name)
     return _PulseBand(0.0, multiple * float(deck), origin, origin)
@@ -246,8 +267,8 @@ def resolve_pulse_band(deck: Optional[float], frequencies, time,
         grid = np.atleast_1d(np.asarray(frequencies, dtype=float))
         return _PulseBand(float(grid.min()), float(grid.max()),
                           _BAND_FROM_FREQUENCIES, _BAND_FROM_FREQUENCIES)
-    derived = derived_band(deck, time, time_max,
-                           pulse_type=pulse_type, deck_name=deck_name)
+    derived = derived_band(deck, time, time_max, pulse_type=pulse_type,
+                           model_name=model_name, deck_name=deck_name)
     if derived is None:
         # The base rule's own refusal, with its reason.
         time_series_band(

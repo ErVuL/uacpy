@@ -515,6 +515,11 @@ def read_oasp_trf(
     --------
     uacpy.OASP : The model that writes and reads the file.
 
+    Notes
+    -----
+    Inside an elastic layer, ``'K'`` is the pressure of the compressional
+    potential alone.
+
     Examples
     --------
     >>> import uacpy
@@ -799,7 +804,8 @@ def read_oases_rhs_header(filepath: Union[str, Path]) -> OasesRhsHeader:
     Raises
     ------
     MissingFileError
-        No file at the path (a producer run without option ``'s'``).
+        ``file.missing``: no file at the path (a producer run without option
+        ``'s'``).
     FileFormatError
         An empty or truncated file, no scattering record (a smooth
         environment), a record of the wrong size, ``NX < 1`` or ``DT <= 0``.
@@ -949,8 +955,9 @@ def read_oasn_covariance(
         The array elements' depths, m, one per receiver: a vertical array at
         x = y = 0. Default is None: no positions.
     unit : str, optional
-        The matrix's unit, stamped on ``Covariance.unit``: OASN writes µPa²/Hz,
-        OASS Pa² for a 1 Pa source. Default is ``''``.
+        The matrix's unit, stamped on ``Covariance.unit``: for OASN the
+        reference of the deck's noise levels (µPa²/Hz for levels in dB re
+        1 µPa²/Hz), for OASS Pa² for a 1 Pa source. Default is ``''``.
 
     Returns
     -------

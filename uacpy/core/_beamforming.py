@@ -3,7 +3,7 @@
 :func:`uacpy.acoustic_signal.bartlett` / :func:`~uacpy.acoustic_signal.mvdr`
 run their two operations over a Hermitian covariance ``R`` and a bank of
 weight rows ``W`` through :func:`quadratic_form` and :func:`loaded_inverse`;
-every matched-field surface in the package (:func:`uacpy.sonar.bartlett`,
+every matched-field surface in the package (:func:`uacpy.sonar.mfp_bartlett`,
 :meth:`uacpy.core.results.Covariance.bartlett`, and their MVDR twins) is
 those functions over a replica bank.
 
@@ -53,7 +53,7 @@ def snapshot_covariance(snapshots, who: str, *,
       and every entry would be NaN;
     * finiteness - one NaN sample poisons every entry of ``K``, and the
       Bartlett/MVDR surface built from it comes back all-NaN, which
-      :func:`uacpy.sonar.bartlett` reports with no diagnostic at all.
+      :func:`uacpy.sonar.mfp_bartlett` reports with no diagnostic at all.
 
     ``who`` names the public function in every message.
     """

@@ -7,6 +7,7 @@ it with the Bartlett, MVDR and MUSIC processors; `beamform_field` beamforms a
 modelled field directly. The functions are on the
 [beamforming](../reference/signal/beamforming.md) reference page.
 
+<!-- figure-script: arrays.py -->
 ## Steer an array and draw its beam pattern
 
 {py:func}`uacpy.acoustic_signal.steering_vectors` gives one unit-norm vector
@@ -26,6 +27,8 @@ wave = sig.steering_vectors(z, [0.0], f, c)[0]
 R = np.outer(wave, wave.conj())               # a plane wave from broadside
 plot_beam_power(angles, sig.bartlett(R, e))
 ```
+
+![The Bartlett beam pattern of a 16-element half-wavelength line, main lobe at broadside](figures/arrays_beam_pattern.png)
 
 ## Choose the element spacing
 
@@ -55,6 +58,7 @@ shaded = sig.bartlett(R, e * hann)
 plot_beam_power(angles, shaded)
 ```
 
+<!-- figure-script: arrays.py -->
 ## Estimate bearings from recorded data
 
 {py:func}`uacpy.acoustic_signal.snapshots` cuts the time series of every
@@ -82,6 +86,9 @@ for power in (sig.bartlett(R, e), sig.mvdr(R, e),
     plot_beam_power(scan, power)
 ```
 
+![The MUSIC scan of the recording, the last of the three: two peaks, at 18° and 22°](figures/arrays_bearings.png)
+
+<!-- figure-script: arrays.py -->
 ## Beamform a modelled field
 
 {py:func}`uacpy.acoustic_signal.beamform_field` reads a vertical array off a
@@ -100,6 +107,8 @@ beams = sig.beamform_field(field, np.linspace(-30.0, 30.0, 121),
 print(beams.best_angle_deg, beams.array_gain())
 beams.plot()
 ```
+
+![The beam power of the modelled field against look angle, at 2 km](figures/arrays_beamformed_field.png)
 
 ## Count the independent looks
 

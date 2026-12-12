@@ -15,8 +15,8 @@ from uacpy.comms.channel import (
     ChannelTaps, apply_channel, awgn, ebn0_to_snr_dB,
 )
 from uacpy.comms.constellations import SCHEMES, Modulator
-from uacpy.comms.coding import _encoded
-from uacpy.comms.equalize import complex_gain
+from uacpy.comms.coding import _encoded, _require_code
+from uacpy.comms.equalize import _require_equalizer, complex_gain
 from uacpy.comms.metrics import bit_error_rate, evm
 from uacpy.core._export import ExportRecord
 from uacpy.core._validate import require_generator
@@ -147,10 +147,12 @@ def simulate_link(scheme, ebn0_dB, n_bits=20000, *, channel=None,
     Raises
     ------
     ConfigurationError
-        ``rng.not_a_generator``; without a code: a scheme not of ``SCHEMES``,
-        a :class:`ChannelTaps` not at ``sps=1``, a tuple of arrays as
-        ``channel``, an empty ``channel``, the ``equalizer``'s and the
-        ``code``'s refusals.
+        ``rng.not_a_generator``, ``equalizer.not_an_equalizer`` (no
+        ``output_delay`` or ``equalize`` to run), ``code.not_a_code`` (text,
+        a class, or no ``encode`` or ``decode``); without a code: a scheme
+        not of ``SCHEMES``, a :class:`ChannelTaps` not at ``sps=1``, a tuple
+        of arrays as ``channel``, an empty ``channel``, the ``equalizer``'s
+        and the ``code``'s refusals.
 
     See Also
     --------
@@ -167,6 +169,8 @@ def simulate_link(scheme, ebn0_dB, n_bits=20000, *, channel=None,
     """
     _require_link_scheme(scheme, "simulate_link")
     rng = require_generator(rng, "simulate_link")
+    _require_equalizer(equalizer, "simulate_link")
+    _require_code(code, "simulate_link")
     if isinstance(channel, ChannelTaps):
         if int(channel.sps) != 1:
             raise ConfigurationError(
@@ -339,10 +343,12 @@ def ber_sweep(scheme, ebn0_dB, n_bits=50000, *, channel=None,
     Raises
     ------
     ConfigurationError
-        ``rng.not_a_generator``; without a code: a scheme not of ``SCHEMES``,
-        a :class:`ChannelTaps` not at ``sps=1``, a tuple of arrays as
-        ``channel``, an empty ``channel``, the ``equalizer``'s and the
-        ``code``'s refusals.
+        ``rng.not_a_generator``, ``equalizer.not_an_equalizer`` (no
+        ``output_delay`` or ``equalize`` to run), ``code.not_a_code`` (text,
+        a class, or no ``encode`` or ``decode``); without a code: a scheme
+        not of ``SCHEMES``, a :class:`ChannelTaps` not at ``sps=1``, a tuple
+        of arrays as ``channel``, an empty ``channel``, the ``equalizer``'s
+        and the ``code``'s refusals.
 
     See Also
     --------
@@ -360,6 +366,8 @@ def ber_sweep(scheme, ebn0_dB, n_bits=50000, *, channel=None,
     """
     _require_link_scheme(scheme, "ber_sweep")
     rng = require_generator(rng, "ber_sweep")
+    _require_equalizer(equalizer, "ber_sweep")
+    _require_code(code, "ber_sweep")
     ber = np.array([
         simulate_link(scheme, e, n_bits, channel=channel, equalizer=equalizer,
                       code=code, n_train=n_train, rng=rng).ber

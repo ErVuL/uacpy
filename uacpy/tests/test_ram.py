@@ -2295,7 +2295,7 @@ def _stub_grid(monkeypatch, model, dr, dz):
 class TestGridResolverConstraints:
     """The Lytaev optimiser minimises its error model alone; the constraints
     applied to its output afterwards are
-    reference/models/ram_grid.md §Gotchas "floors, caps and places". Feeding
+    reference/models/ram_grid.md §Pitfalls "floors, caps and places". Feeding
     ``ram._grid.compute_grid_lytaev`` a known optimiser result via a stub
     isolates exactly those constraints."""
 
@@ -2518,7 +2518,7 @@ class TestGridResolverConstraints:
 class TestRamsurfSurfaceCrestClamp:
     """ramsurf1.5 takes a surface depression profile (zsrf >= 0 below z=0),
     so altimetry wave crests (height > 0) are clamped to sea level with a
-    UserWarning (reference/models/ram.md §Gotchas "crests are clamped to 0 m");
+    UserWarning (reference/models/index.md §Capability "a crest is clamped to the mean sea");
     depressions pass through negated."""
 
     @staticmethod
@@ -6094,7 +6094,9 @@ def test_a_refused_copy_names_the_record_knobs_its_refusal_names(
         monkeypatch):
     """A copy refused over a replayed run's values names, of the knobs the
     record pinned, those the refusal names as whole words: ``dz=`` in
-    "dz=0.5 …", not ``dr`` for the letters of "drop" or "hydrophone"."""
+    "dz=0.5 …", not ``dr`` for the letters of "drop" or "hydrophone". The
+    constructor's refusal is the one raised: its code and parameter
+    stay."""
     call = (_pekeris_guide(), Source(depths=30.0, frequencies=100.0),
             Receiver(depths=[30.0], ranges=[1000.0, 2000.0]))
     with warnings.catch_warnings():
@@ -6107,7 +6109,8 @@ def test_a_refused_copy_names_the_record_knobs_its_refusal_names(
     @functools.wraps(RAM.__init__)      # the copy reads its signature
     def refusing(self, *args, **kwargs):
         raise ConfigurationError("RAM: dz=0.5 conflicts with the drop of a "
-                                 "hydrophone.")
+                                 "hydrophone.", code='grid.conflict',
+                                 parameter='dz')
     monkeypatch.setattr(RAM, '__init__', refusing)
     with pytest.raises(ConfigurationError,
                        match='dz=0.5 conflicts with the drop') as excinfo:
@@ -6115,6 +6118,8 @@ def test_a_refused_copy_names_the_record_knobs_its_refusal_names(
     assert excinfo.value.remediation.startswith(
         f"dz={rebuilt.dz!r} was taken from the replayed run's record; pass "
         f"dz=None")
+    assert excinfo.value.code == 'grid.conflict'
+    assert excinfo.value.parameter == 'dz'
 
 
 @pytest.mark.parametrize('knobs, elastic', [

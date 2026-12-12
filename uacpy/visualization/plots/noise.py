@@ -72,10 +72,10 @@ def plot_wenz(wenz, ax=None, *, show_components=True, title=None, ymin=6,
     ('log', (6.0, 146.0))
     >>> plt.close(fig)
     """
-    if not hasattr(wenz, 'frequencies') or not hasattr(wenz, 'total'):
+    if not hasattr(wenz, 'frequencies') or not hasattr(wenz, 'total_dB'):
         raise ConfigurationError(
             f"plot_wenz: expected a WenzNoise result (with .frequencies and "
-            f".total); got {type(wenz).__name__}.")
+            f".total_dB); got {type(wenz).__name__}.")
     f = wenz.frequencies
     fig, ax = fig_ax(ax, figsize)
     # The total-noise line names every condition it sums when it is the only
@@ -90,15 +90,16 @@ def plot_wenz(wenz, ax=None, *, show_components=True, title=None, ymin=6,
     mpl_kw.setdefault('color', 'black')
     mpl_kw.setdefault('linewidth', 2.0)
     mpl_kw.setdefault('label', total_label)
-    ax.semilogx(f, wenz.total, **mpl_kw)
+    ax.semilogx(f, wenz.total_dB, **mpl_kw)
     if show_components:
         components = (
-            (wenz.shipping, 'blue',
+            (wenz.shipping_dB, 'blue',
              f'Shipping noise ({wenz.shipping_level} traffic)'),
-            (wenz.wind, 'green', f'Wind noise ({wenz.wind_speed_kn:.3g} kn)'),
-            (wenz.rain, 'orange', f'Rain noise ({wenz.rain_rate} rain)'),
-            (wenz.thermal, 'red', 'Thermal noise'),
-            (wenz.turbulence, 'purple', 'Turbulence noise'),
+            (wenz.wind_dB, 'green',
+             f'Wind noise ({wenz.wind_speed_kn:.3g} kn)'),
+            (wenz.rain_dB, 'orange', f'Rain noise ({wenz.rain_rate} rain)'),
+            (wenz.thermal_dB, 'red', 'Thermal noise'),
+            (wenz.turbulence_dB, 'purple', 'Turbulence noise'),
         )
         for level, colour, label in components:
             # A mechanism with no finite level (rain_rate='no') draws no

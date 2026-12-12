@@ -426,14 +426,12 @@ def test_ram_pe_reference_speed_is_the_settings_c0(ram_field):
 
 
 def test_depth_swap_reciprocity_on_a_range_independent_channel():
-    """reference/models/kraken.md §Gotchas "The same swap on a range-independent channel":
-    swapping source and receiver depth on a
-    range-INDEPENDENT channel reproduces the TL — the doc measured the swap
-    at 0.000 dB, and pins the 3-12 dB non-reciprocity it documents to the
-    range-dependent adiabatic sum, not to the solver. One engine suffices;
-    Kraken is the engine the doc measured. 0.05 dB absorbs the mode
-    tabulation grid changing with the receiver depth while sitting two
-    orders below the range-dependent effect."""
+    """Swapping source and receiver depth on a
+    range-INDEPENDENT channel reproduces the TL — measured at 0.000 dB,
+    which pins the non-reciprocity the ``Notes`` of :class:`Kraken` state
+    to the range-dependent adiabatic sum, not to the solver. One engine
+    suffices; Kraken is the engine that was measured. 0.05 dB absorbs the
+    mode tabulation grid changing with the receiver depth."""
     env = _pekeris()
     ranges = np.array([2000.0, 4000.0])
     forward = np.asarray(Kraken(verbose=False).run(
@@ -478,10 +476,10 @@ class TestWaveEnginesAreReciprocal:
     Measured on a 200 m Pekeris case at 150 Hz, 30 m <-> 150 m over 5 km:
     Kraken 0.004 dB, RAM 0.000 dB, Scooter 0.000 dB.
 
-    Bellhop is deliberately excluded. ``beam_type='B'`` (the default) is NOT
+    Bellhop is deliberately excluded. ``beam_type='gaussian'`` (the default) is NOT
     reciprocal — 0.9-1.0 dB on this case, and the gap does not shrink with
     beam count (0.91 dB at 2001 beams, 0.97 dB at 4001), so it is not a
-    discretisation error. ``beam_type='G'`` (geometric hat) IS exactly
+    discretisation error. ``beam_type='hat'`` (geometric hat) IS exactly
     reciprocal, and that is pinned below so the distinction cannot silently
     invert.
 
@@ -529,7 +527,7 @@ class TestWaveEnginesAreReciprocal:
 
     def test_the_geometric_hat_beam_is_reciprocal(self):
         from uacpy.models import Bellhop
-        model = Bellhop(beam_type='G', n_beams=2001, verbose=False)
+        model = Bellhop(beam_type='hat', n_beams=2001, verbose=False)
         assert abs(self._tl(model, self.Z1, self.Z2)
                    - self._tl(model, self.Z2, self.Z1)) < 0.05
 
@@ -537,7 +535,7 @@ class TestWaveEnginesAreReciprocal:
         # Pins the documented limitation, so a future change that makes B
         # reciprocal (or makes G stop being so) is noticed rather than assumed.
         from uacpy.models import Bellhop
-        model = Bellhop(beam_type='B', n_beams=2001, verbose=False)
+        model = Bellhop(beam_type='gaussian', n_beams=2001, verbose=False)
         assert abs(self._tl(model, self.Z1, self.Z2)
                    - self._tl(model, self.Z2, self.Z1)) > 0.3
 

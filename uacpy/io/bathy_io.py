@@ -220,6 +220,7 @@ class BoundaryTable(ExportRecord):
 
     @property
     def is_long_format(self) -> bool:
+        """Whether the file is long-format: geoacoustic values per point."""
         return self.sound_speed is not None
 
     def _table(self):
@@ -506,7 +507,7 @@ def read_boundary_3d(
     Raises
     ------
     MissingFileError
-        The file does not exist.
+        ``file.missing``: the file does not exist.
     FileFormatError
         A TYPE record the engine does not accept, a count not positive, a file
         ending inside the grid.

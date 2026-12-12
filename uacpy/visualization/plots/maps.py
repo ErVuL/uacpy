@@ -787,8 +787,8 @@ def plot_sea_ice_map(grid, ax=None, *, transect=None,
         # Builds the graticule grids as plain floats rather than the numpy
         # scalars ``arange`` yields, because they are fed to
         # ``sea_ice_pixel``, whose ``Coordinate`` is a ``tuple[float, float]``.
-        # ``np.float64`` subclasses ``float``, so this is what ``py.typed``
-        # promises a caller's checker rather than what the values do.
+        # ``np.float64`` subclasses ``float``, so this is for the annotation
+        # a checker reads rather than for what the values do.
         lon_s = [float(lon) for lon in np.arange(-180.0, 181.0, 2.0)]
         for lat_c in [float(lat)                               # parallels
                       for lat in np.arange(50.0, 90.0, graticule) * sgn]:

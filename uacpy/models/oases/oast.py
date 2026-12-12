@@ -38,7 +38,7 @@ from uacpy.models.oases._programs import (
 from uacpy.models.oases._base import OASES
 from uacpy.models._knobs import boolean_knob
 from uacpy.core.engine_defaults import (
-    OASES_PRESSURE_LETTER, OAST_INTEGRATION_OFFSET, OAST_RANGE_MIN, OAST_VREC,
+    OASES_PRESSURE_LETTER, OAST_INTEGRATION_OFFSET, OAST_RMIN, OAST_VREC,
 )
 from uacpy.models._extract import (
     add_run_note, attach_output_paths, result_kwargs,
@@ -105,7 +105,7 @@ class OASTSettings(EngineSettings):
         (where OASES sets them).
     integration_offset : float
         The contour offset (dB/wavelength) on the frequency line.
-    range_min, range_max : float
+    rmin, rmax : float
         Block VIII's ``XLEFT XRIGHT`` (m), which set OAST's native FFT range
         grid.
     vrec : float
@@ -124,8 +124,8 @@ class OASTSettings(EngineSettings):
     n_wavenumbers: Optional[int]
     integration_window: Optional[Tuple[int, int]]
     integration_offset: float
-    range_min: float
-    range_max: float
+    rmin: float
+    rmax: float
     vrec: float
     dip_angle_deg: Optional[float]
 
@@ -278,7 +278,7 @@ def _oast_multi_frequency_refusal(source) -> Exception:
 
 
 def _oast_integration_edge(*, c_low, c_high, n_wavenumbers, frequency,
-                           range_min, range_max, options, env, source):
+                           rmin, rmax, options, env, source):
     """``(edge, text)``: the slowest phase speed (m/s) OAST's wavenumber
     integral reaches on these settings, and its statement
     (:func:`~uacpy.models.oases._sampling.oases_integration_edge`, with the source
@@ -288,7 +288,7 @@ def _oast_integration_edge(*, c_low, c_high, n_wavenumbers, frequency,
     (:func:`_warn_on_dB_interpolation`)."""
     return oases_integration_edge(
         float(c_low), float(c_high), automatic=n_wavenumbers is None,
-        frequency=frequency, range_min=range_min, range_max=range_max,
+        frequency=frequency, rmin=rmin, rmax=rmax,
         source_speed=oases_source_layer_speed(
             env, float(np.atleast_1d(source.depths)[0])),
         full_hankel='f' in options)
@@ -296,8 +296,7 @@ def _oast_integration_edge(*, c_low, c_high, n_wavenumbers, frequency,
 
 def _oast_settings(option_line, *, c_low_pinned, c_high_pinned,
                    n_wavenumbers, integration_window, integration_offset,
-                   range_min,
-                   range_max, vrec, dip_angle_deg, env, source,
+                   rmin, rmax, vrec, dip_angle_deg, env, source,
                    receiver, run_mode) -> OASTSettings:
     """Every value the OAST deck is written from, resolved once on the
     projected ``env``: the option line (with ``'P'`` for a line
@@ -326,13 +325,12 @@ def _oast_settings(option_line, *, c_low_pinned, c_high_pinned,
                            dip_angle_deg=dip_angle_deg)
     window, window_notice = resolve_integration_window(
         'OAST', integration_window, n_wavenumbers, 'oast.tex:548-549')
-    range_min = OAST_RANGE_MIN if range_min is None else range_min
-    range_max = (float(receiver.ranges.max()) if range_max is None
-                 else range_max)
+    rmin = OAST_RMIN if rmin is None else rmin
+    rmax = float(receiver.ranges.max()) if rmax is None else rmax
     edge, edge_text = _oast_integration_edge(
         c_low=c_low, c_high=c_high, n_wavenumbers=n_wavenumbers,
-        frequency=frequency_sweep[0], range_min=range_min,
-        range_max=range_max, options=options, env=env, source=source)
+        frequency=frequency_sweep[0], rmin=rmin, rmax=rmax,
+        options=options, env=env, source=source)
     # Under automatic sampling the kernel keeps full weight to 2πf/c_low
     # (ICW2) and is tapered to zero at AUTSAM's CMIN, the edge
     # (unoast31.f:430, :440-442; CALIN3, oaseun31.f:2157-2158).
@@ -364,8 +362,8 @@ def _oast_settings(option_line, *, c_low_pinned, c_high_pinned,
         n_wavenumbers=n_wavenumbers,
         integration_window=window,
         integration_offset=integration_offset,
-        range_min=range_min,
-        range_max=range_max,
+        rmin=rmin,
+        rmax=rmax,
         vrec=vrec,
         dip_angle_deg=dip_angle_deg,
         # OAST reads the offset token under 'J', 'O' (complex frequency) or
@@ -389,8 +387,8 @@ def _write_oast_deck(deck: Path, inputs) -> None:
         'vrec': engine.vrec,
         'c_low': engine.c_low,
         'c_high': engine.c_high,
-        'range_min': engine.range_min,
-        'range_max': engine.range_max,
+        'rmin': engine.rmin,
+        'rmax': engine.rmax,
     }
     if engine.dip_angle_deg is not None:
         writer_kwargs['dip_angle_deg'] = engine.dip_angle_deg
@@ -451,7 +449,7 @@ def _warn_on_dB_interpolation(native_ranges, source, receiver, env, *,
             f"interface\" (§3.4.2), makes the field vary on its wavelength "
             f"rather than the water's, which interpolation between OAST's "
             f"samples does not follow (docs/reference/models/oases.md "
-            f"§Gotchas). Use OAST's own grid: {remedy}",
+            f"§Pitfalls). Use OAST's own grid: {remedy}",
             NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP,
         )
         return
@@ -466,7 +464,7 @@ def _warn_on_dB_interpolation(native_ranges, source, receiver, env, *,
         f"{frequency:g} Hz), so TL is linearly interpolated IN dB "
         f"between samples more than a wavelength apart, where interference "
         f"structure between them is not seen (one wavelength is uacpy's "
-        f"guidance; docs/reference/models/oases.md §Gotchas shows measured errors). The step "
+        f"guidance; docs/reference/models/oases.md §Pitfalls). The step "
         f"is 2*pi over the phase-speed window: widen c_low/c_high to "
         f"refine it, or {remedy}",
         NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP,
@@ -571,9 +569,9 @@ class OAST(OASES):
     c_high : float, optional
         ``CMAX``, the highest phase speed integrated, m/s, above ``c_low``.
         Default is None: 1e8.
-    range_min : float, optional
+    rmin : float, optional
         First range of OAST's own TL grid (``XLEFT``), m. Default is None: 0.
-    range_max : float, optional
+    rmax : float, optional
         Last range of OAST's own TL grid (``XRIGHT``), m. Default is None: the
         farthest receiver range.
     vrec : float, optional
@@ -694,8 +692,8 @@ class OAST(OASES):
         integration_window: Optional[Tuple[int, int]] = None,
         c_low: Optional[float] = None,
         c_high: Optional[float] = None,
-        range_min: Optional[float] = None,
-        range_max: Optional[float] = None,
+        rmin: Optional[float] = None,
+        rmax: Optional[float] = None,
         vrec: float = OAST_VREC,
         dip_angle_deg: Optional[float] = None,
         use_tmpfs: bool = False,
@@ -730,8 +728,8 @@ class OAST(OASES):
         self.c_low = float(c_low) if c_low is not None else None
         self.c_high = float(c_high) if c_high is not None else None
         # Plot-axis bounds in metres. ``None`` → 0 / receiver.range_max.
-        self.range_min = float(range_min) if range_min is not None else None
-        self.range_max = float(range_max) if range_max is not None else None
+        self.rmin = float(rmin) if rmin is not None else None
+        self.rmax = float(rmax) if rmax is not None else None
         # VREC, the fifth frequency-line token, read only under 'd'.
         self.vrec = float(vrec)
         # DA, the dip angle INSRC reads only under the '4' (dip-slip) option.
@@ -740,7 +738,7 @@ class OAST(OASES):
         if self.n_wavenumbers is not None:
             self._log(_pinned_count_note('OAST', self.n_wavenumbers))
 
-        # Run modes, capability flags and collapse defaults come from the
+        # Run modes and capability flags come from the
         # class-level ``spec`` (applied by PropagationModel.__init__).
         self._exe = self._resolve_executable(
             executable, lambda: self._find_binary('oast'),
@@ -799,7 +797,7 @@ class OAST(OASES):
             n_wavenumbers=self.n_wavenumbers,
             integration_window=self.integration_window,
             integration_offset=self.integration_offset,
-            range_min=self.range_min, range_max=self.range_max,
+            rmin=self.rmin, rmax=self.rmax,
             vrec=self.vrec, dip_angle_deg=self.dip_angle_deg,
             env=env, source=source, receiver=receiver,
             run_mode=settings.run_mode)
@@ -885,7 +883,7 @@ class OAST(OASES):
         edge, _ = _oast_integration_edge(
             c_low=engine.c_low, c_high=engine.c_high,
             n_wavenumbers=engine.n_wavenumbers, frequency=frequency,
-            range_min=engine.range_min, range_max=engine.range_max,
+            rmin=engine.rmin, rmax=engine.rmax,
             options=engine.options, env=inputs.env, source=source)
         result = _oast_on_receiver_grid(native, native_ranges, receiver,
                                         source, inputs.env, edge=edge)

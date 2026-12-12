@@ -1,4 +1,4 @@
-# Environment
+# Building an environment
 
 An {py:class}`uacpy.Environment` is the ocean a model runs in: the seafloor
 depth, the sound-speed profile, the seabed, the sea surface and the volume
@@ -69,6 +69,7 @@ column = env.bottom.at(range=15_000.0)
 print(column.total_thickness(), env.bottom.halfspace_at(range=15_000.0).name)
 ```
 
+<!-- figure-script: environment.py -->
 ## Build a sound-speed profile
 
 {py:class}`uacpy.SoundSpeedProfile` takes measured pairs, temperature and
@@ -86,6 +87,8 @@ section = uacpy.SoundSpeedProfile.from_casts(
 print(section.is_range_dependent, ctd.sound_speed_at([50.0]))
 munk.plot()
 ```
+
+![The Munk profile, sound speed against depth over 5000 m](figures/env_ssp_munk.png)
 
 ## Shape the seafloor and the sea surface
 
@@ -108,13 +111,13 @@ them changing with range. Presets come from the materials catalogue; any
 property can be given instead.
 
 ```python
-rock = uacpy.BoundaryProperties(sound_speed=1800.0, density=2.0,
-                                attenuation=0.4)
+gravel = uacpy.BoundaryProperties(sound_speed=1800.0, density=2.0,
+                                  attenuation=0.4)
 layered = uacpy.SeabedColumn.from_presets(
     layers=[('sand', 6.0), ('silt', 14.0)], halfspace='limestone')
 mud = uacpy.SeabedColumn(
     layers=[uacpy.SedimentLayer(10.0, sound_speed=1520.0, density=1.4)],
-    halfspace=rock)
+    halfspace=gravel)
 changing = uacpy.Bottom.from_halfspaces(
     [0.0, 4000.0, 8000.0], sound_speed=[1550.0, 1650.0, 1800.0],
     density=[1.6, 1.9, 2.0], attenuation=[0.3, 0.8, 0.6])
@@ -139,6 +142,7 @@ iced = uacpy.Environment(bathymetry=200.0, ssp=1450.0, bottom='sand',
 print(iced.surface.is_range_dependent, iced.surface.is_elastic)
 ```
 
+<!-- figure-script: environment.py -->
 ## Add volume absorption
 
 Pass an absorption law as `absorption=`; its `table` gives the coefficient
@@ -151,6 +155,8 @@ absorbing = uacpy.Environment(bathymetry=100.0, ssp=1500.0, bottom='sand',
 alpha = warm.table(np.logspace(2, 5, 100), depths=50.0)
 alpha.plot()
 ```
+
+![The Francois-Garrison absorption coefficient from 100 Hz to 100 kHz](figures/env_absorption.png)
 
 ## See what an engine keeps
 

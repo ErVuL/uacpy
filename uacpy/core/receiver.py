@@ -81,6 +81,11 @@ class Receiver(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     Source : The sources a run pairs with the grid.
     uacpy.Field : A run's result, on this grid's depth and range axes.
 
+    Notes
+    -----
+    To get a field along a track, run the grid of its depths and ranges, then
+    index the result.
+
     Examples
     --------
     >>> import numpy as np
@@ -257,6 +262,12 @@ class Receiver(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
             no more than the resolution; each names its argument in
             ``parameter``. The constructor's ``axis.step_too_small`` for a
             spacing or a gap within rounding of those limits.
+
+        Notes
+        -----
+        A step of about λ/50, at the highest frequency and slowest speed, keeps
+        the difference's own error far under the 0.5 dB at which
+        :meth:`uacpy.Field.particle_velocity` warns.
         """
         return Receiver(
             # The surface is a depth the field has. Range 0 is the source

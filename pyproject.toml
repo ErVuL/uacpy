@@ -45,7 +45,7 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     # PyPI rejects any upload carrying an unregistered classifier, and this is
     # the spelling reserved for asking it to. It enforces the clone-first
-    # install flow recorded under [tool.setuptools.package-data] below: this
+    # install flow recorded under [tool.setuptools.exclude-package-data] below: this
     # config builds a complete, valid wheel and sdist, but neither can carry a
     # model binary, so a `pip install uacpy` would install cleanly and then
     # raise ExecutableNotFoundError from every model — pointing at an
@@ -129,11 +129,9 @@ test = [
 dev = [
     "uacpy[test]",
     "pytest-cov",
-    "black",
     "flake8",
-    # `py.typed` promises a downstream checker that the annotations mean
-    # something, and nothing in the suite or in CI ran one. The gate that
-    # holds `uacpy/noise` at zero errors needs this to be more than a skip.
+    # The gate that holds the type-clean subpackages at zero errors
+    # (test_packaging.py) skips without it.
     "mypy>=1.11",
 ]
 
@@ -169,12 +167,6 @@ version = { attr = "uacpy._version.__version__" }
 include = ["uacpy", "uacpy.*"]
 exclude = ["uacpy.tests", "uacpy.tests.*"]
 namespaces = false
-
-[tool.setuptools.package-data]
-# PEP 561 marker: without it a downstream type checker ignores every annotation
-# in the package, however completely it is annotated. One marker in the
-# top-level package covers the subpackages under it.
-uacpy = ["py.typed"]
 
 [tool.setuptools.exclude-package-data]
 # Nothing under uacpy/third_party (vendored sources that install.sh builds)

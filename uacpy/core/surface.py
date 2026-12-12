@@ -198,10 +198,12 @@ class Surface(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     # ── derived ─────────────────────────────────────────────────────────────
     @property
     def n_ranges(self) -> int:
+        """The number of range nodes."""
         return len(self.nodes)
 
     @property
     def range_max(self) -> float:
+        """The largest range node (m), 0 without ``ranges``."""
         return 0.0 if self.ranges is None else float(np.max(self.ranges))
 
     @property

@@ -323,10 +323,12 @@ class ReflectionCoefficient(Result):
 
     @property
     def n_angles(self) -> int:
+        """The number of grazing angles."""
         return len(self.angles_deg)
 
     @property
     def is_broadband(self) -> bool:
+        """Whether the table has a frequency axis: ``magnitude`` is 2-D."""
         return self.magnitude.ndim == 2
 
     @property
@@ -592,6 +594,9 @@ class ReflectionCoefficient(Result):
         if angle is not None:
             R, av = collapse_axis(R, self.angles_deg, angle, method, axis=0,
                                   name='angle_deg', who=who)
+            # The phase is a plain column, interpolated as the Acoustics
+            # Toolbox does (misc/RefCoef.f90:167), which assumes it unwrapped
+            # (misc/RefCoef.f90:119); nothing unwraps it here either.
             phi, _ = collapse_axis(phi, self.angles_deg, angle, method, axis=0,
                                    name='angle_deg', who=who)
             R, phi, theta = R[None, ...], phi[None, ...], np.array([av])

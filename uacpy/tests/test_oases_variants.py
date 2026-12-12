@@ -300,7 +300,7 @@ class TestOASN:
                               surface_noise_level_dB=60.0), mode)
         assert self._seen_options == line
 
-    @pytest.mark.parametrize('name', ['range_min', 'range_max', 'vrec'])
+    @pytest.mark.parametrize('name', ['rmin', 'rmax', 'vrec'])
     def test_oasts_range_and_doppler_knobs_are_not_oasn_knobs(self, name):
         """OASN writes covariance/replica outputs, not a TL-vs-range plot,
         and unoasn22.f reads no VREC from the deck: the constructor does not
@@ -1080,7 +1080,7 @@ class TestOasnNoiseBlockGates:
         return dat.read_text().splitlines()
 
     def test_the_unpinned_window_takes_the_shared_c_low_factor(self, tmp_path):
-        """CMINS is C_LOW_FACTOR (0.9, scooter.f90:258's) x the slowest
+        """CMINS is C_LOW_FACTOR (0.9, uacpy's rule) x the slowest
         water speed, the factor every wavenumber engine derives with."""
         from uacpy.core.engine_defaults import C_LOW_FACTOR
         assert C_LOW_FACTOR == 0.90
@@ -2111,8 +2111,7 @@ class TestOASRIncidenceAngleAxis:
 
 @pytest.mark.requires_binary
 class TestOASRAgreesWithBounceOnAFluidSeabed:
-    """reference/models/oases.md §Gotchas "matches Bounce": on a fluid
-    seabed OASR and Bounce are interchangeable —
+    """On a fluid seabed OASR and Bounce are interchangeable —
     measured max |ΔR| 0.0012 over the shared sand half-space, 0.005 on the
     layered stack. The 0.005 bound therefore leaves room for the two angle
     grids while catching any convention slip (angle origin, dB-vs-linear,

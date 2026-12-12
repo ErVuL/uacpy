@@ -44,25 +44,27 @@ from uacpy.acoustic_signal._results import ResultTuple
 
 
 class NoiseComponents(ResultTuple, namedtuple(
-        "NoiseComponents", "total wind shipping rain thermal turbulence")):
+        "NoiseComponents", "total_dB wind_dB shipping_dB rain_dB thermal_dB "
+                           "turbulence_dB")):
     """The Wenz noise spectrum level and its five terms, dB re 1 µPa²/Hz.
 
-    A named tuple, so ``total, wind, shipping, rain, thermal, turbulence =
-    noise.components`` unpacks it; each on the frequencies evaluated at.
+    A named tuple, so ``total_dB, wind_dB, shipping_dB, rain_dB, thermal_dB,
+    turbulence_dB = noise.components`` unpacks it; each on the frequencies
+    evaluated at.
 
     Parameters
     ----------
-    total : ndarray
+    total_dB : ndarray
         Incoherent sum of the five terms.
-    wind : ndarray
+    wind_dB : ndarray
         Wind-driven noise.
-    shipping : ndarray
+    shipping_dB : ndarray
         Distant-shipping noise.
-    rain : ndarray
+    rain_dB : ndarray
         Rain noise.
-    thermal : ndarray
+    thermal_dB : ndarray
         Thermal (molecular) noise.
-    turbulence : ndarray
+    turbulence_dB : ndarray
         Turbulence noise.
 
     See Also
@@ -74,13 +76,16 @@ class NoiseComponents(ResultTuple, namedtuple(
     >>> from uacpy.noise import WenzNoise
     >>> c = WenzNoise([100.0, 1000.0], wind_speed_kn=10.0).components
     >>> c._fields
-    ('total', 'wind', 'shipping', 'rain', 'thermal', 'turbulence')
+    ('total_dB', 'wind_dB', 'shipping_dB', 'rain_dB', 'thermal_dB', 'turbulence_dB')
     """
 
     __slots__ = ()
 
     def _field_units(self):
-        return {name: "dB re 1 µPa²/Hz" for name in self._fields}
+        return {'total_dB': "dB re 1 µPa²/Hz", 'wind_dB': "dB re 1 µPa²/Hz",
+                'shipping_dB': "dB re 1 µPa²/Hz", 'rain_dB': "dB re 1 µPa²/Hz",
+                'thermal_dB': "dB re 1 µPa²/Hz",
+                'turbulence_dB': "dB re 1 µPa²/Hz"}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -767,6 +772,9 @@ class WenzNoise(Exportable):
 
     Notes
     -----
+    ``wind_speed_kn=0`` silences both shipped wind models (``-inf`` dB): a calm
+    sea adds no wind noise.
+
     Beaufort vs wind-speed reference, :data:`uacpy.units.BEAUFORT_SCALE`:
     Wenz's ranges (JKPS Table 1.6), with force 8 on sea state 6 as the WMO
     sea-state code pairs them (APL-UW TR 9407 §II.A, Table 2; Wenz gives
@@ -794,7 +802,7 @@ class WenzNoise(Exportable):
     >>> from uacpy.noise import WenzNoise
     >>> noise = WenzNoise(np.array([100.0, 1000.0]),
     ...                   wind_speed_kn=10.0)
-    >>> np.round(noise.total, 1)
+    >>> np.round(noise.total_dB, 1)
     array([70.8, 59.7])
     """
 
@@ -954,8 +962,9 @@ class WenzNoise(Exportable):
     def _payload(self):
         if self._spectra is None:
             return {}
-        return {name: (self._spectra[name], ('frequency',),
-                       'dB re 1 µPa²/Hz') for name in _WENZ_COMPONENTS}
+        return {f'{name}_dB': (self._spectra[name], ('frequency',),
+                               'dB re 1 µPa²/Hz')
+                for name in _WENZ_COMPONENTS}
 
     def _coords(self):
         if self.frequencies is None:
@@ -978,7 +987,7 @@ class WenzNoise(Exportable):
         refused for a ``WenzNoise`` built without a frequency grid."""
         if self._spectra is None:
             raise ConfigurationError(
-                f"WenzNoise.{name}: this WenzNoise was built without "
+                f"WenzNoise.{name}_dB: this WenzNoise was built without "
                 f"frequencies=, so it holds no spectrum; band_level() and "
                 f"decidecade_levels() need none.",
                 remediation="Pass the frequency grid (Hz) the spectrum is "
@@ -987,7 +996,7 @@ class WenzNoise(Exportable):
         return self._spectra[name]
 
     @property
-    def total(self):
+    def total_dB(self):
         """Incoherent sum of the five components.
 
         Returns
@@ -1003,7 +1012,7 @@ class WenzNoise(Exportable):
         return self._spectrum('total')
 
     @property
-    def wind(self):
+    def wind_dB(self):
         """Wind-noise spectral level.
 
         Returns
@@ -1019,7 +1028,7 @@ class WenzNoise(Exportable):
         return self._spectrum('wind')
 
     @property
-    def shipping(self):
+    def shipping_dB(self):
         """Shipping-noise spectral level.
 
         Returns
@@ -1035,7 +1044,7 @@ class WenzNoise(Exportable):
         return self._spectrum('shipping')
 
     @property
-    def rain(self):
+    def rain_dB(self):
         """Rain-noise spectral level.
 
         Returns
@@ -1051,7 +1060,7 @@ class WenzNoise(Exportable):
         return self._spectrum('rain')
 
     @property
-    def thermal(self):
+    def thermal_dB(self):
         """Thermal-noise spectral level.
 
         Returns
@@ -1067,7 +1076,7 @@ class WenzNoise(Exportable):
         return self._spectrum('thermal')
 
     @property
-    def turbulence(self):
+    def turbulence_dB(self):
         """Turbulence-noise spectral level.
 
         Returns
@@ -1091,16 +1100,17 @@ class WenzNoise(Exportable):
         Returns
         -------
         NoiseComponents
-            ``(total, wind, shipping, rain, thermal, turbulence)``, dB re
-            1 µPa²/Hz.
+            ``(total_dB, wind_dB, shipping_dB, rain_dB, thermal_dB,
+            turbulence_dB)``, dB re 1 µPa²/Hz.
 
         Raises
         ------
         ConfigurationError
             Without a code: a WenzNoise built without ``frequencies``.
         """
-        return NoiseComponents(self.total, self.wind, self.shipping,
-                               self.rain, self.thermal, self.turbulence)
+        return NoiseComponents(self.total_dB, self.wind_dB, self.shipping_dB,
+                               self.rain_dB, self.thermal_dB,
+                               self.turbulence_dB)
 
     #: The plotter that draws this spectrum (``.plot()``).
     _plotter = 'plot_wenz'
@@ -1210,7 +1220,7 @@ class WenzNoise(Exportable):
     def as_psd(self):
         """Return the total as a linear PSD in Pa²/Hz.
 
-        ``REFERENCE_PRESSURE_WATER**2 * 10**(total/10)``, ready for
+        ``REFERENCE_PRESSURE_WATER**2 * 10**(total_dB/10)``, ready for
         :func:`uacpy.acoustic_signal.synthesize_noise_from_psd` on a signal in Pa.
 
         Returns
@@ -1223,7 +1233,7 @@ class WenzNoise(Exportable):
         ConfigurationError
             Without a code: a WenzNoise built without ``frequencies``.
         """
-        return REFERENCE_PRESSURE_WATER ** 2 * 10 ** (self.total / 10)
+        return REFERENCE_PRESSURE_WATER ** 2 * 10 ** (self.total_dB / 10)
 
     def __repr__(self):
         bits = [None if self.frequencies is None

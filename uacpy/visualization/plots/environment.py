@@ -673,7 +673,7 @@ def plot_environment(
     # A profile may start above z = 0 (a sensor offset); the
     # Acoustics-Toolbox engines and OASES put the surface at that first
     # depth and the water column is painted from it, so the panel starts
-    # there (reference/environment.md §Gotchas "its first depth is the top").
+    # there.
     top = min(0.0, float(np.min(ssp.depths)))
     ax_bathy.set_ylim(top, max(_panel_floor(seafloor_depth), z_max_layer))
     if not ax_bathy.get_xlabel():

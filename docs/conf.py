@@ -5,7 +5,8 @@ Build (the ``docs`` extra installed)::
     sphinx-build -W --keep-going -b html docs docs/_build/html
 
 The API reference under ``reference/`` is generated from the docstrings
-(numpydoc format) by the ``{api-page}`` directive of ``_ext/uacpy_docs.py``;
+(numpydoc format) by the ``{api-page}`` directive of ``_ext/uacpy_docs.py``,
+with the ``{api-summary}`` of the page's names at its top;
 ``api_map.py`` says which page documents each public name. The pages, guides
 and theory are Markdown (MyST), with ``$...$`` / ``$$...$$`` math.
 """

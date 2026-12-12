@@ -730,6 +730,12 @@ class OASN(OASES):
     uacpy.Covariance : The ``COVARIANCE`` result.
     uacpy.Replicas : The ``REPLICA`` result.
 
+    Notes
+    -----
+    Noise levels and discrete-source levels are not on one scale: a surface
+    noise field can outweigh a discrete source the numbers suggest is louder.
+    A deep-noise run without surface noise reads 10 log10(c/f) dB high.
+
     Examples
     --------
     >>> import numpy as np
@@ -888,7 +894,7 @@ class OASN(OASES):
                 f"levels stop changing.")
         # OASN's deck has no range-axis or receiver-velocity field: it emits
         # covariance matrices and replicas, not TL-vs-range, so OAST's
-        # range_min / range_max / vrec are not knobs here. ``unoasn22.f``
+        # rmin / rmax / vrec are not knobs here. ``unoasn22.f``
         # recognises a 'D'/'d' option and carries a ``vrec`` variable
         # (:702-704, defaulted to 15.0 m/s at :762) that nothing reads from
         # the input file. The option letter sets ``doppler=.true.``, and
@@ -898,7 +904,7 @@ class OASN(OASES):
         # uacpy cannot configure; _reject_doppler_letter refuses it.
         self._check_knobs()
 
-        # Run modes, capability flags and collapse defaults come from the
+        # Run modes and capability flags come from the
         # class-level ``spec`` (applied by PropagationModel.__init__).
         self._exe = self._resolve_executable(
             executable, lambda: self._find_binary('oasn'),

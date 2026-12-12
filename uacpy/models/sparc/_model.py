@@ -16,6 +16,7 @@ from uacpy.core.results import PhaseReference
 from uacpy.core.run_settings import Notice, OutputSpec, RunMode
 from uacpy.io.grn_reader import read_grn_file
 from uacpy.io.oalib_reader import read_rts_file
+from uacpy.io import oalib_writer
 from uacpy.io.oalib_writer import (
     write_sparc_env_file, write_sparc_source_time_series,
     reject_unsupported_ssp_interp,
@@ -48,7 +49,7 @@ from uacpy.models.sparc._plan import (
     resolve_run_bases, SPARC_C_HIGH_UNBOUNDED,
 )
 from uacpy.models.sparc._pulse import (
-    _validate_pulse_type, band_limit_notice, deck_frequency,
+    _validate_pulse_type, band_limit_notice, resolve_fc,
     resolve_pulse_band, resolve_pulse_type,
     source_series_rows,
 )
@@ -89,9 +90,10 @@ class SPARC(PropagationModel):
     interp_ssp : {'linear', 'n2linear', 'pchip', 'spline'}, optional
         Sound-speed interpolation, written as given. Default is None:
         ``'linear'``.
-    output_mode : {'R', 'D', 'S'}, optional
-        Output geometry: one launch per receiver depth (``'R'``) or range
-        (``'D'``), or one grid snapshot (``'S'``). Default is ``'R'``.
+    output_mode : {'horizontal', 'vertical', 'snapshot'}, optional
+        Output geometry: one launch per receiver depth (``'horizontal'``) or
+        range (``'vertical'``), or one grid snapshot (``'snapshot'``).
+        Default is ``'horizontal'``.
     pulse_type : str, optional
         Four-letter pulse code: shape (``PRASHNGFBM``), post-process, sign,
         filter; shapes ``'F'`` / ``'B'`` march ``source_waveform``. Default is
@@ -111,13 +113,13 @@ class SPARC(PropagationModel):
     convection_velocity : float, optional
         The deck's convection velocity ``V``, m/s, finite. Default is None: 0.0.
     max_launches : int, optional
-        Cap, at least 1, on the launches of ``'R'`` (one per receiver depth) or
-        ``'D'`` (one per range). Default is None: no cap.
+        Cap, at least 1, on the launches of ``'horizontal'`` (one per receiver
+        depth) or ``'vertical'`` (one per range). Default is None: no cap.
     rmax_factor : float, optional
         ``RMax``, the range period of the wavenumber sum, over the farthest
         receiver range ``r``; at least 1. Default is None:
         ``RMax = r + 1.2 c_fast time_max``.
-    carrier_frequency : float, optional
+    fc : float, optional
         The deck's one frequency, Hz, positive, for attenuation and a canned
         pulse. Default is None: the centre of the Source's frequencies, or of
         the waveform's band beside a Source without frequencies.
@@ -149,20 +151,26 @@ class SPARC(PropagationModel):
         (``courant_factor=None``), ``knob.not_finite``,
         ``knob.not_positive``, ``knob.negative``, ``knob.not_a_whole_count``,
         ``knob.not_boolean``, ``c_low.not_below_c_high`` (also at run,
-        against a derived bound). Without a code: an
-        unknown ``output_mode`` or ``pulse_type``, a positive ``march_start``,
+        against a derived bound), ``choice.unknown``: an ``output_mode``
+        outside its words; at run, ``choice.unknown``: an unknown
+        ``interp_ssp``, and ``interp_ssp='analytic'``, the Munk curve
+        hard-coded in ``misc/munk.f90``; for a ``'F'`` / ``'B'`` pulse,
+        ``time_series.signal_missing`` (no waveform or no rate),
+        ``source_waveform.not_a_real_pulse`` (not 1-D),
+        ``source_waveform.no_band`` (under two samples);
+        ``memory.exceeds_free``: a snapshot or the band measurement of the
+        padded waveform over the free memory. Without a code: an
+        unknown ``pulse_type``, a positive ``march_start``,
         ``courant_factor`` past 1 under ``implicitness`` below 0.25,
         ``rmax_factor`` below 1, a non-finite ``consistent_mass``,
         ``implicitness`` or ``convection_velocity``; at run, a half-space
-        seabed, an unknown
-        ``interp_ssp``, a waveform the pulse cannot take (beside a canned
-        ``pulse_type``; for ``'F'`` / ``'B'`` missing, not 1-D, under two
-        samples or over the point cap), a band-pass index overflow, fewer
-        than two wavenumbers, a mesh off the binary's limits, a snapshot over
-        the free memory.
+        seabed, a waveform beside a canned ``pulse_type`` or over the point
+        cap, a band-pass index overflow, fewer than two wavenumbers, a mesh
+        off the binary's limits.
     UnsupportedFeatureError
         ``feature.unsupported``, at run: ``COHERENT_TL``, a reflection-table
-        seabed, ``interp_ssp='quad'``, a looped axis over ``max_launches``.
+        seabed, a sea surface neither vacuum nor rigid, ``interp_ssp='quad'``,
+        a looped axis over ``max_launches``.
     ExecutableNotFoundError
         ``executable.not_found``: the binary missing or not executable.
     ModelExecutionError
@@ -179,12 +187,19 @@ class SPARC(PropagationModel):
         receivers below the mesh, returned NaN.
     NumericsWarning
         A trace ringing at the record's end; a range alias inside the record;
-        a pulse band cut short; a snapshot over half the free memory.
+        a pulse band cut short; a snapshot or a band measurement over half
+        the free memory.
 
     See Also
     --------
     uacpy.PropagationModel.run : The run protocol and the refusals every engine shares.
     Scooter : The same finite-element solver per frequency, with attenuation.
+
+    Notes
+    -----
+    The output step follows the band's top, not ``sample_rate``. A Ricker
+    pulse (``'R'``) peaks 5/(2πF) after its origin. A trace has no particle
+    velocity: for a vector sensor run Scooter ``BROADBAND``.
 
     Examples
     --------
@@ -269,7 +284,7 @@ class SPARC(PropagationModel):
         convection_velocity: Optional[float] = None,
         max_launches: Optional[int] = None,
         rmax_factor: Optional[float] = None,
-        carrier_frequency: Optional[float] = None,
+        fc: Optional[float] = None,
         window_sound_speed: Optional[float] = None,
         timeout: Optional[float] = DEFAULT_RUN_TIMEOUT,
         use_tmpfs: bool = False,
@@ -301,13 +316,13 @@ class SPARC(PropagationModel):
         # at ``run()`` time
         # (:func:`~uacpy.models.sparc._plan.profile_speed_bounds`).
         # Kept as given: check_knobs refuses a non-number with its code.
-        self.carrier_frequency = carrier_frequency
+        self.fc = fc
         self.window_sound_speed = (
             float(window_sound_speed) if window_sound_speed is not None else None
         )
         self._check_knobs()
 
-        # Run modes, capability flags and collapse defaults come from the
+        # Run modes and capability flags come from the
         # class-level ``spec`` (applied by PropagationModel.__init__).
         self._exe = self._resolve_executable(
             executable, lambda: self._find_binary('sparc'),
@@ -316,10 +331,11 @@ class SPARC(PropagationModel):
     @property
     def _supported_source_types(self) -> frozenset:
         """The source geometries a run honours, read off ``output_mode`` at
-        each run (the knob can be reassigned): only the snapshot (``'S'``)
+        each run (the knob can be reassigned): only the ``'snapshot'``
         runs a Hankel transform, so only it honours every geometry; the
-        range- and depth-native ``'R'`` / ``'D'`` take the spec's."""
-        if vars(self).get('output_mode') == 'S':
+        range- and depth-native ``'horizontal'`` / ``'vertical'`` take the
+        spec's."""
+        if vars(self).get('output_mode') == 'snapshot':
             return frozenset(_SOURCE_TYPE_CODE)
         return vars(self)['_spec_source_types']
 
@@ -406,7 +422,7 @@ class SPARC(PropagationModel):
                     max_launches=self.max_launches, n_mesh=self.n_mesh,
                     rmax_factor=self.rmax_factor,
                     window_sound_speed=self.window_sound_speed,
-                    carrier_frequency=self.carrier_frequency,
+                    fc=self.fc,
                     consistent_mass=self.consistent_mass,
                     implicitness=self.implicitness,
                     convection_velocity=self.convection_velocity)
@@ -420,13 +436,18 @@ class SPARC(PropagationModel):
         - a half-space seabed
           (:func:`~uacpy.models.sparc._plan.reject_halfspace_bottom`);
         - a reflection-table seabed (``'file'`` / ``'precalc'``);
-        - an ``interp_ssp`` the SPARC deck cannot carry.
+        - an ``interp_ssp`` the SPARC deck cannot carry;
+        - an attenuation past the Acoustics-Toolbox ceiling and a boundary
+          other than vacuum or rigid (a half-space sea surface), the deck
+          writer's own refusals.
         """
         reject_halfspace_bottom(env)
         reject_reflection_table_bottom(env)
         reject_unsupported_ssp_interp('SPARC', self.interp_ssp)
         reject_biological_edges_under_neighbour_interp(
             'SPARC', env, self.interp_ssp)
+        oalib_writer._refuse_attenuation_past_at_ceiling(env, self.model_name)
+        oalib_writer._refuse_a_boundary_sparc_cannot_spell(env)
 
     def _require_source_time_series(self, source_waveform,
                                     sample_rate) -> None:
@@ -460,6 +481,9 @@ class SPARC(PropagationModel):
                     f"receiver, source_waveform=pulse, sample_rate=fs), or a "
                     f"canned pulse_type such as 'PN+B'."
                 ),
+                code='time_series.signal_missing',
+                parameter=('source_waveform' if source_waveform is None
+                           else 'sample_rate'),
             )
         require_timeseries_signal(
             self.model_name, RunMode.TIME_SERIES, source_waveform, sample_rate)
@@ -470,6 +494,8 @@ class SPARC(PropagationModel):
                 f"once per source depth into STSFIL); got shape "
                 f"{waveform.shape}.",
                 remediation="source_waveform=np.ravel(pulse)",
+                code='source_waveform.not_a_real_pulse',
+                parameter='source_waveform',
             )
         if waveform.size < 2:
             raise ConfigurationError(
@@ -477,6 +503,8 @@ class SPARC(PropagationModel):
                 f"binary takes its time step from the first two "
                 f"(tslib/sourceMod.f90:47, TF(2) - TF(1)).",
                 remediation="Pass a series of at least 2 samples.",
+                code='source_waveform.no_band',
+                parameter='source_waveform',
             )
 
     # ── stage 3: the settings of the deck ──────────────────────────────
@@ -488,18 +516,18 @@ class SPARC(PropagationModel):
         :meth:`_marched_frequencies` then records the result's
         ``frequencies``. SPARC states its band itself, so no notice; a
         Source without frequencies stays without them, the deck carrying
-        the frequency :func:`~uacpy.models.sparc._pulse.deck_frequency`
+        the frequency :func:`~uacpy.models.sparc._pulse.resolve_fc`
         derives from the waveform's band."""
         if source.n_frequencies > 1:
             return BandResolution(np.asarray(source.frequencies, dtype=float))
         return BandResolution(None)
 
     def _marched_frequencies(self, settings):
-        """What the result carries: ``[deck_frequency]``, the frequency the
+        """What the result carries: ``[fc]``, the frequency the
         deck reads — SPARC marches in time, not over frequency bins; the band
         edges are ``settings.engine.freq_min`` / ``freq_max`` and the result's
         :attr:`~uacpy.core.results.Field.band`."""
-        return np.array([settings.engine.deck_frequency])
+        return np.array([settings.engine.fc])
 
     def _resolve_engine_settings(self, env, source, receiver, settings, *,
                                  given_env, request=None) -> SparcSettings:
@@ -509,8 +537,9 @@ class SPARC(PropagationModel):
         Refused: an STSFIL series over the binary's point cap, a looped axis
         over a pinned ``max_launches``, a band-pass index past the INTEGER range
         (``refuse_band_pass_overflow``), fewer than two wavenumbers, a
-        snapshot table over the memory this host has free, a mesh over
-        ``sparc.f90``'s static storage.
+        snapshot table or the band measurement of the padded waveform over
+        the memory this host has free, a mesh over ``sparc.f90``'s static
+        storage.
         """
         time = settings.time
         pulse, pulse_type_origin = resolve_pulse_type(time.source_waveform,
@@ -565,7 +594,7 @@ class SPARC(PropagationModel):
 
         # RMax is the range period of SPARC's direct Δk sum (Δk ≈ 2π/RMax);
         # unpinned, it keeps the range replica out of [0, time_max]
-        # (``resolve_rmax``). Every launch of the 'R' / 'D' loops shares
+        # (``resolve_rmax``). Every launch of the looped modes shares
         # it, so all of them share one output time grid.
         rmax, margin, margin_origin = resolve_rmax(
             r_ref, c_fast, time_max, rmax_factor=self.rmax_factor)
@@ -575,23 +604,22 @@ class SPARC(PropagationModel):
         # and the deck frequency: a canned pulse is built on the deck
         # frequency, and a Source without frequencies (whose pulse is the
         # waveform's, read from STSFIL) takes it from the band.
-        deck_from_band = (source.frequencies is None
-                          and self.carrier_frequency is None)
-        deck, deck_origin = (None, None) if deck_from_band else deck_frequency(
-            source, carrier=self.carrier_frequency)
+        deck_from_band = source.frequencies is None and self.fc is None
+        deck, deck_origin = (None, None) if deck_from_band else resolve_fc(
+            source, carrier=self.fc)
         band = resolve_pulse_band(
             deck, settings.frequencies, time, time_max,
             pulse_type=self.pulse_type, model_name=self.model_name,
-            deck_name=('carrier_frequency'
-                       if self.carrier_frequency is not None
+            deck_name=('fc' if self.fc is not None
                        else 'source.frequencies[0]'))
         if deck_from_band:
-            deck, deck_origin = deck_frequency(source, band=band)
+            deck, deck_origin = resolve_fc(source, band=band)
         freq_min, freq_max = band.freq_min, band.freq_max
         notices = []
         # A knob the caller set that this run does not read gets a notice:
         # ``window_sound_speed`` sizes only the automatic ``time_max``, and
-        # ``max_launches`` caps only the looped 'R' / 'D' axes.
+        # ``max_launches`` caps only the looped 'horizontal' / 'vertical'
+        # axes.
         if (self._caller_set('window_sound_speed')
                 and time.output_duration is not None):
             notices.append(Notice(
@@ -600,12 +628,14 @@ class SPARC(PropagationModel):
                 f"{self.window_sound_speed!r} is not used: it sizes the "
                 f"automatic time_max, and time_max is {time_max_origin}.",
                 FallbackWarning))
-        if self._caller_set('max_launches') and self.output_mode == 'S':
+        if (self._caller_set('max_launches')
+                and self.output_mode == 'snapshot'):
             notices.append(Notice(
                 "max_launches not used",
                 f"{self.model_name}: max_launches={self.max_launches!r} is "
-                f"not used: output_mode='S' runs one snapshot launch, and "
-                f"the cap applies to the looped axis of 'R' and 'D'.",
+                f"not used: output_mode='snapshot' runs one launch, and "
+                f"the cap applies to the looped axis of 'horizontal' and "
+                f"'vertical'.",
                 FallbackWarning))
         n_source_depths = (1 if settings.depth_loop == 'per_depth' else
                            int(np.atleast_1d(np.asarray(source.depths)).size))
@@ -647,6 +677,7 @@ class SPARC(PropagationModel):
         notices.append(reject_oversized_snapshot(
             receiver, nk, n_time_samples, output_mode=self.output_mode))
         notices.append(band_limit_notice(band))
+        notices.append(band.memory_notice)
         notices.append(lossless_march_notice(env))
         if self.n_mesh is not None:
             reject_coarse_at_mesh('SPARC', self.n_mesh, env, deck)
@@ -656,8 +687,8 @@ class SPARC(PropagationModel):
         return SparcSettings(
             pulse_type=pulse,
             pulse_type_origin=pulse_type_origin,
-            deck_frequency=deck,
-            deck_frequency_origin=deck_origin,
+            fc=deck,
+            fc_origin=deck_origin,
             freq_min=freq_min, freq_max=freq_max,
             freq_min_origin=band.freq_min_origin, freq_max_origin=band.freq_max_origin,
             time_max=time_max, time_max_origin=time_max_origin,
@@ -693,9 +724,9 @@ class SPARC(PropagationModel):
     # ── stage 4: decks, launches, outputs ──────────────────────────────
 
     def _n_launches(self, settings) -> int:
-        """One launch per receiver depth (``'R'``), per receiver range
-        (``'D'``), or one (``'S'``): one per ``settings.engine.run_bases``
-        entry."""
+        """One launch per receiver depth (``'horizontal'``), per receiver
+        range (``'vertical'``), or one (``'snapshot'``): one per
+        ``settings.engine.run_bases`` entry."""
         return len(settings.engine.run_bases)
 
     def _write_input(self, inputs) -> Path:
@@ -727,12 +758,12 @@ class SPARC(PropagationModel):
         deck = work_dir / f'{engine.run_bases[inputs.launch]}.env'
         receiver, _value = launch_receiver(inputs)
         # The deck's frequency record holds one value, the centre of the
-        # Source's frequencies (engine.deck_frequency); a Source band sets
+        # Source's frequencies (engine.fc); a Source band sets
         # only the pulse band edges.
         write_sparc_env_file(
             deck, inputs.env, dataclasses.replace(
                 inputs.source,
-                frequencies=np.array([engine.deck_frequency])),
+                frequencies=np.array([engine.fc])),
             receiver,
             interp_ssp=self.interp_ssp,
             output_mode=engine.output_mode,
@@ -752,11 +783,11 @@ class SPARC(PropagationModel):
 
     def _launch(self, inputs, deck: Path) -> None:
         """Stage 4, per launch: run ``sparc.exe`` on ``deck`` — one receiver
-        depth (``'R'``), one receiver range (``'D'``), or the whole grid
-        (``'S'``)."""
+        depth (``'horizontal'``), one receiver range (``'vertical'``), or the
+        whole grid (``'snapshot'``)."""
         engine = inputs.settings.engine
         n = len(engine.run_bases)
-        if engine.output_mode == 'S':
+        if engine.output_mode == 'snapshot':
             self._log("Computing snapshot (whole field per output time)...")
         else:
             spec = _LOOPED_TIME_SERIES_MODES[engine.output_mode]
@@ -785,7 +816,8 @@ class SPARC(PropagationModel):
     def _read_output(self, inputs, deck: Path):
         """Stage 4, per launch: the snapshot ``.grn`` as
         :func:`~uacpy.io.grn_reader.read_grn_file` returns it
-        (``output_mode='S'``), or the launch's :func:`read_rts_file` record,
+        (``output_mode='snapshot'``), or the launch's :func:`read_rts_file`
+        record,
         checked to carry the deck's output time grid.
 
         A missing or empty file means the binary died silently; the raised
@@ -794,7 +826,7 @@ class SPARC(PropagationModel):
         engine = inputs.settings.engine
         work_dir = inputs.work_dir
         base_name = deck.stem
-        if engine.output_mode == 'S':
+        if engine.output_mode == 'snapshot':
             grn_file = require_output(
                 self.model_name, [work_dir / f'{base_name}.grn'],
                 what='a snapshot file (.grn)',
@@ -816,12 +848,13 @@ class SPARC(PropagationModel):
 
     def _to_result(self, inputs, deck: Path, raw):
         """Stage 5: ``p(z, r, t)`` on the deck's output time grid — the
-        per-launch traces stacked (``'R'`` / ``'D'``) or the snapshot
-        transformed onto the receiver ranges (``'S'``) — at the package's
+        per-launch traces stacked (``'horizontal'`` / ``'vertical'``) or the
+        snapshot transformed onto the receiver ranges (``'snapshot'``) — at
+        the package's
         unit-source level
         (:func:`~uacpy.models.sparc._extract.scale_to_unit_source_level`),
         stamped
-        with ``frequencies = [deck_frequency]`` (the frequency the deck
+        with ``frequencies = [fc]`` (the frequency the deck
         reads; SPARC has no frequency bins) and the marched band as
         ``band = (freq_min, freq_max)``, with depths below the modelled
         media masked."""
@@ -830,7 +863,7 @@ class SPARC(PropagationModel):
         source = inputs.source
         env = inputs.env
         band = (engine.freq_min, engine.freq_max)
-        if engine.output_mode == 'S':
+        if engine.output_mode == 'snapshot':
             result = raw.snapshot_to_time_field(
                 np.atleast_1d(inputs.receiver.ranges),
                 source_type=source.source_type,

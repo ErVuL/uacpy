@@ -70,6 +70,7 @@ from uacpy.models._band import (
     arrivals_record, arrivals_record_notice, frequencies_text,
     pad_waveform_to_duration, pulse_length, resolve_band,
     source_carrying_band, source_with_ascending_band, time_settings,
+    weigh_band_measurement,
 )
 from uacpy.models._checks import (
     check_carrier_types, check_run_signature, check_source_depths,
@@ -82,9 +83,9 @@ from uacpy.models._extract import (
     _settings_as_run, check_output_contract, run_notes_of, stamp_environment,
 )
 from uacpy.core._records import _plain
+from uacpy.core._validate import real_scalar_or_none
 from uacpy.models._knobs import (
-    count_knob_names, is_positive_finite, is_real_number, read_numeric_knobs,
-    refuse_unknown_knob, stored_count,
+    count_knob_names, read_numeric_knobs, refuse_unknown_knob, stored_count,
 )
 from uacpy.models._replay import (check_recorded_per_launch,
                                   model_from_run_settings)
@@ -155,6 +156,8 @@ _STAGE_HOOKS = ('_write_input', '_launch', '_read_output', '_to_result')
 #: Every member of :class:`PropagationModel` an engine may override, by the
 #: stage that reads it: docs/DEV.md §2.2 lists each with its default and the
 #: engines that override it. The four of :data:`_STAGE_HOOKS` are abstract.
+#: Bellhop's ``_features`` and SPARC's ``_supported_source_types`` are not
+#: hooks: properties over the attributes ``__init__`` sets.
 _ENGINE_HOOKS = (
     # construction, identity and the rebuilt model
     'model_source', '_check_knobs', '_default_backend', '_repr_backend',
@@ -489,11 +492,9 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
         self._features = _traits_features(self._traits)
         self._supported_source_types: frozenset = frozenset({'point'})
 
-        # When the subclass declares a ModelSpec, apply it now (after the
-        # defaults above and after ``_user_collapse`` is populated, so the
-        # collapse precedence DEFAULT ← spec ← user override holds). An
-        # engine whose knob decides a capability reads it off the knob
-        # (Bellhop's ``_features``).
+        # When the subclass declares a ModelSpec, apply it now, over the
+        # defaults above. An engine whose knob decides a capability reads
+        # it off the knob (Bellhop's ``_features``).
         if self.spec is not None:
             self._apply_spec()
         # Independent of spec: a model may declare ``provenance_id`` without one.
@@ -535,9 +536,8 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
     def _apply_spec(self) -> None:
         """Install :attr:`spec`'s metadata onto this instance.
 
-        Sets ``_supported_modes`` and ``_features`` from the
-        declarative manifest and layers the spec's collapse defaults via
-        :meth:`_set_collapse_defaults` (so user overrides still win). The
+        Sets ``_supported_modes``, ``_features`` and
+        ``_supported_source_types`` from the declarative manifest. The
         spec is already validated in ``__init_subclass__``.
         """
         spec = self.spec
@@ -548,21 +548,6 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
         self._features = (frozenset(spec.supports)
                           | _traits_features(self._traits))
         self._supported_source_types = frozenset(spec.source_types)
-        if spec.collapse:
-            self._set_collapse_defaults(spec.collapse)
-
-    def _set_collapse_defaults(self, defaults: Dict[str, str]) -> None:
-        """Install model-specific collapse defaults (``spec.collapse``,
-        from :meth:`_apply_spec`).
-
-        Each ``(key, value)`` is applied only when the user did not pass
-        an explicit value for ``key`` in ``Model(collapse={...})``, so
-        user overrides always win. Use it to express physics-aware
-        defaults that differ from the global ``DEFAULT_COLLAPSE``.
-        """
-        for key, value in defaults.items():
-            if key not in self._user_collapse:
-                self._collapse[key] = value
 
     def _resolve_run_mode(
         self,
@@ -592,8 +577,9 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
             except ValueError:
                 message = (
                     f"{self.model_name}: run_mode={run_mode!r} must be a "
-                    f"RunMode member or its string value, one of "
-                    f"{[m.value for m in RunMode]}.")
+                    f"RunMode member or its string value; "
+                    f"{self.model_name} runs "
+                    f"{[m.value for m in self._supported_modes]}.")
                 named = RunMode.__members__.get(run_mode.upper())
                 if named is not None:
                     message += (
@@ -688,7 +674,9 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
         Raises
         ------
         ConfigurationError
-            A key that is not a constructor knob.
+            ``knob.unknown``: a key that is not a constructor knob. An
+            override the constructor refuses keeps the constructor's
+            refusal and code.
         """
         return model_copy(self, overrides)
 
@@ -716,8 +704,10 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
         source : Source
             The source; its ``frequencies``, in any order, are the run's (one on a
             band mode centres the engine's default band, 128 bins over ``0.5·fc``;
-            OASP and OASSP their own ladder). Left unset, ``source_waveform`` states
-            the band of a ``TIME_SERIES`` run.
+            OASP and OASSP march their own ladder, on a band from the bin at or
+            below the lowest frequency, their settings keeping
+            ``requested_frequencies`` and ``marched_frequencies``). Left unset,
+            ``source_waveform`` states the band of a ``TIME_SERIES`` run.
         receiver : Receiver
             The receiver grid.
         run_mode : RunMode or str, optional
@@ -760,10 +750,16 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
             frequencies and no ``source_waveform``, or on a mode other than
             ``TIME_SERIES``), ``frequencies.not_equispaced``,
             ``reflection_file.not_irc``, ``attenuation.above_ceiling`` (a seabed,
-            surface or constant water attenuation over the AT solvers' 54.6 dB/λ);
-            without a code, several
-            frequencies on a single-frequency mode, an unknown mode string, an
-            ``output_duration`` not positive, a waveform with no usable band.
+            surface or constant water attenuation over the AT solvers' 54.6 dB/λ),
+            ``value.not_a_number`` / ``value.not_finite`` / ``value.not_positive``
+            (``t_start``, ``output_duration``), ``source_waveform.no_band`` (a
+            waveform under two samples or all zero), ``memory.exceeds_free`` (more
+            than the host reports free), ``weights.no_phase`` (a weight on a dB
+            output), ``weights.complex_on_real`` (a complex ``Source`` weight
+            on a ``TIME_SERIES`` trace), ``weights.no_phase_reference`` (a
+            complex weight on an output with no phase reference); without a
+            code, several frequencies on a single-frequency mode, an unknown
+            mode string.
         UnsupportedFeatureError
             ``feature.unsupported`` (a mode the engine does not run),
             ``run_keyword.unsupported`` (a keyword no mode of it reads),
@@ -1085,26 +1081,41 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
             _warn_if_volume_absorption_is_missing(env, source, receiver)
         if t_start is not None:
             # One real number by the package's rule (a bool or text is not).
-            if not (is_real_number(t_start)
-                    and np.isfinite(float(t_start))):
-                raise ConfigurationError(
-                    f"{self.model_name}.run: t_start must be a finite time in "
-                    f"seconds after emission; got {t_start!r}.",
-                    remediation=(
-                        "Pass the record's start in seconds, or None to "
-                        "place it from the arrivals. t_start='reduced' (each "
-                        "range its own record) belongs to "
-                        "Field.synthesize_time_series and "
-                        "Field.impulse_response on a BROADBAND result."))
+            # One sentence for both refusals; the code says which it is.
+            number = real_scalar_or_none(t_start)
+            refusal = (f"{self.model_name}.run: t_start must be a finite "
+                       f"time in seconds after emission; got {t_start!r}.")
+            remediation = (
+                "Pass the record's start in seconds, or None to place it "
+                "from the arrivals. t_start='reduced' (each range its own "
+                "record) belongs to Field.synthesize_time_series and "
+                "Field.impulse_response on a BROADBAND result.")
+            if number is None:
+                raise ConfigurationError(refusal, remediation,
+                                         code='value.not_a_number',
+                                         parameter='t_start')
+            if not np.isfinite(number):
+                raise ConfigurationError(refusal, remediation,
+                                         code='value.not_finite',
+                                         parameter='t_start')
             t_start = float(t_start)
         if output_duration is not None:
             # A NaN, a non-positive duration, a bool or text is refused:
             # padding only lengthens the pulse, so the record would come back
             # shorter than asked with nothing said.
-            if not is_positive_finite(output_duration):
-                raise ConfigurationError(
-                    f"{self.model_name}.run: output_duration must be a "
-                    f"positive number of seconds; got {output_duration!r}.")
+            number = real_scalar_or_none(output_duration)
+            refusal = (f"{self.model_name}.run: output_duration must be a "
+                       f"positive number of seconds; got "
+                       f"{output_duration!r}.")
+            if number is None:
+                raise ConfigurationError(refusal, code='value.not_a_number',
+                                         parameter='output_duration')
+            if not np.isfinite(number):
+                raise ConfigurationError(refusal, code='value.not_finite',
+                                         parameter='output_duration')
+            if number <= 0:
+                raise ConfigurationError(refusal, code='value.not_positive',
+                                         parameter='output_duration')
         mode = self._resolve_run_mode(
             run_mode, default=self._default_run_mode_for(source))
         if receiver is None and mode not in self._traits.none_receiver_modes:
@@ -1267,7 +1278,8 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
         time = None
         if mode == RunMode.TIME_SERIES:
             time = time_settings(
-                kw, pads_pulse=self._traits.pads_pulse_to_output_duration)
+                kw, pads_pulse=self._traits.pads_pulse_to_output_duration,
+                model_name=self.model_name)
         band = self._requested_frequencies(mode, source, time)
         time, band = self._record_the_arrivals(call, receiver, time, band)
         if (announce and band.notice is not None
@@ -1358,7 +1370,9 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
         (:func:`~uacpy.models._band.arrivals_record_notice`). The band of
         the waveform sets the lead the synthesis places before the first
         arrival, so the record is re-sized until the grid it derives no
-        longer lengthens it. The run is made once on that record.
+        longer lengthens it. The run is made once on that record. Each
+        record is weighed against the free memory before the pulse is
+        padded to it (:func:`~uacpy.models._band.weigh_band_measurement`).
 
         Unchanged: another mode; a record the caller sized
         (``output_duration=``); an engine whose trace is not an inverse FFT
@@ -1392,6 +1406,8 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
             if sizing == _RECORD_SIZING_PASSES:
                 break
             bounds = record
+            weigh_band_measurement(pulse, fs, record.estimated_record,
+                                   model_name=self.model_name)
             sized = dataclasses.replace(
                 time, output_duration=float(record.estimated_record),
                 output_duration_origin=ESTIMATED_RECORD_ORIGIN,
@@ -1794,6 +1810,7 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
 
         The checks run in ``run``'s order and on the projected environment, the
         settings' refusals included; the notices of how a run goes are not given.
+        What only the deck writers or the engine find comes from ``run`` alone.
 
         Parameters
         ----------
@@ -1877,7 +1894,7 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
         ``receiver.ranges[i]`` instead of spanning their Cartesian product.
 
         Returns ``False`` here because every wrapper but one writes a
-        rectilinear grid; Bellhop overrides it for ``grid_type='I'``
+        rectilinear grid; Bellhop overrides it for ``grid_type='irregular'``
         (``RunType(5:5)='I'``). The paired flag lives on the model rather
         than on :class:`Receiver` because the same Receiver written to a
         rectilinear deck genuinely does span the product.
@@ -1910,6 +1927,13 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
         -------
         Field
             The field, with a leading ``source_depth`` axis for several depths.
+
+        Raises
+        ------
+        ConfigurationError
+            A ``run_mode`` that is not a TL mode.
+        UnsupportedFeatureError
+            An engine without ``COHERENT_TL``, or a TL mode it does not run.
         """
         # Every ``compute_*`` names the engines that run its mode, read from
         # the engine registry when the refusal is raised (every engine module

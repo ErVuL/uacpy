@@ -155,7 +155,7 @@ def test_the_lazy_surface_has_a_static_mirror_for_type_checkers():
     assert _STATIC_MIRROR, (
         "uacpy/__init__.py has no `if TYPE_CHECKING:` block re-importing the "
         "lazy names; without it `from uacpy import Bellhop; Bellhop()` is a "
-        "pyright error on a py.typed package (PEP 562 + PEP 561)")
+        "pyright error (PEP 562)")
 
 
 def test_every_lazy_name_is_statically_re_imported_for_type_checkers():

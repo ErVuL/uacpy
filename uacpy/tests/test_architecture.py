@@ -216,7 +216,7 @@ class TestEveryKeyedTableCoversItsVocabulary:
         from uacpy.core.source import VALID_SOURCE_TYPES
         from uacpy.data.sound_speed import _GRIDS
         from uacpy.data.woa23_local import _CODE
-        from uacpy.io.bellhop_writer import _VALID_BEAM_TYPES
+        from uacpy.io.at_codes import BELLHOP_BEAM_TYPE_CODES
         from uacpy.io.oalib_writer import SOURCE_TYPE_CODE
         from uacpy.models.bellhop._tables import (_BEAM_TYPE_RUN_TYPES,
                                                   _INFLUENCE_ROUTINE)
@@ -237,9 +237,9 @@ class TestEveryKeyedTableCoversItsVocabulary:
              'signal._HISTOGRAM_KIND', _HISTOGRAM_KIND),
             ('arrays._RADON_KINDS', _RADON_KINDS,
              'signal._RADON_AXIS', _RADON_AXIS),
-            ('bellhop_writer._VALID_BEAM_TYPES', _VALID_BEAM_TYPES,
+            ('at_codes.BELLHOP_BEAM_TYPE_CODES', BELLHOP_BEAM_TYPE_CODES,
              'bellhop._tables._BEAM_TYPE_RUN_TYPES', _BEAM_TYPE_RUN_TYPES),
-            ('bellhop_writer._VALID_BEAM_TYPES', _VALID_BEAM_TYPES,
+            ('at_codes.BELLHOP_BEAM_TYPE_CODES', BELLHOP_BEAM_TYPE_CODES,
              'bellhop._tables._INFLUENCE_ROUTINE', _INFLUENCE_ROUTINE),
             ('sound_speed._GRIDS', _GRIDS, 'woa23_local._CODE', _CODE),
         ]
@@ -2232,7 +2232,7 @@ _KNOB_ALIASES = {
     'launch_angles_deg': ('alpha',), 'ray_step': ('step',), 'time_max': ('t_max',),
     'n_time_samples': ('n_t_out',), 'march_start': ('t_start',), 'courant_factor': ('t_mult',),
     'freq_min': ('f_min', 'fmin'), 'freq_max': ('f_max', 'fmax'),
-    'range_min': ('plot_rmin',), 'range_max': ('plot_rmax',),
+    'rmin': ('plot_rmin',), 'rmax': ('plot_rmax',),
     'integrand_plot_step': ('freq_output_increment',),
     'plot_frequency_step': ('freq_output_increment',),
     'plot_angle_step': ('angle_output_increment',),

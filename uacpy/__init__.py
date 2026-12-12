@@ -82,13 +82,13 @@ _LAZY_ATTRS = {
 
 
 if _TYPE_CHECKING:
-    # Static mirror of the two tables above, for PEP 561 consumers. The body
+    # Static mirror of the two tables above, for type checkers. The body
     # never runs (``TYPE_CHECKING`` is False at runtime), so the PEP 562
     # deferral above is untouched and nothing here is imported eagerly; it
     # exists so a checker resolves ``uacpy.Bellhop`` to the class rather than
     # to the ``ModuleType | Any`` union it infers from ``__getattr__``'s two
     # return paths — which makes ``from uacpy import Bellhop; Bellhop()`` a
-    # hard pyright error on a py.typed package. Kept in step with the tables
+    # hard pyright error. Kept in step with the tables
     # by ``test_every_lazy_name_is_statically_re_imported_for_type_checkers``.
     from uacpy import (  # noqa: F401
         acoustic_signal, acoustics, analytic, comms, data, io, materials,

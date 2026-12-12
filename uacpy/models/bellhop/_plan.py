@@ -11,7 +11,8 @@ from uacpy.core.run_settings import RunMode
 from uacpy.core.receiver import Receiver
 from uacpy.core.source import Source
 from uacpy.io.bellhop_writer import (
-    BELLHOP_RAY_BOX_FACTOR, bellhop_ray_box, cerveny_knobs,
+    BELLHOP_RAY_BOX_FACTOR, CERVENY_BEAM_TYPES, bellhop_ray_box,
+    cerveny_knobs,
 )
 from uacpy.core.deck_limits import NO_RECEIVER_RANGE_FALLBACK
 from uacpy.io.oalib_writer import resolve_ssp_interp
@@ -142,11 +143,10 @@ _FIELD_RUN_MODES = (RunMode.COHERENT_TL, RunMode.INCOHERENT_TL,
                     RunMode.TIME_SERIES)
 
 
-def carrier_frequency(source, mode, *,
-                      carrier=None) -> Tuple[float, str]:
+def resolve_fc(source, mode, *, carrier=None) -> Tuple[float, str]:
     """``(fc, origin)``: the one frequency (Hz) the rays are traced at and
     where it came from. On BROADBAND / TIME_SERIES it is ``carrier``, the
-    ``Bellhop(carrier_frequency=…)`` knob, when set; else a Source listing
+    ``Bellhop(fc=…)`` knob, when set; else a Source listing
     a band is traced at the band centre (the band's lowest frequency
     would map a [50, 350] band to fc = 50, the footgun
     ``ram._band.resolve_broadband_grid`` avoids too; on TIME_SERIES the
@@ -155,7 +155,7 @@ def carrier_frequency(source, mode, *,
     traces the source frequency whatever ``carrier`` says."""
     freqs = np.atleast_1d(np.asarray(source.frequencies, dtype=float))
     if mode in BAND_MODES and carrier is not None:
-        return float(carrier), 'Bellhop(carrier_frequency=…)'
+        return float(carrier), 'Bellhop(fc=…)'
     if mode in BAND_MODES and freqs.size > 1:
         return (float(0.5 * (freqs.min() + freqs.max())),
                 "the centre of the band the source waveform implies"
@@ -322,12 +322,12 @@ CERVENY_KNOBS = ('beam_width_type', 'beam_curvature', 'eps_multiplier',
 
 def resolve_cerveny_knobs(*, beam_type, **given) -> dict:
     """The value of each Cerveny knob the deck carries: for a Cerveny beam
-    (``beam_type`` 'C' or 'R', the only ones whose two extra lines
-    ReadEnvironmentBell.f90 reads) each given value, and
+    (:data:`~uacpy.io.bellhop_writer.CERVENY_BEAM_TYPES`, the only ones whose
+    two extra lines ReadEnvironmentBell.f90 reads) each given value, and
     :data:`~uacpy.io.bellhop_writer.CERVENY_DEFAULTS` for every one given as
     ``None``; for any other beam type ``None`` throughout, since the deck
     carries none of them."""
-    if beam_type.upper() not in ('C', 'R'):
+    if beam_type not in CERVENY_BEAM_TYPES:
         return {name: None for name in CERVENY_KNOBS}
     knobs = cerveny_knobs(**given)
     return {name: knobs[name] for name in CERVENY_KNOBS}
@@ -344,8 +344,8 @@ def pad_receiver_ranges(receiver, run_type, *, beam_type, grid_type,
     ``_UNIFORM_RANGE_BEAM_TYPES`` index the receiver range by division
     and clamp the result to ``[1, NRr]`` (``influence.f90:223-224``, with
     Porter's own ``! should be ", 0 )" ?`` beside it), then step from
-    ``irA + 1``: the first column is never written, and ``'C'`` returns
-    before the last (``:216``). One extra range at each end, one step
+    ``irA + 1``: the first column is never written, and ``'cerveny'``
+    returns before the last (``:216``). One extra range at each end, one step
     away so the grid stays uniform, gives the engine somewhere to skip.
     A first range within one step of the source cannot be padded ahead
     of: that column is NaN in a TL or synthesised result
@@ -361,7 +361,8 @@ def pad_receiver_ranges(receiver, run_type, *, beam_type, grid_type,
             and beam_type in _UNIFORM_RANGE_BEAM_TYPES
             and not grid_is_paired(grid_type)
             and ranges.size >= 2):
-        # An eigenray run reaches the SAME RcvrRanges loop: 'g' steps from
+        # An eigenray run reaches the SAME RcvrRanges loop:
+        # 'hat_raycentered' steps from
         # irA + 1 - II at influence.f90:373, after the clamps at :339
         # and :351, and ApplyContribution (:629-652) only picks its
         # CASE('E') branch (:632-636) once that loop has already chosen
@@ -384,8 +385,8 @@ def pad_receiver_ranges(receiver, run_type, *, beam_type, grid_type,
             f"receiver.ranges[0] = {ranges[0]:g} m. Unlike a TL run this "
             f"cannot be padded around — a .ray record carries no receiver "
             f"index, so the padding could not be trimmed off again. "
-            f"Use beam_type='G' or 'B', which walk the range index with a "
-            f"bracket test, or add a throwaway first range.")
+            f"Use beam_type='hat' or 'gaussian', which walk the range index "
+            f"with a bracket test, or add a throwaway first range.")
     if (beam_type not in _UNIFORM_RANGE_BEAM_TYPES
             or run_type not in ('C', 'I', 'S', 'A')
             or grid_is_paired(grid_type)
@@ -406,8 +407,8 @@ def pad_receiver_ranges(receiver, run_type, *, beam_type, grid_type,
                if arrivals_result else "comes back NaN. ")
             + "Start receiver.ranges more than one step from the source "
               "to have it filled.")
-    # Only 'C' also drops the LAST column (influence.f90:216).
-    trail = [ranges[-1] + dr] if beam_type == 'C' else []
+    # Only 'cerveny' ('C') also drops the LAST column (influence.f90:216).
+    trail = [ranges[-1] + dr] if beam_type == 'cerveny' else []
     padded = ([ranges[0] - dr] if lead else []) + list(ranges) + trail
     lo = 1 if lead else 0
     return np.asarray(padded), (lo, lo + ranges.size), notice
@@ -614,7 +615,8 @@ def fan_miss_notice(source, receiver, *, launch_angles_deg, grid_type,
 
 
 #: Fraction of ``fc`` a band may reach from it, on either side, before a
-#: Gaussian-beam (``beam_type='B'``) BROADBAND / TIME_SERIES run is told
+#: Gaussian-beam (``beam_type='gaussian'``) BROADBAND / TIME_SERIES run is
+#: told
 #: its beam sum is first-order away from ``fc`` (:func:`gaussian_beam_band_notice`).
 GAUSSIAN_BEAM_BAND_FRACTION = 0.5
 
@@ -627,16 +629,16 @@ def gaussian_beam_band_notice(run_mode, frequencies, fc, *, beam_type,
     One trace at ``fc`` serves the whole band. ``InfluenceGeoGaussianCart``
     (``influence.f90:561-563``) floors each Gaussian beam's half-width at
     ``pi * c / freq`` with ``freq = fc``, so every other bin is summed with
-    ``fc``'s beams. The hat-shaped beams (``'G'``, ``'g'``) carry no
-    frequency in their width, and their bins equal a trace at each
+    ``fc``'s beams. The hat-shaped beams (``'hat'``, ``'hat_raycentered'``)
+    carry no frequency in their width, and their bins equal a trace at each
     frequency. Measured against such traces, 2000 beams, 30 m of water over
-    sand, 100 m-5 km: ``'G'`` 0.04-0.06 dB median |ΔTL| at every bin of a
-    50-1950 Hz band (fc 1 kHz, ±95 %); ``'B'`` a mean-energy bias of
+    sand, 100 m-5 km: ``'hat'`` 0.04-0.06 dB median |ΔTL| at every bin of a
+    50-1950 Hz band (fc 1 kHz, ±95 %); ``'gaussian'`` a mean-energy bias of
     +0.74 / -0.40 dB at ±25 % and +1.41 / -0.88 dB at ±50 % (median |ΔTL|
     1.14 dB at -50 %), and on a 5 km Munk profile, 25-475 Hz, ±0.13 dB at
     ±50 %."""
     if (run_mode not in BAND_MODES
-            or beam_type != 'B' or frequencies is None or not fc):
+            or beam_type != 'gaussian' or frequencies is None or not fc):
         return None
     f = np.atleast_1d(np.asarray(frequencies, dtype=float))
     if f.size < 2:
@@ -645,24 +647,25 @@ def gaussian_beam_band_notice(run_mode, frequencies, fc, *, beam_type,
     if reach <= GAUSSIAN_BEAM_BAND_FRACTION:
         return None
     return (
-        f"{model_name}: beam_type='B' takes every Gaussian beam's width "
-        f"from the one trace at fc = {fc:g} Hz, and this band "
+        f"{model_name}: beam_type='gaussian' takes every Gaussian beam's "
+        f"width from the one trace at fc = {fc:g} Hz, and this band "
         f"({f.min():g}-{f.max():g} Hz) reaches {100 * reach:.0f} % of fc "
         f"from it, so its bins away from fc are first-order: measured on a "
         f"30 m sand guide against a trace at each frequency, the mean "
         f"energy is off by +1.41 / -0.88 dB at ±50 % of fc. Run sub-bands "
-        f"near their own fc, or the default beam_type='G', whose hat-shaped "
-        f"beams carry no frequency in their width (0.05 dB at ±95 % on "
-        f"the same guide).")
+        f"near their own fc, or the default beam_type='hat', whose "
+        f"hat-shaped beams carry no frequency in their width (0.05 dB at "
+        f"±95 % on the same guide).")
 
 
 def beam_type_run_mode_notice(run_mode, *, beam_type) -> Optional[str]:
     """The notice for the one supported-but-misleading ``beam_type`` x
-    ``run_mode`` pair, ``beam_type='S'`` with EIGENRAYS, or ``None``:
+    ``run_mode`` pair, ``beam_type='simple_gaussian'`` with EIGENRAYS, or
+    ``None``:
     the rays it writes are real rays, just not screened for passing near
     a receiver."""
     if (_RUN_MODE_TO_INFLUENCE_LETTER.get(run_mode) != 'E'
-            or beam_type != 'S'):
+            or beam_type != 'simple_gaussian'):
         return None
     # InfluenceSGB writes the ray from inside its RcvrDepths loop
     # (influence.f90:696-703) with the proximity test COMMENTED OUT:
@@ -674,55 +677,56 @@ def beam_type_run_mode_notice(run_mode, *, beam_type) -> Optional[str]:
     # actually reach a receiver. The other beam types reach
     # WriteRay2D only through ApplyContribution (:629-652), which
     # the caller enters only inside its own `n < RadiusMax` test
-    # (:475 for 'G', :594 for 'B').
+    # (:475 for 'hat', :594 for 'gaussian').
     #
     # Measured on a 100 m Pekeris at 200 Hz, 300 beams, receivers at
-    # 400/500/600 m: 736 rays against 132 for 'G' with one receiver
+    # 400/500/600 m: 736 rays against 132 for 'hat' with one receiver
     # depth, and 78 % of them pass more than 5 m from any receiver
     # (median 12.7 m, worst 49 m — half the water column).
     #
     # This is a notice, not a rejection: the records are genuine
     # ray trajectories and Rays.filter_by_miss_distance turns them
     # back into eigenrays, so refusing the run would remove a usable
-    # capability. 'E' therefore stays in _BEAM_TYPE_RUN_TYPES['S'],
-    # which mirrors the Fortran's CASE branches and nothing else.
+    # capability. 'E' therefore stays in
+    # _BEAM_TYPE_RUN_TYPES['simple_gaussian'], which mirrors the Fortran's
+    # CASE branches and nothing else.
     return (
-        "Bellhop(beam_type='S') EIGENRAYS are not screened for "
-        "passing near a receiver: InfluenceSGB writes the ray from "
+        "Bellhop(beam_type='simple_gaussian') EIGENRAYS are not screened "
+        "for passing near a receiver: InfluenceSGB writes the ray from "
         "inside its receiver-depth loop with the proximity test "
         "commented out (influence.f90:698-699), so every ray "
         "crossing a receiver-range column is written once per "
         "receiver depth however far away it passes. Expect several "
-        "times as many rays as beam_type='G' returns, many of them "
+        "times as many rays as beam_type='hat' returns, many of them "
         "missing the receiver by a large fraction of the water "
-        "depth. Use beam_type='G' or 'B' for true eigenrays, or "
+        "depth. Use beam_type='hat' or 'gaussian' for true eigenrays, or "
         "filter the result with Rays.filter_by_miss_distance().")
 
 
 def line_source_sgb_notice(source, run_mode, *, beam_type, backend,
                            model_name) -> Optional[str]:
-    """The notice for ``beam_type='S'`` with a line Source on the
-    Fortran backend, or ``None``: the Fortran ``InfluenceSGB`` sets the
+    """The notice for ``beam_type='simple_gaussian'`` with a line Source on
+    the Fortran backend, or ``None``: the Fortran ``InfluenceSGB`` sets the
     launch weight ``Ratio1 = SQRT(COS(alpha))`` unconditionally
     (``influence.f90:665``), where every other influence routine applies
     it only to a point source (``RunType(4:4) == 'R'``, e.g. :52, :185)
     and bellhopcxx / bellhopcuda set 1 for a line source
     (``bellhopcuda/src/influence.hpp:551-555``). The binary is left as
     built, so the backends differ here and the run says so."""
-    if (beam_type != 'S' or source.source_type != 'line'
+    if (beam_type != 'simple_gaussian' or source.source_type != 'line'
             or backend != 'fortran'
             or run_mode != RunMode.COHERENT_TL):
         return None
     return (
-        f"{model_name}(beam_type='S', backend='fortran') weights a "
-        f"line source as a point source: InfluenceSGB applies the "
+        f"{model_name}(beam_type='simple_gaussian', backend='fortran') "
+        f"weights a line source as a point source: InfluenceSGB applies the "
         f"launch weight sqrt(cos(alpha)) unconditionally "
         f"(influence.f90:665), where every other beam type and the "
         f"bellhopcxx / bellhopcuda ports weight a line source by 1, so "
         f"a path launched at alpha comes back changed by "
         f"10*log10(cos(alpha)) dB (-0.3 dB at 20 deg, -3 dB at 60 deg). "
-        f"Use beam_type='G' or "
-        f"'B', or backend='cxx', for a line source.")
+        f"Use beam_type='hat' or 'gaussian', or backend='cxx', for a line "
+        f"source.")
 
 
 def geometry_notices(env, source, receiver, mode, *, launch_angles_deg, grid_type,
@@ -735,8 +739,8 @@ def geometry_notices(env, source, receiver, mode, *, launch_angles_deg, grid_typ
                            NumericsWarning)]
     # Bellhop evaluates no field at r = 0 unless writes_origin_column says
     # so: the TL grids come back NaN there (_output.mask_unwritten_origin),
-    # and so do the broadband routes, whose arrivals only 'G', 'B' and 'g'
-    # record and none of them at r = 0. Newcomers using
+    # and so do the broadband routes, whose arrivals only 'hat', 'gaussian'
+    # and 'hat_raycentered' record and none of them at r = 0. Newcomers using
     # ``np.linspace(0, R, N)`` for ``receiver.ranges`` hit a column of NaN
     # at r=0 and rightly wonder what is wrong. An all-zero grid is refused
     # in stage 2, so it gets the refusal alone.

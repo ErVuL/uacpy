@@ -1,4 +1,4 @@
-# Results
+# Working with results
 
 Every model run returns a result object, and every result type is sliced,
 plotted, saved and traced back to its run the same way. This page shows how to
@@ -51,7 +51,7 @@ type. Which engine offers which mode is in the
 
 | Run mode | Result |
 |---|---|
-| `COHERENT_TL` | `Field` of pressure over depth and range |
+| `COHERENT_TL` | `Field` of pressure (OAST: TL in dB) |
 | `INCOHERENT_TL`, `SEMICOHERENT_TL` | `Field` of transmission loss in dB |
 | `BROADBAND` | `Field` of the transfer function H(f), with a `frequency` axis |
 | `TIME_SERIES` | `Field` of the received pressure p(t), with a `time` axis |
@@ -68,6 +68,7 @@ smooth = Bellhop(n_beams=3000).run(env, source, receiver,
 print(smooth.coherent, smooth.unit)         # False dB: no phase to keep
 ```
 
+<!-- figure-script: results.py -->
 ## Slice a field
 
 {py:meth}`~uacpy.Field.at` picks the nearest sample on an axis and moves it to
@@ -90,6 +91,8 @@ tl.plot(env=env, source=source)             # two axes: a map
 row.plot()                                  # one axis: a line
 ```
 
+![The range cut at 60 m: loss against range, the line the last call draws](figures/results_slicing.png)
+
 ## Derive a map from a field
 
 A loss map becomes a received-level map at a source level; a map can be masked
@@ -105,6 +108,7 @@ best_depth = tl.loudest_along('depth')      # the least loss at each range
 print(level.kind, coarse.data.shape, best_depth.axes)
 ```
 
+<!-- figure-script: results.py -->
 ## Run several source depths at once
 
 A `Source` with several depths gives one `Field` with a `source_depth` axis.
@@ -124,6 +128,11 @@ stack.plot(env=env)
 rays = Bellhop(n_beams=50).run(env, three, receiver, run_mode=RunMode.RAYS)
 print(type(rays).__name__, rays.n_slabs)    # ResultStack 3
 rays.at(source_depth=15.0).plot(env=env)
+```
+
+```{image} figures/results_stack.png
+:alt: One loss map per source depth, 15 m, 50 m and 85 m, on one colour scale
+:width: 100%
 ```
 
 <!-- figure-script: results.py -->
@@ -160,7 +169,7 @@ H = Bellhop(n_beams=3000).run(env, source, receiver,
                               run_mode=RunMode.BROADBAND)
 
 sample_rate = 4000.0
-t_src, chirp = lfm_chirp(150.0, 450.0, 0.04, sample_rate=sample_rate)
+chirp = lfm_chirp(150.0, 450.0, 0.04, sample_rate=sample_rate)
 waveform = chirp * np.hanning(chirp.size)
 series = H.synthesize_time_series(source_waveform=waveform,
                                   sample_rate=sample_rate, t_start=0.5)
@@ -168,13 +177,16 @@ series = H.synthesize_time_series(source_waveform=waveform,
 fig, (ax_src, ax_rx) = plt.subplots(
     1, 2, figsize=(11.0, 4.2), gridspec_kw={'width_ratios': [1.0, 2.0]})
 uacpy.plot.plot_waveform(
-    waveform, sample_rate, ax_src, t_start=float(t_src[0]), time_unit='ms',
+    waveform, sample_rate, ax_src, time_unit='ms',
     lw=0.8, color='C1',
     title='source: 150→450 Hz LFM chirp,\n40 ms, Hann-shaded')
 series.isel(depth=0).plot(ax=ax_rx, stacked=True)
 ```
 
-![A 40 ms chirp and the nine received traces it gives between 1 and 3 km](figures/results_time_synthesis.png)
+```{image} figures/results_time_synthesis.png
+:alt: A 40 ms chirp and the nine received traces it gives between 1 and 3 km
+:width: 100%
+```
 
 ## Measure the level a signal reaches
 
@@ -215,7 +227,8 @@ print(passage.axes, passage.data.round(1))
 stencil of receivers about each display cell, built by
 {py:meth}`~uacpy.Receiver.with_gradient_stencil`, at the environment the model
 ran on. It returns a {py:class}`uacpy.VectorField`, whose
-{py:meth}`~uacpy.VectorField.intensity` is the power the wave carries.
+{py:meth}`~uacpy.VectorField.intensity` is the power the wave carries per
+unit area.
 
 ```python
 source = uacpy.Source(depths=25.0, frequencies=50.0)
@@ -235,7 +248,10 @@ vf.intensity().plot(ax=axes[1], env=env_run,
                     title='vf.intensity().plot() — the active intensity')
 ```
 
-![The particle velocity of a 50 Hz tone at phase 0, and its active intensity](figures/results_velocity_intensity.png)
+```{image} figures/results_velocity_intensity.png
+:alt: The particle velocity of a 50 Hz tone at phase 0, and its active intensity
+:width: 100%
+```
 
 ## Read a vector field
 
@@ -249,6 +265,7 @@ sensor = vf.at(depth=51.0, range=900.0).to_sensor_axes(bearing_deg=30.0)
 print(sensor.parts)                         # pressure and the x, y, z velocities
 ```
 
+<!-- figure-script: results.py -->
 ## Read rays and arrivals
 
 `RAYS` and `EIGENRAYS` return the ray paths, `ARRIVALS` the amplitude, delay and
@@ -269,6 +286,9 @@ trace = arr.synthesize_time_series(source_waveform=waveform,
                                    sample_rate=sample_rate)
 ```
 
+![The twelve eigenrays closest to the receiver at 3 km and 60 m](figures/results_eigenrays.png)
+
+<!-- figure-script: results.py -->
 ## Read modes and reflection coefficients
 
 Kraken's `MODES` run returns the modes: wavenumbers, shapes and speeds.
@@ -284,6 +304,8 @@ refl = Bounce().run(env, tone, point, run_mode=RunMode.REFLECTION)
 refl.plot(show_phase=True)
 ```
 
+![The magnitude and phase of the seabed's reflection coefficient against grazing angle](figures/results_reflection.png)
+
 [Covariance and replicas](../reference/results/index.md), from OASN, feed the
 matched-field processors of the [sonar guide](sonar.md); the
 {py:class}`uacpy.GreensFunction` is the wavenumber kernel a wavenumber engine
@@ -293,7 +315,9 @@ transforms.
 
 {py:meth}`~uacpy.Result.save` writes any result to one file and
 {py:func}`uacpy.load` reads it back as the same class; a `.nc` name writes
-NetCDF. `to_xarray` and `to_dataframe` hand a result to those libraries.
+NetCDF. `to_xarray` and `to_dataframe` hand a result to those libraries;
+[Saving, exporting and copying](../reference/saving.md) documents the
+methods many classes share.
 
 ```python
 path = tl.save('tl_200Hz.npz')

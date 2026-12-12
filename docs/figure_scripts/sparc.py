@@ -38,7 +38,8 @@ def rigid_floor_channel():
     return env, source
 
 def record_section():
-    """``output_mode='R'``: a horizontal array, drawn as a record section.
+    """``output_mode='horizontal'``: a horizontal array, drawn as a record
+    section.
 
     Traces are scaled by ``sqrt(r)`` to undo cylindrical spreading — the
     standard record-section gain, without which the near traces swamp the

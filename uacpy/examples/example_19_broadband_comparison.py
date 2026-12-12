@@ -27,7 +27,7 @@ Three things make the comparison fair:
 Two things in the figures are worth reading carefully. Bellhop's |H|, with its
 default hat beams, sits 0.3 dB from Scooter's on average although this 100 m
 guide is only D/λ = 3-10 wavelengths deep over 50-150 Hz; with
-beam_type='B' it sits 3.3 dB under, because a Gaussian beam's width is
+beam_type='gaussian' it sits 3.3 dB under, because a Gaussian beam's width is
 floored at πλ, a sizeable part of so shallow a duct (measured at the 13
 receiver depths, 5 km). The phase panel removes the bulk travel time with
 Field.remove_delay before plotting, because the raw phase of a 3.3 s delay is
@@ -122,7 +122,7 @@ sparc_receiver = uacpy.Receiver(depths=np.array([50.0]),
 rigid_floor_env = uacpy.Environment(
     name='Pekeris water, rigid floor (SPARC)', bathymetry=100, ssp=1500,
     bottom=uacpy.BoundaryProperties(acoustic_type='rigid'))
-sparc = uacpy.SPARC(carrier_frequency=100.0).run(
+sparc = uacpy.SPARC(fc=100.0).run(
     rigid_floor_env, uacpy.Source(depths=36, frequencies=[50.0, 200.0]),
     sparc_receiver, run_mode=uacpy.RunMode.TIME_SERIES, output_duration=4.0)
 print(f"  SPARC              p{sparc.data.shape}, dt={sparc.dt * 1e3:.3f} ms "
@@ -132,8 +132,8 @@ print(f"  SPARC              p{sparc.data.shape}, dt={sparc.dt * 1e3:.3f} ms "
 # real source waveform, which states the band (the Source lists none); the rays
 # are traced at the chirp's 100 Hz centre.
 fs, chirp_duration = 2000.0, 0.1
-_, chirp = lfm_chirp(50.0, 150.0, chirp_duration, sample_rate=fs)
-chirp_response = uacpy.Bellhop(backend='fortran', carrier_frequency=100.0).run(
+chirp = lfm_chirp(50.0, 150.0, chirp_duration, sample_rate=fs)
+chirp_response = uacpy.Bellhop(backend='fortran', fc=100.0).run(
     env, uacpy.Source(depths=36),
     uacpy.Receiver(depths=np.array([TARGET_DEPTH]),
                    ranges=np.array([TARGET_RANGE])),

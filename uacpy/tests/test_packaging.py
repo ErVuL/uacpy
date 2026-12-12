@@ -12,8 +12,8 @@ in the config itself is what fails here; the wheel tests build the artifact
 and read it.
 
 Beside it, the rest of the declarations the config carries: the
-version/licence/``py.typed`` declarations and the type contract ``py.typed``
-promises (type-clean subpackages, TypedDict readers, ``None`` defaults), the
+version and licence declarations and the type-clean gates (subpackages at
+zero checker errors, TypedDict readers, ``None`` defaults), the
 ``filterwarnings`` policy and the marker the conftest collection hook adds.
 The citation gates are in ``test_citations.py``, ``install.sh`` in
 ``test_install_script.py``, the dependency floors in ``test_dependencies.py``,
@@ -23,7 +23,6 @@ import ast
 import subprocess
 import tomllib
 import warnings
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -178,21 +177,6 @@ def test_the_config_setuptools_reads_matches_the_file():
     assert project["license-files"] == _LICENCE_FILES
 
 
-def test_the_py_typed_marker_ships():
-    """PEP 561: without the marker a downstream type checker ignores every
-    annotation in the package, however completely it is annotated.
-
-    Two declarations, neither of which is the artifact:
-    ``test_a_built_wheel_carries_the_py_typed_marker`` is what reads the zip.
-    """
-    import uacpy
-    assert (Path(uacpy.__file__).parent / "py.typed").is_file()
-    with (_REPO_ROOT / "pyproject.toml").open("rb") as fh:
-        cfg = tomllib.load(fh)
-    package_data = cfg["tool"]["setuptools"]["package-data"]
-    assert "py.typed" in package_data["uacpy"]
-
-
 # ── the artifact this config actually produces ──────────────────────────────
 
 # Trees that exist in a real checkout and must stay out of the wheel, mapped
@@ -290,23 +274,6 @@ def wheel_members(tmp_path_factory):
 def uacpy_version():
     import uacpy
     return uacpy.__version__
-
-
-def test_a_built_wheel_carries_the_py_typed_marker(wheel_members):
-    """``test_the_py_typed_marker_ships`` reads the declaration; this reads
-    the artifact, which is what a downstream checker sees.
-
-    The two are further apart than they look: emptying
-    ``[tool.setuptools.package-data]`` leaves ``uacpy/py.typed`` in the wheel
-    anyway, because a pyproject-configured setuptools defaults
-    ``include-package-data`` to true and sweeps the file in regardless.
-    Deleting the marker itself is what empties it out of the zip, and only
-    this gate sees that."""
-    names, _ = wheel_members
-    assert "uacpy/py.typed" in names, (
-        "the built wheel has no uacpy/py.typed, so a downstream type checker "
-        f"ignores every annotation in it; non-.py members: "
-        f"{[n for n in names if not n.endswith('.py')]}")
 
 
 def test_a_built_wheel_carries_every_licence_file(wheel_members):
@@ -450,15 +417,15 @@ def test_visible_deprecation_from_a_dependency_stays_non_fatal():
     assert _emit(np.exceptions.VisibleDeprecationWarning, 'scipy.signal') == []
 
 
-# ── the py.typed promise, held where it is already kept ─────────────────────
+# ── annotations a checker can believe, held where they already are ──────────
 
 #: Subpackages held at zero type-checker errors — the ratchet: bring a
 #: subpackage to zero, add it here, and it can never regress. The heavy
 #: numeric packages (models, core, io, acoustic_signal, data) are
 #: deliberately ungated: a frozen count over them is a number nobody reads
 #: and a rubber stamp on every bump, and their errors are mostly
-#: numpy-union inference friction rather than wrong annotations. What the
-#: contract actually promises is measured by the gates on the public
+#: numpy-union inference friction rather than wrong annotations. What a
+#: caller's checker meets first is measured by the gates on the public
 #: surface — the lazy-import static mirror (test_lazy_imports.py) and the
 #: carrier field annotations (test_source_receiver.py) — not by a total.
 _TYPE_CLEAN_SUBPACKAGES = (
@@ -473,9 +440,8 @@ _TYPE_CLEAN_SUBPACKAGES = (
 @pytest.mark.parametrize("subpackage", _TYPE_CLEAN_SUBPACKAGES)
 def test_a_type_clean_subpackage_stays_at_zero_checker_errors(subpackage,
                                                               tmp_path):
-    """``py.typed`` tells a downstream checker to believe these annotations,
-    and nothing in the suite or in ``ci.yml`` ran one — so the promise had
-    never been measured from inside the project.
+    """An annotation nothing checks drifts from the code; this runs a
+    checker over the subpackages that are clean, so they stay clean.
 
     ``--follow-imports=silent`` keeps the scope to this subpackage: its
     imports are analysed for types but their own errors are not reported,

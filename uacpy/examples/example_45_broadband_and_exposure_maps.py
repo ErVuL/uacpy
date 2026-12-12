@@ -84,7 +84,7 @@ fig.savefig(OUT / 'example_45b_coherent_against_incoherent.png', dpi=200,
 plt.close(fig)
 
 # A 20 ms burst at SOURCE_LEVEL: its own loss, its SEL and its peak SPL
-_, pulse = tone_burst(TONE, 20, sample_rate=RATE)
+pulse = tone_burst(TONE, 20, sample_rate=RATE)
 unit = pulse / np.sqrt(np.mean(pulse ** 2))
 waveform = unit * 1e-6 * 10 ** (SOURCE_LEVEL / 20.0)    # rms pressure at 1 m (Pa)
 exposure = H.sound_exposure_level(source_waveform=waveform, sample_rate=RATE)
@@ -109,7 +109,7 @@ fig.savefig(OUT / 'example_45c_exposure_and_peak.png', dpi=200,
 plt.close(fig)
 
 # A chirp at one receiver, on a frequency grid sized from the arrivals
-_, chirp = lfm_chirp(TONE - 100.0, TONE + 100.0, 0.020, sample_rate=RATE)
+chirp = lfm_chirp(TONE - 100.0, TONE + 100.0, 0.020, sample_rate=RATE)
 look = uacpy.Receiver(depths=[LOOK_DEPTH], ranges=[LOOK_RANGE])
 paths = model.run(env, uacpy.Source(depths=SOURCE_DEPTH, frequencies=TONE),
                   look, run_mode=uacpy.RunMode.ARRIVALS)

@@ -888,7 +888,7 @@ def plot_waveform(signal, sample_rate, ax=None, *, value='real',
     Parameters
     ----------
     signal : array_like
-        The real 1-D waveform, not a ``(time, signal)`` pair.
+        The real 1-D waveform.
     sample_rate : float
         Sample rate (Hz), positive and finite.
     ax : matplotlib.axes.Axes, optional
@@ -925,8 +925,8 @@ def plot_waveform(signal, sample_rate, ax=None, *, value='real',
     Raises
     ------
     ConfigurationError
-        Without a code: a ``(time, signal)`` pair, an empty, complex or
-        non-1-D signal, a ``sample_rate`` not positive and finite, an
+        Without a code: an empty, complex or non-1-D signal, a
+        ``sample_rate`` not positive and finite, an
         unknown ``value`` or ``time_unit``, a non-finite ``t_start``,
         ``dynamic_range_dB`` not positive or ``reference`` not ``'peak'``,
         None or a positive amplitude, either of them without
@@ -952,13 +952,6 @@ def plot_waveform(signal, sample_rate, ax=None, *, value='real',
     >>> plt.close(fig)
     """
     who = "plot_waveform"
-    if isinstance(signal, tuple) or (
-            np.ndim(signal) == 2 and np.shape(signal)[0] == 2):
-        raise ConfigurationError(
-            f"{who}: signal must be the 1-D waveform, not a (time, signal) "
-            f"pair — the generators return the pair, so pass "
-            f"tone_burst(...)[1]. Reading the pair would draw the time "
-            f"vector as the waveform.")
     raw = np.asarray(signal)
     if np.iscomplexobj(raw):
         # Cast to float would drop the imaginary part behind a bare numpy
@@ -972,10 +965,8 @@ def plot_waveform(signal, sample_rate, ax=None, *, value='real',
             f"np.abs(signal) for the envelope of an analytic signal.")
     x = np.asarray(raw, dtype=float)
     if x.ndim > 1:
-        # The pair guard above catches (2, n) and (n, 2); any other 2-D or
-        # higher shape is refused here too, since flattening it would draw
-        # one long "waveform" — a (3, 100) array as 300 samples, the failure
-        # the pair guard exists to prevent, one shape over.
+        # Flattening a 2-D or higher array would draw one long "waveform":
+        # a (3, 100) array as 300 samples.
         raise ConfigurationError(
             f"{who}: signal must be 1-D; got shape {x.shape}. Flattening it "
             f"would draw {x.size} samples end to end as one waveform. Pick "
@@ -2313,7 +2304,7 @@ def plot_matched_field(field, ax=None, *, dynamic_range_dB=None,
                        show_legend=True, env=None, **mpl_kw):
     """Draw a matched-field ambiguity surface over its candidate grid, in dB re its peak.
 
-    The Field of :func:`uacpy.sonar.bartlett`, :func:`uacpy.sonar.mvdr`,
+    The Field of :func:`uacpy.sonar.mfp_bartlett`, :func:`uacpy.sonar.mfp_mvdr`,
     ``Covariance.bartlett`` or :func:`~uacpy.core.results.ambiguity_field`: depth
     against its horizontal axis (``'range'`` or OASN's ``'x'``); any other axis
     holds one value. A NaN candidate is the bad colour, ``-inf`` the floor.
@@ -2362,7 +2353,7 @@ def plot_matched_field(field, ax=None, *, dynamic_range_dB=None,
 
     See Also
     --------
-    uacpy.sonar.bartlett : A surface to draw.
+    uacpy.sonar.mfp_bartlett : A surface to draw.
     uacpy.plot.plot_replicas : The replicas behind it, on the same axes.
 
     Examples
@@ -2392,9 +2383,9 @@ def plot_matched_field(field, ax=None, *, dynamic_range_dB=None,
             "vmin=/vmax=, or draw with plot_field for a free window.")
     if getattr(field, 'kind', None) != 'ambiguity':
         raise ConfigurationError(
-            f"plot_matched_field: expected an ambiguity Field (sonar.bartlett "
-            f"/ sonar.mvdr, Covariance.bartlett / .mvdr, or ambiguity_field); "
-            f"got {type(field).__name__} of kind "
+            f"plot_matched_field: expected an ambiguity Field "
+            f"(sonar.mfp_bartlett / sonar.mfp_mvdr, Covariance.bartlett / "
+            f".mvdr, or ambiguity_field); got {type(field).__name__} of kind "
             f"{getattr(field, 'kind', None)!r}.")
     axes = [name for name in field.coords if field.coords[name].size > 1]
     horizontal = [name for name in axes if name in ('range', 'x')]

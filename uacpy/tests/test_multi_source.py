@@ -277,10 +277,11 @@ def test_a_weight_on_a_db_only_field_is_refused_as_superpose_refuses_it():
     dB-only stack, and names the hand formula for a magnitude weight."""
     model = _kraken()
     with pytest.raises(ConfigurationError,
-                       match=r'dB.*phase.*20\*log10'):
+                       match=r'dB.*phase.*20\*log10') as excinfo:
         model.run(_env(), uacpy.Source(depths=50.0, frequencies=F0,
                                        weights=2.0), _receiver(),
                   run_mode=RunMode.INCOHERENT_TL)
+    assert excinfo.value.code == 'weights.no_phase'
     # The unit weight is no weight: the same run answers as before.
     plain = model.run(_env(), uacpy.Source(depths=50.0, frequencies=F0),
                       _receiver(), run_mode=RunMode.INCOHERENT_TL)
@@ -313,15 +314,15 @@ def test_a_one_depth_weight_on_a_db_mode_is_refused_before_the_engine_runs(
 
 
 @pytest.mark.requires_binary  # constructs RAM and Kraken
-@pytest.mark.parametrize('engine, mode, depths, weights, match', [
-    ('RAM', RunMode.TIME_SERIES, [30.0], [1j], 'real time-domain traces'),
+@pytest.mark.parametrize('engine, mode, depths, weights, code', [
+    ('RAM', RunMode.TIME_SERIES, [30.0], [1j], 'weights.complex_on_real'),
     ('RAM', RunMode.TIME_SERIES, [30.0, 50.0], [1.0, 1j],
-     'real time-domain traces'),
+     'weights.complex_on_real'),
     ('Kraken', RunMode.INCOHERENT_TL, [30.0, 50.0], [1.0, 1j],
-     'a weight cannot scale it'),
+     'weights.no_phase'),
 ])
 def test_a_weight_the_declared_output_cannot_take_is_refused_before_a_launch(
-        monkeypatch, engine, mode, depths, weights, match):
+        monkeypatch, engine, mode, depths, weights, code):
     """``validate_inputs`` raises what ``run`` would raise before launching
     (``PropagationModel.validate_inputs``): a complex weight on a real
     trace, or on a dB field, is known from the declared output in stage 3,
@@ -339,9 +340,10 @@ def test_a_weight_the_declared_output_cannot_take_is_refused_before_a_launch(
     band = None if mode == RunMode.TIME_SERIES else F0
     source = uacpy.Source(depths=depths, frequencies=band, weights=weights)
     for call in ('validate_inputs', 'run_settings', 'run'):
-        with pytest.raises(ConfigurationError, match=match):
+        with pytest.raises(ConfigurationError) as excinfo:
             getattr(cls(verbose=False), call)(
                 _env(), source, _receiver(), run_mode=mode, **kw)
+        assert excinfo.value.code == code
     assert launched == []
     if mode == RunMode.TIME_SERIES:
         cls(verbose=False).validate_inputs(
@@ -507,7 +509,7 @@ def test_an_internal_spawn_never_sees_the_callers_weights():
     source: the weight belongs to the run the user called. Otherwise the
     spawn warns — or refuses — about weights in a mode the user never
     asked for, naming a model they never built."""
-    env, receiver = _env(), _receiver()
+    receiver = _receiver()
     weighted = uacpy.Source(depths=[30.0, 70.0], frequencies=F0,
                             weights=[1.0, -1.0])
     layered = _layered_env()
@@ -529,8 +531,9 @@ def test_a_complex_weight_needs_a_phase_reference_not_just_complex_data():
         model='Test', frequencies=F0, source_depths=[10.0],
         phase_reference=None,
     )
-    with pytest.raises(ConfigurationError, match='phase reference'):
+    with pytest.raises(ConfigurationError) as excinfo:
         _check_field_weightable(artefact, np.array([1j]), where='probe')
+    assert excinfo.value.code == 'weights.no_phase_reference'
     _check_field_weightable(artefact, np.array([2.0]), where='probe')
     referenced = _complex_slab(10.0, 1.0 + 1.0j)
     _check_field_weightable(referenced, np.array([1j]), where='probe')
@@ -677,8 +680,9 @@ def test_a_time_series_field_superposes_to_the_summed_traces():
                                rtol=1e-12)
     np.testing.assert_allclose(stack.superpose().data[0, 0], a - b,
                                rtol=1e-12)
-    with pytest.raises(ConfigurationError, match='real time-domain traces'):
+    with pytest.raises(ConfigurationError) as excinfo:
         stack.superpose([1.0, 1j])
+    assert excinfo.value.code == 'weights.complex_on_real'
     # A snapshot of the traces (time pinned) is the same real sum, one
     # sample of it.
     snapshot = stack.at(time=0.010)
@@ -686,8 +690,9 @@ def test_a_time_series_field_superposes_to_the_summed_traces():
     np.testing.assert_allclose(
         np.ravel(snapshot.superpose([2.0, 0.5]).data),
         2.0 * a[10] + 0.5 * b[10], rtol=1e-12)
-    with pytest.raises(ConfigurationError, match='real time-domain traces'):
+    with pytest.raises(ConfigurationError) as excinfo:
         snapshot.superpose([1.0, 1j])
+    assert excinfo.value.code == 'weights.complex_on_real'
 
 
 @pytest.mark.requires_binary
@@ -921,9 +926,9 @@ def test_the_coherent_refusal_of_a_db_field_names_the_intensity_sum():
         levels.superpose()
     assert levels.superpose(coherent=False).unit == 'dB'
     one = _complex_slab(10.0, 1.0).to_dB()
-    with pytest.raises(ConfigurationError,
-                       match=r'run: the field is real .* not complex') as err:
+    with pytest.raises(ConfigurationError) as err:
         _weighted_sum(one, [one.data], [2.0], where='run')
+    assert err.value.code == 'weights.no_phase'
     assert 'coherent=False' not in str(err.value)
 
 

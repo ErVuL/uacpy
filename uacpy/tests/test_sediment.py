@@ -1169,8 +1169,8 @@ class TestTheScatteringModelReadsTheSedimentRelations:
                        - hamilton_attenuation(join - 1e-9)) > 1e-4
 
 
-#: Ainslie, *Principles of Sonar Performance Modelling* (2010) Table 4.17,
-#: p. 176 -- "Default HF geo-acoustic parameters (10-100 kHz)", the APL-UW set:
+#: Ainslie, *Principles of Sonar Performance Modelling* (2010) Table 4.17
+#: -- "Default HF geo-acoustic parameters (10-100 kHz)", the APL-UW set:
 #: M_z, c_HF/c_w, rho_HF/rho_w, alpha_HF (dB/lambda).
 _AINSLIE_HF_TABLE = [
     (-1.0, 1.3370, 2.492, 0.91), (-0.5, 1.3067, 2.401, 0.89),
@@ -1185,7 +1185,7 @@ _AINSLIE_HF_TABLE = [
     (8.0, 0.9824, 1.146, 0.09), (8.5, 0.9812, 1.145, 0.08),
     (9.0, 0.9800, 1.145, 0.08),
 ]
-#: His Table 4.18, p. 178 -- "Default MF geo-acoustic parameters (1-10 kHz)",
+#: His Table 4.18 -- "Default MF geo-acoustic parameters (1-10 kHz)",
 #: the bulk set, which is Bachman (1985): a DIFFERENT fit to the same kind of
 #: data, published three years after the regressions ``'hamilton'`` evaluates.
 _AINSLIE_MF_TABLE = [

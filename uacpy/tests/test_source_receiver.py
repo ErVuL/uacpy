@@ -239,8 +239,7 @@ class TestBeamPatternAnglesCarryTheSbpResolution:
 # roles, and the wider of the two used to win: ``s.depths`` was declared
 # ``float | list[float] | ndarray``, so ``len(s.depths)``, ``s.depths.shape``
 # and ``for d in r.depths`` were reported as errors in downstream code that
-# runs correctly — on a package that ships ``py.typed`` and therefore has its
-# annotations believed. The field now declares what the attribute holds, and an
+# runs correctly. The field now declares what the attribute holds, and an
 # ``if TYPE_CHECKING:`` ``__init__`` carries the input union.
 #
 # (class, field, attribute type, constructor annotation, constructor kwargs)

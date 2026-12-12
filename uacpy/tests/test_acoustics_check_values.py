@@ -570,8 +570,7 @@ class TestBubbleSurfaceLossValidatesItsInputs:
 
 
 class TestArrayCapableHelpersAnnotateArrayReturns:
-    """``uacpy`` ships ``py.typed`` (``pyproject.toml``), so every annotation
-    in the package is what a downstream type checker sees. A helper annotated
+    """An annotation is what a caller's type checker reads. A helper annotated
     ``-> float`` that hands back an ``ndarray`` for array input makes the
     checker reject the array call — including the package's own, at
     ``SoundSpeedProfile.from_temperature_salinity``, which calls ``sound_speed_mackenzie`` on three

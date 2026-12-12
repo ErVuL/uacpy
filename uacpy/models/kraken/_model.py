@@ -31,6 +31,7 @@ from uacpy.core.exceptions import (
     NumericsWarning, ValidityWarning,
 )
 from uacpy.io._parsers import parse_mode_blocks
+from uacpy.io import oalib_writer
 from uacpy.io.oalib_writer import (
     at_deck_frequency,
     reject_unsupported_ssp_interp,
@@ -159,7 +160,7 @@ _EMPTY_TABLE = "an empty mode table in its .prt"
 _INVERSE_ITERATION_NOTE = (
     'Inverse iteration failed to converge',
     ' [the binary zeroes this mode\'s shape and keeps its root, so the mode '
-    'adds nothing to the field; docs/reference/models/kraken.md §Gotchas]')
+    'adds nothing to the field]')
 
 
 def _no_level(data) -> bool:
@@ -295,7 +296,9 @@ class Kraken(PropagationModel):
         ``knob.not_positive``, ``knob.negative``, ``knob.not_a_whole_count``,
         ``knob.not_boolean``, ``c_low.not_below_c_high``; ``mode_depths``:
         ``value.negative``, ``value.not_finite``, ``axis.not_increasing``;
-        at run, ``reflection_file.not_irc``. Without a code: an unknown
+        at run, ``reflection_file.not_irc``, and ``choice.unknown``: an
+        unknown ``interp_ssp``, and ``interp_ssp='analytic'``, the Munk
+        curve hard-coded in ``misc/munk.f90``. Without a code: an unknown
         ``backend`` or ``mode_coupling``, ``leaky_modes`` beside ``c_high``, a
         negative ``rmax``, decreasing ``range_offsets``; at run,
         ``backend='kraken'`` beside ``leaky_modes`` or a reflection table, and
@@ -336,6 +339,11 @@ class Kraken(PropagationModel):
     Scooter : Wavenumber integration, with no mode search.
     RAM : Parabolic equation, for range-dependent tracks.
     uacpy.Modes : The ``MODES`` result.
+
+    Notes
+    -----
+    Adiabatic modes are reciprocal only on a range-independent channel: along a
+    track the sum weights the receiver's local wavenumber.
 
     Examples
     --------
@@ -655,7 +663,7 @@ class Kraken(PropagationModel):
             if mode_depths is not None else None
         )
         self.backend = backend
-        # Run modes, capability flags and collapse defaults come from the
+        # Run modes and capability flags come from the
         # class-level ``spec`` (applied by PropagationModel.__init__).
         self.mode_coupling = mode_coupling
         self.mode_points_per_meter = mode_points_per_meter
@@ -734,6 +742,9 @@ class Kraken(PropagationModel):
             ``backend='kraken'`` beside ``leaky_modes`` or a reflection table.
         """
         reject_precalc_surface(env, model_name=self.model_name)
+        # kraken.exe adds the loss of the acoustic media only to a mode
+        # (``Kraken/kraken.f90:728``, the volume loop of ``Normalize``), so
+        # over shear it drops the elastic media's loss.
         complex_modes = (
             env.bottom.is_elastic
             or env.surface.is_elastic
@@ -926,7 +937,9 @@ class Kraken(PropagationModel):
           carries;
         - coupled modes with incoherent addition on a multi-profile deck;
         - a backend the environment rules out (:meth:`select_backend`) and a
-          'precalc' seabed ``.irc`` in the wrong layout.
+          'precalc' seabed ``.irc`` in the wrong layout;
+        - an attenuation past the Acoustics-Toolbox ceiling, the deck
+          writers' own refusal.
         """
         reject_unsupported_ssp_interp('Kraken', self.interp_ssp)
         reject_biological_edges_under_neighbour_interp(
@@ -954,6 +967,7 @@ class Kraken(PropagationModel):
         # binary with a bare Fortran backtrace, so the header is checked
         # ahead of any launch.
         reject_malformed_irc_bottom(self.model_name, env)
+        oalib_writer._refuse_attenuation_past_at_ceiling(env, self.model_name)
 
     def _resolve_engine_settings(self, env, source, receiver, settings, *,
                                  given_env, request=None) -> KrakenSettings:

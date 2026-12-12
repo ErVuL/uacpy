@@ -1438,7 +1438,7 @@ def assemble_broadband_field(result, env, source, receiver,
     (:func:`_domain.mask_absorbing_layer`), and tag with the sweep and the
     grid marched.
     """
-    dr, dz, zmax = grid.dr, grid.dz, grid.zmax
+    dr = grid.dr
     # mpiramS stores psif = ψ·exp(+i(k0 r + π/4)) / (4π): its exp(+i k0 r)
     # carrier is the outgoing wave of the physics exp(-iωt) convention,
     # the sign opposite to the exp(+iωt) (engineering) convention every

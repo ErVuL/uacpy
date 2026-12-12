@@ -56,6 +56,7 @@ class TestTheBudgetWeighsAgainstTheFreeMemory:
         with pytest.raises(ConfigurationError,
                            match='more than the 8.0 GiB') as exc:
             _weigh(monkeypatch, self.FREE, self.FREE + 1)
+        assert exc.value.code == 'memory.exceeds_free'
         assert 'The table is big.' in str(exc.value)
         assert exc.value.remediation == 'Shrink it.'
 

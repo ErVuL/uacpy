@@ -267,8 +267,8 @@ def warn_if_attenuation_extrapolates(env, frequencies, fc: float, *,
     and the depth bend of a ratio are all seen; Thorp measures zero.
 
     ``fc`` is the carrier the single trace was run at, as the settings
-    record it (:func:`~uacpy.models.bellhop._plan.carrier_frequency`: the
-    one source frequency; on a band, ``Bellhop(carrier_frequency=…)`` when
+    record it (:func:`~uacpy.models.bellhop._plan.resolve_fc`: the
+    one source frequency; on a band, ``Bellhop(fc=…)`` when
     set, else the centre of the Source's frequencies), and is passed
     in rather than re-derived from ``frequencies``, so the check names the
     frequency the rays were traced at.
