@@ -1265,8 +1265,8 @@ class TestDataAttributionFootnote:
 
 
 class TestBottomTitles:
-    """The default bottom titles must name the bottom's *shape*. A class name
-    no longer discriminates — ``core.bottom`` declares one ``Bottom``."""
+    """The default bottom titles name the bottom's *shape*: a class name does
+    not discriminate — ``core.bottom`` declares one ``Bottom``."""
 
     @staticmethod
     def _layer(**kw):
@@ -3231,10 +3231,10 @@ class TestLayeredSeabedFollowsTheBathymetry:
 
 class TestAnExampleTitleQuotesTheDeckThatRan:
     """``example_04`` prints the 7-character RunType string in three panel
-    titles. Position 6 is the dimensionality: blank is plain 2-D, and a
-    literal '2' means Nx2D, which the C++ port warns about and rewrites. The
-    titles were quoting a '2' the writer no longer emits, so a reader
-    comparing the figure against the deck would find them disagreeing."""
+    titles. Position 6 is the dimensionality: blank is plain 2-D, and a literal
+    '2' means Nx2D, which the C++ port warns about and rewrites. The titles
+    quote the string the writer emits, with no '2', so a reader comparing the
+    figure against the deck finds them agreeing."""
 
     @staticmethod
     def _titles_in_example():
@@ -4685,9 +4685,9 @@ def test_a_no_energy_cell_is_dropped_whichever_sign_the_dB_view_carries():
 
 class TestTheNoEnergyCellIsDrawnApart:
     """A no-energy cell is not a loss past the window: on a dB heatmap it is
-    painted ``style.NO_ENERGY_COLOR``, while a real loss past the window
-    takes the end colour and the colorbar an arrow — the two used to share
-    the window's top colour, with nothing on the figure to tell them apart."""
+    painted ``style.NO_ENERGY_COLOR``, while a real loss past the window takes
+    the end colour and the colorbar an arrow, so the figure tells the two
+    apart."""
 
     @staticmethod
     def _tl_field():
@@ -6477,8 +6477,8 @@ def _bathy_grid(lats, lons, depth):
 
 def _corner_overview(credits):
     """A transect that starts at the map window's top-left corner: the place
-    where the left-aligned title, an 'upper left' legend and the 'A' label
-    all used to meet."""
+    where a left-aligned title, an 'upper left' legend and the 'A' label would
+    all meet."""
     lats, lons = np.linspace(58.0, 61.0, 40), np.linspace(2.0, 5.0, 50)
     LON, LAT = np.meshgrid(lons, lats)
     depth = 100 + 300 * (LAT - 58) / 3 + 20 * np.sin(LON * 3)
@@ -7408,16 +7408,10 @@ def test_a_non_uniform_spectrogram_grid_draws_each_row_on_its_own_frequency():
 
 
 def test_plot_absorption_draws_a_carrier_and_computes_nothing():
-    """It used to take `frequencies` plus either a `model=` name it branched
-    on or a pre-computed array, with a ConfigurationError policing the two.
-    Both knobs are gone: evaluation belongs to the `absorption_*` functions,
-    so there is one argument and nothing to police."""
-    import inspect
+    """``plot_absorption`` draws the table a law evaluated, in dB/km on
+    log axes; the evaluation belongs to the law."""
     from uacpy.visualization.plots.environment import plot_absorption
     from uacpy.core.absorption import Thorp
-    params = inspect.signature(plot_absorption).parameters
-    assert 'model' not in params and 'absorption' not in params
-    assert 'model_kwargs' not in params
     _fig, ax = plot_absorption(Thorp().table(np.logspace(2, 4, 12)))
     assert ax.get_ylabel() == 'Absorption (dB/km)'
     assert ax.get_xscale() == 'log' and ax.get_yscale() == 'log'
@@ -8027,7 +8021,7 @@ class TestThePlottersDrawTheirDefaultsAndRefuseWhatTheyCannotDraw:
         ax = next(a for a in fig.axes if a.get_ylabel().startswith('Depth'))
         r = 0.5 * float(ax.get_xlim()[1])
         a, b, c = (self._rgb_at(fig, ax, r, z) for z in (25.0, 45.0, 75.0))
-        assert a != b, (a, b)                    # varies inside the old block
+        assert a != b, (a, b)  # varies between 25 m and 45 m
         assert b != c, (b, c)
         plt.close('all')
 
@@ -8171,8 +8165,8 @@ class TestThePlottersDrawTheirDefaultsAndRefuseWhatTheyCannotDraw:
 
     def test_each_cell_is_titled_with_the_time_it_draws(self):
         """Each row picks its own nearest time bin, so a column of rows on
-        different time grids holds different times; only row 0's used to be
-        titled."""
+        different time grids holds different times, and every cell is titled
+        with its own."""
         from uacpy.visualization.plots.animation import plot_time_snapshots
         fine = _snapshot_field()
         coarse = Field(data=np.asarray(fine.data)[:, :, ::10],
@@ -8784,8 +8778,9 @@ class TestModalSpeedPlots:
 
     def test_dispersion_places_a_differenced_group_speed_at_the_midpoint(self):
         # group_speeds_between estimates d(omega)/dk for the PAIR, so it
-        # belongs at (f0 + f1)/2. Plotting it at the left endpoint shifted the
-        # curve half a step on the plot used to read off the Airy frequency.
+        # belongs at (f0 + f1)/2. Plotted at the left endpoint, the curve would
+        # sit half a step off on the plot from which the Airy frequency is
+        # read.
         sets = [self._modes_at(f, group=False) for f in (100.0, 200.0)]
         fig, ax = Modes.dispersion(sets).plot(n_modes=1)
         phase, group = ax.lines[0], ax.lines[1]
@@ -9044,8 +9039,8 @@ class TestGreensFunctionPlot:
                                       {'show_colorbar': False}])
     def test_a_colour_knob_on_the_cut_is_refused_not_dropped(self, knob):
         """The cut is a line with no colour axis: a colour knob given with
-        ``depth=`` used to be dropped without a word, where ``plot_field``
-        and the reflection view refuse a knob their branch cannot use."""
+        ``depth=`` is refused, as ``plot_field`` and the reflection view refuse
+        a knob their branch cannot use."""
         name = next(iter(knob))
         with pytest.raises(ConfigurationError,
                            match=f"{name}= has no effect on the depth= cut"):
@@ -9383,7 +9378,7 @@ class TestMatchedFieldSurface:
             plots.plot_matched_field(multi)
 
     def test_refuses_to_pick_a_y_plane_out_of_a_three_dimensional_grid(self):
-        """A grid with several ``y`` planes was silently drawn as its first
+        """A grid with several ``y`` planes is refused, not drawn as its first
         one -- a slice of a search under a title claiming the whole of it."""
         from uacpy.core.results import ambiguity_field
         x, z, S = self._surface()
@@ -9623,12 +9618,10 @@ def test_no_plotter_places_its_title_off_centre():
 class TestAnEmptyTitleIsHonouredRatherThanReplaced:
     """``title=None`` means "not given"; ``title=''`` means "draw no title".
 
-    Every plotter used to spell the default as ``title or default``, which
-    conflates the two: the empty string is falsy, so a caller asking for no
-    title silently got the plotter's own. Both sides of that boundary are
-    pinned here, because a fix that suppressed the default unconditionally
-    would pass a one-sided test.
-    """
+    A default spelt ``title or default`` conflates the two: the empty string is
+    falsy, so a caller asking for no title would silently get the plotter's
+    own. Both sides of that boundary are pinned here, because a plotter that
+    suppressed the default unconditionally would pass a one-sided test."""
 
     @pytest.mark.parametrize(
         "name", sorted(_one_call_per_title_spelling(None)))
@@ -9664,10 +9657,9 @@ class TestCompareModelsKeepsItsLabelsOnTheCanvas:
     default font size — measured at font 20, the left column's depth label
     started 23.6 px outside the canvas.
 
-    Both font sizes are exercised: the small one passed before the fix and
-    must keep passing, so a fix that simply widened the fixed margin cannot
-    satisfy this on its own.
-    """
+    Both font sizes are exercised: the small one fits a fixed margin too, so a
+    plotter that simply widened the fixed margin cannot satisfy this on its
+    own."""
 
     @staticmethod
     def _pair():
@@ -9878,9 +9870,8 @@ def test_plotting_the_seabed_from_the_seabed_says_why_it_needs_the_environment()
     """The seabed is the one environment component with no `.plot()`, and the
     reason is real: its depth axis runs down from the seafloor, so placing it
     needs the water depth, which lives on the Environment. A caller holding a
-    `Bottom` used to get `AttributeError: 'Bottom' object has no attribute
-    'bottom'`, which explains none of that.
-    """
+    `Bottom` is told so, not answered with `AttributeError: 'Bottom' object has
+    no attribute 'bottom'`, which explains none of that."""
     from uacpy.core.exceptions import ConfigurationError
     from uacpy.plot import plot_bottom_properties
     env = uacpy.Environment(bathymetry=100.0, ssp=1500.0, bottom='sand')

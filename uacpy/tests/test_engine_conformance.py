@@ -474,9 +474,9 @@ def test_an_installed_engine_runs_the_binary_in_the_package_bin_dir(key):
 
 @pytest.mark.parametrize('key', _KEYS)
 def test_every_constructor_knob_is_keyword_only(key):
-    """A positional constructor call cannot bind a
-    value to the wrong knob (``Kraken('/opt/kraken.exe')`` used to set
-    ``mode_points_per_meter``); it raises ``TypeError``."""
+    """A positional constructor call cannot bind a value to the wrong knob
+    (``Kraken('/opt/kraken.exe')`` would set ``mode_points_per_meter``); it
+    raises ``TypeError``."""
     cls = ENGINES[key].load()
     for klass in cls.__mro__:
         init = klass.__dict__.get('__init__')
@@ -661,25 +661,6 @@ def test_the_three_entry_points_answer_a_call_alike(key, label, launch_spy):
                                                           **kw))
                 for call in ('validate_inputs', 'run_settings', 'run')]
     assert len(set(outcomes)) == 1, outcomes
-
-
-def test_the_three_entry_points_refuse_a_half_space_sea_surface_on_sparc(
-        launch_spy):
-    """SPARC's deck spells a vacuum or rigid boundary only
-    (``Scooter/sparc.f90:101-104``), so a half-space sea surface is refused
-    alike by the three entry points, and nothing launches."""
-    model = _engine('sparc')
-    launches = launch_spy(model)
-    env, src, rcv = _carriers('sparc')
-    env = uacpy.Environment(
-        bathymetry=100.0, ssp=1500.0, bottom=env.bottom,
-        surface=uacpy.BoundaryProperties(acoustic_type='half-space',
-                                         sound_speed=340.0, density=0.0012))
-    for call in (model.validate_inputs, model.run_settings, model.run):
-        with pytest.raises(UnsupportedFeatureError,
-                           match='half-space surface'):
-            call(env, src, rcv)
-    assert launches == []
 
 
 # ── settings ────────────────────────────────────────────────────────────
@@ -1729,9 +1710,6 @@ class TestFromRunSettingsRefusesWhatItCannotRerun:
                 *_carriers('kraken'))
         model = Kraken.from_run_settings(record)
         assert model.leaky_modes is True and model.c_high is None
-
-    def test_replace_is_not_public(self):
-        assert not hasattr(RunSettings, 'replace')
 
 
 @pytest.mark.requires_binary

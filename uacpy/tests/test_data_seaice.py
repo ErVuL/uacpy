@@ -169,11 +169,11 @@ def test_fetch_sea_ice_surface_transect(synthetic_model):
 
 
 def test_auto_transect_places_ice_edge_at_observed_boundary(monkeypatch):
-    """Regression: the 'auto' collapse must keep the probe samples bracketing
-    each zone change. The former midpoint collapse anchored a two-run
-    (ice → open water) transect at its endpoints only, and the nearest-node
-    ``Surface`` then rebuilt the edge at mid-transect — 600+ km off the
-    NSIDC March edge on an (85°N, 0°E) → (60°N, 0°E) transect."""
+    """The 'auto' collapse keeps the probe samples bracketing each zone change.
+    A midpoint collapse would anchor a two-run (ice → open water) transect at
+    its endpoints only, and the nearest-node ``Surface`` would then rebuild the
+    edge at mid-transect — 600+ km off the NSIDC March edge on an (85°N, 0°E) →
+    (60°N, 0°E) transect."""
     length = 1_000_000.0
     edge_m = 300_000.0                    # ice for r < edge_m, open water beyond
     probe_n = 200

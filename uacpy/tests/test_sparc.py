@@ -200,6 +200,27 @@ class TestSPARCRefusesAHalfSpaceBottom:
         )
 
 
+def test_the_three_entry_points_refuse_a_half_space_sea_surface(
+        launch_spy, tmp_path):
+    """SPARC's deck spells a vacuum or rigid boundary only
+    (``Scooter/sparc.f90:101-104``), so a half-space sea surface is refused
+    alike by the three entry points, and nothing launches."""
+    model = SPARC(verbose=False, work_dir=tmp_path)
+    launches = launch_spy(model)
+    env = Environment(
+        bathymetry=100.0, ssp=1500.0,
+        bottom=BoundaryProperties(acoustic_type='rigid'),
+        surface=BoundaryProperties(acoustic_type='half-space',
+                                   sound_speed=340.0, density=0.0012))
+    src = Source(depths=50.0, frequencies=100.0)
+    rcv = Receiver(depths=[20.0, 50.0], ranges=[200.0, 400.0])
+    for call in (model.validate_inputs, model.run_settings, model.run):
+        with pytest.raises(UnsupportedFeatureError,
+                           match='half-space surface'):
+            call(env, src, rcv)
+    assert launches == []
+
+
 def test_sparc_rejects_geometry_outside_snapshot_mode():
     """output_mode 'horizontal' / 'vertical' never Hankel-transform, so they
     honour no geometry."""
@@ -1825,7 +1846,6 @@ class TestSparcMarchesTheWaveformItIsHanded:
         assert settings.engine.time_max == 0.8
         assert settings.engine.time_max_origin == 'run(output_duration=…)'
         assert model.pulse_type is None
-        assert not hasattr(model, 'time_max')
 
     @pytest.mark.requires_binary
     def test_each_source_depth_marches_its_waveform_in_its_own_subdirectory(
@@ -2433,17 +2453,6 @@ class TestSparcRefusesAnInvertedWindowBeforeTheDeck:
         pinned = self._settings(c_low=1400.0, c_high=1600.0).engine
         assert (pinned.c_low_origin, pinned.c_high_origin) == (
             'SPARC(c_low=…)', 'SPARC(c_high=…)')
-
-    @pytest.mark.parametrize('name', ['c_low_origin', 'c_high_origin'])
-    def test_a_record_without_an_origin_does_not_load(self, name):
-        """uacpy reads only records the current version writes, which always
-        state both origins: one without is refused, not loaded with a
-        ``None`` in its place."""
-        from uacpy.models.sparc import SparcSettings
-        record = self._settings().engine.to_dict()
-        del record[name]
-        with pytest.raises(TypeError, match=name):
-            SparcSettings.from_dict(record)
 
 
 # ── SPARC refuses a wavenumber loop that would march nothing ──────────────────

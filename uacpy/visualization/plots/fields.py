@@ -236,8 +236,6 @@ def plot_field(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -247,7 +245,7 @@ def plot_field(
     >>> fig, ax = uacpy.plot.plot_field(tl)
     >>> ax.get_xlabel(), ax.get_ylabel()
     ('Range (km)', 'Depth (m)')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     return _draw_field(
         field, ax, who='plot_field', env=env, source=source,
@@ -1375,8 +1373,6 @@ def draw_contours(ax, field, levels, *, value=None, label=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -1388,7 +1384,7 @@ def draw_contours(ax, field, levels, *, value=None, label=None,
     >>> uacpy.plot.draw_contours(ax, tl, [70.0])
     >>> len(ax.collections) - before
     1
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     if not isinstance(field, Field):
         raise ConfigurationError(
@@ -1503,8 +1499,6 @@ def plot_signal_excess(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -1514,7 +1508,7 @@ def plot_signal_excess(
     >>> fig, ax = uacpy.plot.plot_signal_excess(se)
     >>> ax.get_title()
     'Signal excess'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     if not isinstance(field, Field):
         raise ConfigurationError(
@@ -1662,8 +1656,6 @@ def plot_detection_probability(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -1673,7 +1665,7 @@ def plot_detection_probability(
     >>> fig, ax = uacpy.plot.plot_detection_probability(pd)
     >>> ax.get_title()
     'Detection probability'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     if not isinstance(field, Field):
         raise ConfigurationError(
@@ -1852,8 +1844,6 @@ def plot_track_exposure(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -1864,7 +1854,7 @@ def plot_track_exposure(
     >>> fig, ax = uacpy.plot.plot_track_exposure(exposure)
     >>> ax.get_xlabel(), ax.get_ylabel()
     ('Along track (km)', 'Distance from track (km)')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     who = 'plot_track_exposure'
     if not isinstance(field, Field):
@@ -2066,8 +2056,6 @@ def compare(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -2080,7 +2068,7 @@ def compare(
     ...                              labels=['A', 'B'])
     >>> len(ax.lines), ax.get_title()
     (2, 'Depth = 50 m')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     fields, labels = _labelled_fields(
         fields, labels, 'compare',
@@ -2286,8 +2274,6 @@ def compare_models(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -2298,7 +2284,7 @@ def compare_models(
     >>> fig, axes = uacpy.plot.compare_models({'A': tl, 'B': other})
     >>> axes.shape
     (1, 2)
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     fields, labels = _labelled_fields(fields, labels, 'compare_models')
     keep_cross_section = (env is not None or source is not None
@@ -2520,8 +2506,6 @@ def shared_colorbar(fig, axes, *, label=None, **colorbar_kw):
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -2534,7 +2518,7 @@ def shared_colorbar(fig, axes, *, label=None, **colorbar_kw):
     >>> bar = uacpy.plot.shared_colorbar(fig, axes, label='TL (dB)')
     >>> type(bar).__name__, tuple(float(v) for v in bar.mappable.get_clim())
     ('Colorbar', (60.0, 90.0))
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     panels = [ax for ax in np.atleast_1d(np.asarray(axes, dtype=object)).ravel()
               if ax is not None]
@@ -2660,8 +2644,6 @@ def plot_field_difference(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -2672,7 +2654,7 @@ def plot_field_difference(
     >>> fig, ax = uacpy.plot.plot_field_difference(uacpy.metrics.tl_difference(other, tl))
     >>> tuple(float(v) for v in fig.axes[-1].get_ylim())
     (-2.0, 2.0)
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     who = 'plot_field_difference'
     if not isinstance(difference, Field) or difference.kind != 'difference':
@@ -2792,8 +2774,6 @@ def plot_field_statistics(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -2805,7 +2785,7 @@ def plot_field_statistics(
     >>> fig, axes = uacpy.plot.plot_field_statistics(stats)
     >>> axes.shape
     (2,)
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     who = 'plot_field_statistics'
     if type(statistics).__name__ != 'FieldStatistics':
@@ -2939,8 +2919,6 @@ def plot_source_depth_panels(field, *,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -2950,7 +2928,7 @@ def plot_source_depth_panels(field, *,
     >>> fig, axes = uacpy.plot.plot_source_depth_panels(field)
     >>> axes.shape, axes[0, 1].get_title()
     ((1, 2), 'Source depth = 20 m')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     return _plot_source_depth_panels(
         field, who='plot_source_depth_panels', env=env, ncols=ncols,
@@ -3156,8 +3134,6 @@ def plot_transfer_function(field, ax=None, *, title=None, label=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -3166,7 +3142,7 @@ def plot_transfer_function(field, ax=None, *, title=None, label=None,
     >>> fig, axes = uacpy.plot.plot_transfer_function(H)
     >>> axes.shape
     (2,)
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     who = 'plot_transfer_function'
     if not isinstance(field, Field):
@@ -3257,8 +3233,6 @@ def plot_impulse_response(field, ax=None, *, title=None, figsize=(8, 4),
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -3269,7 +3243,7 @@ def plot_impulse_response(field, ax=None, *, title=None, figsize=(8, 4),
     >>> fig, ax = uacpy.plot.plot_impulse_response(ir)
     >>> len(ax.lines)
     1
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     who = 'plot_impulse_response'
     if not isinstance(field, Field):

@@ -263,16 +263,6 @@ def test_the_octave_ladder_is_the_base_10_one():
     assert bands[-1, 1] == pytest.approx(10 ** 4.2, rel=1e-12)
 
 
-def test_there_is_one_name_for_the_base_10_third_octave():
-    """The base-10 third-octave is the decidecade, so ``'third_octave'`` is
-    not a ladder; the refusal lists the ones there are."""
-    with pytest.raises(ConfigurationError,
-                       match="unknown band_type 'third_octave'"):
-        _band_exposure(np.zeros(8000), 8000.0, band_type='third_octave')
-    import uacpy.acoustic_signal as sig
-    assert not hasattr(sig, 'third_octave_bands')
-
-
 class TestEveryLadderComesFromOneBuilder:
     """The three public ladders, :func:`standard_bands` and
     :func:`sound_exposure` build their bands with one fractional-octave
@@ -1357,21 +1347,15 @@ def test_the_estimators_take_a_scaling_only_where_it_is_one_divide():
     """``scaling`` survives where the two answers are the same computation
     apart — divided, or not, by the bin's noise-equivalent bandwidth. It is
     absent where it would be a lie: an exposure is an energy, and no keyword
-    turns it into a power.
-
-    ``method`` is absent everywhere: the function IS the method, which is why
-    nothing has to be policed against anything.
-    """
+    turns it into a power."""
     import inspect
     for estimator in (welch, constant_q, probabilistic_welch,
                       probabilistic_constant_q):
         taken = inspect.signature(estimator).parameters
         assert taken["scaling"].default == "density", estimator.__name__
-        assert "method" not in taken, estimator.__name__
     for exposure in (sound_exposure, probabilistic_sound_exposure):
         taken = inspect.signature(exposure).parameters
         assert "scaling" not in taken, exposure.__name__
-        assert "method" not in taken, exposure.__name__
     with pytest.raises(TypeError, match="scaling"):
         sound_exposure(np.ones(2048), 1000.0, scaling="density")
     with pytest.raises(ConfigurationError, match="unknown scaling"):

@@ -431,8 +431,9 @@ def _fake_curl(script, log):
 
 def test_a_broken_transfer_is_resumed_rather_than_restarted(tmp_path,
                                                             monkeypatch):
-    """The bug: curl fixes the ``-C -`` offset when it starts, so an internal
-    ``--retry`` restarts there and discards what the failed attempt wrote."""
+    """curl fixes the ``-C -`` offset when it starts, so an internal
+    ``--retry`` would restart there and discard what the failed attempt
+    wrote."""
     log = []
     run, payload = _fake_curl([4000, 6000, None], log)
     monkeypatch.setattr(_http.shutil, 'which', lambda _: '/usr/bin/curl')

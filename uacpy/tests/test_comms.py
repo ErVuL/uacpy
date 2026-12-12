@@ -4541,3 +4541,29 @@ class TestJanusPacketIsACarrier:
         p.to_netcdf(tmp_path / 'p.nc')
         with xr.open_dataset(tmp_path / 'p.nc', engine='h5netcdf') as ds:
             assert JanusPacket.from_xarray(ds.load()) == p
+
+
+def test_an_unset_dfe_step_is_the_lms_default():
+    """The DFE's ``step`` is None, derived: an unset LMS step is
+    :data:`LMS_DEFAULT_STEP`, so an unset DFE adapts exactly as one given
+    that step, on a two-path QPSK record."""
+    from uacpy.comms import equalize
+    qpsk = np.exp(1j * np.pi / 4 * (2 * np.arange(4) + 1))
+    symbols = qpsk[np.random.default_rng(0).integers(0, 4, 300)]
+    received = np.convolve(symbols, [1.0, 0.45j])[:symbols.size]
+    unset = equalize.DFE().equalize(received, qpsk)[0]
+    named = equalize.DFE(step=equalize.LMS_DEFAULT_STEP).equalize(
+        received, qpsk)[0]
+    other = equalize.DFE(step=2 * equalize.LMS_DEFAULT_STEP).equalize(
+        received, qpsk)[0]
+    np.testing.assert_array_equal(unset, named)
+    assert not np.array_equal(unset, other)
+
+
+def test_the_mseq_probe_opens_with_its_silent_lead_in():
+    from uacpy.acoustic_signal import generate
+    probe = generate.make_mseq_probe(1000, 2000, sample_rate=10000,
+                                     duration=10.0)
+    lead = int(generate.MSEQ_PROBE_LEAD_TIME * 10000)
+    assert not np.any(probe[:lead])
+    assert np.any(probe[lead:lead + 100])

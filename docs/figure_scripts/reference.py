@@ -9,6 +9,8 @@ figure the page shows.
 
 from __future__ import annotations
 
+import contextlib
+import tempfile
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -21,6 +23,9 @@ from uacpy.acoustic_signal import (bartlett, beamform_field, independent_beams,
 from uacpy.acoustic_signal import (cwt, fk_transform, inverse_stft, lfm_chirp,
                                    spectrogram, stft, taup_transform)
 from uacpy.analytic import free_field
+from uacpy.noise import (WenzNoise, monopole_source_level,
+                         nominal_source_depth, radiated_noise_level,
+                         ship_source_level_wales_heitmeyer)
 
 # Write into docs/reference/figures/.
 FIGURE_DIR = Path(__file__).resolve().parent.parent / 'reference' / 'figures'
@@ -147,6 +152,41 @@ def environment():
     return plt.gcf()
 
 
+def plotting():
+    """``reference/plotting.md``: a loss map beside the profile, on axes the
+    caller lays out."""
+    env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
+    ranges = np.linspace(100.0, 5000.0, 50)
+    depths = np.linspace(1.0, 99.0, 25)
+    tl = uacpy.Field(data=np.tile(20 * np.log10(ranges), (depths.size, 1)),
+                     coords={'depth': depths, 'range': ranges})
+    fig, (ax_ssp, ax_tl) = plt.subplots(1, 2, figsize=(10, 4),
+                                        width_ratios=(1, 3))
+    uacpy.plot.plot_ssp(env, ax=ax_ssp)
+    tl.plot(ax=ax_tl, env=env, title='Spherical spreading')
+    with tempfile.TemporaryDirectory() as scratch, contextlib.chdir(scratch):
+        fig.savefig('tl.png')
+    print(ax_tl.get_xlabel(), '|', ax_tl.get_ylabel())
+    return fig
+
+
+def wenz_spectrum():
+    """``reference/noise.md``: the ambient spectrum and one ship's levels."""
+    noise = WenzNoise(np.geomspace(10.0, 100e3, 200), wind_speed_kn=15.0,
+                      shipping_level='high', water_depth='shallow')
+    print('band 500-2000 Hz', round(noise.band_level(500.0, 2000.0), 1),
+          'dB re 1 uPa^2')
+    noise.plot()
+    fig = plt.gcf()
+    rnl = radiated_noise_level(120.0, 300.0)
+    sl = monopole_source_level(rnl, 1000.0, nominal_source_depth(8.0))
+    print('RNL', round(float(rnl), 1), 'SL', round(float(sl), 1),
+          'dB re 1 uPa^2 m^2')
+    print('fleet mean', round(float(ship_source_level_wales_heitmeyer(1000.0)), 1),
+          'dB re 1 uPa^2 m^2/Hz')
+    return fig
+
+
 FIGURES = {
     'field_trace': field_trace,
     'rays_eigenrays': eigenray_fan,
@@ -154,4 +194,6 @@ FIGURES = {
     'timefreq_scalogram': scalogram,
     'gathers_taup': taup_panel,
     'environment_shelf': environment,
+    'plotting_axes': plotting,
+    'noise_wenz': wenz_spectrum,
 }

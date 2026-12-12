@@ -130,8 +130,6 @@ def plot_result(result, env: Optional[Environment] = None, **kwargs):
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -140,7 +138,7 @@ def plot_result(result, env: Optional[Environment] = None, **kwargs):
     >>> fig, ax = uacpy.plot.plot_result(tl)
     >>> type(ax).__name__, len(ax.lines), ax.get_ylabel()
     ('Axes', 1, 'TL (dB)')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     return _draw_result('plot_result', result, env, **kwargs)
 
@@ -215,15 +213,13 @@ def plot_carrier(carrier, **kwargs):
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import uacpy
     >>> ssp = uacpy.SoundSpeedProfile.from_pairs([(0.0, 1500.0), (100.0, 1490.0)])
     >>> fig, ax = uacpy.plot.plot_carrier(ssp)
     >>> type(ax).__name__, len(ax.lines)
     ('Axes', 1)
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     if isinstance(carrier, Result):
         raise ConfigurationError(

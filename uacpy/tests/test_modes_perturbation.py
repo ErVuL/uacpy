@@ -316,7 +316,8 @@ class TestLeakyModesGetNoBottomTerm:
         assert out.k[0].imag < 0.0         # trapped: still gets its term
 
     def test_all_trapped_set_is_silent_and_keeps_its_attenuation(self):
-        # The counterpart that stops the fix reaching the branch that works.
+        # The counterpart: an all-trapped set draws no warning and keeps its
+        # term.
         with warnings.catch_warnings():
             warnings.simplefilter('error')
             out = self._modes([1.05, 1.20]).with_attenuation(
@@ -325,8 +326,8 @@ class TestLeakyModesGetNoBottomTerm:
         assert np.all(out.k.imag < 0.0)
 
     def test_the_result_is_independent_of_the_length_unit(self):
-        # Re-express the same physics in km: depths /1000, wavenumbers *1000.
-        # Before the fix the leaky mode's Im(k) differed by exactly 1000x.
+        # Re-express the same physics in km: depths /1000, wavenumbers *1000. A
+        # unit left out of the leaky mode's Im(k) shows as exactly 1000x.
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             m = self._modes([1.05, 0.95])
@@ -1283,11 +1284,10 @@ class TestEveryModeShapeLookupIsOneInterpolation:
                                      ranges=[1000.0])
 
 
-def test_the_modal_sum_method_is_named_for_the_pressure_it_returns():
-    """It returns complex pressure (unit 'Pa'), not a loss, and its name says
-    so; the loss-named spelling does not exist."""
+def test_the_modal_sum_returns_complex_pressure():
+    """``modal_pressure_field`` returns complex pressure (unit 'Pa'), not a
+    loss."""
     m = _excitation_modes()
-    assert not hasattr(Modes, 'modal_propagation_loss')
     f = m.modal_pressure_field(source_depth=37.0, receiver_depths=[20.0],
                                ranges=[1000.0])
     assert f.is_complex and f.unit == 'Pa'

@@ -124,11 +124,10 @@ class TestSSPInterpolationMethods:
 
 
 class TestExtendToTargetMustBeBelowTheProfileStart:
-    """``extend_to`` returns a profile whose deepest sample sits exactly
-    at the target, so a target at or above ``depths[0]`` (outside the
-    reader-epsilon snap windows) leaves no sample to keep and raises —
-    previously a 1-point profile silently moved its only sample and a
-    negative target was accepted."""
+    """``extend_to`` returns a profile whose deepest sample sits exactly at the
+    target, so a target at or above ``depths[0]`` (outside the reader-epsilon
+    snap windows) leaves no sample to keep and raises: a 1-point profile does
+    not move its only sample, and a negative target is refused."""
 
     def test_a_negative_target_on_a_1_point_profile_raises(self):
         ssp = SoundSpeedProfile(depths=[5.0], sound_speed=[1500.0])

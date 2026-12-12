@@ -417,8 +417,6 @@ def plot_environment(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import uacpy
     >>> env = uacpy.Environment(bathymetry=[(0.0, 100.0), (10000.0, 200.0)],
@@ -427,7 +425,7 @@ def plot_environment(
     >>> fig, ax = uacpy.plot.plot_environment(env)
     >>> type(ax).__name__, ax.get_ylabel()
     ('Axes', 'Depth (m)')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     if not isinstance(env, Environment):
         raise ConfigurationError(
@@ -797,8 +795,6 @@ def plot_ssp(env_or_ssp, ax=None, *, depths=None, ranges=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import uacpy
     >>> ssp = uacpy.SoundSpeedProfile.from_pairs(
@@ -806,7 +802,7 @@ def plot_ssp(env_or_ssp, ax=None, *, depths=None, ranges=None,
     >>> fig, ax = uacpy.plot.plot_ssp(ssp, label='site A')
     >>> len(ax.lines), bool(ax.yaxis_inverted())
     (1, True)
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     ssp = _ssp_to_draw(env_or_ssp, depths, ranges)
 
@@ -907,8 +903,6 @@ def plot_ssp_diagnostics(diagnostics, ax=None, *, title=None, figsize=(5, 6),
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import uacpy
     >>> ssp = uacpy.SoundSpeedProfile.from_pairs(
@@ -918,7 +912,7 @@ def plot_ssp_diagnostics(diagnostics, ax=None, *, title=None, figsize=(5, 6),
     ...     ssp.diagnostics(seafloor_depth=200.0), ax=ax)
     >>> ax.get_legend() is not None
     True
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     if not isinstance(diagnostics, SSPDiagnostics):
         raise ConfigurationError(
@@ -1104,8 +1098,6 @@ def plot_bottom_properties(env, *, properties=None, title: Optional[str] = None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import uacpy
     >>> env = uacpy.Environment(bathymetry=[(0.0, 100.0), (10000.0, 200.0)],
@@ -1114,7 +1106,7 @@ def plot_bottom_properties(env, *, properties=None, title: Optional[str] = None,
     >>> fig, axes = uacpy.plot.plot_bottom_properties(env, properties=['cp', 'ρ'])
     >>> axes.size >= 2
     True
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     # A caller holding the Bottom itself reaches for this first, so the type
     # is checked here and the refusal says why. The seabed has no ``.plot()``
@@ -1336,15 +1328,13 @@ def plot_absorption(coefficient, ax=None, *, frequencies=None, depths=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import uacpy
     >>> table = uacpy.Thorp().table([100.0, 1000.0, 10000.0])
     >>> fig, ax = uacpy.plot.plot_absorption(table)
     >>> len(ax.lines), ax.get_xscale(), ax.get_yscale()
     (1, 'log', 'log')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     coefficient = _absorption_to_draw(coefficient, frequencies, depths)
     freqs = np.asarray(coefficient.frequencies, dtype=float)
@@ -1452,15 +1442,13 @@ def plot_range_profile(profile, ax=None, *, title=None, figsize=(10, 4),
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import uacpy
     >>> bathy = uacpy.Bathymetry(ranges=[0.0, 5000.0], depths=[100.0, 200.0])
     >>> fig, ax = uacpy.plot.plot_range_profile(bathy)
     >>> len(ax.lines), bool(ax.yaxis_inverted())
     (1, True)
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     # Read by what the carrier declares, not by its class, so a new
     # range-profile carrier needs no change here.

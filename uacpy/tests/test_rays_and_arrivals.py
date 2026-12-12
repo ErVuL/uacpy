@@ -1159,9 +1159,6 @@ class TestArrivalsChannelView:
             convention='rappaport_0.9') == pytest.approx(20.0)
         with pytest.raises(ConfigurationError, match="convention must be"):
             arr.coherence_bandwidth(convention='rappaport_0.7')
-        with pytest.raises(TypeError,
-                           match="unexpected keyword argument 'level'"):
-            arr.coherence_bandwidth(level=0.5)
 
     def test_the_conventions_order_the_bandwidth_from_loosest_to_strictest(
             self):

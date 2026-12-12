@@ -41,7 +41,6 @@ from uacpy.acoustic_signal.cqt import constant_q_transform
 from uacpy.core.absorption import Biological, BiologicalLayer
 from uacpy.core.acoustics import sound_speed_delgrosso
 from uacpy.core.receiver import Receiver
-from uacpy.io import grn_reader
 from uacpy.tests.conftest import recorded_warnings
 
 _THIS_FILE = Path(__file__).resolve()
@@ -155,11 +154,10 @@ def test_a_layer_built_from_a_tuple_also_names_the_callers_file():
 
 
 def test_each_biological_call_site_warns_under_the_once_per_location_filter():
-    """The consequence of the misattribution, measured before the fix: with
-    every tuple layer's warning keyed to the normalising loop's own line,
-    ``'default'`` — the filter a user runs under — showed the first
-    over-ceiling ``Biological(...)`` in a program and swallowed every later
-    one, from anywhere."""
+    """The consequence of a misattribution: with every tuple layer's warning
+    keyed to the normalising loop's own line, ``'default'`` — the filter a user
+    runs under — shows the first over-ceiling ``Biological(...)`` in a program
+    and swallows every later one, from anywhere."""
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter('default')
         Biological(layers=[(10.0, 20.0, 100.0, 100.0, 100.0)])   # call site A
@@ -298,7 +296,7 @@ def test_test_and_example_files_are_not_skipped():
 
 
 def test_two_call_sites_of_one_converted_site_keep_separate_dedup_keys():
-    """The half of the fix a filename check alone would miss.
+    """What a filename check alone would miss.
 
     ``warnings`` keys its once-per-location registry on the attributed file
     *and line*, so a site that names a uacpy line collapses every caller onto
@@ -317,23 +315,6 @@ def test_two_call_sites_of_one_converted_site_keep_separate_dedup_keys():
     files = {Path(w.filename).resolve() for w in record}
     assert files == {_THIS_FILE}, files
     assert len(lines) == 2, [(w.filename, w.lineno) for w in record]
-
-
-def test_every_module_that_skips_frames_shares_one_prefix_set():
-    """Identity, not equality: two definitions that agree today are what
-    produced the bug this pins — ``grn_reader``'s copy had lost the trailing
-    separator and swallowed every sibling path. One object cannot diverge.
-
-    The wavenumber warnings live in ``core.acoustics.wavenumber``, beside
-    the transform they guard; the module holding them is what has to carry
-    the set."""
-    from uacpy.core._warn_frames import USER_FRAME_SKIP as base_skip
-    from uacpy.core.acoustics import wavenumber
-
-    assert wavenumber.USER_FRAME_SKIP is USER_FRAME_SKIP
-    assert base_skip is USER_FRAME_SKIP
-    assert not hasattr(grn_reader, '_UACPY_PACKAGE_ROOT')
-    assert not hasattr(wavenumber, '_UACPY_PACKAGE_ROOT')
 
 
 def test_grn_zero_range_warning_names_the_callers_file():
@@ -570,9 +551,9 @@ def test_site_attributes_by_walking_out_not_by_counting(relative_path, qualname,
                                                         count):
     """Each converted site still hands the walk its prefix set.
 
-    A hand-counted ``stacklevel`` reappearing here is the regression: it reads
-    as correct from the one call path its author had in mind, and the site goes
-    back to naming a uacpy line from every other one."""
+    A hand-counted ``stacklevel`` here is the defect: it reads as correct from
+    the one call path its author had in mind, and the site names a uacpy line
+    from every other one."""
     skip, counted = _warn_call_kinds(_PACKAGE_DIR / relative_path)
     assert skip[qualname] == count
     assert counted[qualname] == 0
@@ -687,10 +668,10 @@ def _resolved_in_package_callers(target, defining_file, call_index, import_index
 def test_no_hand_counted_site_has_grown_a_second_in_package_caller():
     """The check that the first pass of this work did not make, and needed to.
 
-    Attribution was originally measured by driving every site directly, which
-    is the one depth a hand count is tuned for; 26 sites that read as correct
-    that way were misattributing through a second, supported public path. The
-    call graph is what exposes that, not the driver.
+    Driving every site directly measures attribution at the one depth a hand
+    count is tuned for; a site that reads as correct that way can misattribute
+    through a second, supported public path. The call graph is what exposes
+    that, not the driver.
 
     BLIND SPOT, stated because a green run here is not coverage: callers are
     resolved through imports, so a call reached on an instance

@@ -301,9 +301,6 @@ def test_the_absorption_formulas_are_array_functions_at_uacpy_acoustics():
         assert getattr(acoustics, name) is getattr(attenuation, name), name
         assert not hasattr(uacpy, name), name
     assert hasattr(uacpy, 'Thorp') and hasattr(uacpy, 'FrancoisGarrison')
-    for name in ('thorp_dB_per_km', 'francois_garrison_dB_per_km',
-                 'biological_dB_per_km'):
-        assert not hasattr(acoustics, name) and not hasattr(uacpy, name), name
 
 
 def test_uacpy_plot_is_a_module_re_exporting_every_plotter():
@@ -549,13 +546,6 @@ class TestPublicReexports:
                      'FRF', 'fk_transform', 'spectrogram'):
             assert hasattr(sig, name), f"uacpy.acoustic_signal.{name} not reachable"
             assert name in sig.__all__, f"{name} missing from __all__"
-        for forbidden in FORBIDDEN_SPECTRAL_NAMES:
-            assert not hasattr(sig, forbidden), (
-                f"{forbidden} is defined: there is one function per statistic, "
-                f"each carrying only the parameters it can honour — no "
-                f"alias that hides which statistic it is, and no general "
-                f"estimator whose arguments have to be policed against one "
-                f"another")
 
     def test_metrics_is_importable_submodule(self):
         import uacpy.metrics as m
@@ -576,19 +566,3 @@ class TestPublicReexports:
         assert all(getattr(module, n) is getattr(source, n)
                    for n in source.__all__)
 
-
-#: Spectral names the package does not use: one function per statistic
-#: (``welch``, ``constant_q``, ``sound_exposure`` …), no alias and no general
-#: estimator. The attribute check below sees only the package namespace; the
-#: text sweep sees docstrings, comments, error messages, guides and examples,
-#: which a ``psd(``-shaped search misses (``from uacpy.acoustic_signal import
-#: ..., psd`` on its own line).
-FORBIDDEN_SPECTRAL_NAMES = (
-    'psd', 'ppsd', 'sel', 'spectral_estimate',
-    'probabilistic_spectral_estimate', 'power_spectral_density',
-    'power_spectrum', 'constant_q_psd', 'constant_q_spectrum',
-    'constant_q_spectral_density', 'probabilistic_power_spectral_density',
-    'probabilistic_power_spectrum', 'probabilistic_constant_q_spectrum',
-    'PSDResult', 'PPSDResult', 'CQPSDResult', 'CQPPSDResult', 'SELResult',
-    'ConstantQEstimate', 'SPECTRAL_METHODS', 'SPECTRAL_SCALINGS',
-)

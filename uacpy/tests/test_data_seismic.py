@@ -165,8 +165,7 @@ def test_crust1_zero_sediment_column_warns_and_is_not_stamped_globsed(cache):
     """On a column where CRUST1.0 has no sediment layers there are no sediment
     Vp/Vs/ρ to rescale, so a positive GlobSed thickness cannot be applied: the
     discard is said out loud — naming the thickness, the cell and the reason —
-    and the stamp reads ``'globsed-ignored'``, not the ``'globsed'`` it used to
-    claim while ignoring GlobSed."""
+    and the stamp reads ``'globsed-ignored'``, not ``'globsed'``."""
     with pytest.warns(UserWarning, match='no sediment layers') as rec:
         b = crust1_local.fetch_bottom_crust1((82.5, -56.5))
     assert b.sediment_thickness_source == 'globsed-ignored'

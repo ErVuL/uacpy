@@ -356,16 +356,14 @@ def assignment():
 
 
 def entries(page: str) -> list:
-    """Canonical names on ``page``, in the order of its rules."""
+    """Canonical names on ``page``, in alphabetical order of the name, case
+    ignored: the order of the page and of its side bar, where a reader looks
+    a name up."""
     page_of, _ = assignment()
     names = public_names()
-    out = []
-    for rule in PAGES[page][1]:
-        for dotted, obj in names.items():
-            if page_of.get(dotted) == page and _selects(rule, dotted, obj) \
-                    and dotted not in out:
-                out.append(dotted)
-    return out
+    out = {dotted for rule in PAGES[page][1] for dotted, obj in names.items()
+           if page_of.get(dotted) == page and _selects(rule, dotted, obj)}
+    return sorted(out, key=lambda d: (d.rpartition('.')[2].casefold(), d))
 
 
 def shared_member(dotted: str):

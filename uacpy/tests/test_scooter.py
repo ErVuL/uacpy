@@ -711,8 +711,8 @@ class TestPrecalcBottomIrcGuard:
     which ``misc/RefCoef.f90:94-107`` reads as Title/freq + NkTab +
     ``(5G15.7,I5)`` f/g-impedance records — a different format from the
     ``.brc``/``.trc`` angle tables. The natural mistake (handing it a
-    theta/|R|/phase table) used to abort the binary with a bare Fortran
-    backtrace at exit 2; the header is validated before launch instead."""
+    theta/|R|/phase table) would abort the binary with a bare Fortran backtrace
+    at exit 2, so the header is validated before launch."""
 
     @staticmethod
     def _run(table):
@@ -769,7 +769,6 @@ class TestScooterBroadbandStampsThePhysicalCMax:
             env, src, rcv, run_mode=RunMode.BROADBAND)
 
         assert result.run_settings.waveguide.c_max == pytest.approx(3000.0)
-        assert 'c_max' not in result.metadata
 
         trace = result.to_time_trace(depth=50.0, range=2000.0,
                                      sample_rate=1000.0)
@@ -1590,8 +1589,8 @@ class TestTheSettingsRecordTheDeck:
         assert narrow_two > narrow_one
 
     def test_a_half_space_leaves_c_high_unbounded(self):
-        """k_min = 0 over a fluid half-space too (JKPS ch. 4
-        App. 1); the seabed speed no longer caps the window."""
+        """k_min = 0 over a fluid half-space too (JKPS ch. 4 App. 1); the
+        seabed speed does not cap the window."""
         from uacpy.models._window import DEFAULT_C_MAX_UNBOUNDED
         engine = Scooter(verbose=False).run_settings(
             _pekeris(), _near_source(), _grid()).engine

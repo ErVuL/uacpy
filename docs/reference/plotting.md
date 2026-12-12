@@ -8,14 +8,13 @@
 ```{api-page}
 ```
 
+<!-- figure-script: reference.py -->
 ## Example
 
 A transmission-loss field beside the sound-speed profile, on axes the
 caller lays out.
 
 ```python
-import matplotlib
-matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import numpy as np
 import uacpy
@@ -33,8 +32,9 @@ uacpy.plot.plot_ssp(env, ax=ax_ssp)
 tl.plot(ax=ax_tl, env=env, title='Spherical spreading')
 fig.savefig('tl.png')
 print(ax_tl.get_xlabel(), '|', ax_tl.get_ylabel())
-plt.close(fig)
 ```
+
+![The sound-speed profile beside the transmission-loss map, on one figure](figures/plotting_axes.png)
 
 ## Pitfalls
 

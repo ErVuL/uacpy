@@ -421,13 +421,12 @@ def test_a_waveguide_exactly_at_a_cutoff_does_not_generate_the_cutoff_mode():
     ``sqrt(k_m)``, so a waveguide sitting exactly at a cutoff must give the
     same field as one a hair below it.
 
-    25 Hz in 150 m is such a waveguide: ``k*depth/pi`` is 5 in exact
-    arithmetic and ``5.000000000000001`` in floating point, so ``floor`` hands
-    back mode 5 and the ``gamma < k`` test that used to guard this waves it
-    through — ``gamma`` is below ``k``, by one ULP. The mode arrives with
-    ``1/sqrt(k_m)`` 6907x the largest other mode's and swamps the sum. Latent
-    when found: both live callers of ``dirichlet_modal_tl`` sit at
-    ``k*depth/pi = 6.667``.
+    25 Hz in 150 m is such a waveguide: ``k*depth/pi`` is 5 in exact arithmetic
+    and ``5.000000000000001`` in floating point, so ``floor`` hands back mode 5
+    and a ``gamma < k`` test alone waves it through — ``gamma`` is below ``k``,
+    by one ULP. Kept, the mode arrives with ``1/sqrt(k_m)`` 6907x the largest
+    other mode's and swamps the sum. Both live callers of
+    ``dirichlet_modal_tl`` sit at ``k*depth/pi = 6.667``, away from a cutoff.
 
     The perturbation below is 1.5e-7 m of water depth, which no physical field
     can resolve, and the bound is 1e-4 dB against a measured 1.4e-6 dB. The

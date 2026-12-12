@@ -2935,11 +2935,11 @@ class TestSonarPositivityGuardsRefuseNaN:
                                      object(), "abc"],
                              ids=['None', 'list', 'array', 'object', 'str'])
     def test_target_strength_non_numeric_is_a_typed_error(self, bad):
-        """A non-numeric argument used to escape as the raw ``TypeError`` /
-        ``ValueError`` ``float()`` raises, naming neither the function nor the
-        parameter — a list of radii reported only "only length-1 arrays can be
-        converted to Python scalars". The sibling guard in ``acoustic_signal``
-        already typed this case; both now say which argument."""
+        """A non-numeric argument is a typed error naming the function and the
+        parameter, not the raw ``TypeError`` / ``ValueError`` ``float()``
+        raises — for a list of radii, "only length-1 arrays can be converted to
+        Python scalars". The sibling guard in ``acoustic_signal`` types this
+        case the same way."""
         with pytest.raises(ConfigurationError,
                            match="radius must be a (scalar number|number, "
                                  "not text)"):
@@ -3158,15 +3158,15 @@ class TestSonarGuardsRefuseInfinity:
     them already said "and finite", so the message was the lie, not the
     documentation.
 
-    Measured before the fix, every site below returned instead of raising:
-    both reverberation functions an infinite level, ``detection_threshold_energy``
-    a ``DT`` of -inf (no signal at all required), ``column_scattering_strength``
-    and ``chapman_harris_surface`` +inf, and the range guard a NaN that was
+    Unguarded, every site below returns instead of raising: both reverberation
+    functions an infinite level, ``detection_threshold_energy`` a ``DT`` of
+    -inf (no signal at all required), ``column_scattering_strength`` and
+    ``chapman_harris_surface`` +inf, and the range guard a NaN that is
     indistinguishable from the deliberate zero-range one it exists to keep
     distinct. ``roc_curve`` is the site that argues for driving the guard
     rather than screening the output: an infinite deflection returns a
     perfectly finite curve, ``P_D == 1`` at every ``P_F``, so no finiteness
-    check downstream would ever have flagged it.
+    check downstream would ever flag it.
 
     Parametrised over the sites because the defect is a class, not six
     accidents — this is the test that fails for the seventh guard written as a
@@ -3226,10 +3226,9 @@ class TestSonarGuardsRefuseInfinity:
     @pytest.mark.parametrize('bad', [INF, -INF, NAN, -10.0],
                              ids=['inf', '-inf', 'nan', 'negative'])
     def test_lambert_bottom_negative_or_non_finite_grazing_warns(self, bad):
-        """The bottom law now says what the surface law already said. A -10 deg
-        angle used to carry only numpy's anonymous "invalid value encountered",
-        naming neither the function nor the argument, and a NaN angle carried
-        nothing at all."""
+        """The bottom law says what the surface law says: a -10 deg angle, or a
+        NaN one, draws a warning naming the function and the argument, not
+        numpy's anonymous "invalid value encountered"."""
         with pytest.warns(UserWarning, match='negative or non-finite'):
             out = sonar.lambert_bottom(np.array([bad]))
         assert not np.all(np.isfinite(out))
@@ -4735,13 +4734,9 @@ class TestDetectionRangesAppliesDetectionRangePerSlice:
                     for row in self.ROWS]
         np.testing.assert_array_equal(got, want)
 
-    def test_the_crossing_keyword_is_the_one_detection_range_takes(self):
-        """One word per idea: the two detection-range functions both name
-        the choice ``crossing``; ``mode=`` is no keyword of either."""
-        import inspect
-        for fn in (sonar.detection_ranges, sonar.detection_ranges_field):
-            params = inspect.signature(fn).parameters
-            assert 'crossing' in params and 'mode' not in params, fn
+    def test_the_first_crossing_differs_from_the_default_one(self):
+        """``crossing='first'`` gives another range than the default
+        crossing on rows that cross more than once."""
         with warnings.catch_warnings():
             warnings.simplefilter('ignore', UserWarning)
             first = sonar.detection_ranges(self.RANGES,

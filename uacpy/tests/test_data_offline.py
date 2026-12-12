@@ -262,10 +262,10 @@ def test_gebco_region_across_the_antimeridian(cache):
 
 
 def test_gebco_region_reads_only_requested_rows_and_cols(cache):
-    # Regression: a coarse request over a wide box must read only the
-    # requested rows/cols (orthogonal indexing), never the min..max bounding
-    # slab — on the real 43 200 × 86 400 grid that slab is tens of GB for a
-    # 50×50 global request. Values must still match the point-wise depths.
+    # A coarse request over a wide box reads only the requested rows/cols
+    # (orthogonal indexing), never the min..max bounding slab — on the real 43
+    # 200 × 86 400 grid that slab is tens of GB for a 50×50 global request.
+    # Values still match the point-wise depths.
     grid = gebco_local._grid()
     shapes = []
     raw = grid._elev

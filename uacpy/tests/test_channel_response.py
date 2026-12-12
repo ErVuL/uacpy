@@ -187,8 +187,8 @@ class TestFractionalDelayIsFlat:
         assert gd == pytest.approx(100.0 + frac, abs=1e-3)
 
     def test_truncated_kernel_warns_instead_of_dumping_full_amplitude(self):
-        # An arrival at 10.9 samples used to land entirely at sample 10 at
-        # full amplitude, 0.9 samples early and silently.
+        # An arrival at 10.9 samples is not placed entirely at sample 10 at
+        # full amplitude, 0.9 samples early.
         from uacpy.acoustic_signal import impulse_response
         with pytest.warns(UserWarning, match='truncated'):
             _, h = impulse_response([1.0], [10.9 / self.FS], sample_rate=self.FS,
@@ -229,11 +229,10 @@ class TestTruncatedArrivalWarningNamesBothDirections:
     """``impulse_response`` warns when a fractional arrival sits too close to
     an end for its interpolation kernel to fit. The kernel's dropped sinc tail
     sums either way, so the amplitude error is not one-directional and the
-    worst case is a GAIN: measured DC gain 1.1274 (+1.04 dB) for an arrival
-    0.5 samples from the start against 0.9862 at 3.5 samples, at fs = 20 kHz
-    over 128 samples. The warning previously said such arrivals "lose
-    amplitude", which mis-directs the diagnosis.
-    """
+    worst case is a GAIN: measured DC gain 1.1274 (+1.04 dB) for an arrival 0.5
+    samples from the start against 0.9862 at 3.5 samples, at fs = 20 kHz over
+    128 samples. The warning names an amplitude error, not a loss of amplitude,
+    which would mis-direct the diagnosis."""
 
     FS, N = 20000.0, 128
 
@@ -443,12 +442,10 @@ class TestImpulseResponseDropWarnings:
 class TestChannelResponseIsObtainableWithoutDrawingIt:
     """``h`` to ``H(f)`` is a public transform, not a step inside a plotter.
 
-    ``plot_channel`` used to build the frequency panel itself, so the only
-    way to get the channel's response with uacpy's conventions was to draw
-    it and read the axes — and the two choices that shape the answer, the
-    zero-padding rule and the dB floor, were buried in the plotter with no
-    way to state either at the call.
-    """
+    ``plot_channel`` draws this transform's output on its frequency panel, so
+    the channel's response with uacpy's conventions is available without
+    drawing it, and the two choices that shape the answer, the zero-padding
+    rule and the dB floor, are stated at the call."""
 
     FS = 4000.0
 
@@ -2535,10 +2532,10 @@ class TestEchoesLandAtTheDelayTheyWereGiven:
                 f"{shift_samples:.3f}")
 
     def test_nearest_sample_placement_stays_available(self):
-        """The old behaviour is a keyword, not a removal: a caller who wants
-        every echo on a sample boundary can still have it. 0.6 rather than
-        0.5 of a sample, because numpy rounds a half to the nearest EVEN
-        sample, so 1000.5 snaps down to 1000 and would not show the move."""
+        """Nearest-sample placement is a keyword: a caller who wants every echo
+        on a sample boundary can have it. 0.6 rather than 0.5 of a sample,
+        because numpy rounds a half to the nearest EVEN sample, so 1000.5 snaps
+        down to 1000 and would not show the move."""
         dt = 1.0 / self.FS
         snapped = self._trace(1000.6 * dt, fractional=False)
         assert np.allclose(snapped, self._trace(1001 * dt, fractional=False),
@@ -2673,13 +2670,12 @@ class TestTransferFunctionImpulseResponseValidatesItsSampleRate:
     """Every sibling entry point routes ``sample_rate`` through the shared
     positive-finite-scalar guard; this one did ``float(sample_rate)``.
 
-    Measured before the fix, with ``frequencies`` spanning 0-500 Hz: a rate of
-    0 raised a bare ``ZeroDivisionError``, NaN a ``ValueError`` about
-    converting NaN to an integer, Inf an ``OverflowError``, a non-number a
-    ``ValueError`` from ``float()`` — and a negative rate reached the Nyquist
-    check and raised a ``ConfigurationError`` announcing "the Nyquist
-    frequency -500 Hz", a true statement about the wrong argument.
-    """
+    Unchecked, with ``frequencies`` spanning 0-500 Hz, a rate of 0 raises a
+    bare ``ZeroDivisionError``, NaN a ``ValueError`` about converting NaN to an
+    integer, Inf an ``OverflowError``, a non-number a ``ValueError`` from
+    ``float()`` — and a negative rate reaches the Nyquist check and raises a
+    ``ConfigurationError`` announcing "the Nyquist frequency -500 Hz", a true
+    statement about the wrong argument."""
 
     @staticmethod
     def _call(rate):

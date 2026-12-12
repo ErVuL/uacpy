@@ -1229,8 +1229,8 @@ def test_one_rule_gives_every_component_its_status(
         tmp_path, make_status, installed_now, on_disk, expected):
     """ok: the build returned 0 and this run installed every executable.
     partial: it did not, and at least one is installed — by this run or an
-    earlier one. failed: none is. The same build outcome used to read
-    "failed" for the RAM family and "partial" for the Toolbox and OASES."""
+    earlier one. failed: none is. One build outcome reads the same for the RAM
+    family, the Toolbox and OASES."""
     for name in on_disk:
         _executable(tmp_path / name)
     now = " " + "".join(f"{name} " for name in installed_now)
@@ -2152,11 +2152,10 @@ def _recorded_flags(tmp_path, bin_root, **this_run):
 
 def test_the_build_record_states_what_each_installed_binary_was_built_with(
         tmp_path):
-    """The record listed this run's flag variables whatever had been built:
-    after a run that rebuilt nothing it gave flags the binaries did not
-    have. It reads the note kept beside each installed executable instead —
+    """The record reads the note kept beside each installed executable —
     this run's flags for what this run installed, the earlier ones for what
-    it kept."""
+    it kept — so after a run that rebuilt nothing it does not give flags the
+    binaries do not have."""
     bin_root = tmp_path / "bin"
     _earlier_install(bin_root / "oalib", _OALIB_PROGRAMS)
     _earlier_install(bin_root / "mpirams", ["s_mpiram"], record=_BUILT_NOW)

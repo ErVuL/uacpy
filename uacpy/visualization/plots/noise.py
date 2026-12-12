@@ -61,8 +61,6 @@ def plot_wenz(wenz, ax=None, *, show_components=True, title=None, ymin=6,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -70,7 +68,7 @@ def plot_wenz(wenz, ax=None, *, show_components=True, title=None, ymin=6,
     >>> fig, ax = uacpy.plot.plot_wenz(wenz)
     >>> ax.get_xscale(), tuple(float(v) for v in ax.get_ylim())
     ('log', (6.0, 146.0))
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     if not hasattr(wenz, 'frequencies') or not hasattr(wenz, 'total_dB'):
         raise ConfigurationError(
@@ -112,7 +110,7 @@ def plot_wenz(wenz, ax=None, *, show_components=True, title=None, ymin=6,
     ax.set_title(_title_or(title, 'Wenz noise level estimate'))
     ax.set_xlim((f[0], f[-1]))
     ax.set_ylim((ymin, ymax))
-    ax.legend()
+    ax.legend(loc='upper right')
     ax.grid(True)
     return fig, ax
 
@@ -168,8 +166,6 @@ def plot_weighting(frequencies, weighting_dB=None, ax=None, *, label=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -178,7 +174,7 @@ def plot_weighting(frequencies, weighting_dB=None, ax=None, *, label=None,
     ...                                     label='LF')
     >>> ax.get_xscale()
     'log'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     if isinstance(frequencies, str) or (
             isinstance(frequencies, (list, tuple)) and frequencies
@@ -263,8 +259,6 @@ def plot_source_level(frequencies, level_dB, ax=None, *, scaling='band',
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -272,7 +266,7 @@ def plot_source_level(frequencies, level_dB, ax=None, *, scaling='band',
     ...                                        np.array([170.0, 168.0, 165.0]))
     >>> ax.get_ylabel()
     'Source level (dB re 1 µPa² m²)'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     if scaling not in ('band', 'density'):
         raise ConfigurationError(
@@ -358,8 +352,6 @@ def plot_cumulative_exposure(exposure, ax=None, *, criterion_dB=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -368,7 +360,7 @@ def plot_cumulative_exposure(exposure, ax=None, *, criterion_dB=None,
     >>> fig, ax = uacpy.plot.plot_cumulative_exposure(exposure, criterion_dB=110.0)
     >>> ax.get_xlabel(), len(ax.lines)
     ('Time (s)', 2)
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     who = 'plot_cumulative_exposure'
     if type(exposure).__name__ != 'CumulativeExposure':

@@ -75,8 +75,6 @@ def test_compute_windnoise_takes_the_wind_speed_by_its_unit_name(freqs):
     knots reads 5.7 dB low at 1 kHz."""
     with pytest.raises(TypeError, match='takes 1 positional argument but'):
         wind_noise_level(freqs, 10.0)
-    with pytest.raises(TypeError, match="unexpected keyword argument 'u'"):
-        wind_noise_level(freqs, u=10.0)
     np.testing.assert_array_equal(
         wind_noise_level(freqs, wind_speed_kn=10.0),
         WenzNoise(freqs, wind_speed_kn=10.0, wind_model='merklinger').wind_dB)
@@ -682,7 +680,8 @@ class TestWindNoiseRollOffAnchor:
 
 
 class TestWenzNoiseRefusesNonFiniteWind:
-    """The headline: a NaN wind speed used to return the switched-off spectrum."""
+    """A NaN wind speed is refused, not answered with the switched-off
+    spectrum."""
 
     def test_nan_wind_speed_raises_instead_of_returning_the_zero_wind_spectrum(self):
         with pytest.raises(
@@ -691,8 +690,7 @@ class TestWenzNoiseRefusesNonFiniteWind:
             WenzNoise(_GUARD_FREQS, wind_speed_kn=NAN)
 
     def test_zero_wind_gives_the_switched_off_wind_component(self):
-        # u == 0 is the documented sentinel and must keep working: it is what
-        # the NaN was silently impersonating.
+        # u == 0 is the documented sentinel for no wind: it keeps working.
         assert np.all(np.isfinite(np.asarray(WenzNoise(_GUARD_FREQS, wind_speed_kn=0.0).total_dB)))
 
     def test_the_zero_wind_spectrum_it_impersonated_is_tens_of_dB_low(self):
@@ -750,7 +748,6 @@ class TestWenzNoiseNamesItsWindSpeedUnit:
         for name in ('merklinger', 'coates'):
             sig = inspect.signature(N.WIND_MODELS[name])
             assert 'wind_speed_kn' in sig.parameters
-            assert 'wind_speed' not in sig.parameters
 
     def test_a_metres_per_second_reading_read_as_knots_is_quiet_not_equal(self):
         """The error the name prevents, measured: 10 m/s is 19.44 kn."""
@@ -806,8 +803,7 @@ class TestUnrecognisedWaterDepthRaisesInsteadOfSubstituting:
                            N.wind_noise_level(_WENZ_FREQS, wind_speed_kn=10.0, water_depth='deep'))
 
     def test_the_two_families_are_far_enough_apart_to_matter(self):
-        """3.0 dB of wind at 50 Hz, and the shipping hump moves 30 Hz → 65 Hz.
-        Both were silently reachable by a typo."""
+        """3.0 dB of wind at 50 Hz, and the shipping hump moves 30 Hz → 65 Hz."""
         f = np.array([50.0])
         deep = N.wind_noise_level(f, wind_speed_kn=10.0, water_depth='deep')[0]
         shallow = N.wind_noise_level(f, wind_speed_kn=10.0, water_depth='shallow')[0]

@@ -363,12 +363,9 @@ class TestAnySignalGetsItsOwnTransmissionLoss:
         those bins, so re-phasing a waveform cannot move the answer at all.
         Off that alignment it can.
 
-        This sentence was wrong three times before this test existed — first
-        quoting a single draw, then a median from the wrong fixture, then
-        attributing it to bandwidth. The bandwidth story dies on 21 cycles,
-        which is NARROWER than 20 (34.2 vs 35.6 Hz) and yet spreads where 20
-        does not, so the pairing below is the load-bearing part.
-        """
+        Bandwidth does not explain it: 21 cycles is NARROWER than 20 (34.2 vs
+        35.6 Hz) and yet spreads where 20 does not, so the pairing below is the
+        load-bearing part."""
         rng = np.random.default_rng(0)
         field = self.echoing_channel()
         df = float(np.diff(np.asarray(field.coords['frequency']))[0])

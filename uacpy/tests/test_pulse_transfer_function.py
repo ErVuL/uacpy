@@ -212,14 +212,12 @@ class TestAPulseOnlyInterferesWithWhatItOverlaps:
         """Energy where a well-sized record would be empty is named.
 
         The measure is the FAR HALF of the record from the window, not the
-        whole complement of it — energy just outside the window is what a
-        cut exists to remove. What lands in the far half is ambiguous: this
+        whole complement of it — energy just outside the window is what a cut
+        exists to remove. What lands in the far half is ambiguous: this
         fixture's second path sits at 0.451 of a 70 ms record and has NOT
         folded, and the warning says so, offering both readings rather than
-        asserting one. Matching on the far-half phrase rather than on
-        'folded' is deliberate: the old name and the old match both claimed
-        a fold this fixture does not contain.
-        """
+        asserting one. Matching on the far-half phrase rather than on 'folded'
+        is deliberate: this fixture contains no fold."""
         coarse = np.linspace(F0, F0 + 100.0, 8)          # record 70 ms
         field = _two_path_field(gap=0.030, amps=(1.0, 1.0), freqs=coarse)
         with pytest.warns(UserWarning, match='furthest from the window'):

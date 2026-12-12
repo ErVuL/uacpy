@@ -18,7 +18,7 @@ $$
 
 The factorisation is exact only where the medium does not change with
 range; over a range step it is taken as range-independent, and the
-split-step Padé solution replaces the step's exponential by a rational
+split-step Padé solution [2] replaces the step's exponential by a rational
 function of $X$ [1, §2.4]:
 
 $$
@@ -28,10 +28,16 @@ p(r + \Delta r) = e^{i k_0 \Delta r}\prod_{j=1}^{n}
 $$
 
 with $n$ = `n_pade`. Approximating the step rather than the square root
-absorbs the range numerics, so steps of several wavelengths are possible;
-order, step and the angle carried are one trade, which
+absorbs the range numerics, so steps of several wavelengths are possible
+[1, §2.4]; order, step and the angle carried are one trade, which
 [RAM grid selection](ram_grid.md) prices. The march keeps no back-scattered
-energy.
+energy: the method assumes that the outgoing energy dominates it [1, §1.1].
+
+[1] M. D. Collins and W. L. Siegmann, *Parabolic Wave Equations with
+Applications*, Springer, 2019.
+
+[2] M. D. Collins, "A split-step Padé solution for the parabolic equation
+method", *J. Acoust. Soc. Am.* 93, 1736-1742, 1993.
 
 ## API
 
@@ -108,6 +114,3 @@ fig, ax = tl.plot(env=shelf, source=low, figsize=WIDE,
   past the stability threshold, blows up. Stable is not converged.
 - **A pinned grid is unscored.** It is checked only against the seabed's
   trapped modes. Keep `h/dz = n + 0.25` and check against Kraken or OASES.
-
-[1] M. D. Collins and W. L. Siegmann, *Parabolic Wave Equations with
-Applications*, Springer, 2019.

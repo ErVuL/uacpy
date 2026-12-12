@@ -297,8 +297,8 @@ class TestCastsOfOneCycleAreDistinctStations:
         assert np.all(np.diff(prof.pressure_dbar) > 0)
 
     def test_each_cast_stays_selectable(self, monkeypatch):
-        """Both casts must remain separate candidates — the fix must not drop
-        one, only stop them merging."""
+        """Both casts remain separate candidates: neither is dropped, and they
+        do not merge."""
         monkeypatch.setattr(argo, 'http_get',
                             lambda url, **kw: _csv(_TWO_CAST_ROWS))
         prof = argo.fetch_argo_profile((58.7737, 19.9920), date='2023-03-12',

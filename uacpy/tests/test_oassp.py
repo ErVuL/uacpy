@@ -501,8 +501,8 @@ class TestModelConfiguration:
     @pytest.mark.parametrize('length', [0.0, float('nan'), float('inf')])
     def test_a_correlation_length_that_is_no_length_raises_at_construction(
             self, length):
-        # Refused before the mean-field OASP runs: a nan/inf CL used to run
-        # both binaries and return an all-NaN Field.
+        # Refused before the mean-field OASP runs: a nan/inf CL would run both
+        # binaries and return an all-NaN Field.
         with pytest.raises(ConfigurationError) as excinfo:
             uacpy.OASSP(correlation_length=length)
         assert excinfo.value.code == 'correlation_length.not_positive'
@@ -1039,11 +1039,10 @@ class TestPlaneGeometryDoublesTheWavenumberCount:
 
 @pytest.mark.requires_oases
 def test_oassp_spectrum_spelling_is_normalised_before_the_options_check():
-    """``roughness_spectrum`` was lower-cased for validation but compared literally
-    against ``'gaussian'`` by the options-exclusivity check, so
-    ``OASSP(roughness_spectrum='Gaussian', options=…)`` was rejected as if a
-    non-default spectrum had been pinned. Normalising on the way in makes
-    both comparisons exact, and matches OASS."""
+    """``roughness_spectrum`` is lower-cased on the way in, so the validation
+    and the options-exclusivity check compare the same spelling:
+    ``OASSP(roughness_spectrum='Gaussian', options=…)`` is taken as the
+    default spectrum, as OASS takes it."""
     assert uacpy.OASSP(correlation_length=5.0,
                        roughness_spectrum='Gaussian').roughness_spectrum == 'gaussian'
     assert uacpy.OASSP(correlation_length=5.0,

@@ -106,17 +106,11 @@ class TestProcessingGain:
         with pytest.raises(ConfigurationError, match=r'B and T must each be > 0'):
             processing_gain_dB(bandwidth, duration)
 
-    def test_the_two_gain_forms_carry_one_name_each(self):
+    def test_the_two_gain_forms_agree_when_n_is_bt(self):
         """The BT form is ``acoustic_signal.processing_gain_dB`` and the
-        chip-code form ``comms.spreading_gain_dB``: one public name per
-        function, both carrying the unit suffix, and they agree when
+        chip-code form ``comms.spreading_gain_dB``; they agree when
         ``N = B*T``."""
-        import uacpy.acoustic_signal as sig
         import uacpy.comms as comms
-        assert not hasattr(sig, 'processing_gain')
-        assert 'processing_gain' not in sig.__all__
-        assert not hasattr(comms, 'processing_gain_dB')
-        assert 'processing_gain_dB' not in comms.__all__
         assert comms.spreading_gain_dB(np.ones(60)) == pytest.approx(
             processing_gain_dB(3000.0, 0.02))
 

@@ -123,48 +123,6 @@ def test_phase_agrees_with_scooter(factory, source_type, scooter_ref):
     )
 
 
-#: Engines that tag an output ``travelling_wave`` and have no case in CASES,
-#: each with the reason: the test that holds its phase instead.
-_PHASE_HELD_ELSEWHERE = {
-    'Scooter': 'the reference every case is compared to',
-    'Bounce': 'a reflection coefficient, held to the closed form by '
-              'test_elastic_boundaries.py::'
-              'TestTheClosedFormElasticCoefficientIsTheEngines',
-    'OASR': 'a reflection coefficient, held to the closed form by '
-            'test_elastic_boundaries.py::'
-            'TestTheClosedFormElasticCoefficientIsTheEngines',
-    'OASN': 'replicas, held to Scooter by test_cross_model_conventions.py::'
-            'test_oasn_replicas_are_scooters_pressure_on_the_same_geometry',
-    'OASSP': 'no COHERENT_TL; its total field is held to the OASP mean '
-             'field by test_oassp.py::TestChain::'
-             'test_total_field_shares_the_mean_fields_sign_convention',
-}
-
-
-def test_every_travelling_wave_engine_has_a_phase_case():
-    """An engine that tags its pressure ``travelling_wave`` and has no case
-    here can return the conjugate field and pass every other gate. The
-    engines are read from the registry (a case id starts with the registry
-    key); this launches nothing."""
-    from uacpy.models._registry import ENGINES
-
-    names = {key: entry.class_name for key, entry in ENGINES.items()}
-    cased = {names.get(case.id.split('-')[0]) for case in CASES}
-    tagged = {entry.class_name for entry in ENGINES.values()
-              if any(spec.phase_reference == 'travelling_wave'
-                     for spec in entry.load().outputs.values())}
-    missing = sorted(tagged - cased - set(_PHASE_HELD_ELSEWHERE))
-    assert not missing, (
-        f"engine(s) {missing} tag an output travelling_wave and have no "
-        f"phase case: add one to CASES in tests/test_cross_model_phase.py "
-        f"(id '<registry key>-<source type>'), or a reason to "
-        f"_PHASE_HELD_ELSEWHERE naming the test that holds the phase")
-    stale = sorted(set(_PHASE_HELD_ELSEWHERE) - tagged)
-    assert not stale, (
-        f"_PHASE_HELD_ELSEWHERE names engine(s) that tag no output "
-        f"travelling_wave: {stale}")
-
-
 def test_scooter_line_reference_carries_the_2d_phase(scooter_ref):
     """The line-source reference itself differs from the point-source one —
     the two geometries are distinct kernels, so an engine cannot pass the

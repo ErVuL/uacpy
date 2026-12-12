@@ -2396,3 +2396,24 @@ class TestAssignmentIsValidatedLikeConstruction:
                                match='depths must be strictly increasing'):
                 other.depths = [60.0, 40.0]
             assert sorted(vars(other)) == sorted(vars(src))
+
+
+@pytest.mark.parametrize('rho, refused', [
+    (1.2, None), (0.85, None), (20.0, None),
+    (np.nextafter(20.0, 21.0), 'reads as kg/m³'),
+    (1027.0, 'reads as kg/m³'), (0.0, 'positive and finite'),
+    (-1.0, 'positive and finite'), (np.nan, 'positive and finite')])
+def test_a_water_density_above_20_reads_as_kg_per_m3(rho, refused):
+    """Any positive g/cm³ water density is accepted (a brine of 1.2, a
+    laboratory liquid of 0.85: no engine refuses one); a value above 20,
+    the threshold every density input shares, reads as kg/m³."""
+    def build():
+        return uacpy.Environment(
+            name='rho', bathymetry=100.0, ssp=1500.0, water_density=rho,
+            bottom=uacpy.BoundaryProperties(sound_speed=1700.0, density=1.5,
+                                            attenuation=0.5))
+    if refused:
+        with pytest.raises(ConfigurationError, match=refused):
+            build()
+    else:
+        assert build().water_density == rho

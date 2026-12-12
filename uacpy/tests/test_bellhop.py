@@ -1588,13 +1588,13 @@ class TestBeamPatternMustSpanTheLaunchFan:
 
 class TestBeamTypeCapabilities:
     """``Bellhop/influence.f90`` implements a different set of ``RunType(1:1)``
-    letters per influence routine, and uacpy used to write any pairing. The
-    unsupported ones are not merely unsupported: the arrivals/eigenray pairs
-    write ``U( iz, ir )`` into the ``U(1,1)`` dummy ``bellhop.f90:216``
-    allocated for them (glibc aborts, exit -6), and ``beam_type='simple_gaussian'`` with an
+    letters per influence routine, so uacpy gates the pairing. The unsupported
+    ones are not merely unsupported: the arrivals/eigenray pairs write ``U( iz,
+    ir )`` into the ``U(1,1)`` dummy ``bellhop.f90:216`` allocated for them
+    (glibc aborts, exit -6), and ``beam_type='simple_gaussian'`` with an
     incoherent run returns a field that was measured 70 % NaN. The C++/CUDA
-    ports implemented some of the missing branches, so an ungated pair made the
-    *answer* depend on which binaries ``install.sh`` built."""
+    ports implement some of the missing branches, so an ungated pair would make
+    the *answer* depend on which binaries ``install.sh`` built."""
 
     @staticmethod
     def _fixture():
@@ -2115,13 +2115,12 @@ class TestSolverWarningsReachTheCaller:
 class TestSubSeafloorReceiversAreMasked:
     """BELLHOP clamps a receiver below the bottom boundary onto it
     (``misc/SourceReceiverPositions.f90:136-139``): the ``.shd`` then carries
-    the clamped depth axis with the boundary row repeated, so uacpy used to
-    return a constant TL plateau under the requested depths. The wrapper now
+    the clamped depth axis with the boundary row repeated, which read as it is
+    would be a constant TL plateau under the requested depths. The wrapper
     restores the requested depth axis and NaNs every cell below the local
     seafloor — the same below-domain convention as Scooter, SPARC and RAM.
-    Kraken and the OASES models still return their physical transmitted
-    field; this mask is Bellhop's, whose ray tracer evaluates nothing in the
-    sediment."""
+    Kraken and the OASES models return their physical transmitted field; this
+    mask is Bellhop's, whose ray tracer evaluates nothing in the sediment."""
 
     @staticmethod
     def _run(depths):
@@ -2266,10 +2265,10 @@ class TestBroadbandEmptyCellsAndTheOrigin:
 
 class TestBroadbandRestoresRequestedDepthAxis:
     """BELLHOP clamps a below-bottom receiver onto the boundary
-    (misc/SourceReceiverPositions.f90:136-139); the broadband routes used to
-    return the clamped axis with the boundary field relabelled as the asked
-    depth. The requested axis is restored with NaN there, matching run()'s
-    TL-mode masking."""
+    (misc/SourceReceiverPositions.f90:136-139). On the broadband routes too the
+    requested axis is restored with NaN there, matching run()'s TL-mode
+    masking, not returned as the clamped axis with the boundary field
+    relabelled as the asked depth."""
 
     @staticmethod
     def _rig():
@@ -3198,16 +3197,15 @@ class TestBellhopReportsAFanThatCannotReachAReceiver:
 class TestFanMissReportEqualsTheDenseAngleGrid:
     """The report carries three numbers, and only the first is extremal.
 
-    The guard no longer materialises ``degrees(arctan2(zr - zs, rr))`` over the
-    whole (source depth, receiver depth, range) grid — 1.5 GiB at
-    20 x 500 x 10000. The four corner angles bound that grid exactly, so they
-    decide WHETHER anything is outside; they do not decide HOW MANY pairs are
-    (a count is not an extremal quantity) nor WHICH angle is steepest among the
-    misses (a corner only when the fan spans the horizontal). A fan that
-    excludes zero, which ``launch_angles_deg=(17, 74)`` is and ``Bellhop.__init__``
+    The guard does not materialise ``degrees(arctan2(zr - zs, rr))`` over the
+    whole (source depth, receiver depth, range) grid — 1.5 GiB at 20 x 500 x
+    10000. The four corner angles bound that grid exactly, so they decide
+    WHETHER anything is outside; they do not decide HOW MANY pairs are (a count
+    is not an extremal quantity) nor WHICH angle is steepest among the misses
+    (a corner only when the fan spans the horizontal). A fan that excludes
+    zero, which ``launch_angles_deg=(17, 74)`` is and ``Bellhop.__init__``
     accepts, is where a corner-only shortcut names the wrong angle, so it is
-    the case pinned hardest here.
-    """
+    the case pinned hardest here."""
 
     @staticmethod
     def _dense(zs, zr, rr, lo, hi):
@@ -3991,7 +3989,6 @@ class TestBounceTableRidesOnTheMultiDepthField:
         assert result.coords['source_depth'].tolist() == [10.0, 20.0]
         table = result.components.get('bounce')
         assert table is not None
-        assert 'bounce_result' not in result.metadata
         tables = [plane.components.get('bounce')
                   for plane in split_source_depths(result)]
         assert len(tables) == 2
@@ -4260,9 +4257,9 @@ class TestPairedReceiverUnderTheSeabedHasNoTrace:
 
 class TestEveryEngineOpensItsRecordWhereAsked:
     """``output_duration`` is the record's length and ``t_start`` its first
-    sample on every engine. Bellhop used to anchor an ``output_duration``
-    record at emission, all zeros for a receiver 1 km out (first echo
-    0.67 s) while the IFFT engines placed theirs at the arrival."""
+    sample on every engine: Bellhop places an ``output_duration`` record at the
+    arrival, as the IFFT engines do, not at emission, where a receiver 1 km out
+    (first echo 0.67 s) would read all zeros."""
 
     @staticmethod
     def _run(model, **kw):
@@ -5413,3 +5410,25 @@ def test_a_band_is_traced_at_fc(tmp_path):
         Bellhop(fc=0.0)
     assert excinfo.value.code == 'knob.not_positive'
     assert excinfo.value.parameter == 'fc'
+
+
+def test_the_ray_box_is_1_2_times_the_depth_and_the_farthest_range():
+    from uacpy.io.bellhop_writer import bellhop_ray_box
+    from uacpy.models.bellhop._plan import resolve_ray_box
+    env = uacpy.Environment(name='box', bathymetry=200.0, ssp=1500.0)
+    rx = uacpy.Receiver(depths=[50.0], ranges=[1000.0, 5000.0])
+    assert bellhop_ray_box(env, rx) == (1.2 * 200.0, 1.2 * 5000.0)
+    _, z_origin, _, r_origin = resolve_ray_box(env, rx, z_box=None, r_box=None)
+    assert z_origin == '1.2 x env.depth'
+    assert r_origin == '1.2 x receiver.range_max'
+
+
+def test_the_ray_box_falls_back_to_10_km_with_no_receiver_range():
+    from uacpy.io.bellhop_writer import bellhop_ray_box
+    from uacpy.models.bellhop._plan import resolve_ray_box
+    env = uacpy.Environment(name='box', bathymetry=200.0, ssp=1500.0)
+    rx = uacpy.Receiver(depths=[50.0], ranges=[0.0])
+    _, r = bellhop_ray_box(env, rx)
+    assert r == 10_000.0
+    _, _, _, r_origin = resolve_ray_box(env, rx, z_box=None, r_box=None)
+    assert r_origin == '10 km (every receiver range is 0)'

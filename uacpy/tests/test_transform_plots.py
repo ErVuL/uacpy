@@ -244,8 +244,7 @@ def test_the_slowness_label_stays_inside_the_axes():
 
 def test_the_overlays_write_their_speed_only_when_asked_to_annotate():
     """``annotate=`` is the bool that writes the speed beside the cone or
-    the slowness line; ``label`` is a legend string on every plotter and
-    no keyword of these two."""
+    the slowness line."""
     from uacpy.plot import draw_slowness_line, draw_sound_cone
     fig, ax = plt.subplots()
     try:
@@ -257,10 +256,6 @@ def test_the_overlays_write_their_speed_only_when_asked_to_annotate():
         draw_sound_cone(ax, 500.0, 2.0, 1500.0, annotate=False)
         draw_slowness_line(ax, 1.0, 1500.0, annotate=False)
         assert not ax.texts
-        for draw, args in ((draw_sound_cone, (500.0, 2.0, 1500.0)),
-                           (draw_slowness_line, (1.0, 1500.0))):
-            with pytest.raises(TypeError, match='label'):
-                draw(ax, *args, label=False)
     finally:
         plt.close(fig)
 

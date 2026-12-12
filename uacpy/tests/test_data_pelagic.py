@@ -32,8 +32,8 @@ def test_grain_size_matches_lithology():
     (5.0, 'calcareous ooze'),    # Norwegian Sea
 ])
 def test_northern_siliceous_belt_is_pacific_only(lon, litho):
-    """Regression: Berger's northern siliceous belt is the subarctic Pacific;
-    applied symmetrically it misclassified the North Atlantic as diatom ooze."""
+    """Berger's northern siliceous belt is the subarctic Pacific; applied
+    symmetrically it would classify the North Atlantic as diatom ooze."""
     assert pelagic.pelagic_lithology(2000.0, 55.0, lon) == litho
     # The Southern Ocean belt stays circumglobal.
     assert pelagic.pelagic_lithology(2000.0, -55.0, lon) == 'diatom ooze'

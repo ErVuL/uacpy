@@ -480,8 +480,6 @@ def plot_vector_field(vf, ax=None, *, style: Optional[str] = None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -494,7 +492,7 @@ def plot_vector_field(vf, ax=None, *, style: Optional[str] = None,
     >>> fig, axes = uacpy.plot.plot_vector_field(vf, phase_deg=[0.0, 90.0])
     >>> axes.shape
     (2,)
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     return _plot_vector_field(vf, ax, who='plot_vector_field', style=style,
                               phase_deg=phase_deg, arrow_scale=arrow_scale,
@@ -822,8 +820,6 @@ def plot_intensity(iv, ax=None, *, style: str = 'arrows',
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -838,7 +834,7 @@ def plot_intensity(iv, ax=None, *, style: str = 'arrows',
     >>> fig, ax = uacpy.plot.plot_intensity(vf.intensity())
     >>> type(ax).__name__
     'Axes'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     return _plot_intensity(iv, ax, who='plot_intensity', style=style,
                            arrow_scale=arrow_scale,

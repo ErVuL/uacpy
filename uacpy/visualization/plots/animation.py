@@ -183,8 +183,6 @@ def animate_field(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -195,7 +193,7 @@ def animate_field(
     >>> type(animation).__name__
     'FuncAnimation'
     >>> animation.save('field.gif', writer='pillow')
-    >>> plt.close('all')
+    >>> plt.show()
     """
     from matplotlib.animation import FuncAnimation
 
@@ -329,8 +327,6 @@ def save_animation(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -428,8 +424,6 @@ def plot_time_snapshots(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -439,7 +433,7 @@ def plot_time_snapshots(
     >>> fig, axes = uacpy.plot.plot_time_snapshots(field, [0.0, 0.002])
     >>> axes.shape, axes[0, 1].get_title()
     ((1, 2), 't = 2 ms')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     # Accept a multi-depth Field (one row per source depth), a single
     # Field, a sequence of Fields (auto-named by model), a {name: field}

@@ -117,11 +117,8 @@ def test_ssp_plot_forwards_matplotlib_keywords():
 
 
 # ── AbsorptionCoefficient.plot ───────────────────────────────────────────────
-# `Absorption.plot(frequencies)` used to compute a curve and draw it in one
-# call. It was the third spelling of one thing — beside
-# `plot_absorption(f, model=...)` and `plot_absorption(f, absorption=...)` —
-# so it went. Evaluation and drawing are now separate: `.table(...)` returns
-# the carrier, and the carrier draws itself.
+# Evaluation and drawing are separate: `.table(...)` returns the carrier, and
+# the carrier draws itself.
 
 _FREQS = np.logspace(2, 4, 20)          # 100 Hz – 10 kHz
 

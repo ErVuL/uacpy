@@ -215,8 +215,7 @@ def test_a_run_mode_that_is_not_a_string_is_refused():
 
 def test_a_synthesised_trace_carries_its_models_identity_once():
     """``to_time_trace`` and ``synthesize_time_series`` produce p(t) from an
-    H(f): the trace's identity ``model`` is the H(f)'s, and no metadata key
-    repeats it."""
+    H(f): the trace's identity ``model`` is the H(f)'s."""
     H = _broadband()
     wf = np.zeros(64)
     wf[0] = 1.0
@@ -224,7 +223,6 @@ def test_a_synthesised_trace_carries_its_models_identity_once():
     trace = H.to_time_trace(sample_rate=4000.0)
     for synthesised in (ts, trace):
         assert synthesised.model == H.model
-        assert 'source_model' not in synthesised.metadata
 
 
 class TestModelProvenanceLookup:

@@ -630,15 +630,13 @@ it is skipped.
    format rolled inline. A new writer's parameters spell each knob as the
    engine does, and the writer gets a row in `_WRITER_ENGINES` in
    `tests/test_architecture.py` (one engine per writer: an engine that reuses
-   another's writer adds none), and one in `_WRITER_ENGINE` in
-   `tests/test_harmonisation_gates.py` (no test fails without it). The
+   another's writer adds none). The
    binary launches through `models/_launch.py` (§6.4) and weighs its memory through `models/_budget.py`. A knob
    default the engine and its writer share is a `<ENGINE>_<KNOB>` constant
-   in `core/engine_defaults.py`, the module below both
-   (`test_a_knob_default_has_one_source`).
-   `tests/test_architecture.py` also refuses a vocabulary (a file suffix, a
-   letter code) declared in two places, so a second engine reuses the first
-   one's constant rather than restating it.
+   in `core/engine_defaults.py`, the module below both: the constructor
+   defaults to it, the writer defaults to `None` and reads it. A vocabulary
+   (a file suffix, a letter code) is declared once, so a second engine
+   reuses the first one's constant.
 7. **The docs.** Run `python docs/generate_tables.py` (§8): it adds the
    engine's row to the capability table and its column to the two matrices
    of `docs/reference/models/index.md`, from the `spec` and the saved record
@@ -663,8 +661,8 @@ it is skipped.
 10. **The tests.** Add a test file under `uacpy/tests/` with the marker that
    fits (`slow`, `requires_binary`, `requires_oases`, §8). Name it for the
    subject it pins, never for a session, a date or a kind of code. Add the
-   engine's phase case to `CASES` in `tests/test_cross_model_phase.py`
-   (`test_every_travelling_wave_engine_has_a_phase_case`) and its field to
+   engine's phase case to `CASES` in `tests/test_cross_model_phase.py` and
+   its field to
    `ALL_ENGINES` in `tests/test_cross_model_conventions.py`.
 
 ---
@@ -1612,8 +1610,8 @@ absent by skipping inside `except ExecutableNotFoundError:` — with the
 construction inside the `try` — or, when it checks another way, with
 `conftest.skip_missing_binary('<file name>')`; any other skip is not seen.
 
-**Pinning a refusal.** A `pytest.raises` names the refusal it expects
-(`test_every_refusal_pin_names_its_refusal`). Where the refusal carries a
+**Pinning a refusal.** A `pytest.raises` names the refusal it expects.
+Where the refusal carries a
 code (§6.5), bind it and assert on its identity, not its wording:
 
 ```python
@@ -1667,7 +1665,14 @@ many classes inherit from a private base (`copy`, `to_dict`, `to_netcdf`, ...)
 is listed once in `api_map.SHARED`, documented on
 `docs/reference/saving.md`, and linked from each class's summary; the build
 warns about one that no group of `SHARED` takes. The members of any other
-private base are documented with each class that inherits them.
+private base are documented with each class that inherits them. The
+entries of a page, and so its side bar, are in alphabetical order of the
+name (`api_map.entries`).
+
+**Example figures.** An `Examples` section that imports matplotlib is run
+by the build (`numpydoc_use_plots` and `matplotlib.sphinxext.plot_directive`
+in `docs/conf.py`), and the figure it leaves open is shown under its code:
+a plotting example ends with `plt.show()` and does not close its figure.
 
 **Generated tables.** The cells that state a fact of the code are written by
 `docs/generate_tables.py`, never by hand: the capability table and the two
@@ -1711,11 +1716,6 @@ It also holds the one engine list and the run seams tests share:
   records the calls of a stage hook. They are the only place tests name those
   hooks, so renaming one is one edit there.
 
-Moving a function to another module re-binds every name it reads from its
-module to the destination's. `python -m uacpy.tests._free_names
-OLD.py:QUALNAME NEW.py:QUALNAME` lists the names that resolve differently
-(exit 1) or none (exit 0); keep the old file aside to run it.
-
 Lint (CI parity — real-bug subset only):
 
 ```bash
@@ -1747,11 +1747,10 @@ names what to change; the table says where to look first.
 | `test_architecture.py::test_every_warning_names_its_cause` | a `warnings.warn` passes `UserWarning`, `UACPYWarning` or no category | pass the cause class (§6.5) |
 | `test_warning_attribution.py` | a warn site with neither `skip_file_prefixes=USER_FRAME_SKIP` nor `stacklevel`, or with both | §6.2 |
 | `test_architecture.py`, plotter declarations | a drawable class whose `_plotter` (or a name its `_plotter_name()` returns) is not a plotter of `uacpy.visualization.plots`; `_draws_env` disagreeing with the plotter's `env` parameter | declare `_plotter` / `_draws_env` on the class (§13.3) |
-| `test_architecture.py::test_every_refusal_pin_names_its_refusal` | a `pytest.raises` with neither `match=` nor, after its block, an `assert excinfo.value.code == '<code>'` (or `.parameter`; a class-level code does not count) | assert on the code, or match the load-bearing fragment (§8) |
 | `test_refusal_codes.py` | a `code=` that is not a string literal `'<subject>.<problem>'`, one code raised by two exception classes, a shared validator raising another code or parameter | §6.5 |
 | `test_refusal_codes.py::test_every_refusal_code_is_named_in_a_raises_section` | a code the package raises that no Raises section of a reference entry names, or a Raises section naming a code no longer raised | name the code in the Raises section of the public call that raises it, or delete the stale one (§6.5) |
 | `test_architecture.py::test_every_deck_writer_names_a_knob_as_its_model_does` | a writer parameter spelled as the deck spells it rather than as the knob | rename the parameter to the knob name |
-| `test_harmonisation_gates.py` | API spelling: `max_range` instead of `range_max`, two keywords for one argument, a dB reference not called `ref`, a writer default the model resolves, a user error that is not a `UACPYError`, package code reading a metadata key | rename or reword as the message says |
+| `test_harmonisation_gates.py` | API spelling: `max_range` instead of `range_max`, two keywords for one argument, a dB reference not called `ref`, a user error that is not a `UACPYError`, package code reading a metadata key | rename or reword as the message says |
 | `test_packaging.py` | an unexpected or missing package (`_EXPECTED_PACKAGES`), the wheel's contents, the type-clean gates (subpackages at zero checker errors, TypedDict readers, `None` defaults) | the message names the list to update |
 | `test_citations.py` | a vendored citation that does not resolve or lands on a bare block-ender, an own-doc anchor whose quote is not in its section, a `MODIFICATIONS.md` diff line the vendored source lacks | §9.1, §10 |
 | `test_install_script.py`, `test_dependencies.py` | an `install.sh` function that misbehaves run alone, the bellhopcuda pin and its gitlink apart; a dependency floor no wheel serves on an advertised Python, an extra imported at module level | fix the script or the floor |
@@ -2087,10 +2086,11 @@ step is skipped.
    the change is meant. uacpy reads only records this version writes, so no
    default is needed for a record saved before the field existed.
 4. Spell it by the house rules: `<quantity>_max` / `_min`, `dB` never `db`,
-   a unit suffix only for a non-SI unit (§10's list: `_km`, `_deg`, …), a default equal to a package constant
-   written as that constant (`tests/test_harmonisation_gates.py`,
-   `tests/test_architecture.py`). The deck writer that carries it takes a
-   parameter of the same name and no default of its own.
+   a unit suffix only for a non-SI unit (§10's list: `_km`, `_deg`, …)
+   (`tests/test_harmonisation_gates.py`, `tests/test_architecture.py`), and
+   a default equal to a package constant written as that constant. The deck
+   writer that carries it takes a parameter of the same name and no default
+   of its own.
 
 ### 13.2 A new run mode for an existing engine
 

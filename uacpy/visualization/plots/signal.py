@@ -271,8 +271,6 @@ def draw_sound_cone(ax, freq_max, k_max, sound_speed, *, color="w", ls="--",
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -283,7 +281,7 @@ def draw_sound_cone(ax, freq_max, k_max, sound_speed, *, color="w", ls="--",
     >>> uacpy.plot.draw_sound_cone(ax, 30.0, 0.1, 1500.0)
     >>> len(ax.lines) - before
     2
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     c = float(sound_speed)
     if wavenumber_unit not in _FK_WAVENUMBER_AXIS:
@@ -433,8 +431,6 @@ def plot_fk(frequencies, wavenumbers=None, power=None, ax=None, *,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -443,7 +439,7 @@ def plot_fk(frequencies, wavenumbers=None, power=None, ax=None, *,
     ...                              np.full((3, 3), 1e-6), scaling='density')
     >>> ax.get_xlabel(), ax.get_ylabel()
     ('Wavenumber k (rad/m)', 'Frequency (Hz)')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     # One FKResult in place of the three arrays: read the axes, the panel and
     # its scaling from it. The result's fourth element is the spectrum, so
@@ -598,8 +594,6 @@ def plot_radon(moveout, taus=None, R=None, ax=None, *, kind=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -608,7 +602,7 @@ def plot_radon(moveout, taus=None, R=None, ax=None, *, kind=None,
     ...                                 kind='parabolic')
     >>> ax.get_xlabel()
     'Curvature q (s/km²)'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     # One RadonResult in place of the arrays — the same call
     # ``RadonResult.plot()`` makes, so the two spellings agree.
@@ -692,8 +686,6 @@ def draw_slowness_line(ax, tau_max, sound_speed, *, color="w", ls="--",
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -703,7 +695,7 @@ def draw_slowness_line(ax, tau_max, sound_speed, *, color="w", ls="--",
     >>> uacpy.plot.draw_slowness_line(ax, 0.2, 1500.0)
     >>> len(ax.lines) - before
     2
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     p_skm = 1000.0 / float(sound_speed)          # 1/c in s/m → s/km
     for sgn in (-1.0, 1.0):
@@ -768,8 +760,6 @@ def plot_taup(slownesses, taus=None, taup=None, ax=None, *, vmin=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -777,7 +767,7 @@ def plot_taup(slownesses, taus=None, taup=None, ax=None, *, vmin=None,
     ...                                np.array([0.0, 0.1, 0.2]), np.ones((3, 3)))
     >>> ax.get_xlabel()
     'Slowness p (s/km)'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     # One TauPResult in place of the arrays — the same call
     # ``TauPResult.plot()`` makes, so the two spellings agree.
@@ -940,8 +930,6 @@ def plot_waveform(signal, sample_rate, ax=None, *, value='real',
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -949,7 +937,7 @@ def plot_waveform(signal, sample_rate, ax=None, *, value='real',
     >>> fig, ax = uacpy.plot.plot_waveform(x, 1000.0, value='envelope_dB')
     >>> len(ax.lines), ax.get_ylabel()
     (1, 'Envelope (dB re peak)')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     who = "plot_waveform"
     raw = np.asarray(signal)
@@ -1091,8 +1079,6 @@ def plot_psd(frequencies, psd_linear=None, ax=None, *,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -1100,7 +1086,7 @@ def plot_psd(frequencies, psd_linear=None, ax=None, *,
     ...                               np.array([1e-10, 1e-11, 1e-12]))
     >>> ax.get_xscale(), ax.get_ylabel()
     ('log', 'Level (dB re 1 µPa²/Hz)')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     method = None
     _unpacked = _carrier_or_arrays(
@@ -1308,8 +1294,6 @@ def plot_ppsd(result, ax=None, *, ymin=None, ymax=None, vmin=0, vmax=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -1319,7 +1303,7 @@ def plot_ppsd(result, ax=None, *, ymin=None, ymax=None, vmin=0, vmax=None,
     ...                                                    segment_duration=0.5))
     >>> ax.get_xscale(), len(ax.lines)
     ('log', 3)
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     if not hasattr(result, 'frequencies') or not hasattr(result, 'level_edges_dB'):
         raise ConfigurationError(
@@ -1456,8 +1440,6 @@ def plot_spectrogram(frequencies, times=None, Sxx=None, ax=None, *,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -1466,7 +1448,7 @@ def plot_spectrogram(frequencies, times=None, Sxx=None, ax=None, *,
     ...                                       np.full((3, 3), 1e-10))
     >>> ax.get_ylabel()
     'Frequency (Hz)'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     # One SpectrogramResult in place of the arrays — the same call
     # ``SpectrogramResult.plot()`` makes, so the two spellings agree.
@@ -1600,8 +1582,6 @@ def plot_constant_q_transform(frequencies, coefficients=None, ax=None, *,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -1609,7 +1589,7 @@ def plot_constant_q_transform(frequencies, coefficients=None, ax=None, *,
     ...     np.array([10.0, 100.0, 1000.0]), np.array([1.0, 0.5j, 0.1]))
     >>> ax.get_xscale(), len(ax.lines)
     ('log', 1)
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     # One CQTResult in place of the arrays — the same call
     # ``CQTResult.plot()`` makes, so the two spellings agree.
@@ -1712,8 +1692,6 @@ def plot_constant_q_spectrogram(frequencies, times=None, power=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -1722,7 +1700,7 @@ def plot_constant_q_spectrogram(frequencies, times=None, power=None,
     ...     np.full((3, 3), 1e-10))
     >>> ax.get_yscale()
     'log'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     _panel_reference("plot_constant_q_spectrogram", reference, ref)
     # One CQSpectrogramResult in place of the arrays — the same call
@@ -1830,8 +1808,6 @@ def plot_cwt(frequencies, W=None, sample_rate=None, ax=None, *,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -1839,7 +1815,7 @@ def plot_cwt(frequencies, W=None, sample_rate=None, ax=None, *,
     ...                               np.ones((3, 8)), 100.0)
     >>> ax.get_yscale(), ax.get_xlabel()
     ('log', 'Time (s)')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     _panel_reference('plot_cwt', reference)
     if dynamic_range_dB is not None and reference != 'peak':
@@ -1955,8 +1931,6 @@ def plot_wigner_ville(frequencies, times=None, W=None, ax=None, *,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -1964,7 +1938,7 @@ def plot_wigner_ville(frequencies, times=None, W=None, ax=None, *,
     ...                                        np.array([0.0, 0.5, 1.0]), np.eye(3))
     >>> ax.get_xlabel(), ax.get_ylabel()
     ('Time (s)', 'Frequency (Hz)')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     # One WignerVilleResult in place of the arrays — the same call
     # ``WignerVilleResult.plot()`` makes, so the two spellings agree.
@@ -2048,8 +2022,6 @@ def plot_cepstrum(cepstrum, ax=None, *, sample_rate=None, title=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -2057,7 +2029,7 @@ def plot_cepstrum(cepstrum, ax=None, *, sample_rate=None, title=None,
     ...                                    sample_rate=1000.0)
     >>> ax.get_xlabel()
     'Quefrency (s)'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     _refuse_spread_carrier(
         ax, 'plot_cepstrum', 'second field',
@@ -2167,8 +2139,6 @@ def plot_band_levels(centers, levels_dB=None, ax=None, *, lower=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -2177,7 +2147,7 @@ def plot_band_levels(centers, levels_dB=None, ax=None, *, lower=None,
     ...     lower=np.array([89.1, 112.2]), upper=np.array([112.2, 141.3]))
     >>> ax.get_xscale(), len(ax.patches)
     ('log', 2)
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     who = 'plot_band_levels'
     given = centers
@@ -2358,8 +2328,6 @@ def plot_matched_field(field, ax=None, *, dynamic_range_dB=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -2370,7 +2338,7 @@ def plot_matched_field(field, ax=None, *, dynamic_range_dB=None,
     >>> fig, ax = uacpy.plot.plot_matched_field(surface)
     >>> ax.get_xlabel(), ax.get_ylabel()
     ('Candidate range (km)', 'Candidate depth (m)')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     span_dB = _checked_dynamic_range_dB(
         'plot_matched_field',
@@ -2514,8 +2482,6 @@ def plot_ambiguity(delays, doppler_shifts=None, chi=None, ax=None, *,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -2523,7 +2489,7 @@ def plot_ambiguity(delays, doppler_shifts=None, chi=None, ax=None, *,
     ...                                     np.array([-5.0, 0.0, 5.0]), np.eye(3))
     >>> ax.get_xlabel(), ax.get_ylabel()
     ('Delay (ms)', 'Doppler (Hz)')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     # One AmbiguityResult in place of the arrays — the same call
     # ``AmbiguityResult.plot()`` makes, so the two spellings agree.
@@ -2656,8 +2622,6 @@ def plot_frf(frequencies, tf=None, ax=None, *, label=None, ymin=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -2665,7 +2629,7 @@ def plot_frf(frequencies, tf=None, ax=None, *, label=None, ymin=None,
     ...                                 np.array([1.0, 0.5j, 0.1]))
     >>> axes.shape
     (2,)
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     _unpacked = _carrier_or_arrays(
         frequencies, (tf,), count=2, who="plot_frf",
@@ -2772,8 +2736,6 @@ def plot_coherence(frequencies, coherence=None, ax=None, *, label=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -2781,7 +2743,7 @@ def plot_coherence(frequencies, coherence=None, ax=None, *, label=None,
     ...                                     np.array([0.99, 0.95, 0.9]))
     >>> tuple(float(v) for v in ax.get_ylim())
     (0.75, 1.01)
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     if _is_frf_result(frequencies):
         _refuse_axes_after_carrier('plot_coherence', frequencies,
@@ -2871,8 +2833,6 @@ def plot_lsfir_diagnostics(information_matrix, information_vector=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -2880,7 +2840,7 @@ def plot_lsfir_diagnostics(information_matrix, information_vector=None,
     ...     np.eye(3), np.ones(3), np.array([1.0, 0.5, 0.25]))
     >>> axes.shape
     (3,)
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     who = 'plot_lsfir_diagnostics'
     if (_is_frf_result(information_matrix) and information_vector is None

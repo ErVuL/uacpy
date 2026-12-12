@@ -361,8 +361,9 @@ class TestFinishHandsBackThePinnedClaim:
     @pytest.mark.requires_binary  # constructs RAM (resolves its binary)
     def test_another_thread_may_use_the_dir_after_a_retained_failure(
             self, tmp_path, monkeypatch):
-        """The user-visible half: the refusal message asserted the first
-        thread was 'still running', which it no longer was."""
+        """The user-visible half: after a retained failure the first thread is
+        not 'still running', and another thread is not refused on that
+        ground."""
         work = tmp_path / 'pinned'
         work.mkdir()
         model = self._failing_model(work, monkeypatch)
@@ -488,10 +489,9 @@ def _setpriv_available():
 @pytest.mark.skipif(not _setpriv_available(),
                     reason="no setpriv with --pdeathsig on this host")
 def test_a_binary_dies_with_the_python_process_that_launched_it(tmp_path):
-    """Binaries run in their own session, so a Python process ended by
-    SIGKILL (a scheduler, a kernel restart, an outer ``timeout`` escalating)
-    runs no reaper and used to leave them running under init — three KRAKENC
-    runs were found at 98 % CPU hours later. The launch prefix sets the
+    """Binaries run in their own session, so a Python process ended by SIGKILL
+    (a scheduler, a kernel restart, an outer ``timeout`` escalating) runs no
+    reaper and would leave them running under init. The launch prefix sets the
     parent-death signal, so the binary goes with its launcher."""
     import signal
     import subprocess

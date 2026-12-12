@@ -257,8 +257,6 @@ def plot_bathymetry_map(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -269,7 +267,7 @@ def plot_bathymetry_map(
     >>> fig, ax = uacpy.plot.plot_bathymetry_map(lats, lons, depth, basemap=False)
     >>> ax.get_xlabel(), ax.get_ylabel()
     ('Longitude (°E)', 'Latitude (°N)')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     from uacpy.visualization.basemap import land_polygons
 
@@ -508,8 +506,6 @@ def plot_overview(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -525,7 +521,7 @@ def plot_overview(
     ...     map_kwargs={'basemap': False})
     >>> axes.shape, axes[0].get_title()
     ((3,), 'Map')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     depth_every = _checked_decimation('plot_overview',
                                       'receiver_depth_decimation',
@@ -737,8 +733,6 @@ def plot_sea_ice_map(grid, ax=None, *, transect=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy

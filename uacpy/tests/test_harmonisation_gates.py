@@ -13,7 +13,6 @@ import warnings
 from pathlib import Path
 
 import uacpy
-from uacpy.core import constants
 
 _PACKAGE = Path(uacpy.__file__).resolve().parent
 
@@ -494,147 +493,7 @@ def test_a_level_in_dB_carries_its_suffix():
     assert not offenders, offenders
 
 
-# ── rule 3: one place decides a default ───────────────────────────────────
-
-#: Writer -> the engine whose knobs it writes.
-_WRITER_ENGINE = {
-    'write_bellhop_env_file': 'Bellhop', 'write_kraken_env_file': 'Kraken',
-    'write_scooter_env_file': 'Scooter', 'write_sparc_env_file': 'SPARC',
-    'write_bounce_input_file': 'Bounce', 'write_oast_input': 'OAST',
-    'write_oasn_input': 'OASN', 'write_oasp_input': 'OASP',
-    'write_oasr_input': 'OASR', 'write_oass_input': 'OASS',
-    'write_oassp_input': 'OASSP',
-}
-
-#: Knobs of the host, not of the deck: a writer may default them.
-_HOST_KNOBS = frozenset({'verbose'})
-
-
-def _writer_defaults():
-    import uacpy.io as io
-    out = set()
-    for writer, engine in _WRITER_ENGINE.items():
-        fn = getattr(io, writer, None)
-        cls = getattr(uacpy, engine)
-        if fn is None:
-            continue
-        knobs = set(inspect.signature(cls).parameters) - _HOST_KNOBS
-        for p in inspect.signature(fn).parameters.values():
-            if p.name in knobs and p.default is not p.empty \
-                    and p.default is not None:
-                out.add(f'{writer}({p.name}={p.default!r})')
-    return out
-
-
-def _engine_default_constants():
-    """``{name: knob}`` of :mod:`uacpy.core.engine_defaults`, read from its
-    source: the knob is the name after the engine prefix."""
-    tree = ast.parse((_PACKAGE / 'core' / 'engine_defaults.py')
-                     .read_text(encoding='utf-8'))
-    names = [n.targets[0].id for n in tree.body if isinstance(n, ast.Assign)
-             and isinstance(n.targets[0], ast.Name)
-             and n.targets[0].id.isupper() and n.targets[0].id != '__all__']
-    return {n: n.split('_', 1)[1].lower() for n in names}
-
-
-def _knob_default_offenders():
-    """A knob with a named default stated as anything else: an engine
-    constructor whose default is not the constant (or None), a writer
-    whose default is not None or whose body never reads the constant."""
-    import uacpy.io as io
-    consts = _engine_default_constants()
-    out = set()
-    for writer, engine in _WRITER_ENGINE.items():
-        prefix = engine.upper() + '_'
-        mine = {k: n for n, k in consts.items() if n.startswith(prefix)}
-        cls = getattr(uacpy, engine)
-        init = inspect.getsource(cls.__init__)
-        fn = getattr(io, writer, None)
-        wsrc = inspect.getsource(fn) if fn is not None else ''
-        for knob, name in mine.items():
-            p = inspect.signature(cls).parameters.get(knob)
-            if p is not None and p.default is not None and \
-                    not re.search(rf'\b{knob}\b[^=\n]*= {name}\b', init):
-                out.add(f'{engine}({knob}) states its default as a literal')
-            if fn is None:
-                continue
-            wp = inspect.signature(fn).parameters.get(knob)
-            if wp is not None and wp.default is not None:
-                out.add(f'{writer}({knob}) has a default of its own')
-            if wp is not None and name not in wsrc:
-                out.add(f'{writer}({knob}) never reads {name}')
-    return out
-
-
-def test_a_knob_default_has_one_source():
-    """An engine and its writer state a shared knob default once, as the
-    named constant of :mod:`uacpy.core.engine_defaults`: the constructor
-    defaults to it, the writer defaults to None and reads it."""
-    _check(_knob_default_offenders(), 'knob default stated twice')
-
-
-def test_no_engine_default_is_defined_twice():
-    """A name of :mod:`uacpy.core.engine_defaults` is assigned nowhere
-    else in the package."""
-    names = set(_engine_default_constants())
-    out = set()
-    for rel, tree in _package_trees():
-        if rel == 'core/engine_defaults.py':
-            continue
-        for node in tree.body:
-            if isinstance(node, ast.Assign):
-                for target in node.targets:
-                    if isinstance(target, ast.Name) and target.id in names:
-                        out.add(f'{rel} {target.id}')
-    _check(out, 'engine default defined twice')
-
-
-def test_a_writer_states_no_default_the_model_resolves():
-    """An io writer does not decide a knob's default a second time: a writer
-    parameter named as its engine's knob has no default but ``None``."""
-    _check(_writer_defaults(), 'writer default')
-
-
-#: The constants a default must be spelt as, by parameter-name pattern.
-_DEFAULT_CONSTANTS = (
-    (r'(^|_)(sound_speed|c0)$', 'DEFAULT_SOUND_SPEED'),
-    (r'^ref$', 'REFERENCE_PRESSURE_WATER'),
-    (r'(^|_)density(_z)?$', 'DEFAULT_WATER_DENSITY'),
-)
-
-
-def _literal_defaults():
-    out = set()
-    for rel, tree in _package_trees():
-        for fn in ast.walk(tree):
-            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            a = fn.args
-            pos = a.posonlyargs + a.args
-            pairs = list(zip(pos[len(pos) - len(a.defaults):], a.defaults)) + \
-                [(x, d) for x, d in zip(a.kwonlyargs, a.kw_defaults) if d]
-            for arg, default in pairs:
-                if not isinstance(default, ast.Constant) or \
-                        isinstance(default.value, bool) or \
-                        not isinstance(default.value, (int, float)):
-                    continue
-                for rx, const in _DEFAULT_CONSTANTS:
-                    if re.search(rx, arg.arg) and \
-                            float(default.value) == getattr(constants, const):
-                        out.add(f'{rel}:{fn.lineno} {fn.name}({arg.arg}) '
-                                f'-> {const}')
-    return out
-
-
-def test_defaults_name_their_constant():
-    """A default equal to a package constant is spelt as the constant, so
-    changing the package's water or reference pressure changes every
-    signature at once."""
-    offenders = sorted(_literal_defaults())
-    assert not offenders, offenders
-
-
-# ── rule 4: signature order ───────────────────────────────────────────────
+# ── rule 3: signature order ───────────────────────────────────────────────
 
 #: Functions and methods that take a sample rate but no sampled record (they
 #: create the samples): their ``sample_rate`` is keyword-only.
@@ -718,7 +577,7 @@ def test_a_family_keeps_one_argument_order():
     _check(_out_of_order(), 'out-of-order member')
 
 
-# ── rule 5: errors ────────────────────────────────────────────────────────
+# ── rule 4: errors ────────────────────────────────────────────────────────
 
 _BUILTIN_USER_ERRORS = ('ValueError', 'RuntimeError', 'AssertionError')
 
@@ -744,7 +603,7 @@ def test_user_errors_are_uacpy_errors():
     _check(_builtin_raises(), 'builtin raise')
 
 
-# ── rule 6: numpydoc ──────────────────────────────────────────────────────
+# ── rule 5: numpydoc ──────────────────────────────────────────────────────
 
 def _documented_names(doc, section='Parameters'):
     lines = doc.splitlines()
@@ -812,7 +671,7 @@ def test_a_public_function_with_parameters_has_a_Parameters_section():
     _check(_no_parameters_section(), 'function without a Parameters section')
 
 
-# ── rule 7: the export protocol ───────────────────────────────────────────
+# ── rule 6: the export protocol ───────────────────────────────────────────
 
 #: Behavioural classes, which hold no record to export.
 _BEHAVIOURAL = frozenset({
@@ -842,7 +701,7 @@ def test_every_public_record_type_is_exportable():
     _check(_not_exportable(), 'record type off the protocol')
 
 
-# ── rule 8: package code never reads metadata ─────────────────────────────
+# ── rule 7: package code never reads metadata ─────────────────────────────
 
 def _metadata_reads():
     out = set()

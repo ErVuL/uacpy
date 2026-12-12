@@ -300,18 +300,6 @@ class TestOASN:
                               surface_noise_level_dB=60.0), mode)
         assert self._seen_options == line
 
-    @pytest.mark.parametrize('name', ['rmin', 'rmax', 'vrec'])
-    def test_oasts_range_and_doppler_knobs_are_not_oasn_knobs(self, name):
-        """OASN writes covariance/replica outputs, not a TL-vs-range plot,
-        and unoasn22.f reads no VREC from the deck: the constructor does not
-        take OAST's range axis or receiver velocity, and assigning one later
-        is refused as a knob no run reads."""
-        with pytest.raises(TypeError, match=name):
-            OASN(**{name: 100.0})
-        model = OASN(verbose=False)
-        with pytest.raises(ConfigurationError, match='has no knob'):
-            setattr(model, name, 100.0)
-
 
 class TestOASR:
     """Tests for OASR (reflection coefficients)."""
@@ -462,7 +450,6 @@ class TestTheOasesBase:
         text = str(info.value)
         for name in ('OAST', 'OASP', 'OASR', 'OASN', 'OASS', 'OASSP'):
             assert f"{name} (" in text
-        assert not hasattr(OASES, 'for_mode')
 
     def test_env_absorption_does_not_pollute_options_string(self, tmp_path):
         """env.absorption choice (Thorp/F-G/Biological) must NOT be
@@ -788,8 +775,8 @@ class TestOASESFrequencySweep:
 
     def test_the_oasr_writer_refuses_a_non_equispaced_source(self, tmp_path):
         """``write_oasr_input`` takes its sweep from ``source.frequencies``
-        through the same rule; it used to write the vector's edges and count,
-        so the deck swept frequencies other than the ones given."""
+        through the same rule, so the deck sweeps the frequencies given, not
+        the vector's edges and count."""
         from uacpy.io.oases_writer import write_oasr_input
         with pytest.raises(ConfigurationError,
                            match='source.frequencies vector is not '
@@ -2101,12 +2088,9 @@ class TestOASRIncidenceAngleAxis:
         np.testing.assert_allclose(np.asarray(inc.magnitude, dtype=float),
                                    np.asarray(gra.magnitude, dtype=float),
                                    rtol=1e-6, atol=1e-9)
-        # theta is grazing on both; the input convention is a run setting,
-        # not result metadata.
+        # theta is grazing on both; the input convention is a run setting.
         assert inc.run_settings.engine.angle_type == 'incidence'
         assert gra.run_settings.engine.angle_type == 'grazing'
-        assert 'angle_type' not in inc.metadata
-        assert 'sampling_type' not in inc.metadata
 
 
 @pytest.mark.requires_binary
@@ -2644,7 +2628,8 @@ class TestOasesFrequencyReachesTheDeck:
             return np.asarray(OAST().compute_field(
                 env, Source(depths=50.0, frequencies=freq), rcv).dB).ravel()
 
-        # Bit-identical before the fix: the deck carried '200.0' either way.
+        # The deck carries the frequency at full precision: written as '200.0'
+        # either way, the two would be bit-identical.
         assert np.nanmax(np.abs(tl(200.0) - tl(200.04))) > 0.1
 
 
@@ -2956,3 +2941,11 @@ class TestLosslessFluidSeabedKeepsItsZeroLoss:
                 shear_attenuation=0.0))
         rows = [r for r in self._rows(tmp_path, env) if float(r[0]) >= 100.0]
         assert len(rows) == 1 and float(rows[0][3]) == 0.0, rows
+
+
+def test_oasr_samples_0_to_90_degrees_in_181_angles_by_default():
+    from uacpy.models.oases import oasr
+    grid = oasr.default_grazing_angles()
+    assert np.array_equal(grid, np.linspace(0, 90, 181))
+    grid[0] = -1.0
+    assert oasr.default_grazing_angles()[0] == 0.0

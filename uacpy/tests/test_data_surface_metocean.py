@@ -824,9 +824,6 @@ def test_fetch_sea_surface_returns_an_altimetry_carrying_its_provenance(
     assert prov.source.id == 'waverys'
     assert prov.requested_date == '2020-01-01'
     assert alt.ranges[-1] == pytest.approx(5000.0)
-    with pytest.raises(TypeError, match='max_range'):
-        sea_surface.fetch_sea_surface(
-            (50.0, 0.0), date='2020-01-01', max_range=5000.0)
 
 
 def test_fetch_sea_surface_local_reads_the_cached_climatology(wind_cache,
@@ -1010,8 +1007,8 @@ def test_sea_surface_holds_its_wave_height_at_every_transect_length(
 
 def test_sea_surface_keeps_the_historical_floor_on_a_short_transect(monkeypatch):
     # 1 km at U = 10 m/s needs only ~130 samples to resolve the peak; the
-    # realization keeps the old fixed default as a floor so a short transect
-    # does not come back coarser than it used to.
+    # realization keeps a fixed sample count as a floor so a short transect
+    # does not come back that coarse.
     _stub_waves(monkeypatch, 2.1)
     alt = sea_surface.fetch_sea_surface(
         (50.0, 0.0), date='2020-01-01', rmax=1000.0,

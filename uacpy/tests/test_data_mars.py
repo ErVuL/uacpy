@@ -315,12 +315,12 @@ def test_a_coarse_sample_names_its_fit_and_the_conversion_each_quantitys_range(
                                          ('S', 'hamilton')])   # 1.80 ϕ
 def test_a_sample_inside_the_relations_is_not_announced(
         monkeypatch, folk, model):
-    """The other side of each model's range. 'msG' at -0.63 ϕ is the case that
-    moved when the conversion began evaluating Hamilton & Bachman's regressions
-    coarse of their table: it is now inside *both* models' ranges, where it
-    used to be announced by 'hamilton'. (Under 'hamilton' the conversion still
-    reports its *attenuation* separately — ``k_p`` starts at 0 ϕ — which is the
-    per-quantity statement pinned in test_sediment.py, not this one.)"""
+    """The other side of each model's range. 'msG' at -0.63 ϕ is inside *both*
+    models' ranges, because the conversion evaluates Hamilton & Bachman's
+    regressions coarse of their table, so neither model announces it. (Under
+    'hamilton' the conversion still reports its *attenuation* separately —
+    ``k_p`` starts at 0 ϕ — which is the per-quantity statement pinned in
+    test_sediment.py, not this one.)"""
     _install(monkeypatch, _collection(_feature(-34.0, 151.31, folk=folk)))
     with recorded_warnings() as caught:
         bp = mars.fetch_bottom_mars(_P, model=model)
@@ -362,10 +362,10 @@ def test_one_sample_can_be_announced_by_one_model_and_not_the_other(
 
 
 def test_bottom_from_mars_stamps_sample_provenance(monkeypatch):
-    """Regression: a MARS hit can be up to max_distance_km from the request,
-    so the bottom must carry a ``DataProvenance`` with the sample's own
-    coordinates — the stamp the local grain-size DB already carries —
-    rather than a bare ``BoundaryProperties``."""
+    """A MARS hit can be up to max_distance_km from the request, so the bottom
+    carries a ``DataProvenance`` with the sample's own coordinates — the stamp
+    the local grain-size DB already carries — rather than a bare
+    ``BoundaryProperties``."""
     _install(monkeypatch, _collection(_feature(-34.4, 151.31, grain_um=500.0)))
     bp = mars.fetch_bottom_mars(_P)
     assert [p.source.id for p in bp.data_sources] == ['mars']

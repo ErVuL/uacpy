@@ -13,6 +13,7 @@ and theory are Markdown (MyST), with ``$...$`` / ``$$...$$`` math.
 
 import os
 import sys
+import tempfile
 
 DOCS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(DOCS))
@@ -30,6 +31,7 @@ extensions = [
     'sphinx.ext.autodoc',
     'sphinx.ext.mathjax',
     'numpydoc',
+    'matplotlib.sphinxext.plot_directive',
     'myst_parser',
     'uacpy_docs',
 ]
@@ -51,9 +53,19 @@ myst_heading_anchors = 4
 
 # -- autodoc and numpydoc ------------------------------------------------------
 autodoc_typehints = 'none'
-autodoc_member_order = 'bysource'
+autodoc_member_order = 'alphabetical'
 numpydoc_show_class_members = False
 numpydoc_class_members_toctree = False
+# A docstring's Examples that import matplotlib are run by the build, and the
+# figure they leave open is shown under their code: the figure of a plotter's
+# example is what that code draws. They run in a scratch directory, so an
+# example that writes a file leaves nothing in ``docs/``.
+numpydoc_use_plots = True
+plot_include_source = True
+plot_html_show_source_link = False
+plot_html_show_formats = False
+plot_formats = [('png', 100)]
+plot_working_directory = tempfile.mkdtemp(prefix='uacpy-docs-plots-')
 # Every check but three: an extended summary is optional, and Examples and See
 # Also are required of a page's entries only, not of each method or property
 # (test_documentation.py holds the entries to them).

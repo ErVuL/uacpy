@@ -2938,13 +2938,12 @@ class TestNoModesIsATypedError:
 
     def test_both_backends_name_the_phase_speed_window(self, tmp_path):
         """``krakenc.f90:432-446`` writes records 1 and 5 of the same header
-        that ``kraken.f90:947-962`` writes 1 and 7 of, so the krakenc
-        no-modes ``.mod`` is 640 bytes against kraken's 896 and the reader
-        runs off the end of it. That state arrives as a ``FileFormatError``
-        rather than as ``M == 0``, so it reaches a different handler — and
-        used to surface as a raw complaint about a short file instead of the
-        "widen [c_low, c_high]" guidance the kraken path gives. Both are the
-        one typed refusal."""
+        that ``kraken.f90:947-962`` writes 1 and 7 of, so the krakenc no-modes
+        ``.mod`` is 640 bytes against kraken's 896 and the reader runs off the
+        end of it. That state arrives as a ``FileFormatError`` rather than as
+        ``M == 0``, so it reaches a different handler; it is answered with the
+        "widen [c_low, c_high]" guidance the kraken path gives, not a raw
+        complaint about a short file. Both are the one typed refusal."""
         env = Environment(name='zm', bathymetry=100.0,
                           ssp=[(0.0, 1500.0), (100.0, 1500.0)],
                           bottom=BoundaryProperties(
@@ -3245,12 +3244,11 @@ class TestKrakenSourceBeamPatternRestrictions:
                 / 'field.f90').read_text(errors='replace').splitlines()
 
     def test_the_shading_reaches_every_source_depth_not_only_the_first(self):
-        """The restriction this class used to record. Upstream gated the
-        whole block on ``iS == 1``, so only the first source of a
-        multi-source run was shaded; uacpy's patch keeps the computation
-        under that guard — the shading is loop-invariant over source depth —
-        and lifts the *application* out of it. Read back from the source so
-        a vendored update that reverts it shows up here."""
+        """Upstream gates the whole block on ``iS == 1``, so only the first
+        source of a multi-source run is shaded; uacpy's patch keeps the
+        computation under that guard — the shading is loop-invariant over
+        source depth — and lifts the *application* out of it. Read back from
+        the source so a vendored update that reverts it shows up here."""
         lines = self._field_f90()
         assert 'SourceDepths: DO iS = 1, Pos%Nsz' in lines[183], lines[183]
         # The block is entered for every source depth ...
@@ -3718,8 +3716,8 @@ class TestCoarseMeshIsValidatedAtTheDeckFreq0:
 @pytest.mark.requires_binary
 class TestComplexPayloadDtypeIsComplex128:
     """Every uacpy engine returns complex128 pressure; the .shd payload is
-    complex64, so the assembly upcasts — including the 1-bin broadband path,
-    which used to disagree with the multi-bin one within the same wrapper."""
+    complex64, so the assembly upcasts — on the 1-bin broadband path as on the
+    multi-bin one."""
 
     @staticmethod
     def _rig():
@@ -3756,8 +3754,8 @@ class TestPrecalcBottomIrcGuard:
     """A 'precalc' bottom stages the user's file verbatim as ``<base>.irc``
     (BOUNCE's Title/freq + NkTab + ``(5G15.7,I5)`` f/g-impedance records,
     ``misc/RefCoef.f90:94-107``). A theta/|R|/phase angle table in that slot
-    used to abort the binary with a bare Fortran backtrace at exit 2; the
-    header is validated before any launch instead."""
+    would abort the binary with a bare Fortran backtrace at exit 2, so the
+    header is validated before any launch."""
 
     def test_angle_table_raises_typed_error_before_launch(self, tmp_path):
         table = tmp_path / 'angles.brc'
@@ -4265,7 +4263,6 @@ class TestKrakenBroadbandStampsThePhysicalCMax:
             env, src, rcv, run_mode=RunMode.BROADBAND)
 
         assert result.run_settings.waveguide.c_max == pytest.approx(3000.0)
-        assert 'c_max' not in result.metadata
 
         trace = result.to_time_trace(depth=50.0, range=2000.0,
                                      sample_rate=1000.0)
@@ -4293,12 +4290,12 @@ def _layer(shear=0.0, roughness=0.0, thickness=10.0, speed=1700.0):
 
 
 class TestKrakenRejectsAcousticBelowElastic:
-    """``kraken.f90:170`` sets ``LastAcoustic`` to the deepest acoustic
-    medium, so a fluid layer under an elastic one leaves
+    """``kraken.f90:170`` sets ``LastAcoustic`` to the deepest acoustic medium,
+    so a fluid layer under an elastic one leaves
     ``FirstAcoustic..LastAcoustic`` spanning the elastic medium and
     ``Vector``'s loops walk it as acoustic: krakenc.exe aborts with SIGABRT
-    ("double free or corruption"). The guard used to test the half-space
-    alone and let this stack through."""
+    ("double free or corruption"). The guard therefore tests every medium of
+    the stack, not the half-space alone."""
 
     def test_fluid_layer_below_an_elastic_one_is_refused(self):
         env = _layered(_layer(shear=400.0), _layer(shear=0.0, speed=1800.0),
@@ -4485,8 +4482,7 @@ def test_an_elastic_layers_shear_speed_densifies_the_mode_grid():
 
 
 def test_the_mode_grid_never_reaches_inside_an_elastic_medium():
-    """The reason the docstring above used to give was wrong, and the
-    vendored source is where that shows.
+    """The vendored source is where the reach of the mode grid shows.
 
     ``kraken.f90:266`` sizes the tabulation vector over
     ``FirstAcoustic : LastAcoustic`` and ``kraken.f90:560-565`` lays the
@@ -4510,14 +4506,14 @@ def test_the_shear_term_changes_the_field_it_is_kept_for():
     it. A 20 m elastic layer at 200 Hz: 5.0 pts/m with the shear speed in
     the minimum against the 1.5 pts/m floor without it.
 
-    Measured on a **coupled-mode** run, which is where the tabulation
-    density still reaches the field. Since the caller's receiver depths
-    joined the tabulation grid (``_write_field_env``), a range-independent
-    or adiabatic field reads its mode shapes straight off a tabulated point
-    instead of interpolating between two, so the density no longer moves it
-    (measured 2.1e-7 dB / 0.0 dB across the same pair). ``EvaluateCM``
-    still forms its coupling integrals from the tabulated shapes at the
-    profile interfaces, so the density bites there — 2.6e-2 dB."""
+    Measured on a **coupled-mode** run, which is where the tabulation density
+    reaches the field. The caller's receiver depths are part of the tabulation
+    grid (``_write_field_env``), so a range-independent or adiabatic field
+    reads its mode shapes straight off a tabulated point instead of
+    interpolating between two, and the density does not move it (measured
+    2.1e-7 dB / 0.0 dB across the same pair). ``EvaluateCM`` forms its coupling
+    integrals from the tabulated shapes at the profile interfaces, so the
+    density bites there — 2.6e-2 dB."""
     bottom = Bottom([SeabedColumn(
         layers=[SedimentLayer(thickness=20.0, sound_speed=1800.0,
                               shear_speed=400.0, density=1.8,
@@ -4924,8 +4920,8 @@ class TestNarrowbandLineSourceCarriesTheSameLevelAsBroadband:
 
     def test_the_line_source_is_actually_scaled_relative_to_the_point_one(self):
         # A control on the two tests above: they would both pass if the level
-        # were dropped from EVERY branch. It is not — the line and point
-        # levels differ, and by more than the 10.8 dB the bug removed.
+        # were dropped from EVERY branch. It is not — the line and point levels
+        # differ, and by more than 10.8 dB.
         line = self._tl(RunMode.COHERENT_TL, 'line')
         point = self._tl(RunMode.COHERENT_TL, 'point')
         assert np.all(np.abs(line - point) > 1.0), (line, point)
@@ -5161,13 +5157,11 @@ class TestFieldResultsRecordTheModesBinary:
     def test_fluid_tl_names_kraken(self):
         result = Kraken(verbose=False).run(self._env(0.0), self._SRC, self._RCV)
         assert result.backend == 'kraken'
-        assert 'modes_backend' not in result.metadata
 
     def test_elastic_tl_names_krakenc(self):
         result = Kraken(verbose=False).run(self._env(400.0), self._SRC,
                                            self._RCV)
         assert result.backend == 'krakenc'
-        assert 'modes_backend' not in result.metadata
 
     def test_broadband_carries_the_stamp(self):
         result = Kraken(verbose=False).run(
@@ -5175,7 +5169,6 @@ class TestFieldResultsRecordTheModesBinary:
             Source(depths=self._SRC.depths, frequencies=np.array([90.0, 100.0])),
             self._RCV, run_mode=RunMode.BROADBAND)
         assert result.backend == 'kraken'
-        assert 'modes_backend' not in result.metadata
 
 
 class TestSingleRunGroupVelocity:
@@ -5282,9 +5275,9 @@ class TestSingleRunGroupVelocity:
 # ── Kraken's field carries the modal sum's 1/rho(z_s) (JKPS eq. 5.14) ──
 # field.exe omits it, so its field is the unit-source field times rho(z_s).
 # Scaling EVERY density by the same factor leaves a unit-source field exactly
-# unchanged (reflection depends only on density ratios), so the sharpest pin
-# is that invariance: before the fix Kraken moved by -20 log10(1.1) =
-# -0.828 dB while every other engine moved by 0.000.
+# unchanged (reflection depends only on density ratios), so the sharpest pin is
+# that invariance: without the 1/rho(z_s) Kraken moves by -20 log10(1.1) =
+# -0.828 dB while every other engine moves by 0.000.
 def _rho_scaled_env(scale):
     return Environment(
         name='pekeris', bathymetry=100.0, ssp=1500.0,
@@ -7212,3 +7205,18 @@ def test_compute_modes_checks_every_source_depth():
     with pytest.raises(InvalidDepthError, match='exceeds resolvable depth'):
         model.compute_modes(env, uacpy.Source(depths=[50.0, 5000.0],
                                               frequencies=100.0))
+
+
+def test_the_mode_range_is_the_farthest_receiver_range():
+    from uacpy.models.kraken import _grid as kraken_grid
+    rcv = uacpy.Receiver(depths=[50.0], ranges=[1000.0, 4000.0])
+    rmax, _ = kraken_grid.resolve_rmax(rcv, pinned_rmax=None)
+    assert rmax == 4000.0
+
+
+def test_the_mode_range_falls_back_to_100_km_with_no_receiver_range():
+    from uacpy.models.kraken import _grid as kraken_grid
+    rcv = uacpy.Receiver(depths=[50.0], ranges=[0.0])
+    rmax, _ = kraken_grid.resolve_rmax(rcv, pinned_rmax=None)
+    assert rmax == 100_000.0
+    assert kraken_grid.compute_rmax(None) == 100_000.0

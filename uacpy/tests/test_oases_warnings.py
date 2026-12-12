@@ -59,7 +59,6 @@ class TestOASTWarnings:
         assert not [w for w in recwarn.list
                     if 'native FFT range grid' in str(w.message)]
         native_field = result.components['native']
-        assert 'native_ranges' not in result.metadata
         native = np.asarray(native_field.coords['range'], dtype=float)
         assert native_field.data.shape == (1, native.size)
         assert native.ndim == 1 and native.size > 1

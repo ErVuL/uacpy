@@ -1859,8 +1859,8 @@ class TestOasnReplicaDepthAxis:
         assert (zmin, zmax) == (2.0, 18.0)
 
     def test_a_fifteen_metre_column_keeps_its_ordering(self, tmp_path):
-        """Between 10 and 20 m the old axis inverted while staying in the
-        water, so the damage was ordering rather than domain."""
+        """Between 10 and 20 m a fixed 10 m margin would invert the axis while
+        staying in the water: the damage is ordering rather than domain."""
         with pytest.warns(UserWarning, match='too thin for the default 10 m'):
             zmin, zmax, _ = self._axis(tmp_path, 15.0)
         assert zmin < zmax
@@ -2018,24 +2018,15 @@ class TestOasesArrayBoundsArePreflighted:
 
     def test_the_range_axis_starts_at_the_first_receiver_range(
             self, tmp_path):
-        """The Receiver is the one place a run's ranges come from.
-        Block VIII's R0 is the first receiver range, and a ``range_start=``
-        that would shift every range is a keyword the deck does not read."""
-        from uacpy.io.oases_writer import write_oasp_input, write_oassp_input
+        """The Receiver is the one place a run's ranges come from: Block
+        VIII's R0 is the first receiver range."""
+        from uacpy.io.oases_writer import write_oasp_input
         src = uacpy.Source(depths=50.0, frequencies=100.0)
         rcv = uacpy.Receiver(depths=[50.0], ranges=[700.0, 800.0, 900.0])
         out = tmp_path / 'oasp_run.dat'
         write_oasp_input(out, _pekeris(), src, rcv)
         r0_km, rspace_km, nplots = out.read_text().splitlines()[-1].split()[4:7]
         assert (float(r0_km), float(rspace_km), int(nplots)) == (0.7, 0.1, 3)
-        with pytest.raises(TypeError, match="'range_start'"):
-            write_oasp_input(out, _pekeris(), src, rcv, range_start=500.0)
-        with pytest.raises(TypeError, match="'range_start'"):
-            write_oassp_input(out, _pekeris(), src, rcv,
-                              interface=4, correlation_length=10.0,
-                              n_time_samples=256, freq_min=60.0,
-                              freq_max=100.0, time_step=0.005,
-                              range_start=500.0)
 
     def test_a_power_of_two_transform_length_is_silent(self, tmp_path):
         from uacpy.io.oases_writer import write_oasp_input
@@ -2138,8 +2129,8 @@ class TestOastAndOaspTakeWavenumberBounds:
         assert self._wavenumber_bounds(out.read_text()) == (200.0, 5.0e5)
 
     def test_a_pinned_bound_survives_the_deck_exactly(self, tmp_path):
-        # 1550 used to reach OASES as 1600: the record was written with two
-        # significant digits, so a pinned bound moved by up to ~5%.
+        # Written with two significant digits, 1550 would reach OASES as 1600:
+        # a pinned bound moved by up to ~5%.
         from uacpy.io.oases_writer import write_oast_input
         out = tmp_path / 'oast_run.dat'
         write_oast_input(out, _pekeris(),
@@ -3062,7 +3053,6 @@ class TestOaspBroadbandStampsThePhysicalCMax:
             env, src, rcv, run_mode=RunMode.BROADBAND)
 
         assert result.run_settings.waveguide.c_max == pytest.approx(3000.0)
-        assert 'c_max' not in result.metadata
 
 
 class TestOaspRecordsItsTimeSampleCount:

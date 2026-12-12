@@ -1548,9 +1548,6 @@ def test_a_parallel_result_tabulates_its_jobs():
     assert list(df['ok']) == [True, False]
     assert list(df['error_type']) == ['', 'ValueError']
     assert list(df['n_warnings']) == [1, 0]
-    # summary() is a one-line string on every other record; the table has
-    # the export protocol's name.
-    assert not hasattr(ParallelResult, 'summary')
 
 
 # ── signal results ─────────────────────────────────────────────────────────

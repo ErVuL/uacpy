@@ -50,6 +50,7 @@ $$
 ```{api-page}
 ```
 
+<!-- figure-script: reference.py -->
 ## Example
 
 The ambient spectrum at 15 kn of wind in shallow water with heavy shipping,
@@ -76,6 +77,8 @@ print('RNL', round(float(rnl), 1), 'SL', round(float(sl), 1),
 print('fleet mean', round(float(ship_source_level_wales_heitmeyer(1000.0)), 1),
       'dB re 1 uPa^2 m^2/Hz')
 ```
+
+![The Wenz ambient-noise spectrum at 15 kn of wind, with heavy shipping, in shallow water](figures/noise_wenz.png)
 
 ## Pitfalls
 

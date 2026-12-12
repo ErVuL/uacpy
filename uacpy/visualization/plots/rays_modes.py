@@ -161,8 +161,6 @@ def plot_rays(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -174,7 +172,7 @@ def plot_rays(
     >>> fig, ax = uacpy.plot.plot_rays(rays)
     >>> [text.get_text() for text in ax.get_legend().get_texts()]
     ['direct (1)', 'bottom (1)']
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     return _plot_rays(rays, ax, who='plot_rays', env=env, figsize=figsize,
                       color_by=color_by, color=color,
@@ -425,8 +423,6 @@ def plot_arrivals(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -438,7 +434,7 @@ def plot_arrivals(
     >>> fig, ax = uacpy.plot.plot_arrivals(arrivals)
     >>> ax.get_xlabel(), [text.get_text() for text in ax.get_legend().get_texts()]
     ('Delay (ms)', ['direct (1)', 'surface (1)'])
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     return _plot_arrivals(arrivals, ax, who='plot_arrivals', receiver=receiver,
                           figsize=figsize, title=title, value=value,
@@ -776,8 +772,6 @@ def plot_mode_shapes(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -790,7 +784,7 @@ def plot_mode_shapes(
     >>> fig, ax = uacpy.plot.plot_mode_shapes(modes, n_modes=2)
     >>> ax.get_title()
     'Mode functions at 100 Hz (n=2)'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     return _plot_mode_shapes(modes, ax, who='plot_mode_shapes',
                              n_modes=n_modes, mode_numbers=mode_numbers,
@@ -925,8 +919,6 @@ def plot_mode_wavenumbers(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -939,7 +931,7 @@ def plot_mode_wavenumbers(
     >>> fig, ax = uacpy.plot.plot_mode_wavenumbers(modes)
     >>> ax.get_title()
     'Modal wavenumbers'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     if not isinstance(modes, Modes):
         raise ConfigurationError(
@@ -1053,8 +1045,6 @@ def plot_wavenumber_sampling(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import uacpy
     >>> ws = uacpy.acoustics.wavenumber_sampling(100.0, c_low=1400.0, c_high=1e9,
@@ -1062,7 +1052,7 @@ def plot_wavenumber_sampling(
     >>> fig, ax = uacpy.plot.plot_wavenumber_sampling(ws)
     >>> ax.get_xlabel()
     'Horizontal wavenumber $k_r$ (rad/m)'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     if not isinstance(sampling, WavenumberSampling):
         raise ConfigurationError(
@@ -1207,8 +1197,6 @@ def plot_greens_function(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -1219,7 +1207,7 @@ def plot_greens_function(
     >>> fig, ax = uacpy.plot.plot_greens_function(gf)
     >>> ax.get_ylabel()
     'Depth (m)'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     unused = [name for name, value in (('cmap', cmap),
                                        ('show_colorbar', show_colorbar))
@@ -1379,8 +1367,6 @@ def plot_mode_attenuation(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -1395,7 +1381,7 @@ def plot_mode_attenuation(
     >>> fig, ax = uacpy.plot.plot_mode_attenuation(lossy)
     >>> ax.get_xscale(), ax.get_yscale()
     ('log', 'log')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     if not isinstance(modes, Modes):
         raise ConfigurationError(
@@ -1485,8 +1471,6 @@ def plot_mode_speeds(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -1499,7 +1483,7 @@ def plot_mode_speeds(
     >>> fig, ax = uacpy.plot.plot_mode_speeds(modes)
     >>> ax.get_title()
     'Modal speeds at 100 Hz'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     if not isinstance(modes, Modes):
         raise ConfigurationError(
@@ -1620,8 +1604,6 @@ def plot_dispersion(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -1636,7 +1618,7 @@ def plot_dispersion(
     >>> fig, ax = uacpy.plot.plot_dispersion(dispersion)
     >>> ax.get_title()
     'Modal dispersion (3 of 8 modes)'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     if type(dispersion).__name__ != 'ModeDispersion':
         raise ConfigurationError(
@@ -1749,8 +1731,6 @@ def plot_modes_heatmap(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -1763,7 +1743,7 @@ def plot_modes_heatmap(
     >>> fig, ax = uacpy.plot.plot_modes_heatmap(modes)
     >>> ax.get_xlabel(), ax.get_ylabel()
     ('Mode index', 'Depth (m)')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     if not isinstance(modes, Modes):
         raise ConfigurationError(
@@ -1956,8 +1936,6 @@ def plot_reflection_coefficient(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import uacpy
     >>> table = uacpy.ReflectionCoefficient(angles_deg=[10.0, 20.0, 30.0],
@@ -1966,7 +1944,7 @@ def plot_reflection_coefficient(
     >>> fig, ax = uacpy.plot.plot_reflection_coefficient(table, value='loss')
     >>> len(ax.lines), ax.get_ylabel()
     (1, 'Reflection loss (dB)')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     return _plot_reflection_coefficient(rc, ax,
                                         who='plot_reflection_coefficient',
@@ -2248,8 +2226,6 @@ def plot_covariance(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -2258,7 +2234,7 @@ def plot_covariance(
     >>> fig, ax = uacpy.plot.plot_covariance(cov)
     >>> ax.get_xlabel(), len(fig.axes)
     ('Receiver j', 2)
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     return _plot_covariance(covariance, ax, who='plot_covariance',
                             frequency_index=frequency_index, figsize=figsize,
@@ -2392,8 +2368,6 @@ def plot_replicas(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -2404,7 +2378,7 @@ def plot_replicas(
     >>> fig, ax = uacpy.plot.plot_replicas(replicas)
     >>> ax.get_xlabel(), ax.get_ylabel()
     ('Candidate range (km)', 'Candidate depth (m)')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     return _plot_replicas(replicas, ax, who='plot_replicas',
                           frequency_index=frequency_index,
@@ -2671,8 +2645,6 @@ def plot_mode_excitation(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -2688,7 +2660,7 @@ def plot_mode_excitation(
     >>> fig, ax = uacpy.plot.plot_mode_excitation(pattern)
     >>> ax.get_xlabel()
     'Mode grazing angle (°)'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     if type(pattern).__name__ != 'ExcitationPattern':
         raise ConfigurationError(
@@ -2802,8 +2774,6 @@ def plot_beam_power(angles_deg, power=None, ax=None, *, at=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -2811,7 +2781,7 @@ def plot_beam_power(angles_deg, power=None, ax=None, *, at=None,
     >>> fig, ax = uacpy.plot.plot_beam_power(angles, np.cos(np.radians(angles)) ** 8)
     >>> ax.get_ylabel()
     'Beam power (dB re peak)'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     where = ''
     if reference not in (None, 'peak'):
@@ -3027,14 +2997,12 @@ def plot_beam_pattern(
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import uacpy
     >>> fig, ax = uacpy.plot.plot_beam_pattern(polar=False)
     >>> ax.get_xlabel(), ax.get_ylabel()
     ('Launch angle (°)', 'Level (dB)')
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     table = _resolve_beam_pattern(pattern)
     angles, levels = table[:, 0], table[:, 1]

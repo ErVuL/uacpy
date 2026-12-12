@@ -116,15 +116,6 @@ class TestSSPReadWriteRoundtrip:
         with pytest.raises(ConfigurationError, match="2-D"):
             write_ssp(out, np.array([0.0, 5.0]), np.zeros(5))
 
-    def test_write_ssp_names_its_profiles_sound_speed(self, tmp_path):
-        from uacpy.io.oalib_writer import write_ssp
-        out = tmp_path / "named.ssp"
-        write_ssp(out, ranges=[0.0, 1000.0],
-                  sound_speed=np.full((2, 2), 1500.0))
-        assert out.read_text().splitlines()[0] == '2'
-        with pytest.raises(TypeError, match="unexpected keyword argument 'c'"):
-            write_ssp(out, [0.0, 1000.0], c=np.full((2, 2), 1500.0))
-
     def test_write_ssp_takes_nested_lists(self, tmp_path):
         from uacpy.io.oalib_writer import write_ssp
         out = tmp_path / "list.ssp"
@@ -2240,7 +2231,6 @@ class TestIrregularReceiverGrid:
         assert irr.shape == (len(_PAIRED_RANGES_KM),)
         assert irr.aux_coords['receiver_depth'][0] == 'range'
         assert irr.aux_coords['receiver_depth'][1].tolist() == _PAIRED_DEPTHS
-        assert 'receiver_depths' not in irr.metadata
         exported = irr.to_xarray()
         assert exported.coords['receiver_depth'].dims == ('range',)
         assert exported.coords['receiver_depth'].values.tolist() == _PAIRED_DEPTHS
@@ -2827,7 +2817,7 @@ def test_read_flp_accepts_list_directed_records_and_sorts(tmp_path):
     sduct = pathlib.Path('uacpy/third_party/Acoustics-Toolbox/tests/'
                          'sduct/sductK.flp')
     if sduct.exists():
-        d = read_flp(str(sduct))   # used to raise: invalid literal '9999,'
+        d = read_flp(str(sduct))  # the deck writes '9999,' with its comma
         assert np.all(np.diff(d.receiver_depths) >= 0)
     deck = tmp_path / 'unsorted.flp'
     deck.write_text(
@@ -3008,7 +2998,7 @@ def _cell(result):
 
 def _read_merged(path, merge=True):
     """Read a ``.arr`` with the AddArr merge applied — these tests exercise the
-    merge machinery itself, which the reader no longer applies by default."""
+    merge machinery itself, which the reader does not apply by default."""
     from uacpy.io.oalib_reader import read_arr_file
     return read_arr_file(path, merge=merge)
 

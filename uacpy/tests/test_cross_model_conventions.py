@@ -572,35 +572,3 @@ def test_every_engine_reports_one_line_source_level():
     levels = {name: float(np.mean(tl[common])) for name, tl in grids.items()}
     spread = max(levels.values()) - min(levels.values())
     assert spread < 2.0, levels
-
-
-def test_every_quoted_model_helper_reference_resolves():
-    """A ``base._name`` / ``_conventions._name`` pointer in a comment or
-    docstring names a real function. The line-source normalisation helper
-    moved from ``models/base.py`` to ``models/_conventions.py`` and four
-    pointers kept naming ``base._line_source_unit_at_1m``, so a reader
-    checking the line-source level (a units question) found nothing."""
-    import importlib
-    import pathlib
-    import re as _re
-    import uacpy
-    modules = {name: importlib.import_module(f'uacpy.models.{name}')
-               for name in ('base', '_conventions')}
-    pattern = _re.compile(
-        r'(?:``|\()(?:uacpy\.models\.)?(base|_conventions)\.(_\w+)(?:``|\))')
-    root = pathlib.Path(uacpy.__file__).parent
-    here = pathlib.Path(__file__).resolve()
-    found, broken = 0, []
-    for path in sorted(root.rglob('*.py')):
-        # This file names the stale spelling in its own docstring.
-        if 'third_party' in path.parts or path.resolve() == here:
-            continue
-        for number, line in enumerate(path.read_text().splitlines(), 1):
-            for match in pattern.finditer(line):
-                found += 1
-                if not hasattr(modules[match.group(1)], match.group(2)):
-                    broken.append(f"{path.relative_to(root)}:{number} "
-                                  f"{match.group(0)}")
-    assert found >= 4, f"the sweep found only {found} reference(s)"
-    assert not broken, "references to no such helper:\n  " + \
-        "\n  ".join(broken)

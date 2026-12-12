@@ -126,11 +126,11 @@ class TestThePowerDelayProfileStatisticsAreReachableWithoutArrivals:
     @pytest.mark.parametrize('convention', ['rappaport_0.5', 'inverse_spread',
                                             'bogus'])
     def test_a_convention_and_a_factor_together_are_refused(self, convention):
-        """``convention`` and ``factor`` are two answers to the one k of
-        ``1/(k tau_rms)``: given together they are refused naming both, by
-        the functions and the Arrivals methods alike (an unknown convention
-        too, which the factor used to skip validating). Either alone runs;
-        the regime records which one it was judged under."""
+        """``convention`` and ``factor`` are two answers to the one k of ``1/(k
+        tau_rms)``: given together they are refused naming both, by the
+        functions and the Arrivals methods alike (an unknown convention too,
+        with or without a factor). Either alone runs; the regime records which
+        one it was judged under."""
         a = _arrivals(self.DELAYS, self.AMPS)
         match = (rf"convention='{convention}' and factor=2\.0 are two "
                  r"answers to one question")
@@ -644,10 +644,9 @@ class TestTheGroupVelocityHasOneDifferenceQuotient:
                            hi.group_speeds_between(lo), rtol=0, atol=0)
 
     def test_a_wavenumber_that_does_not_rise_is_refused_not_returned(self):
-        """The behaviour delegation tightened. k_r rises with frequency
-        because v_g is an energy-transport speed, so a falling step is bad
-        input — it used to come back as a silently NEGATIVE speed, and a
-        flat one as nan."""
+        """k_r rises with frequency because v_g is an energy-transport speed,
+        so a falling step is bad input: it is refused, not returned as a
+        NEGATIVE speed, and a flat one is not returned as nan."""
         lo, hi = self._pair([0.40, 0.39], [0.39, 0.38])       # falling
         with pytest.raises(ConfigurationError,
                            match='k_horizontal falls with frequency'):
@@ -677,11 +676,10 @@ class TestTheGroupVelocityHasOneDifferenceQuotient:
 
 
 class TestTheTwoPublicTonesRoutesAgree:
-    """``Field.extract_tone`` evaluates the transform AT the frequency;
-    ``uacpy.models.sparc.rts_to_pressure`` sampled the nearest rfft bin. Both are
-    public, both answer "the tone in this record", and they disagreed —
-    reproducing the very numbers ``extract_tone``'s docstring records as
-    the reason it was fixed. The fix had never reached the IO copy."""
+    """``Field.extract_tone`` evaluates the transform AT the frequency, and
+    ``uacpy.models.sparc.rts_to_pressure`` is that computation, not the nearest
+    rfft bin. Both are public, both answer "the tone in this record", and they
+    agree."""
 
     FS, NT = 1000.0, 512
 
@@ -798,9 +796,10 @@ class TestTheTwoPublicTonesRoutesAgree:
             assert abs(np.degrees(np.angle(ratio))) < 1e-6
 
     def test_the_nearest_bin_ratio_is_what_that_test_discriminates(self):
-        """The other half: a fixture on which the old and new answers agree
-        proves nothing, so this pins that they genuinely differ. A constant
-        channel is exactly such a fixture — hence the three-path one above."""
+        """The other half: a fixture on which the nearest-bin ratio and the
+        transform at the frequency agree proves nothing, so this pins that they
+        genuinely differ. A constant channel is exactly such a fixture — hence
+        the three-path one above."""
         fs, nt = 1000.0, 512
         dt = 1.0 / fs
         t = np.arange(nt) * dt

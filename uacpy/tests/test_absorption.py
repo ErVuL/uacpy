@@ -2050,11 +2050,9 @@ def _quiet(fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
 
-#: ``absorption_thorp`` / ``absorption_francois_garrison`` /
-#: ``absorption_biological`` / ``absorption_constant`` outputs, captured on
-#: 2026-10-04 before those functions were removed (round-trip ``repr`` of each
-#: float), with the call that produced each. ``law.table`` must return them
-#: element for element.
+#: Captured values of each law's table (round-trip ``repr`` of each float),
+#: with the call that produces each. ``law.table`` returns them element for
+#: element.
 _CAPTURED_F = [100.0, 1000.0, 10000.0, 100000.0]
 _CAPTURED = [
     ('thorp', lambda: Thorp().table(_CAPTURED_F), 'dB/km',
@@ -2097,8 +2095,7 @@ class TestTheLawIsTheOneObject:
 
     @pytest.mark.parametrize('make, units, values', [c[1:] for c in _CAPTURED],
                              ids=[c[0] for c in _CAPTURED])
-    def test_the_table_is_the_removed_functions_output(self, make, units,
-                                                       values):
+    def test_the_table_holds_the_captured_values(self, make, units, values):
         table = _quiet(make)
         assert table.units == units
         # Captured on one machine: another platform's libm may round the
@@ -2406,3 +2403,14 @@ def test_francois_garrison_accepts_list_pH():
                                        depth=[100.0, 100.0])
     out = np.atleast_1d(np.asarray(out, dtype=float))
     assert out.shape == (2,) and np.all(out > 0)
+
+
+@pytest.mark.parametrize('ph, refused', [
+    (0.0, False), (13.5, False),
+    (np.nextafter(0.0, -1.0), True), (np.nextafter(14.0, 15.0), True)])
+def test_francois_garrison_takes_a_ph_from_0_to_14(ph, refused):
+    if refused:
+        with pytest.raises(ConfigurationError, match='0..14'):
+            FrancoisGarrison(temperature=10.0, salinity=35.0, pH=ph)
+    else:
+        FrancoisGarrison(temperature=10.0, salinity=35.0, pH=ph)

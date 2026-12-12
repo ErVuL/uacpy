@@ -888,10 +888,9 @@ class TestBounceCLowDerivesFromTheEnvironment:
 
     @pytest.mark.parametrize('c_water', [1540.0, 1480.0, 1400.0])
     def test_ordinary_sea_water_resolves_to_the_1400_cap(self, c_water):
-        """The half of the change that must move nothing: ``min()`` pins the
-        resolved value at ``DEFAULT_C_MIN`` for every column that never drops
-        below it, so the wavenumber grid is bit-identical to the old fixed
-        default."""
+        """``min()`` pins the resolved value at ``DEFAULT_C_MIN`` for every
+        column that never drops below it, so the wavenumber grid is the one a
+        fixed ``DEFAULT_C_MIN`` gives, bit for bit."""
         model = Bounce(verbose=False, rmax=10000.0)
         env = _isothermal(c_water)
         c_low = resolve_c_low(env, c_low=model.c_low)
@@ -1151,12 +1150,11 @@ class TestBounceMeshFollowsItsOwnManual:
     time and accuracy. I have seen cases where 10 points/wavelength gave very
     poor accuracy in R( theta )."
 
-    The wrapper previously used 20 — the density AT's GENERIC automatic mesh
-    uses (``ReadEnvironmentMod.f90:103``), not BOUNCE's own recommendation, and
-    the docstring wrongly said the manual "states the same rule". 10/wavelength
-    is precisely the binary's acceptance floor (it sizes ``Nneeded`` at 20 and
-    rejects below ``Nneeded/2``), so the coarsest deck BOUNCE accepts is the
-    one its manual calls very poor.
+    20 is the density AT's GENERIC automatic mesh uses
+    (``ReadEnvironmentMod.f90:103``), not BOUNCE's own recommendation.
+    10/wavelength is precisely the binary's acceptance floor (it sizes
+    ``Nneeded`` at 20 and rejects below ``Nneeded/2``), so the coarsest deck
+    BOUNCE accepts is the one its manual calls very poor.
 
     Measured on a 20 m sediment layer over a half-space at 200 Hz against a
     converged 400/wavelength reference: max |dR| = 0.0049 at 20/wavelength,
@@ -1663,9 +1661,8 @@ class TestBounce:
         assert isinstance(result, ReflectionCoefficient)
         assert 'brc_file' in result.metadata
         assert result.metadata['brc_file'] is not None
-        # The angle count has one source, the table's n_angles; the metadata
-        # holds the file paths, described as Result.list_metadata shows.
-        assert 'n_points' not in result.metadata
+        # The metadata holds the file paths, described as
+        # Result.list_metadata shows.
         assert result.list_metadata()['brc_file'] == {
             'value_type': 'str', 'documented_type': 'str',
             'description': '.brc bottom-reflection-coefficient file written '
@@ -1851,3 +1848,12 @@ def test_the_attenuation_ceiling_reads_only_the_media_the_deck_writes(
         with pytest.raises(LaunchReached):
             model.run(env, src, rcv)
     assert len(launched) == 1
+
+
+def test_the_range_falls_back_to_10_km_with_no_receiver_range():
+    from uacpy.models.bounce import _plan as bounce_plan
+    rcv = uacpy.Receiver(depths=[50.0], ranges=[0.0])
+    rmax, origin = bounce_plan.resolve_rmax(
+        rcv, 100.0, 1400.0, n_angles=None, rmax=None, c_high=1e9)
+    assert rmax == 10_000.0
+    assert origin == 'the 10 km fallback (no receiver range)'

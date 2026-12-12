@@ -68,14 +68,12 @@ def plot_roc(pfa, pd=None, ax=None, *, label=None, title=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import uacpy
     >>> fig, ax = uacpy.plot.plot_roc(uacpy.sonar.roc_curve(4.0))
     >>> ax.get_xscale(), [t.get_text() for t in ax.get_legend().get_texts()]
     ('log', ["d'=4 (d=16.0)"])
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     given = pfa
     _unpacked = _carrier_or_arrays(
@@ -170,8 +168,6 @@ def plot_sonar_budget(ranges, *, echo_level_dB=None,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -182,7 +178,7 @@ def plot_sonar_budget(ranges, *, echo_level_dB=None,
     ...     noise_background_dB=80.0)
     >>> ax.get_xlabel(), len(ax.lines)
     ('Range (km)', 3)
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     _require_nonempty('plot_sonar_budget', ranges=ranges)
     ranges = np.asarray(ranges, dtype=float)
@@ -293,8 +289,6 @@ def plot_scattering_strength(grazing_deg, strength_dB, ax=None, *,
 
     Examples
     --------
-    >>> import matplotlib
-    >>> matplotlib.use('Agg')
     >>> import matplotlib.pyplot as plt
     >>> import numpy as np
     >>> import uacpy
@@ -303,7 +297,7 @@ def plot_scattering_strength(grazing_deg, strength_dB, ax=None, *,
     ...     grazing, uacpy.sonar.lambert_bottom(grazing), label='Lambert')
     >>> ax.get_xlabel()
     'Grazing angle (°)'
-    >>> plt.close(fig)
+    >>> plt.show()
     """
     _require_nonempty('plot_scattering_strength', grazing_deg=grazing_deg,
                       strength_dB=strength_dB)
