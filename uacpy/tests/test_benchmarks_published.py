@@ -53,7 +53,7 @@ pytestmark = [pytest.mark.benchmark]
 
 from uacpy import (Environment, SoundSpeedProfile, BoundaryProperties, Bathymetry,
                    Bottom, SeabedColumn, SedimentLayer,
-                   Source, Receiver, RAM, Bellhop, Kraken, Scooter, OAST)
+                   Source, Receiver, RAM, Bellhop, Kraken, MultimodalPE, Scooter, OAST)
 from uacpy.core.exceptions import ConfigurationError
 from uacpy.tests.test_benchmarks_analytic import RHO_WATER
 
@@ -182,6 +182,26 @@ def test_ram_matches_the_coupled_mode_reference_in_the_asa_wedge(backend):
     assert nulls == pytest.approx(WEDGE_REF_NULLS_M, abs=20.0)
 
     null_rms, _, _ = _wedge_agreement(ram, slope=False)
+    assert min(null_rms) > 2.0, (
+        f"the flat-bottom run is only {min(null_rms):.2f} dB RMS from the wedge "
+        f"reference: this benchmark cannot tell the slope from its absence")
+
+
+@pytest.mark.requires_binary
+def test_the_multimodal_pe_matches_the_coupled_mode_reference_in_the_asa_wedge():
+    """MultimodalPE at its defaults reproduces COUPLE07's wedge: RMS 0.194 dB
+    at 30 m and 0.115 dB at 150 m, both nulls of the 30 m curve on the
+    reference sample. The bound is 0.4 dB, 2x the worst measurement.
+
+    NULL CONTROL, asserted below: the slope removed, 6.095 and 5.757 dB RMS.
+    """
+    model = MultimodalPE(timeout=900)
+
+    rms, nulls, _ = _wedge_agreement(model)
+    assert max(rms) < 0.4, f"RMS {rms[0]:.3f} / {rms[1]:.3f} dB at 30 / 150 m"
+    assert nulls == pytest.approx(WEDGE_REF_NULLS_M, abs=20.0)
+
+    null_rms, _, _ = _wedge_agreement(model, slope=False)
     assert min(null_rms) > 2.0, (
         f"the flat-bottom run is only {min(null_rms):.2f} dB RMS from the wedge "
         f"reference: this benchmark cannot tell the slope from its absence")
@@ -368,6 +388,27 @@ def test_wave_engines_match_the_pe_workshop_3b_reference(engine, measured,
 
 
 @pytest.mark.requires_binary
+def test_the_multimodal_pe_matches_the_pe_workshop_3b_reference():
+    """MultimodalPE at its defaults on Test Case 3b, source and receiver half
+    a metre above a lossy bottom: median 0.153 dB, p90 1.206 dB, every null
+    within 10 m of the reference's. The bounds are 0.35 and 1.8 dB, and 20 m.
+
+    NULL CONTROL, asserted below: a lossless bottom, 11.48 dB median.
+    """
+    model = MultimodalPE(timeout=900)
+
+    median, p90, offsets = _pe3b_agreement(model)
+    assert median < 0.35, f"median |dTL| {median:.3f} dB; measured 0.153"
+    assert p90 < 1.8, f"p90 |dTL| {p90:.3f} dB; measured 1.206"
+    assert max(abs(o) for o in offsets) <= 20.0, f"null offsets {offsets} m"
+
+    null_median, _, _ = _pe3b_agreement(model, attenuation=0.0)
+    assert null_median > 1.05, (
+        f"the lossless-bottom run is only {null_median:.2f} dB median from the "
+        f"reference: this benchmark cannot see the bottom loss")
+
+
+@pytest.mark.requires_binary
 def test_bellhop_loses_the_near_bed_field_of_pe_workshop_3b():
     """Bellhop does not reproduce Test Case 3b, and the error is the
     geometry the case was chosen for, half a metre (0.08 wavelength) above
@@ -544,6 +585,22 @@ def test_one_way_engines_lose_more_to_the_corrugation_than_the_two_way_reference
         f"benchmark cannot tell the corrugation from its absence")
 
 
+@pytest.mark.requires_binary
+def test_the_multimodal_pe_offset_beyond_the_corrugation():
+    """Beyond the corrugation MultimodalPE at its defaults sits +1.57 dB from
+    COUPLE07's two-way solution, on mean over 10-18.09 km. COUPLE07's own
+    one-way pressure-matching run lands at +1.13 dB. Pinned on both sides: a
+    change in either direction is news.
+
+    NULL CONTROL, asserted below: the flat guide, -1.97 dB.
+    """
+    model = MultimodalPE(timeout=900)
+    offset = _corrugation_far_offset(model)
+    assert 0.5 < offset < 2.5, f"mean TL offset {offset:+.2f} dB; measured +1.57"
+    flat_offset = _corrugation_far_offset(model, corrugated=False)
+    assert flat_offset < -1.0, f"flat guide {flat_offset:+.2f} dB; measured -1.97"
+
+
 
 def test_the_density_1p5_corrugation_table_is_the_published_run_with_one_change():
     """The density-1.5 COUPLE07 table shares the density-2.5 table's range
@@ -693,6 +750,22 @@ def test_engines_reproduce_the_bucker_waveguide(engine, measured, bounds):
 
 
 @pytest.mark.requires_binary
+def test_the_multimodal_pe_reproduces_the_bucker_waveguide():
+    """MultimodalPE at its defaults on Bucker's waveguide over 2-20 km: median
+    0.0087 dB, p90 0.0332 dB. The bounds are 0.03 and 0.12 dB.
+
+    NULL CONTROL, asserted below: a density-1.0 half-space, 2.57 dB median.
+    """
+    median, p90 = _bucker_agreement(MultimodalPE(timeout=900))
+    assert median < 0.03, f"median |dTL| {median:.4f} dB; measured 0.0087"
+    assert p90 < 0.12, f"p90 |dTL| {p90:.4f} dB; measured 0.0332"
+
+    null_median, _ = _bucker_agreement(MultimodalPE(timeout=900),
+                                       bottom_density=1.0)
+    assert null_median > 1.0, f"density-1.0 run only {null_median:.2f} dB median away"
+
+
+@pytest.mark.requires_binary
 def test_a_trapped_mode_sum_misses_the_bucker_continuous_spectrum():
     """COA Fig. 4.18b's dashed curve: the sum over the modes with real
     wavenumbers alone (Kraken with c_high at the 1505 m/s half-space speed)
@@ -827,6 +900,23 @@ def test_bellhop_follows_problem_xi_where_the_water_spans_many_wavelengths(
     assert null_median > 3.0 * bounds[0], (
         f"the lossless-sand run is only {null_median:.2f} dB median from the "
         f"reference: this benchmark cannot see the bottom loss")
+
+
+@pytest.mark.requires_binary
+def test_the_multimodal_pe_follows_problem_xi_at_250_hz():
+    """MultimodalPE at its defaults on Problem XI at 250 Hz, the lowest of the
+    workshop's frequencies: median 0.0156 dB, p90 0.0638 dB over 0.1-10 km.
+    The bounds are 0.06 and 0.25 dB.
+
+    NULL CONTROL, asserted below: lossless sand, 2.48 dB median.
+    """
+    median, p90 = _problem_xi_agreement(MultimodalPE(timeout=900), 250)
+    assert median < 0.06, f"median |dTL| {median:.4f} dB; measured 0.0156"
+    assert p90 < 0.25, f"p90 |dTL| {p90:.4f} dB; measured 0.0638"
+
+    null_median, _ = _problem_xi_agreement(MultimodalPE(timeout=900), 250,
+                                           attenuation=0.0)
+    assert null_median > 1.0, f"lossless-sand run only {null_median:.2f} dB median away"
 
 
 # ── NORDA PE Workshop I, Test Case 4c, 25 Hz ────────────────────────────────
@@ -1152,11 +1242,65 @@ def test_bellhop_follows_the_ideal_wedge_at_both_published_receivers(bottom, mea
     assert min(n[0] for n in null) > 3.0, f"flat-guide medians {null}"
 
 
+def _layered_wedge_env(layered=True):
+    """The four-layer wedge of He & Guo, Proc. R. Soc. A 482 (2026), Sect.
+    3(d): the ASA wedge over two sediment layers and rock, the second
+    layer's speed growing with range. ``layered=False`` leaves the first
+    sediment as a half-space."""
+    ranges = np.linspace(0.0, 3800.0, 77)
+    thickness = 50.0 + 0.0125 * ranges
+    rock = BoundaryProperties(sound_speed=3000.0, density=2.7, attenuation=0.1)
+    bottom = Bottom(ranges=ranges, columns=[
+        SeabedColumn(layers=[
+            SedimentLayer(thickness=h, sound_speed=1700.0, density=1.5,
+                          attenuation=0.5),
+            SedimentLayer(thickness=h, sound_speed=2000.0 + 0.25 * r,
+                          density=2.2, attenuation=0.1)], halfspace=rock)
+        for r, h in zip(ranges, thickness)])
+    if not layered:
+        bottom = BoundaryProperties(sound_speed=1700.0, density=1.5,
+                                    attenuation=0.5)
+    return Environment(
+        bathymetry=list(zip(ranges, 200.0 - 0.05 * ranges)), ssp=1500.0,
+        water_density=RHO_WATER, bottom=bottom)
+
+
+@pytest.mark.requires_binary
+def test_the_two_parabolic_equations_agree_in_the_four_layer_wedge():
+    """MultimodalPE at its defaults against RAM (dr 3 m, dz 0.1 m) at 30 m
+    over 0.1-3.6 km, 100 Hz: 0.136 dB median, 0.330 dB p90. No independent
+    solution is shipped for this case; the two share the one-way equation
+    and nothing of its solution in depth. RAM is within 0.046 dB median of
+    itself at dr 2 m, dz 0.05 m.
+
+    NULL CONTROL, asserted below: MultimodalPE without the layers, 0.580 dB
+    median and 2.692 dB p90 from the layered RAM field.
+    """
+    source = Source(depths=100.0, frequencies=100.0)
+    receiver = Receiver(depths=[30.0], ranges=np.arange(100.0, 3601.0, 20.0))
+    ram = RAM(timeout=900, dr=3.0, dz=0.1).run(
+        _layered_wedge_env(), source, receiver).dB
+
+    def distance(env):
+        d = np.abs(MultimodalPE(timeout=900).run(env, source, receiver).dB - ram)
+        return np.median(d), np.percentile(d, 90)
+
+    median, p90 = distance(_layered_wedge_env())
+    assert median < 0.3, f"median |dTL|={median:.3f} dB"
+    assert p90 < 0.8, f"p90 |dTL|={p90:.3f} dB"
+
+    null_median, null_p90 = distance(_layered_wedge_env(layered=False))
+    assert null_median > 0.4 and null_p90 > 1.6, (
+        f"without the layers {null_median:.2f} / {null_p90:.2f} dB: this "
+        f"benchmark cannot tell the layers from their absence")
+
+
 @pytest.mark.parametrize('build', [
     _wedge_env, _pe3b_env, _corrugated_env, _bucker_env, _pe4c_env,
     lambda: _ideal_wedge_env('vacuum'), _problem_xi_env,
+    _layered_wedge_env,
 ], ids=['asa_wedge', 'pe_workshop_3b', 'corrugation', 'bucker',
-        'pe_workshop_4c', 'ideal_wedge', 'problem_xi'])
+        'pe_workshop_4c', 'ideal_wedge', 'problem_xi', 'layered_wedge'])
 def test_every_benchmark_environment_holds_the_references_water(build):
     """Every reference on this page was computed with water of density
     1.0 g/cm^3 (module docstring), so every builder sets it. The engine

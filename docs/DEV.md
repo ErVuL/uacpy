@@ -68,6 +68,7 @@ uacpy/
     │   ├── ram/             RAM: mpiramS, rams0.5, ramsurf1.5, ramgeo
     │   ├── scooter/         Scooter wavenumber integration
     │   ├── sparc/           SPARC time-marched wavenumber integration
+    │   ├── multimodal_pe/   Multimodal wide-angle PE (solver in native/, §9)
     │   └── oases/           OAST / OASN / OASP / OASR / OASS / OASSP
     ├── io/                  File-format readers and writers (§4)
     ├── data/                External-data fetch layer (GPS → Environment, §7.1)
@@ -79,6 +80,7 @@ uacpy/
     ├── tests/               pytest suite (§8)
     ├── examples/            numbered example scripts (example_NN_*.py)
     ├── third_party/         Vendored Fortran/C sources (§9)
+    ├── native/              uacpy's own Fortran sources (§9)
     ├── bin/                 Gitignored; populated by install.sh
     ├── parallel.py          run_parallel / Job — parallel batch runner
     ├── metrics.py           tl_rmse / tl_max_error / tl_bias (core.results.metrics shim)
@@ -94,7 +96,7 @@ uacpy/
 `uacpy/` (the source package) is installed editable via
 `pip install -e ".[dev]"`. The native binaries (`bin/oalib/`,
 `bin/bellhopcuda/`, `bin/mpirams/`, `bin/ramsurf/`, `bin/ramgeo/`,
-`bin/oases/`) are built separately by `install.sh` — see the README.
+`bin/multimodal_pe/`, `bin/oases/`) are built separately by `install.sh` — see the README.
 
 **Inside an engine package.** Every engine package follows one layout; an
 engine has only the modules it needs:
@@ -228,12 +230,12 @@ Bellhop's `_features` and SPARC's `_supported_source_types` (§2.5).
 | `_check_knobs` | construction, 2 | nothing to refuse | every engine |
 | `_default_backend` | identity | the first `_BINARIES` key (`None` without one) | Bellhop |
 | `_repr_backend` | identity | `None`: `__repr__` names no backend for `backend=None` | Bellhop |
-| `_per_launch_knob_values` | rebuilt model (§2.3) | `{}`: no knob is derived per launch | Kraken, RAM |
+| `_per_launch_knob_values` | rebuilt model (§2.3) | `{}`: no knob is derived per launch | Kraken, MultimodalPE, RAM |
 | `_default_run_mode` | 1 | the first of `spec.modes` | — |
 | `_default_run_mode_for` | 1 | `BROADBAND` for a `Source` listing more than one frequency on an engine with that mode, else `_default_run_mode()` | — |
 | `_refuse_run_mode` | 1 | nothing: the generic `UnsupportedFeatureError` follows | SPARC |
 | `_normalise_env` | 1 | the environment as given | Kraken |
-| `_project_environment` | 1 | the collapse projection, one `FallbackWarning` per dropped feature (an override calls `super()`) | Bellhop, Kraken, RAM, Scooter |
+| `_project_environment` | 1 | the collapse projection, one `FallbackWarning` per dropped feature (an override calls `super()`) | Bellhop, Kraken, MultimodalPE, RAM, Scooter |
 | `_check_time_series_request` | 2 | refuses a missing or unusable pulse pair (`_checks.require_timeseries_signal`) | SPARC |
 | `_multi_frequency_refusal` | 2 | a `ConfigurationError` naming a remedy that gives the mode's product: `BROADBAND` / `TIME_SERIES` for a field, one run per frequency for `RAYS` / `EIGENRAYS`, the same plus `BROADBAND` / `TIME_SERIES` for `ARRIVALS`, one run per frequency and `Modes.dispersion` for `MODES` | Bounce, OAST |
 | `_validate_geometry` | 2 | beam pattern, multi-depth source, source depths, receiver grid; nothing on a REFLECTION run, which reads no geometry | Bellhop |
@@ -241,13 +243,13 @@ Bellhop's `_features` and SPARC's `_supported_source_types` (§2.5).
 | `_max_receiver_depth` | 2 | the seafloor, or the deepest interface with `spec.traits.receivers_reach_sediment` | — |
 | `_source_below_domain_note` | 2 | `None`: no paragraph added to the source-depth refusal | — |
 | `_receiver_grid_is_paired` | 2 | `False`: the deck spans the depth-by-range product | Bellhop |
-| `_validate_engine` | 2 | nothing to refuse | Bellhop, Bounce, Kraken, OASN, OASP, OASR, OASS, OASSP, OAST, RAM, SPARC, Scooter |
+| `_validate_engine` | 2 | nothing to refuse | Bellhop, Bounce, Kraken, MultimodalPE, OASN, OASP, OASR, OASS, OASSP, OAST, RAM, SPARC, Scooter |
 | `_requested_frequencies` | 3 | `_band.resolve_band` | OASP, OASSP, SPARC |
 | `_resolve_engine_settings` | 3 | `None`: no settings of its own | every engine |
 | `_announce_engine_settings` | 3 | one warning per notice of `settings.engine.notices` | OASS, OASSP |
 | `_marched_frequencies` | 3 | `settings.frequencies` | OASP, OASSP, SPARC |
-| `_n_launches` | 4 | 1 | Bellhop, Kraken, OASS, OASSP, RAM, SPARC |
-| `_prepare_launches` | 4 | `None`: nothing built once for every launch | Bellhop, Kraken, OASS, OASSP, RAM |
+| `_n_launches` | 4 | 1 | Bellhop, Kraken, MultimodalPE, OASS, OASSP, RAM, SPARC |
+| `_prepare_launches` | 4 | `None`: nothing built once for every launch | Bellhop, Kraken, MultimodalPE, OASS, OASSP, RAM |
 | `_resynthesize_at` | 5 | `None`: the engine cannot sum a TIME_SERIES trace again without a launch, so a multi-depth run whose depths' records open at different instants (no `t_start`) is refused; an override sums one depth's trace again at the common start from the output its run holds (Bellhop: its arrivals) | Bellhop |
 | **`_write_input`** | 4 | abstract | every engine |
 | **`_launch`** | 4 | abstract | every engine |
@@ -1769,6 +1771,11 @@ tier.
 ---
 
 ## 9. Vendored Fortran/C sources (`uacpy/third_party/`)
+
+The one solver uacpy wrote itself, `multimodal_pe`, is not vendored: its
+Fortran source, whose header gives the file formats, and its Makefile are in
+`uacpy/native/multimodal_pe/`, and `install.sh` builds it with
+the others.
 
 UACPY vendors:
 

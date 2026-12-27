@@ -375,6 +375,73 @@
   },
   "weights_applied": true
  },
+ "multimodalpe": {
+  "depth_loop": "single",
+  "engine": {
+   "__class__": "uacpy.models.multimodal_pe.MultimodalPESettings",
+   "accuracy": 0.001,
+   "angle_max_deg": 60.0,
+   "c0": 1758.905909933786,
+   "grids": [
+    {
+     "absorber_top": 117.0,
+     "dr": 400.0,
+     "frequency": 100.0,
+     "n_basis": 74,
+     "n_steps": 1,
+     "zmax": 185.0
+    }
+   ],
+   "knobs": {
+    "absorber_strength": 30.0,
+    "absorber_width_wavelengths": 4.0,
+    "accuracy": null,
+    "angle_max_deg": null,
+    "c0": null,
+    "collapse": null,
+    "damp_evanescent": true,
+    "dr": null,
+    "n_basis": null,
+    "n_pade": 8,
+    "zmax": null
+   },
+   "notices": [
+    {
+     "category": "FallbackWarning",
+     "message": "MultimodalPE: damp_evanescent is not used: the environment does not change with range, so there is no range march.",
+     "note": null
+    }
+   ],
+   "peak_memory_bytes": 525696,
+   "xi_max": 0.375,
+   "xi_min": -0.3749999999999999
+  },
+  "frequencies": [
+   100.0
+  ],
+  "model": "MultimodalPE",
+  "notes": [],
+  "output": {
+   "coherent": true,
+   "kind": "pressure",
+   "phase_reference": "travelling_wave",
+   "result_type": "Field",
+   "unit": "Pa"
+  },
+  "run_mode": "coherent_tl",
+  "source_depths": [
+   50.0
+  ],
+  "source_level_dB": null,
+  "source_type": "point",
+  "source_weights": null,
+  "time": null,
+  "waveguide": {
+   "c_max": 1700.0,
+   "c_min": 1500.0
+  },
+  "weights_applied": true
+ },
  "oasn": {
   "depth_loop": "single",
   "engine": {

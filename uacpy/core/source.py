@@ -72,8 +72,8 @@ class Source(RevalidateOnAssignMixin, DeepCopyMixin, CarrierExport):
     beam_pattern : ndarray, BeamPatternTable or path-like, optional
         Directivity, ``(N, 2)`` rows of ``[angle_deg, level_dB]``, angles
         increasing, from the horizontal and positive downward; or a ``.sbp``
-        file the engine reads. Read by Bellhop and Kraken. Default is None:
-        omnidirectional.
+        file the engine reads. Read by Bellhop, Kraken and MultimodalPE. Default is
+        None: omnidirectional.
     weights : complex or array_like, optional
         Complex amplitude, one per depth or one for all, finite; the engines
         never read it, ``Field.superpose`` sums with it. Default is None: 1.

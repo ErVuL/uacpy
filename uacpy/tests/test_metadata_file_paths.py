@@ -398,7 +398,7 @@ def _registered_keys_for(model_name: str) -> set:
 def _drift_cases():
     from uacpy.tests.conftest import engine_entry
     from uacpy.models import (
-        Bellhop, Bounce, Kraken, RAM, Scooter, SPARC,
+        Bellhop, Bounce, Kraken, MultimodalPE, RAM, Scooter, SPARC,
         OAST, OASN, OASR, OASP, OASSP,
     )
     raw = [
@@ -407,6 +407,7 @@ def _drift_cases():
         ('Kraken',  Kraken,  {}, dict(run_mode=uacpy.RunMode.MODES)),
         ('Kraken', Kraken, {}, {}),
         ('RAM',     RAM,     {}, {}),
+        ('MultimodalPE', MultimodalPE, {}, {}),
         ('Scooter', Scooter, {}, {}),
         ('SPARC',   SPARC,   {}, {}),
         ('OAST',    OAST,    {}, {}),

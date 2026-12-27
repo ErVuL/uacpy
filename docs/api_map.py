@@ -69,6 +69,8 @@ PAGES = {
     'reference/models/ram': ('RAM', [('uacpy', ['RAM'])]),
     'reference/models/ram_grid': ('RAM grid selection', [
         ('uacpy.models', 'module:models.pe_grid')]),
+    'reference/models/multimodal_pe': ('MultimodalPE', [
+        ('uacpy', ['MultimodalPE'])]),
     'reference/models/oases': ('OASES', [
         ('uacpy', ['OASES', 'OAST', 'OASN', 'OASR', 'OASP', 'OASS', 'OASSP'])]),
     'reference/parallel': ('Parallel runs', [
@@ -178,6 +180,9 @@ PAGES = {
     'reference/io/ram': ('RAM files', [
         ('uacpy.io', 'module:io.ramsurf_reader io.ramsurf_writer '
                      'io.mpirams_reader io.mpirams_writer')]),
+    'reference/io/multimodal_pe': ('MultimodalPE files', [
+        ('uacpy.io', 'module:io.multimodal_pe_reader '
+                     'io.multimodal_pe_writer')]),
     'reference/io/tables': ('Boundary, reflection and audio files', [
         ('uacpy.io', 'module:io.bathy_io io.refl_io io.audio_io')]),
     # -- ocean data ------------------------------------------------------------

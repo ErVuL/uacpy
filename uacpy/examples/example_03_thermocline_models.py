@@ -1,7 +1,7 @@
-"""Five models on one thermocline at a single reference frequency.
+"""Six models on one thermocline at a single reference frequency.
 
-Bellhop, RAM, Kraken, Scooter and OAST run on one summer-thermocline
-environment at 100 Hz, compared as fields, as cuts, and as agreement numbers.
+Bellhop, RAM, MultimodalPE, Kraken, Scooter and OAST run on one
+summer-thermocline environment at 100 Hz, compared as fields, as cuts, and as agreement numbers.
 The 0-25 m mixed layer has zero gradient and so ducts nothing (a surface duct
 needs a positive gradient — Etter §3.7), and at 100 Hz it is far below the
 ~1434 Hz cutoff a 25 m duct would need anyway: energy refracts downward through
@@ -9,7 +9,7 @@ the -1.0 (m/s)/m thermocline instead.
 OAST needs OASES (./install.sh --oases yes); without it the example runs
 the other models and says so.
 
-Uses: SoundSpeedProfile.from_pairs · five model classes with one .run signature ·
+Uses: SoundSpeedProfile.from_pairs · six model classes with one .run signature ·
 env.plot · compare_models · plot.compare · metrics.field_statistics
 """
 
@@ -39,9 +39,10 @@ receiver = uacpy.Receiver(depths=np.linspace(3, 197, 98),
                           ranges=np.linspace(500, 25000, 120))
 
 # Every model takes the same (env, source, receiver): swapping the solver is
-# swapping one word. OAST is the optional fifth: it needs the OASES binaries,
-# and without them the comparison runs on the other four.
+# swapping one word. OAST is the optional sixth: it needs the OASES binaries,
+# and without them the comparison runs on the other five.
 models = {'Bellhop': uacpy.Bellhop(backend='fortran'), 'RAM': uacpy.RAM(),
+          'MultimodalPE': uacpy.MultimodalPE(),
           'Kraken': uacpy.Kraken(), 'Scooter': uacpy.Scooter()}
 fields = {name: model.run(env, source, receiver)
           for name, model in models.items()}
@@ -50,7 +51,7 @@ try:
 except uacpy.ExecutableNotFoundError:
     print("  OAST skipped: OASES executable not found (./install.sh --oases yes)")
 for name, field in fields.items():
-    print(f"  {name:8s} TL {np.nanmin(field.dB):.1f} to "
+    print(f"  {name:12s} TL {np.nanmin(field.dB):.1f} to "
           f"{np.nanmax(field.dB):.1f} dB")
 
 fig, _ = env.plot(source=source, receiver=receiver)
@@ -61,7 +62,7 @@ fig, _ = uacpy.plot.compare_models(fields, env=env)
 fig.savefig(OUT / 'example_03_fields.png', dpi=150, bbox_inches='tight')
 plt.close(fig)
 
-# The same five fields as 1-D cuts: slice each one first, then overlay. Both
+# The same six fields as 1-D cuts: slice each one first, then overlay. Both
 # cuts sit on receiver samples, so every model is cut at the same place
 # (Field.at picks the nearest sample).
 mid_range = float(receiver.ranges[receiver.ranges.size // 2])

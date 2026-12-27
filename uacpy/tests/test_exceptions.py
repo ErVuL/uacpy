@@ -570,6 +570,7 @@ def _model_output_readers():
     from uacpy.io.grn_reader import read_grn_file
     from uacpy.io.modes_reader import read_modes
     from uacpy.io.mpirams_reader import read_psif
+    from uacpy.io.multimodal_pe_reader import read_multimodal_pe_output
     from uacpy.io.oalib_reader import (
         read_arr_file, read_prt, read_ray_file, read_rts_file, read_shd_asc,
         read_shd_bin, read_shd_file)
@@ -591,6 +592,8 @@ def _model_output_readers():
         ('read_prt', lambda p: read_prt(p / 'a.prt')),
         ('read_modes', lambda p: read_modes(p / 'a.mod')),
         ('read_grn_file', lambda p: read_grn_file(p / 'a.grn')),
+        ('read_multimodal_pe_output',
+         lambda p: read_multimodal_pe_output(p / 'a.out')),
         ('read_oast_tl', lambda p: read_oast_tl(p / 'a.plt')),
         ('read_oasn_covariance', lambda p: read_oasn_covariance(p / 'a.xsm')),
         ('read_oasn_replicas', lambda p: read_oasn_replicas(p / 'a.rpo')),

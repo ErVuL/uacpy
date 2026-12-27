@@ -1,13 +1,13 @@
-"""All five models on one hard environment.
+"""All six models on one hard environment.
 
 A continental margin with everything switched on at once: a 2-D range-dependent
 sound speed across a thermal front, a seabed whose properties change along
-range, a shelf-break slope, and Thorp volume attenuation. Bellhop, RAM, Kraken,
-Scooter and OAST each take the same Environment and reduce whatever they cannot
+range, a shelf-break slope, and Thorp volume attenuation. Bellhop, RAM,
+MultimodalPE, Kraken, Scooter and OAST each take the same Environment and reduce whatever they cannot
 represent — warning about it — rather than refusing.
 
-Volume attenuation is honoured by all five (every RAM backend takes it as a
-dB-per-wavelength profile on the water wavenumber, OAST as each water layer's
+Volume attenuation is honoured by all six (every RAM backend and MultimodalPE take it as
+a dB-per-wavelength profile on the water wavenumber, OAST as each water layer's
 attenuation in dB per wavelength).
 OAST needs OASES (./install.sh --oases yes); without it the example runs
 the other models and says so.
@@ -62,10 +62,11 @@ source = uacpy.Source(depths=50.0, frequencies=100.0)
 receiver = uacpy.Receiver(depths=np.linspace(5, 165, 30),
                           ranges=np.linspace(700, 8000, 37))
 
-# TL computing: four models, OAST the optional fifth (needs the OASES binaries);
+# TL computing: five models, OAST the optional sixth (needs the OASES binaries);
 # the notices of what each model reduces print as part of the output
 models = {'Bellhop': uacpy.Bellhop(backend='fortran'),
           'RAM': uacpy.RAM(),
+          'MultimodalPE': uacpy.MultimodalPE(),
           'Kraken': uacpy.Kraken(mode_coupling='adiabatic', n_segments=4),
           'Scooter': uacpy.Scooter()}
 fields = {name: model.run(env, source, receiver)
@@ -80,7 +81,7 @@ except uacpy.ExecutableNotFoundError:
 fields = {name: field.mask_below_seafloor(env)
           for name, field in fields.items()}
 for name, field in fields.items():
-    print(f"  {name:8s} TL [{np.nanmin(field.dB):5.1f}, "
+    print(f"  {name:12s} TL [{np.nanmin(field.dB):5.1f}, "
           f"{np.nanmax(field.dB):5.1f}] dB, mean {np.nanmean(field.dB):5.1f}")
 
 fig, ax = env.plot()

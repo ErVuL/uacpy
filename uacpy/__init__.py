@@ -115,7 +115,7 @@ if _TYPE_CHECKING:
         list_materials, load, materials_table, stack_fields,
     )
     from uacpy.models import (  # noqa: F401
-        Bellhop, Bounce, Kraken, OASES, OASN, OASP, OASR, OASS,
+        Bellhop, Bounce, Kraken, MultimodalPE, OASES, OASN, OASP, OASR, OASS,
         OASSP, OAST, PropagationModel, RAM, RunMode, SPARC, Scooter,
     )
     from uacpy.parallel import Job, ParallelResult, run_parallel  # noqa: F401

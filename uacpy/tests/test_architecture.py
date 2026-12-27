@@ -1783,6 +1783,8 @@ _WRITER_ENGINES = {
     ('io/mpirams_writer.py', 'write_mpirams_inpe'): 'RAM',
     ('io/mpirams_writer.py', 'write_mpirams_sediment'): 'RAM',
     ('io/ramsurf_writer.py', 'write_ram_in'): 'RAM',
+    ('io/multimodal_pe_writer.py',
+     'write_multimodal_pe_input'): 'MultimodalPE',
     ('io/oalib_writer.py', 'write_fieldflp'): 'Kraken',
     ('io/oalib_writer.py', 'write_field3dflp'): 'Kraken',
     ('io/oalib_writer.py', 'write_kraken_env_file'): 'Kraken',

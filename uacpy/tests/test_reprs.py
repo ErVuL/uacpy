@@ -358,6 +358,10 @@ def _instances():
     c['BellhopSettings'] = lambda: _settings(uacpy.Bellhop()).engine
     c['RamSettings'] = lambda: _settings(uacpy.RAM()).engine
     c['RamGrid'] = lambda: _settings(uacpy.RAM()).engine.grids[0]
+    c['MultimodalPE'] = lambda: uacpy.MultimodalPE()
+    c['MultimodalPESettings'] = lambda: _settings(uacpy.MultimodalPE()).engine
+    c['MultimodalGrid'] = lambda: _settings(
+        uacpy.MultimodalPE()).engine.grids[0]
     c['ScooterSettings'] = lambda: _settings(uacpy.Scooter()).engine
     c['KrakenSettings'] = lambda: _settings(uacpy.Kraken()).engine
     c['KrakenLaunch'] = lambda: _settings(uacpy.Kraken()).engine.launches[0]
@@ -366,6 +370,10 @@ def _instances():
     from uacpy.models import oases as _oases
     from uacpy.io.oalib_reader import FlpFile, Flp3dFile, RtsFile, Ssp3dFile
     from uacpy.io.mpirams_reader import PsifFile
+    from uacpy.io.multimodal_pe_reader import MultimodalPEFile
+    c['MultimodalPEFile'] = lambda: MultimodalPEFile(
+        frequency=100.0, n_basis=60, depths=z12, ranges=r20,
+        pressure=np.zeros((12, 20), complex))
     from uacpy.io.oases_reader import OasesRhsHeader
     from uacpy.io.oases_writer import OasnNoise, OasnReplicaGrid
     c['Surface_rd'] = lambda: Surface(nodes=[BoundaryProperties('vacuum'), sand],

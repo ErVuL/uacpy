@@ -62,6 +62,6 @@ print(np.abs(pair.array_factor([0.0, 30.0])).round(3))
   angles are. A pattern written in elevation, positive up, comes out
   mirrored about the horizontal, with no error.
 - **One frequency on a broadband mode is a band.** It expands to the
-  engine's default band: on Bellhop, Kraken, Scooter and RAM, 128 bins over
+  engine's default band: on Bellhop, Kraken, Scooter, RAM and MultimodalPE, 128 bins over
   $f_c(1 \pm 0.25)$. Any other band is a `Source` listing it. A run marches
   the frequencies ascending, so a result's frequency axis ascends.

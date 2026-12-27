@@ -107,8 +107,8 @@ seabed is refused.
   pressure with its compressional decay.
 - Scooter and SPARC compute through the sediment layers and return `NaN` only
   below the deepest one.
-- RAM returns its field down to the top of its absorbing layer, and `NaN`
-  inside it.
+- RAM and MultimodalPE return their field down to the top of their absorbing
+  layer, and `NaN` inside it.
 - Bellhop returns `NaN` below the seafloor.
 
 {py:meth}`~uacpy.Field.mask_below_seafloor` puts every engine on the water

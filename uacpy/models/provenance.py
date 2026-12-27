@@ -1,9 +1,9 @@
 """Provenance + licence catalogue for the native propagation engines.
 
-The model layer wraps third-party Fortran/C programs, each with its own
-authorship and licence — exactly the kind of metadata the ``data/`` layer
+The model layer wraps Fortran/C programs, all but the multimodal PE
+third-party, each with its own authorship and licence — exactly the kind of metadata the ``data/`` layer
 already catalogues for ocean datasets (:mod:`uacpy.data.sources`). This is the
-model-side equivalent: one :class:`ModelProvenance` per upstream program, keyed in
+model-side equivalent: one :class:`ModelProvenance` per program, keyed in
 :data:`MODEL_PROVENANCE`. A model names its entry by ``id`` in its
 ``provenance_id`` class attribute, so ``PropagationModel`` can surface the
 record and the citation (``model.model_source`` / ``model.citation``) and — mirroring the
@@ -159,6 +159,20 @@ MODEL_PROVENANCE: Dict[str, ModelProvenance] = {
              'third_party/mpiramS/LICENSE, third_party/ramsurf/LICENSE '
              '(which covers rams0.5 and ramsurf1.5) and '
              'third_party/ramgeo/README.md (ramgeo ships no LICENSE file).',
+    ),
+    'multimodal_pe': ModelProvenance(
+        id='multimodal_pe',
+        name='Multimodal PE',
+        authors='T. He & W. Guo (theory); uacpy (solver)',
+        license='GPL-3.0-or-later',
+        citation='T. He and W. Guo, "Wide-angle multimodal parabolic '
+                 'equations", Proc. R. Soc. A 482 (2026), '
+                 'doi:10.1098/rspa.2025.1036.',
+        url='https://doi.org/10.1098/rspa.2025.1036',
+        commercial_use=True,      # GPL permits commercial use (copyleft applies)
+        redistributable=True,
+        note="uacpy's own solver (uacpy/native/multimodal_pe); the citation "
+             'is the theory it solves.',
     ),
 }
 

@@ -169,13 +169,13 @@ exclude = ["uacpy.tests", "uacpy.tests.*"]
 namespaces = false
 
 [tool.setuptools.exclude-package-data]
-# Nothing under uacpy/third_party (vendored sources that install.sh builds)
-# is package data, whatever include-package-data (on by default for a
+# Nothing under uacpy/third_party or uacpy/native (vendored and uacpy's own
+# sources, which install.sh builds) is package data, whatever include-package-data (on by default for a
 # pyproject build) would otherwise pick up.
-uacpy = ["third_party/*", "third_party/**/*"]
+uacpy = ["third_party/*", "third_party/**/*", "native/*", "native/**/*"]
 
 # No native binaries are bundled as package-data. Every model binary
-# (OALIB/bellhopcuda/mpiramS/ramsurf/ramgeo, and the academic-licensed OASES)
+# (OALIB/bellhopcuda/mpiramS/ramsurf/ramgeo/multimodal_pe, and the academic-licensed OASES)
 # is built post-install by `install.sh` into `uacpy/bin/` and is gitignored,
 # so it is never shipped in an sdist/wheel: binaries are machine-specific
 # (wrong-platform tags) and OASES is non-redistributable. Install flow is

@@ -10,6 +10,7 @@
 #   - mpiramS: Parabolic Equation model (broadband PE)
 #   - ramsurf: Collins-style PE family (rams0.5 elastic, ramsurf1.5 rough surface)
 #   - RAMGEO: Collins PE for range-dependent layered fluid seabeds
+#   - multimodal_pe: uacpy's own multimodal PE solver (needs LAPACK)
 #
 # Layout produced:
 #   uacpy/bin/oalib/       — Kraken, KrakenC, KrakenField, Scooter, SPARC,
@@ -19,6 +20,7 @@
 #   uacpy/bin/mpirams/     — mpiramS PE model
 #   uacpy/bin/ramsurf/     — Collins rams0.5 (elastic), ramsurf1.5 (rough surface)
 #   uacpy/bin/ramgeo/      — RAMGEO
+#   uacpy/bin/multimodal_pe/ — multimodal PE
 #
 # By default runs interactively. Use -y/--yes for non-interactive mode.
 #
@@ -53,6 +55,7 @@ OASES_DIR="${SCRIPT_DIR}/uacpy/third_party/oases"               # OASES
 MPIRAMS_DIR="${SCRIPT_DIR}/uacpy/third_party/mpiramS"           # mpiramS PE
 RAMSURF_DIR="${SCRIPT_DIR}/uacpy/third_party/ramsurf"           # Collins RAM family
 RAMGEO_DIR="${SCRIPT_DIR}/uacpy/third_party/ramgeo"             # RAMGEO (RD layered fluid)
+MULTIMODAL_PE_DIR="${SCRIPT_DIR}/uacpy/native/multimodal_pe"    # multimodal PE (uacpy's own source)
 BIN_ROOT="${SCRIPT_DIR}/uacpy/bin"
 
 BIN_DIR_OALIB="${BIN_ROOT}/oalib"
@@ -61,6 +64,7 @@ BIN_DIR_OASES="${BIN_ROOT}/oases"
 BIN_DIR_MPIRAMS="${BIN_ROOT}/mpirams"
 BIN_DIR_RAMSURF="${BIN_ROOT}/ramsurf"
 BIN_DIR_RAMGEO="${BIN_ROOT}/ramgeo"
+BIN_DIR_MULTIMODAL_PE="${BIN_ROOT}/multimodal_pe"
 
 # Offline data cache (downloaded public datasets for uacpy.data's local backend;
 # gitignored, never bundled). Override at runtime with $UACPY_DATA_CACHE.
@@ -114,6 +118,7 @@ STATUS_OASES="skipped"        # OAST / OASN / OASR / OASP / OASS / OASSP (option
 STATUS_MPIRAMS="skipped"      # mpiramS PE
 STATUS_RAMSURF="skipped"      # rams0.5 + ramsurf1.5
 STATUS_RAMGEO="skipped"       # RAMGEO (RD layered fluid)
+STATUS_MULTIMODAL_PE="skipped"  # multimodal PE
 STATUS_DATA="skipped"         # offline data cache (the --data datasets)
 NOTE_OALIB=""
 NOTE_BELLHOPCUDA=""
@@ -121,6 +126,7 @@ NOTE_OASES=""
 NOTE_MPIRAMS=""
 NOTE_RAMSURF=""
 NOTE_RAMGEO=""
+NOTE_MULTIMODAL_PE=""
 NOTE_DATA=""
 
 # A status describes this run; the bin directories outlive it. Nothing in them
@@ -135,6 +141,7 @@ INSTALLED_NOW_OASES=" "
 INSTALLED_NOW_MPIRAMS=" "
 INSTALLED_NOW_RAMSURF=" "
 INSTALLED_NOW_RAMGEO=" "
+INSTALLED_NOW_MULTIMODAL_PE=" "
 
 # The executables the OALIB and OASES rows answer for; the package launches
 # every one of them. Defined here because the summary reads them on a
@@ -891,7 +898,8 @@ echo ""
 #   - bellhopcxx/cuda: no OpenMP in the cmake config
 #   - ramsurf:        no OpenMP directives
 #   - mpiramS:        !$OMP loop in peramx.f90 — requires -fopenmp
-# Only mpiramS links libgomp, which gfortran provides natively on every
+#   - multimodal_pe:  !$OMP loops over the Padé terms — requires -fopenmp
+# These two link libgomp, which gfortran provides natively on every
 # supported platform (brew's libomp is the LLVM/clang runtime and is
 # unrelated).
 
@@ -939,6 +947,7 @@ if [[ "$BUILD_MODELS" != "1" ]]; then
     NOTE_MPIRAMS="skipped (--no-models)"
     NOTE_RAMSURF="skipped (--no-models)"
     NOTE_RAMGEO="skipped (--no-models)"
+    NOTE_MULTIMODAL_PE="skipped (--no-models)"
 fi
 
 # -------------------------
@@ -1184,6 +1193,34 @@ if ! command_exists make; then
 fi
 echo -e "✓ make: ${GREEN}$(make --version | head -n1)${NC}"
 
+# LAPACK (always required: multimodal_pe). Sets LAPACK_LIBS to the first
+# library set a program calling it links with: OpenBLAS, which factorises
+# several times faster than the reference library, then the reference one;
+# on macOS, Accelerate, which ships with the system.
+find_lapack() {
+    local probe candidate
+    probe="$(mktemp -d)"
+    printf 'external zsytrf\ncall zsytrf()\nend\n' > "${probe}/probe.f90"
+    LAPACK_LIBS=""
+    for candidate in "-framework Accelerate" "-lopenblas" "-llapack -lblas"; do
+        if [[ "$candidate" == -framework* && "$OS" != "macOS" ]]; then
+            continue
+        fi
+        # shellcheck disable=SC2086  # the candidate is a list of link flags
+        if gfortran -o "${probe}/probe" "${probe}/probe.f90" $candidate >/dev/null 2>&1; then
+            LAPACK_LIBS="$candidate"
+            break
+        fi
+    done
+    rm -rf "$probe"
+    [ -n "$LAPACK_LIBS" ]
+}
+if ! find_lapack; then
+    fail_missing "LAPACK" \
+        "$(hint_for libopenblas-dev openblas-devel openblas openblas)"
+fi
+echo -e "✓ LAPACK: ${GREEN}${LAPACK_LIBS}${NC}"
+
 # CMake (required for bellhopcxx/bellhopcuda only — not for the Fortran build)
 check_cmake() {
     if command_exists cmake; then
@@ -1428,6 +1465,7 @@ ensure_dir "$BIN_DIR_BELLHOP"
 ensure_dir "$BIN_DIR_MPIRAMS"
 ensure_dir "$BIN_DIR_RAMSURF"
 ensure_dir "$BIN_DIR_RAMGEO"
+ensure_dir "$BIN_DIR_MULTIMODAL_PE"
 
 # Marks the start of this run's builds: after a build that fails, what its
 # tree holds from before this moment is an earlier build's (install_built).
@@ -1981,6 +2019,40 @@ fi
 echo ""
 
 # -------------------------
+# Build multimodal_pe (uacpy's own multimodal PE solver)
+# -------------------------
+echo -e "${BLUE}=== Building multimodal_pe (multimodal PE) ===${NC}"
+if [ -d "$MULTIMODAL_PE_DIR" ]; then
+    cd "$MULTIMODAL_PE_DIR"
+
+    echo -e "${BLUE}Compiling multimodal_pe...${NC}"
+    # -ffp-contract=off as for the other PEs (no FMA fusion, which would tie
+    # the field to the build host's CPU). The Makefile adds -fopenmp.
+    MULTIMODAL_PE_FFLAGS="-O2 ${FORTRAN_ARCH_FLAGS} -ffp-contract=off"
+    MULTIMODAL_PE_BUILT_WITH="${MULTIMODAL_PE_FFLAGS}; LAPACK ${LAPACK_LIBS}  [${FC_ID}]"
+    prepare_build_tree "multimodal_pe" "$BIN_DIR_MULTIMODAL_PE" "$MULTIMODAL_PE_BUILT_WITH"
+    set +e
+    make FC=gfortran FFLAGS="$MULTIMODAL_PE_FFLAGS" LAPACK_LIBS="$LAPACK_LIBS" 2>&1 | tee "${BUILD_LOG_DIR}"/multimodal_pe_build.log
+    MULTIMODAL_PE_STATUS=${PIPESTATUS[0]:-1}
+    set -e
+
+    install_built "$MULTIMODAL_PE_STATUS" "$BUILD_STARTED" "$MULTIMODAL_PE_BUILT_WITH" "$MULTIMODAL_PE_DIR" "$BIN_DIR_MULTIMODAL_PE" multimodal_pe
+    INSTALLED_NOW_MULTIMODAL_PE="$INSTALLED_LIST"
+    STATUS_MULTIMODAL_PE="$(component_status "$MULTIMODAL_PE_STATUS" "$BIN_DIR_MULTIMODAL_PE" "$INSTALLED_NOW_MULTIMODAL_PE" multimodal_pe)"
+    if [[ "$STATUS_MULTIMODAL_PE" == "ok" ]]; then
+        NOTE_MULTIMODAL_PE="$BIN_DIR_MULTIMODAL_PE"
+    else
+        echo -e "${YELLOW}⚠ multimodal_pe build failed. See ${BUILD_LOG_DIR}/multimodal_pe_build.log${NC}"
+        NOTE_MULTIMODAL_PE="see ${BUILD_LOG_DIR}/multimodal_pe_build.log${INSTALL_CAVEAT}"
+    fi
+else
+    echo -e "${YELLOW}multimodal_pe source not found at: $MULTIMODAL_PE_DIR. Skipping.${NC}"
+    STATUS_MULTIMODAL_PE="skipped"
+    NOTE_MULTIMODAL_PE="source missing: $MULTIMODAL_PE_DIR"
+fi
+echo ""
+
+# -------------------------
 # Install executables to bin directories
 # -------------------------
 echo -e "${BLUE}=== Installing executables to ${BIN_ROOT} ===${NC}"
@@ -2131,6 +2203,10 @@ fi
 # test ramsurf (just one — they share the build path)
 if [ -f "$BIN_DIR_RAMSURF/ramsurf1.5" ]; then
     test_runnable "$BIN_DIR_RAMSURF/ramsurf1.5" || true
+fi
+# test multimodal_pe
+if [ -f "$BIN_DIR_MULTIMODAL_PE/multimodal_pe" ]; then
+    test_runnable "$BIN_DIR_MULTIMODAL_PE/multimodal_pe" || true
 fi
 
 echo ""
@@ -2635,6 +2711,7 @@ NOTE_OALIB="$(row_note "$NOTE_OALIB" "$STATUS_OALIB" "$BIN_DIR_OALIB" "$INSTALLE
 NOTE_MPIRAMS="$(row_note "$NOTE_MPIRAMS" "$STATUS_MPIRAMS" "$BIN_DIR_MPIRAMS" "$INSTALLED_NOW_MPIRAMS" s_mpiram)"
 NOTE_RAMSURF="$(row_note "$NOTE_RAMSURF" "$STATUS_RAMSURF" "$BIN_DIR_RAMSURF" "$INSTALLED_NOW_RAMSURF" rams0.5 ramsurf1.5)"
 NOTE_RAMGEO="$(row_note "$NOTE_RAMGEO" "$STATUS_RAMGEO" "$BIN_DIR_RAMGEO" "$INSTALLED_NOW_RAMGEO" ramgeo)"
+NOTE_MULTIMODAL_PE="$(row_note "$NOTE_MULTIMODAL_PE" "$STATUS_MULTIMODAL_PE" "$BIN_DIR_MULTIMODAL_PE" "$INSTALLED_NOW_MULTIMODAL_PE" multimodal_pe)"
 NOTE_OASES="$(row_note "$NOTE_OASES" "$STATUS_OASES" "$BIN_DIR_OASES" "$INSTALLED_NOW_OASES" "${POSSIBLE_OASES_BINS[@]}")"
 # The Bellhop row answers for the port that was asked for: a C++ build does
 # not make bellhopcuda, so its row does not report one as missing. A
@@ -2652,6 +2729,7 @@ NOTE_BELLHOPCUDA="${NOTE_BELLHOPCUDA:+${NOTE_BELLHOPCUDA}; }$(bellhop_default_no
 OVERALL="ok"
 for s in "$STATUS_OALIB" "$STATUS_BELLHOPCUDA" "$STATUS_OASES" \
          "$STATUS_MPIRAMS" "$STATUS_RAMSURF" "$STATUS_RAMGEO" \
+         "$STATUS_MULTIMODAL_PE" \
          "$STATUS_DATA"; do
     if [[ "$s" == "failed" ]]; then
         OVERALL="failed"
@@ -2724,6 +2802,7 @@ write_build_record() {
         echo "mpiramS FFLAGS : $(built_with "$BIN_DIR_MPIRAMS" s_mpiram)"
         echo "ramsurf FFLAGS : $(built_with "$BIN_DIR_RAMSURF" rams0.5 ramsurf1.5)"
         echo "ramgeo FFLAGS  : $(built_with "$BIN_DIR_RAMGEO" ramgeo)"
+        echo "multimodal_pe FFLAGS : $(built_with "$BIN_DIR_MULTIMODAL_PE" multimodal_pe)"
         echo ""
         echo "[components]"
         echo "OALIB          : $(record_status "$STATUS_OALIB" "$BIN_DIR_OALIB" "${OALIB_REQUIRED_BASENAMES[@]}")"
@@ -2731,6 +2810,7 @@ write_build_record() {
         echo "mpiramS        : $(record_status "$STATUS_MPIRAMS" "$BIN_DIR_MPIRAMS" s_mpiram)"
         echo "ramsurf        : $(record_status "$STATUS_RAMSURF" "$BIN_DIR_RAMSURF" rams0.5 ramsurf1.5)"
         echo "ramgeo         : $(record_status "$STATUS_RAMGEO" "$BIN_DIR_RAMGEO" ramgeo)"
+        echo "multimodal_pe  : $(record_status "$STATUS_MULTIMODAL_PE" "$BIN_DIR_MULTIMODAL_PE" multimodal_pe)"
         echo "OASES          : $(record_status "$STATUS_OASES" "$BIN_DIR_OASES" "${POSSIBLE_OASES_BINS[@]}")"
         echo "data cache     : ${STATUS_DATA}"
         echo ""
@@ -2796,12 +2876,13 @@ print_status_row "Bellhop (cxx/cuda)" "$STATUS_BELLHOPCUDA" "$NOTE_BELLHOPCUDA"
 print_status_row "mpiramS (PE)"      "$STATUS_MPIRAMS"    "$NOTE_MPIRAMS"
 print_status_row "Collins RAM family" "$STATUS_RAMSURF"   "$NOTE_RAMSURF"
 print_status_row "RAMGEO (RD layered)" "$STATUS_RAMGEO"   "$NOTE_RAMGEO"
+print_status_row "Multimodal PE"     "$STATUS_MULTIMODAL_PE" "$NOTE_MULTIMODAL_PE"
 print_status_row "OASES suite"       "$STATUS_OASES"      "$NOTE_OASES"
 print_status_row "Offline data cache" "$STATUS_DATA"      "$NOTE_DATA"
 echo ""
 echo -e "${BLUE}Notes:${NC}"
 echo "  - OALIB row covers Bellhop (Fortran), Kraken, KrakenC, Bounce, Scooter, SPARC, KrakenField."
-echo "  - Per-build logs (this run): ${BUILD_LOG_DIR}/{oalib,oases,mpirams,ramsurf,ramgeo}_build.log"
+echo "  - Per-build logs (this run): ${BUILD_LOG_DIR}/{oalib,oases,mpirams,ramsurf,ramgeo,multimodal_pe}_build.log"
 if [[ -n "$BUILD_LOGS_COPIED" ]]; then
     echo "  - Copied durably to: ${BUILD_LOGS_COPIED}/"
 else

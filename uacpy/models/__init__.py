@@ -65,6 +65,7 @@ if _typing.TYPE_CHECKING:
     from uacpy.models.bellhop import Bellhop  # noqa: F401
     from uacpy.models.bounce import Bounce  # noqa: F401
     from uacpy.models.kraken import Kraken  # noqa: F401
+    from uacpy.models.multimodal_pe import MultimodalPE  # noqa: F401
     from uacpy.models.oases import (  # noqa: F401
         OASES, OASN, OASP, OASR, OASS, OASSP, OAST,
     )

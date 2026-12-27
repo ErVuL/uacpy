@@ -73,6 +73,7 @@ ENGINES: Dict[str, EngineEntry] = {
                          example_bottom=(('acoustic_type', 'rigid'),)),
     'bounce': EngineEntry('uacpy.models.bounce', 'Bounce'),
     'ram': EngineEntry('uacpy.models.ram', 'RAM'),
+    'multimodalpe': EngineEntry('uacpy.models.multimodal_pe', 'MultimodalPE'),
     'oast': EngineEntry('uacpy.models.oases', 'OAST',
                         requires=_OASES_INSTALL),
     'oasn': EngineEntry('uacpy.models.oases', 'OASN',

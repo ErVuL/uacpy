@@ -24,7 +24,8 @@ import numpy as np
 import pytest
 
 from uacpy import Receiver, Source
-from uacpy.models import RAM, Bellhop, Kraken, RunMode, Scooter
+from uacpy.models import (RAM, Bellhop, Kraken, MultimodalPE, RunMode,
+                          Scooter)
 from uacpy.models.oases import OASP
 from uacpy.tests.conftest import make_pekeris
 
@@ -104,6 +105,8 @@ CASES = [
                  id='ram-mpirams-point'),
     pytest.param(lambda: RAM(verbose=False, backend='ramgeo'), 'point',
                  id='ram-collins-point'),
+    pytest.param(lambda: MultimodalPE(verbose=False), 'point',
+                 id='multimodal-pe-point'),
     pytest.param(lambda: OASP(verbose=False), 'point', id='oasp-point',
                  marks=pytest.mark.requires_oases),
 ]
