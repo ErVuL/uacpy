@@ -29,12 +29,10 @@ def write_multimodal_pe_input(
     n_basis: int,
     n_pade: int,
     numerator_degree: int,
-    dr: float,
-    n_steps: int,
     xi_band: Tuple[float, float],
     receiver_depths,
     receiver_ranges,
-    media: Sequence[Tuple[int, Sequence[dict]]],
+    media: Sequence[Tuple[float, int, Sequence[dict]]],
     beam_pattern: Optional[np.ndarray] = None,
     title: str = 'uacpy multimodal_pe.in',
 ) -> None:
@@ -63,18 +61,15 @@ def write_multimodal_pe_input(
         Number of Padé terms.
     numerator_degree : int
         Degree of the Padé numerator, ``n_pade`` or one less.
-    dr : float
-        Range step, m.
-    n_steps : int
-        Number of range steps.
     xi_band : (float, float)
         Band of ``ξ = (k_r/k0)² − 1`` a step cut at a receiver is fitted on.
     receiver_depths : array_like
         Receiver depths, m.
     receiver_ranges : array_like
-        Receiver ranges, m, ascending.
-    media : list of (int, list of dict)
-        First step (from 1) and layers of each medium. A layer has the keys
+        Receiver ranges, m, ascending, within the media.
+    media : list of (float, int, list of dict)
+        Range step (m), number of steps and layers of each medium, in order
+        from range 0. A layer has the keys
         ``top``, ``bottom`` (m), ``density`` (g/cm³) and ``profile``, rows of
         ``(depth, sound speed, attenuation in dB/λ)``, linear between them.
     beam_pattern : ndarray, optional
@@ -86,8 +81,8 @@ def write_multimodal_pe_input(
     Raises
     ------
     ConfigurationError
-        Without a code: no medium, or a first medium that does not start at
-        step 1.
+        Without a code: no medium, or one without a layer, a range step or a
+        positive step length.
 
     See Also
     --------
@@ -107,16 +102,18 @@ def write_multimodal_pe_input(
     ...     write_multimodal_pe_input(
     ...         path, frequency=100.0, c0=1600.0, source_depth=50.0,
     ...         absorber_top=118.0, absorber_width=34.0, absorber_strength=30.0,
-    ...         n_basis=60, n_pade=8, numerator_degree=7, dr=5000.0, n_steps=1,
-    ...         xi_band=(-0.6, 0.1), receiver_depths=[50.0], receiver_ranges=[5000.0],
-    ...         media=[(1, [water, sand])])
+    ...         n_basis=60, n_pade=8, numerator_degree=7, xi_band=(-0.6, 0.1),
+    ...         receiver_depths=[50.0], receiver_ranges=[5000.0],
+    ...         media=[(5000.0, 1, [water, sand])])
     ...     print(open(path).readline().strip())
     uacpy multimodal_pe.in
     """
-    if not media or media[0][0] != 1:
+    if not media or not all(
+            dr > 0 and n_steps >= 1 and layers
+            for dr, n_steps, layers in media):
         raise ConfigurationError(
             "write_multimodal_pe_input: media must hold at least one medium, "
-            "the first starting at step 1.")
+            "each with a positive step length, a range step and a layer.")
     rows = np.empty((0, 2)) if beam_pattern is None else np.asarray(
         beam_pattern, dtype=float)
 
@@ -129,8 +126,7 @@ def write_multimodal_pe_input(
         line(frequency, c0),
         line(source_depth),
         line(absorber_top, absorber_width, absorber_strength),
-        line(int(n_basis), int(n_pade), int(numerator_degree), dr,
-             int(n_steps)),
+        line(int(n_basis), int(n_pade), int(numerator_degree)),
         line(*xi_band),
         line(len(rows)),
         *(line(*row) for row in rows),
@@ -139,8 +135,8 @@ def write_multimodal_pe_input(
         axis = np.atleast_1d(np.asarray(axis, dtype=float))
         deck += [line(axis.size), *(line(v) for v in axis)]
     deck.append(line(len(media)))
-    for first_step, layers in media:
-        deck.append(line(int(first_step), len(layers)))
+    for dr, n_steps, layers in media:
+        deck.append(line(dr, int(n_steps), len(layers)))
         for layer in layers:
             deck.append(line(layer['top'], layer['bottom'], layer['density'])
                         + f" {len(layer['profile'])}")

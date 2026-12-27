@@ -1,10 +1,11 @@
 """The environment as the multimodal PE deck carries it: a sequence of media,
-each constant in range over whole steps, each a stack of layers."""
+each constant in range over its own steps, each a stack of layers."""
 
 from typing import List, Optional, Tuple
 
 import numpy as np
 
+from uacpy.models.multimodal_pe._grid import range_sections
 from uacpy.models.ram._domain import (
     ssp_column, ssp_range_axis, water_attenuation_active,
     water_attenuation_block,
@@ -52,31 +53,36 @@ def seabed_layers(column, seafloor: float, absorber_top: float) -> List[dict]:
             for top, bottom, props in parts]
 
 
-def media_along_range(env, grid, alpha_band: Optional[dict]
-                      ) -> List[Tuple[int, List[dict]]]:
-    """``(first step, layers)`` of each medium of the march: the environment
-    at the middle of every step, a new medium starting where it differs from
-    the one before. The bathymetry is linear in range; the seabed is the
-    nearest column, and the sound speed the nearest profile of
-    :func:`~uacpy.models.ram._domain.ssp_range_axis`."""
-    if not env.is_range_dependent:
-        middles = np.zeros(1)
-    else:
-        middles = (np.arange(grid.n_steps) + 0.5) * grid.dr
+def media_along_range(env, grid, rmax: float, alpha_band: Optional[dict]
+                      ) -> List[Tuple[float, int, List[dict]]]:
+    """``(range step, number of steps, layers)`` of each medium of the march
+    to ``rmax``: the environment at the middle of every step of
+    :func:`~uacpy.models.multimodal_pe._grid.range_sections`, a new medium
+    starting where it or the step differs from the one before. The bathymetry
+    is linear in range; the seabed is the nearest column, and the sound speed
+    the nearest profile of :func:`~uacpy.models.ram._domain.ssp_range_axis`."""
     ssp_axis = ssp_range_axis(env)
-    media, previous, water = [], None, {}
-    for i, r in enumerate(middles):
-        seafloor = float(env.bathymetry.eval(range=float(r)))
-        profile = float(ssp_axis[np.argmin(np.abs(ssp_axis - r))])
-        key = (seafloor, profile, env.bottom.column_index_at(range=float(r)))
-        if key == previous:
-            continue
-        previous = key
-        if key[:2] not in water:
-            water = {key[:2]: water_layer(env, seafloor, profile,
-                                          grid.frequency, alpha_band)}
-        layers = [water[key[:2]],
-                  *seabed_layers(env.bottom.at(range=float(r)), seafloor,
-                                 grid.absorber_top)]
-        media.append((i + 1, layers))
-    return media
+    media, previous, water, start = [], None, {}, 0.0
+    for dr, n_steps in range_sections(env, rmax, grid.dr):
+        for i in range(n_steps):
+            r = start + (i + 0.5) * dr
+            seafloor = float(env.bathymetry.eval(range=r))
+            profile = float(ssp_axis[np.argmin(np.abs(ssp_axis - r))])
+            key = (seafloor, profile, env.bottom.column_index_at(range=r))
+            if key == previous and len(media) == 1:
+                # The solver crosses the first medium in one exact step.
+                media[0][0] += dr
+                continue
+            if key == previous and media[-1][0] == dr:
+                media[-1][1] += 1
+                continue
+            previous = key
+            if key[:2] not in water:
+                water = {key[:2]: water_layer(env, seafloor, profile,
+                                              grid.frequency, alpha_band)}
+            media.append([dr, 1, [
+                water[key[:2]],
+                *seabed_layers(env.bottom.at(range=r), seafloor,
+                               grid.absorber_top)]])
+        start += n_steps * dr
+    return [tuple(medium) for medium in media]

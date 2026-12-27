@@ -665,11 +665,16 @@ def test_bellhop_lloyd_mirror():
 STEEP_ANGLES = np.arange(-10.0, 70.1, 0.5)
 
 
-def _steep_lloyd_case():
+def _steep_lloyd_case(marched=False):
     """A 100 Hz source 100 m deep over a matched bottom, and receivers 500 m
-    away at ``STEEP_ANGLES`` below the source (degrees)."""
+    away at ``STEEP_ANGLES`` below the source (degrees). ``marched`` lets the
+    sound speed grow by 0.001 m/s to the receivers, which changes the field
+    by nothing audible and makes a parabolic equation take range steps."""
+    ssp = SoundSpeedProfile(
+        depths=[0.0, 1500.0], ranges=[0.0, 500.0],
+        sound_speed=[[C_W, C_W + 1e-3]] * 2) if marched else C_W
     env = Environment(
-        water_density=RHO_WATER, bathymetry=1500.0, ssp=C_W,
+        water_density=RHO_WATER, bathymetry=1500.0, ssp=ssp,
         bottom=BoundaryProperties(sound_speed=C_W, density=RHO_WATER,
                                   attenuation=0.0))
     return (env, Source(depths=100.0, frequencies=100.0),
@@ -680,6 +685,8 @@ def _steep_lloyd_case():
 @pytest.mark.parametrize('engine, widest, measured, bounds', [
     pytest.param(MultimodalPE(timeout=300), 70.0, (0.0005, 0.0025),
                  (0.01, 0.05), id='MultimodalPE'),
+    pytest.param(MultimodalPE(timeout=300), 70.0, (0.0007, 0.0317),
+                 (0.01, 0.1), id='MultimodalPE-marched'),
     pytest.param(Bellhop(timeout=300), 70.0, (0.0029, 0.0223), (0.03, 0.1),
                  id='Bellhop'),
     pytest.param(Scooter(timeout=300), 70.0, (0.0315, 0.1058), (0.1, 0.3),
@@ -688,21 +695,23 @@ def _steep_lloyd_case():
                  id='OAST'),
     pytest.param(RAM(timeout=300, dr=2.0, dz=0.25), 70.0, (0.0693, 0.4251),
                  (0.2, 1.0), id='RAM-pinned'),
-    pytest.param(RAM(timeout=300), 20.0, (0.226, 1.630), (0.6, 3.0),
+    pytest.param(RAM(timeout=300), 20.0, (0.251, 1.613), (0.6, 3.0),
                  id='RAM'),
 ])
 def test_engines_follow_the_lloyd_mirror_to_steep_angles(
-        engine, widest, measured, bounds):
+        engine, widest, measured, bounds, request):
     """The two-path field 500 m from the source, from 10 degrees above it to
-    ``widest`` below, the case of He & Guo, Proc. R. Soc. A 482 (2026),
+    ``widest`` below, after He & Guo, Proc. R. Soc. A 482 (2026),
     Fig. 16. RAM's automatic grid carries about 20 degrees: past them it is
-    1.82 dB median off over 20-40 degrees, so it is scored below 20 and, on a
-    pinned grid, over the whole span.
+    1.83 dB median off over 20-40 degrees, so it is scored below 20 and, on a
+    pinned grid, over the whole span. MultimodalPE takes no range step where
+    nothing changes with range, so it also runs the case that makes it.
 
     NULL CONTROL, asserted below: the source without its surface image is
     4.35 dB median from the reference.
     """
-    env, source, receiver = _steep_lloyd_case()
+    env, source, receiver = _steep_lloyd_case(
+        marched='marched' in request.node.callspec.id)
     reference = lloyd_mirror(source, receiver, sound_speed=C_W).dB.ravel()
     kept = STEEP_ANGLES <= widest
     d = np.abs(engine.run(env, source, receiver).dB.ravel() - reference)[kept]

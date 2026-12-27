@@ -4,7 +4,9 @@
 ! The pressure is expanded on phi_m(z) = sqrt(2/H) sin(m pi z/H), the
 ! coefficients are marched in range with a rational approximation of the
 ! one-way propagator. Theory: T. He and W. Guo, "Wide-angle multimodal
-! parabolic equations", Proc. R. Soc. A 482 (2026), doi:10.1098/rspa.2025.1036.
+! parabolic equations: modelling of directional sound propagation in stratified
+! range-dependent fluid waveguides", Proc. R. Soc. A 482, 20251036 (2026),
+! doi:10.1098/rspa.2025.1036.
 !
 ! Time convention inside: exp(-i omega t). The field is written conjugated,
 ! so an outgoing wave leaves the program as exp(-i k r).
@@ -15,14 +17,14 @@
 !   frequency, reference sound speed
 !   source depth
 !   depth the absorber starts at, its thickness, its strength
-!   basis functions, Pade terms, degree of the Pade numerator, range step,
-!     number of steps
+!   basis functions, Pade terms, degree of the Pade numerator
 !   band of (kr/k0)^2 - 1 a step cut at a receiver is fitted on
 !   number of beam-pattern rows; each: angle (degrees, down positive), amplitude
 !   number of receiver depths; the depths
 !   number of receiver ranges; the ranges, increasing
-!   number of media; each: first step, number of layers; each layer: top,
-!     bottom, density, number of nodes; each node: depth, speed, attenuation
+!   number of media, in order of range from 0; each: length of its range
+!     steps, number of them, number of layers; each layer: top, bottom,
+!     density, number of nodes; each node: depth, speed, attenuation
 !
 ! Output, multimodal_pe.out, unformatted stream: the numbers of depths, ranges
 ! and basis functions (4-byte integers); frequency, depths, ranges (8-byte
@@ -64,7 +66,8 @@ module media
   end type layer_t
 
   type :: medium_t
-    integer :: first_step
+    real(dp) :: dr, start            ! range step, range it starts at
+    integer :: n_steps
     type(layer_t), allocatable :: layers(:)
   end type medium_t
 
@@ -517,18 +520,18 @@ program multimodal_pe
   type(domain_t) :: dom
   type(medium_t), allocatable :: medium(:)
   real(dp), allocatable :: zr(:), rr(:), beam_angle(:), beam_level(:), phi(:, :)
-  real(dp) :: freq, c0, k0, dr, zs, xi_min, xi_max
-  integer :: n_terms, degree, n_steps
+  real(dp) :: freq, c0, k0, zs, xi_min, xi_max
+  integer :: n_terms, degree
   ! Media assembled and factorised together, one per thread up to this many.
   integer, parameter :: max_block = 4
   ! Basis size from which a loop over the poles of one step gains from threads.
   integer, parameter :: n_threaded = 200
   complex(dp), allocatable :: b(:, :), a(:, :), solved(:, :)
   complex(dp), allocatable :: bs(:, :, :), as(:, :, :), factor(:, :, :, :)
-  complex(dp), allocatable :: pole(:), weight(:), u(:), rhs(:), p(:, :)
-  complex(dp) :: weight0
+  complex(dp), allocatable :: pole(:, :), weight(:, :), weight0(:)
+  complex(dp), allocatable :: u(:), rhs(:), p(:, :)
   integer, allocatable :: pivot(:, :, :)
-  integer :: i, k, step, last, next_receiver, unit, block, held
+  integer :: i, k, step, next_receiver, unit, block, held
 
   call read_deck('multimodal_pe.in')
   k0 = dom%omega/c0
@@ -546,27 +549,25 @@ program multimodal_pe
   ! The first medium: its eigenvectors give the starting field and carry it
   ! to any range exactly.
   call assemble(dom, medium(1), b, a)
-  last = n_steps
-  if (size(medium) > 1) last = medium(2)%first_step - 1
-  call first_medium(last*dr)
+  call first_medium(medium(1)%n_steps*medium(1)%dr)
 
   if (size(medium) > 1) then
     deallocate (b, a)
     block = min(max_block, omp_get_max_threads(), size(medium) - 1)
-    allocate (pole(n_terms), weight(n_terms), rhs(dom%n), solved(dom%n, n_terms))
+    allocate (pole(n_terms, block), weight(n_terms, block), weight0(block))
+    allocate (rhs(dom%n), solved(dom%n, n_terms))
     allocate (bs(dom%n, dom%n, block), as(dom%n, dom%n, block))
     allocate (factor(dom%n, dom%n, n_terms, block), pivot(dom%n, n_terms, block))
-    call step_coefficients(k0*dr, n_terms, degree, pole, weight, weight0)
     do i = 2, size(medium), block
       held = min(block, size(medium) - i + 1)
       call prepare(i, held)
       do k = 1, held
         call change_medium(dom, medium(i + k - 2), medium(i + k - 1), u)
-        last = n_steps
-        if (i + k <= size(medium)) last = medium(i + k)%first_step - 1
-        do step = medium(i + k - 1)%first_step, last
-          call march(k, (step - 1)*dr)
-        end do
+        associate (med => medium(i + k - 1))
+          do step = 1, med%n_steps
+            call march(k, med%start + (step - 1)*med%dr, med%dr)
+          end do
+        end associate
       end do
     end do
   end if
@@ -581,6 +582,7 @@ contains
   subroutine read_deck(name)
     character(*), intent(in) :: name
     integer :: u, ios, n, l, j, k
+    real(dp) :: reached
     character(256) :: title
     open (newunit=u, file=name, status='old', action='read', iostat=ios)
     if (ios /= 0) call fail('cannot open '//name)
@@ -588,7 +590,7 @@ contains
     read (u, *) freq, c0
     read (u, *) zs
     read (u, *) dom%depth, dom%pml, dom%strength
-    read (u, *) dom%n, n_terms, degree, dr, n_steps
+    read (u, *) dom%n, n_terms, degree
     read (u, *) xi_min, xi_max
     read (u, *) n
     allocate (beam_angle(n), beam_level(n))
@@ -602,9 +604,15 @@ contains
     allocate (rr(n))
     read (u, *) rr
     read (u, *) n
+    if (n < 1) call fail('the deck holds no medium')
     allocate (medium(n))
+    reached = 0
     do j = 1, size(medium)
-      read (u, *) medium(j)%first_step, l
+      read (u, *) medium(j)%dr, medium(j)%n_steps, l
+      if (l < 1 .or. medium(j)%n_steps < 1 .or. .not. medium(j)%dr > 0) &
+        call fail('a medium needs a layer, a range step and a positive step length')
+      medium(j)%start = reached
+      reached = reached + medium(j)%n_steps*medium(j)%dr
       allocate (medium(j)%layers(l))
       do l = 1, size(medium(j)%layers)
         associate (lay => medium(j)%layers(l))
@@ -613,10 +621,21 @@ contains
           do k = 1, n
             read (u, *) lay%z(k), lay%c(k), lay%alpha(k)
           end do
+          if (n < 1 .or. .not. (lay%rho > 0 .and. all(lay%c > 0))) &
+            call fail('a layer needs a node and a positive density and sound speed')
         end associate
       end do
     end do
     close (u)
+    if (dom%n < 1 .or. n_terms < 1 .or. degree < n_terms - 1 .or. degree > n_terms) &
+      call fail('the basis or the Pade degrees are out of range')
+    if (.not. (freq > 0 .and. c0 > 0 .and. dom%depth > 0 .and. dom%pml > 0)) &
+      call fail('the frequency, speed, depth and absorber must be positive')
+    if (any(rr(2:) < rr(:size(rr) - 1))) call fail('the ranges must increase')
+    if (size(rr) > 0) then
+      if (rr(size(rr)) > reached*(1 + 1.0e-9_dp)) &
+        call fail('a receiver lies past the last range step')
+    end if
     dom%h = dom%depth + dom%pml
     dom%omega = 2*pi*freq
   end subroutine read_deck
@@ -717,6 +736,10 @@ contains
     complex(dp) :: query(1)
     integer :: j, l, n, info, status, size_work
     n = dom%n
+    do j = 1, count
+      call step_coefficients(k0*medium(first + j - 1)%dr, n_terms, degree, &
+                             pole(:, j), weight(:, j), weight0(j))
+    end do
     call zsytrf('U', n, factor, n, pivot, query, -1, info)
     size_work = max(n, int(real(query(1))))
     status = 0
@@ -729,7 +752,8 @@ contains
     !$omp do collapse(2) schedule(dynamic) reduction(max:status)
     do j = 1, count
       do l = 1, n_terms
-        factor(:, :, l, j) = (1 - pole(l))*bs(:, :, j) + pole(l)/k0**2*as(:, :, j)
+        factor(:, :, l, j) = (1 - pole(l, j))*bs(:, :, j) &
+                             + pole(l, j)/k0**2*as(:, :, j)
         call zsytrf('U', n, factor(:, :, l, j), n, pivot(:, l, j), work, &
                     size_work, info)
         status = max(status, abs(info))
@@ -739,11 +763,11 @@ contains
     call check(status, 'the factorisation of a range step')
   end subroutine prepare
 
-  subroutine march(k, r)
-    ! One step from range r in the k-th medium held, with the receivers it
+  subroutine march(k, r, dr)
+    ! One step dr from range r in the k-th medium held, with the receivers it
     ! passes.
     integer, intent(in) :: k
-    real(dp), intent(in) :: r
+    real(dp), intent(in) :: r, dr
     complex(dp) :: d(n_terms), d0
     real(dp) :: s
     integer :: l, info, j
@@ -759,13 +783,13 @@ contains
       s = rr(j) - r
       if (s > dr*(1 + 1.0e-9_dp)) exit
       if (s > dr*(1 - 1.0e-9_dp)) then
-        d = weight; d0 = weight0
+        d = weight(:, k); d0 = weight0(k)
       else
-        call partial_coefficients(k0*s, n_terms, pole, xi_min, xi_max, d, d0)
+        call partial_coefficients(k0*s, n_terms, pole(:, k), xi_min, xi_max, d, d0)
       end if
       call store(j, exp(ci*k0*s)*(d0*u + matmul(solved, d)))
       next_receiver = j + 1
     end do
-    u = exp(ci*k0*dr)*(weight0*u + matmul(solved, weight))
+    u = exp(ci*k0*dr)*(weight0(k)*u + matmul(solved, weight(:, k)))
   end subroutine march
 end program multimodal_pe

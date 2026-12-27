@@ -23,9 +23,9 @@ sand = {'top': 100.0, 'bottom': 118.0, 'density': 1.8,
 write_multimodal_pe_input(
     'multimodal_pe.in', frequency=100.0, c0=1600.0, source_depth=50.0,
     absorber_top=118.0, absorber_width=68.0, absorber_strength=30.0,
-    n_basis=75, n_pade=8, numerator_degree=7, dr=5000.0, n_steps=1,
+    n_basis=75, n_pade=8, numerator_degree=7,
     xi_band=(-0.6, 0.14), receiver_depths=[50.0],
-    receiver_ranges=[1000.0, 5000.0], media=[(1, [water, sand])])
+    receiver_ranges=[1000.0, 5000.0], media=[(5000.0, 1, [water, sand])])
 print(open('multimodal_pe.in').read().splitlines()[:5])
 # uacpy/bin/multimodal_pe/multimodal_pe, run in that directory, writes
 # multimodal_pe.out; read_multimodal_pe_output('multimodal_pe.out') reads it.

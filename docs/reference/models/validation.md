@@ -5,7 +5,8 @@ engine itself: closed-form solutions, a two-way coupled-mode solution written
 in the test suite, and tables for the standard cases of the literature — the
 range-dependent ones computed by COUPLE07, a code uacpy does not wrap, and
 Bucker's range-independent waveguide by Scooter through uacpy, checked against
-OAST. This page lists every one of
+OAST. One case, the four-layer wedge, has no such reference and is a
+cross-check of two engines. This page lists every one of
 those benchmarks: the case, its reference, what each engine measured against
 it, the bound the test holds it to, and where an engine does not reach the
 reference.
@@ -133,21 +134,26 @@ pressure-release surface image.
 | `source_type='scaled'` removes `10·log10(r)` exactly | through the model | `atol=0.01` dB | `test_benchmarks_analytic.py::test_scaled_cylindrical_removes_exactly_the_spreading_term` |
 
 Receivers 500 m from a 100 Hz source 100 m deep, placed by the angle of the
-direct path (the case of He & Guo, *Proc. R. Soc. A* 482, 2026, Fig. 16),
-show how steep a path each engine carries:
+direct path (after He & Guo, *Proc. R. Soc. A* 482, 20251036, 2026, Fig. 16),
+show how steep a path each engine carries. Nothing changes with range here, so
+MultimodalPE takes no range step, as in every flat case of this page; its
+second row forces the march with a sound speed that grows by 1 mm/s:
 
 | Engine | Measured | Bound | Test |
 |---|---|---|---|
 | MultimodalPE, 10° above the source to 70° below | 0.0005 dB median, 0.0025 dB p90 | median < 0.01, p90 < 0.05 dB | `test_benchmarks_analytic.py::test_engines_follow_the_lloyd_mirror_to_steep_angles` |
+| MultimodalPE marching (`dr` 44 m), same span | 0.0007 dB median, 0.0317 dB p90 | median < 0.01, p90 < 0.1 dB | `test_benchmarks_analytic.py::test_engines_follow_the_lloyd_mirror_to_steep_angles` |
 | Bellhop, same span | 0.0029 dB median, 0.0223 dB p90 | median < 0.03, p90 < 0.1 dB | `test_benchmarks_analytic.py::test_engines_follow_the_lloyd_mirror_to_steep_angles` |
 | Scooter, same span | 0.0315 dB median, 0.1058 dB p90 | median < 0.1, p90 < 0.3 dB | `test_benchmarks_analytic.py::test_engines_follow_the_lloyd_mirror_to_steep_angles` |
 | OAST, same span | 0.0403 dB median, 0.1805 dB p90 | median < 0.12, p90 < 0.5 dB | `test_benchmarks_analytic.py::test_engines_follow_the_lloyd_mirror_to_steep_angles` |
 | RAM (`dr=2, dz=0.25`), same span | 0.0693 dB median, 0.4251 dB p90 | median < 0.2, p90 < 1.0 dB | `test_benchmarks_analytic.py::test_engines_follow_the_lloyd_mirror_to_steep_angles` |
-| RAM at its defaults, to 20° below | 0.226 dB median, 1.630 dB p90 | median < 0.6, p90 < 3.0 dB | `test_benchmarks_analytic.py::test_engines_follow_the_lloyd_mirror_to_steep_angles` |
+| RAM at its defaults, to 20° below | 0.251 dB median, 1.613 dB p90 | median < 0.6, p90 < 3.0 dB | `test_benchmarks_analytic.py::test_engines_follow_the_lloyd_mirror_to_steep_angles` |
 
 ![MultimodalPE, Bellhop, Scooter, OAST and RAM over the Lloyd mirror](../../models/figures/validation_lloyd_mirror.png)
 
-RAM's automatic grid carries about 20°: over 20-40° it is 1.82 dB median off.
+RAM's automatic grid carries about 20°: over 20-40° it is 1.83 dB median off.
+MultimodalPE's march is chosen to 60° (`angle_max_deg`): over 60-70° it is
+0.12 dB median off.
 Null control: the source without its surface image, 4.35 dB median
 (`test_benchmarks_analytic.py::test_engines_follow_the_lloyd_mirror_to_steep_angles`).
 
@@ -266,7 +272,7 @@ beams leaving the wedge.
 |---|---|---|---|---|
 | RAM mpirams (dr 5 m, dz 0.25 m, Padé 6) | 0.110 / 0.133 dB, nulls on the reference sample | 0.3 dB | 6.114 / 5.765 dB | `test_benchmarks_published.py::test_ram_matches_the_coupled_mode_reference_in_the_asa_wedge` |
 | RAM ramgeo (same grid) | 0.106 / 0.134 dB | 0.3 dB | 6.114 / 5.765 dB | `test_benchmarks_published.py::test_ram_matches_the_coupled_mode_reference_in_the_asa_wedge` |
-| MultimodalPE at its defaults | 0.194 / 0.115 dB, nulls on the reference sample | 0.4 dB | 6.095 / 5.757 dB | `test_benchmarks_published.py::test_the_multimodal_pe_matches_the_coupled_mode_reference_in_the_asa_wedge` |
+| MultimodalPE at its defaults | 0.197 / 0.130 dB, nulls on the reference sample | 0.4 dB | 6.095 / 5.757 dB | `test_benchmarks_published.py::test_the_multimodal_pe_matches_the_coupled_mode_reference_in_the_asa_wedge` |
 | Kraken coupled (15 profiles) | 2.756 / 2.392 dB, nulls 1.18 / 1.88 km | 3.5 dB | 5.742 dB or more | `test_benchmarks_published.py::test_kraken_mode_sums_follow_the_asa_wedge_within_their_method_error` |
 | Kraken adiabatic | 2.221 / 2.502 dB, nulls 1.16 / 1.89 km | 3.3 dB | 5.742 dB or more | `test_benchmarks_published.py::test_kraken_mode_sums_follow_the_asa_wedge_within_their_method_error` |
 | Bellhop, default fan | 1.834 / 2.141 dB, nulls 1.14 / 1.86 km plus a spurious one at 1.56 km | 2.6 dB | 5.473 / 5.726 dB | `test_benchmarks_published.py::test_bellhop_follows_the_asa_wedge_within_a_ray_models_error_at_25_hz` |
@@ -325,7 +331,7 @@ The measure is the mean TL offset from the two-way reference over
 | RAM mpirams, density 2.5 | +4.70 dB | (3.4, 6.0) | -1.94 dB | `test_benchmarks_published.py::test_one_way_engines_lose_more_to_the_corrugation_than_the_two_way_reference` |
 | RAM ramgeo, density 2.5 | +5.82 dB | (4.4, 7.4) | -1.94 dB | `test_benchmarks_published.py::test_one_way_engines_lose_more_to_the_corrugation_than_the_two_way_reference` |
 | Kraken coupled, density 2.5 | +2.83 dB | (1.7, 4.0) | -1.96 dB | `test_benchmarks_published.py::test_one_way_engines_lose_more_to_the_corrugation_than_the_two_way_reference` |
-| MultimodalPE, density 2.5 | +1.57 dB | (0.5, 2.5) | -1.97 dB | `test_benchmarks_published.py::test_the_multimodal_pe_offset_beyond_the_corrugation` |
+| MultimodalPE, density 2.5 | +1.65 dB | (0.5, 2.5) | -1.97 dB | `test_benchmarks_published.py::test_the_multimodal_pe_offset_beyond_the_corrugation` |
 | RAM mpirams, density 1.5 | +0.69 dB | (-0.1, 1.5) | -0.99 dB | `test_benchmarks_published.py::test_the_pe_offset_beyond_the_corrugation_grows_with_the_bottom_density` |
 
 ![Kraken coupled, MultimodalPE and two RAM backends over the two-way COUPLE07 field](../../models/figures/validation_corrugated_seafloor.png)
@@ -438,11 +444,13 @@ Null control: lossless sand, 2.2385-2.3401 dB median for Bellhop and
 The ASA wedge over two sediment layers (1700 m/s; 2000 m/s growing with
 range) and 3000 m/s rock; source 100 m, receiver 30 m (He & Guo,
 *Proc. R. Soc. A* 482, 2026, Sect. 3(d)). No independent solution is shipped,
-so this is a cross-check: two one-way equations that solve depth differently.
+so this is a cross-check: two one-way equations that solve depth differently
+but share the split-step Padé march, whose error it would not show. The paper
+compares its own with a finite-element solution, published only as a figure.
 
 | Engines | Median / p90 TL difference | Bound | Null control (no layers) | Test |
 |---|---|---|---|---|
-| MultimodalPE at its defaults against RAM (dr 3 m, dz 0.1 m) | 0.136 / 0.330 dB | 0.3 / 0.8 dB | 0.580 / 2.692 dB | `test_benchmarks_published.py::test_the_two_parabolic_equations_agree_in_the_four_layer_wedge` |
+| MultimodalPE at its defaults against RAM (dr 3 m, dz 0.1 m) | 0.141 / 0.329 dB | 0.3 / 0.8 dB | 0.602 / 2.695 dB | `test_benchmarks_published.py::test_the_two_parabolic_equations_agree_in_the_four_layer_wedge` |
 
 ![MultimodalPE over RAM in the four-layer wedge](../../models/figures/validation_layered_wedge.png)
 

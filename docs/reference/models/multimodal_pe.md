@@ -30,11 +30,13 @@ evaluated on the eigenvectors of $\mathbf{B}^{-1}\mathbf{A}$, exactly in range;
 beyond, it is a sum of `n_pade` rational terms, the split-step Padé solution
 [RAM](ram.md) uses, with a numerator one degree lower (`damp_evanescent`) so
 that steeply evanescent waves die out. Where the medium changes, $p/\sqrt{\rho c}$ is kept, which
-conserves energy. Back-scatter is neglected. The domain ends in a perfectly
+nearly conserves energy; steps end where the seabed or the sound speed
+changes. Back-scatter is neglected. The domain ends in a perfectly
 matched layer, `absorber_width_wavelengths` thick: depth is stretched there by
 $1 + i \sigma x^2$, $x$ running from 0 to 1 and $\sigma$ = `absorber_strength`.
 
-[1] T. He and W. Guo, "Wide-angle multimodal parabolic equations",
+[1] T. He and W. Guo, "Wide-angle multimodal parabolic equations: modelling of
+directional sound propagation in stratified range-dependent fluid waveguides",
 *Proc. R. Soc. A* 482, 20251036, 2026, doi:10.1098/rspa.2025.1036.
 
 ## API
@@ -89,6 +91,10 @@ The basis and the range step the run chose are on
 - **The sea surface is flat and the seabed fluid.** Altimetry and shear are
   dropped with a `FallbackWarning`.
 - **The near field is that of a one-way march.** Beyond the first change of
-  the environment, paths steeper than `angle_max_deg` lose accuracy.
+  the environment, paths in the water steeper than `angle_max_deg` lose
+  accuracy.
+- **A thin, slow sediment layer may need more functions.** 10 m at 1200 m/s
+  under 100 m of water at 100 Hz is 0.7 dB off at 5-20 km; twice the default
+  `n_basis` brings it under 0.1 dB.
 - **Receivers in the absorbing layer are NaN.** Pin a deeper `zmax` to reach
   them.

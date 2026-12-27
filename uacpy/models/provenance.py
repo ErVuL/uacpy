@@ -166,7 +166,9 @@ MODEL_PROVENANCE: Dict[str, ModelProvenance] = {
         authors='T. He & W. Guo (theory); uacpy (solver)',
         license='GPL-3.0-or-later',
         citation='T. He and W. Guo, "Wide-angle multimodal parabolic '
-                 'equations", Proc. R. Soc. A 482 (2026), '
+                 'equations: modelling of directional sound propagation in '
+                 'stratified range-dependent fluid waveguides", '
+                 'Proc. R. Soc. A 482, 20251036 (2026), '
                  'doi:10.1098/rspa.2025.1036.',
         url='https://doi.org/10.1098/rspa.2025.1036',
         commercial_use=True,      # GPL permits commercial use (copyleft applies)

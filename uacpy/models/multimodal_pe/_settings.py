@@ -20,8 +20,9 @@ class MultimodalGrid(FrozenRecord):
     n_basis : int
         Sine functions the pressure is expanded on.
     dr : float
-        Range step (m); the farthest receiver range where the medium does not
-        change with range, which takes no marching.
+        Longest range step (m): the march is cut where the environment
+        changes, and each section into equal steps. The farthest receiver
+        range where nothing changes with range, which takes no marching.
     n_steps : int
         Range steps to the farthest receiver.
     absorber_top : float
@@ -47,10 +48,11 @@ class MultimodalPESettings(EngineSettings):
     Attributes
     ----------
     c0 : float
-        The reference speed (m/s): the constructor's, or
-        :func:`~uacpy.models.pe_grid.optimal_c0`.
+        The reference speed (m/s): the constructor's, or the one that centres
+        the band ``xi_min`` to ``xi_max`` on 0.
     angle_max_deg : float
-        The widest propagation angle (degrees) ``c0`` and ``dr`` carry.
+        The widest propagation angle in the water (degrees) ``c0`` and ``dr``
+        carry.
     accuracy : float
         The budget of accumulated Padé error ``dr`` is chosen under.
     xi_min, xi_max : float
@@ -58,7 +60,8 @@ class MultimodalPESettings(EngineSettings):
     grids : tuple of MultimodalGrid
         One per launch, in launch order: one frequency each.
     peak_memory_bytes : int
-        The memory the largest launch reaches (bytes): its square matrices.
+        The memory the largest launch reaches (bytes): its square matrices
+        and its field.
     notices : tuple of Notice
         What the run warns about: ``run`` and ``run_settings`` announce each
         as its ``category``.

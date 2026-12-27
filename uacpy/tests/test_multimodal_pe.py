@@ -1,17 +1,21 @@
 """MultimodalPE: its field against other solutions of the same waveguide, its
 grid, its refusals and notices, and the files it exchanges with the solver."""
 
+import subprocess
 import warnings
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 import uacpy
-from uacpy import (BoundaryProperties, Environment, MultimodalPE, RAM, Receiver,
-                   RunMode, Scooter, SeabedColumn, SedimentLayer, Source)
+from uacpy import (Bottom, BoundaryProperties, Environment, MultimodalPE, RAM,
+                   Receiver, RunMode, Scooter, SeabedColumn, SedimentLayer,
+                   SoundSpeedProfile, Source)
 from uacpy.core.constants import DEFAULT_WATER_DENSITY
 from uacpy.core.exceptions import (ConfigurationError, FallbackWarning,
-                                   FileFormatError, NumericsWarning,
+                                   FileFormatError, ModelExecutionError,
+                                   NumericsWarning,
                                    UnsupportedFeatureError)
 from uacpy.io import read_multimodal_pe_output, write_multimodal_pe_input
 
@@ -150,7 +154,132 @@ def test_a_band_is_one_solve_per_frequency():
         assert _difference(band.at(frequency=frequency), single) < 1e-3
 
 
+def _seabed(ranges, speeds):
+    return Bottom(ranges=np.asarray(ranges, float), columns=[
+        SeabedColumn(layers=[], halfspace=BoundaryProperties(
+            sound_speed=c, density=1.8, attenuation=0.5)) for c in speeds])
+
+
+def _eddy():
+    """A 150 m wide, 30 m/s fast eddy, 3 km out."""
+    return SoundSpeedProfile(
+        depths=[0.0, 100.0], ranges=[0.0, 3000.0, 3075.0, 3150.0, 8000.0],
+        sound_speed=1500.0 + np.array([[0.0, 0.0, 30.0, 0.0, 0.0]] * 2))
+
+
+@pytest.mark.requires_binary
+@pytest.mark.parametrize('frequency, changes', [
+    (10.0, dict(bottom=_seabed([0, 2000, 2250], [1700, 1450, 1700]))),
+    (25.0, dict(bottom=_seabed(np.arange(0, 8001, 500),
+                               [1700, 2200] * 8 + [1700]))),
+    (100.0, dict(ssp=_eddy())),
+], ids=['mud-patch', 'alternating-seabed', 'eddy'])
+def test_the_automatic_step_ends_where_the_environment_changes(
+        frequency, changes):
+    """Steps that straddle a change leave the first two 7 and 3 dB off."""
+    env, source = _guide(**changes), _source(frequencies=frequency)
+    receiver = _receiver(ranges=np.linspace(1000.0, 8000.0, 71))
+    assert _difference(MultimodalPE().run(env, source, receiver),
+                       MultimodalPE(dr=5.0).run(env, source, receiver)) < 0.01
+
+
+@pytest.mark.requires_binary
+@pytest.mark.slow
+def test_a_seabed_patch_and_an_eddy_match_a_fine_ram():
+    env = _guide(bottom=_seabed([0, 2000, 2250], [1700, 1450, 1700]),
+                 ssp=_eddy())
+    source, receiver = _source(), _receiver(ranges=np.linspace(3500, 6000, 26))
+    fine = RAM(backend='mpirams', dr=2.0, dz=0.1).run(env, source, receiver)
+    assert _difference(MultimodalPE().run(env, source, receiver), fine) < 0.08
+
+
+@pytest.mark.requires_binary
+def test_a_step_past_the_last_receiver_reads_no_further_than_it():
+    env, source = _slope(), _source(frequencies=50.0)
+    receiver = _receiver(ranges=np.array([1500.0, 3000.0]))
+    np.testing.assert_allclose(
+        MultimodalPE(dr=1e6).run(env, source, receiver).data,
+        MultimodalPE(dr=3000.0).run(env, source, receiver).data)
+
+
+@pytest.mark.requires_binary
+def test_a_marched_path_is_carried_to_the_angle_asked():
+    """Paths to 55 degrees over a sound speed that changes by nothing audible,
+    which makes the solver march."""
+    water = BoundaryProperties(sound_speed=1500.0, attenuation=0.0,
+                               density=DEFAULT_WATER_DENSITY)
+    ssp = SoundSpeedProfile(depths=[0.0, 1500.0], ranges=[0.0, 500.0],
+                            sound_speed=[[1500.0, 1500.001]] * 2)
+    flat, marched = (Environment(bathymetry=1500.0, ssp=s, bottom=water)
+                     for s in (1500.0, ssp))
+    source = _source(depths=100.0)
+    receiver = _receiver(100 + 500 * np.tan(np.radians(np.arange(0, 56, 1.0))),
+                         np.array([500.0]))
+    reference = MultimodalPE().run(flat, source, receiver)
+    assert _difference(MultimodalPE().run(marched, source, receiver),
+                       reference) < 0.01
+    assert _difference(MultimodalPE(angle_max_deg=20.0).run(
+        marched, source, receiver), reference) > 0.05
+
+
+@pytest.mark.requires_binary
+def test_water_thinner_than_a_wavelength_is_resolved():
+    env = _guide(bathymetry=15.0)
+    source = _source(frequencies=10.0, depths=7.5)
+    receiver = _receiver((3.0, 7.0, 12.0), np.linspace(1000.0, 5000.0, 41))
+    level = [20 * np.log10(np.abs(model.run(env, source, receiver).data))
+             for model in (MultimodalPE(), MultimodalPE(n_basis=400))]
+    assert np.sqrt(np.mean((level[0] - level[1])**2)) < 0.5
+
+
+@pytest.mark.requires_binary
+def test_a_source_in_the_half_space_is_reciprocal():
+    """p/rho is the same with source and receiver exchanged."""
+    env, r = _guide(), np.linspace(1000.0, 3000.0, 21)
+    up = MultimodalPE().run(env, _source(depths=105.0),
+                            _receiver((40.0,), r)).data
+    down = MultimodalPE().run(env, _source(depths=40.0),
+                              _receiver((105.0,), r)).data
+    ratio = SAND.density / DEFAULT_WATER_DENSITY
+    misfit = np.linalg.norm(up * ratio - down) / np.linalg.norm(down)
+    assert misfit < 0.03
+
+
 # --- the grid --------------------------------------------------------------
+
+@pytest.mark.requires_binary
+@pytest.mark.parametrize('knobs', [
+    {'c0': 1600.0}, {'angle_max_deg': 80.0}, {'accuracy': 1e-9},
+    {'n_pade': 4}])
+def test_each_march_knob_moves_the_automatic_step(knobs):
+    env = _guide(bathymetry=[(0.0, 100.0), (4000.0, 99.0)])
+    default, moved = (
+        model.run_settings(env, _source(), _receiver()).engine
+        for model in (MultimodalPE(), MultimodalPE(**knobs)))
+    assert moved.grids[0].dr != default.grids[0].dr
+    if 'c0' in knobs:
+        assert moved.c0 == 1600.0
+
+
+@pytest.mark.requires_binary
+def test_n_pade_reaches_the_deck(tmp_path):
+    MultimodalPE(n_pade=5, damp_evanescent=False, work_dir=tmp_path).run(
+        _slope(), _source(), _receiver(ranges=np.array([1000.0])))
+    deck = (tmp_path / 'multimodal_pe.in').read_text().splitlines()
+    assert deck[4].split()[1:] == ['5', '5']
+
+
+@pytest.mark.requires_binary
+def test_the_memory_estimate_grows_with_the_basis_and_the_receivers():
+    def peak(model, receiver):
+        return model.run_settings(_slope(), _source(),
+                                  receiver).engine.peak_memory_bytes
+    few = _receiver()
+    many = _receiver(np.linspace(1, 55, 500), np.linspace(1000, 4000, 500))
+    assert peak(MultimodalPE(n_basis=200), few) > 16 * 200**2 * 11
+    assert (peak(MultimodalPE(), many) - peak(MultimodalPE(), few)
+            > 16 * 490 * 490)
+
 
 @pytest.mark.requires_binary
 def test_pinned_knobs_reach_the_grid_unchanged():
@@ -162,10 +291,34 @@ def test_pinned_knobs_reach_the_grid_unchanged():
 @pytest.mark.requires_binary
 def test_an_unchanging_environment_takes_one_step_and_says_so():
     model = MultimodalPE(dr=25.0)
-    with pytest.warns(FallbackWarning, match='not used'):
+    with pytest.warns(FallbackWarning, match='PE: dr is not used'):
         grid, = model.run_settings(_guide(), _source(),
                                    _receiver()).engine.grids
-    assert grid.n_steps * grid.dr >= 4000.0
+    assert (grid.n_steps, grid.dr) == (1, 4000.0)
+
+
+@pytest.mark.requires_binary
+@pytest.mark.parametrize('env', [_guide(), _slope()], ids=['flat', 'slope'])
+def test_a_default_run_gives_no_notice(env):
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        MultimodalPE().run(env, _source(), _receiver())
+
+
+@pytest.mark.requires_binary
+@pytest.mark.parametrize('env, knobs, category, words', [
+    (_slope(), {'dr': 20.0, 'accuracy': 1e-2}, FallbackWarning,
+     'accuracy is not used'),
+    (_slope(), {'n_pade': 2}, NumericsWarning, 'accumulated Padé error'),
+    (_slope(), {'n_basis': 900, 'dr': 0.5}, NumericsWarning, 'a long run'),
+    (_guide(surface=BoundaryProperties(acoustic_type='rigid')), {},
+     FallbackWarning, 'modelled as vacuum'),
+    (_guide(ssp=[(-5.0, 1500.0), (100.0, 1490.0)]), {}, FallbackWarning,
+     'above 0 m are left out'),
+])
+def test_what_a_run_does_differently_is_announced(env, knobs, category, words):
+    with pytest.warns(category, match=words):
+        MultimodalPE(**knobs).run_settings(env, _source(), _receiver())
 
 
 @pytest.mark.requires_binary
@@ -203,6 +356,7 @@ def test_the_step_and_absorber_knobs_reach_the_solver(knobs, bound):
     ({'dr': -1.0}, 'knob.not_positive'),
     ({'zmax': np.nan}, 'knob.not_finite'),
     ({'absorber_strength': 0.0}, 'knob.not_positive'),
+    ({'damp_evanescent': 'no'}, 'knob.not_boolean'),
 ])
 def test_a_knob_out_of_range_is_refused(knobs, code):
     with pytest.raises(ConfigurationError) as caught:
@@ -215,6 +369,13 @@ def test_a_domain_that_ends_in_the_water_is_refused():
     with pytest.raises(ConfigurationError) as caught:
         MultimodalPE(zmax=80.0).run(_guide(), _source(), _receiver())
     assert caught.value.code == 'zmax.above_the_media'
+
+
+@pytest.mark.requires_binary
+def test_a_step_no_run_could_take_is_refused():
+    with pytest.raises(ConfigurationError) as caught:
+        MultimodalPE(dr=1e-9).run_settings(_slope(), _source(), _receiver())
+    assert caught.value.code == 'dr.too_many_steps'
 
 
 @pytest.mark.requires_binary
@@ -268,14 +429,48 @@ def test_a_truncated_output_is_a_format_error(tmp_path, size):
         read_multimodal_pe_output(path)
 
 
-def test_a_deck_without_a_medium_at_the_first_step_is_refused(tmp_path):
-    deck = dict(frequency=100.0, c0=1600.0, source_depth=50.0,
+def _deck():
+    return dict(frequency=100.0, c0=1600.0, source_depth=50.0,
                 absorber_top=118.0, absorber_width=34.0, absorber_strength=30.0,
                 n_basis=60, n_pade=8, numerator_degree=7,
-                dr=5000.0, n_steps=1, xi_band=(-0.6, 0.14),
-                receiver_depths=[50.0], receiver_ranges=[5000.0])
-    layer = dict(top=0.0, bottom=118.0, density=1.0,
-                 profile=[(0.0, 1500.0, 0.0)])
-    for media in ([], [(2, [layer])]):
+                xi_band=(-0.6, 0.14), receiver_depths=[50.0],
+                receiver_ranges=[5000.0])
+
+
+LAYER = dict(top=0.0, bottom=118.0, density=1.0,
+             profile=[(0.0, 1500.0, 0.0)])
+
+
+def test_a_deck_without_a_medium_to_cross_is_refused(tmp_path):
+    for media in ([], [(5000.0, 0, [LAYER])], [(5000.0, 1, [])]):
         with pytest.raises(ConfigurationError):
-            write_multimodal_pe_input(tmp_path / 'deck', media=media, **deck)
+            write_multimodal_pe_input(tmp_path / 'deck', media=media,
+                                      **_deck())
+
+
+@pytest.mark.requires_binary
+@pytest.mark.parametrize('change', [
+    {'n_basis': 0}, {'n_pade': 0}, {'numerator_degree': 9}, {'c0': np.nan},
+    {'receiver_ranges': [200.0, 100.0]}, {'receiver_ranges': [6000.0]},
+    {'media': [(5000.0, 1, [{**LAYER, 'profile': [(0.0, 0.0, 0.0)]}])]},
+])
+def test_the_solver_refuses_a_deck_it_cannot_solve(tmp_path, change):
+    write_multimodal_pe_input(tmp_path / 'multimodal_pe.in', **{
+        **_deck(), 'media': [(5000.0, 1, [LAYER])], **change})
+    run = subprocess.run([str(MultimodalPE()._exe)], cwd=tmp_path,
+                         capture_output=True, text=True, timeout=60)
+    assert run.returncode == 1 and 'multimodal_pe error' in run.stdout
+    assert not (tmp_path / 'multimodal_pe.out').exists()
+
+
+@pytest.mark.requires_binary
+def test_a_field_on_another_grid_is_an_execution_error(monkeypatch):
+    whole = uacpy.models.multimodal_pe._model.read_multimodal_pe_output
+
+    def short(path):
+        out = whole(path)
+        return SimpleNamespace(pressure=out.pressure[:, :-1])
+    monkeypatch.setattr(uacpy.models.multimodal_pe._model,
+                        'read_multimodal_pe_output', short)
+    with pytest.raises(ModelExecutionError, match='receiver grid'):
+        MultimodalPE().run(_guide(), _source(), _receiver())

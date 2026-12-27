@@ -131,7 +131,7 @@ missing; it does *not* install system packages itself.
 |--------------------------|---------------------------------------------------|
 | `python3`                | `install.sh` and uacpy itself (always)            |
 | `gfortran`, `make`       | the Fortran models: OALIB, mpiramS, ramsurf, ramgeo, multimodal PE, OASES (always) |
-| LAPACK (OpenBLAS)        | the multimodal PE (always); macOS has its own     |
+| LAPACK (OpenBLAS)        | the multimodal PE, not built without it; macOS has its own |
 | `git`                    | cloning uacpy and its submodules (always)         |
 | `tar`, `curl`            | downloading OASES (`--oases yes`)                 |
 | `cmake`, `g++`/`clang++` | C++ Bellhop (`--bellhop cxx`)                     |
@@ -287,15 +287,15 @@ each row's case in order (click for full size).
 | Ideal (pressure-release) waveguide | median \|ΔTL\| | Kraken 0.014 dB · RAM 0.0085 dB |
 | Rigid-bottom waveguide | median \|ΔTL\| | SPARC 0.17 dB |
 | Ideal wedge, 25 Hz (ASA Problem I, Buckingham & Tolstoy) | median \|ΔTL\| at 30 m / 150 m | Bellhop (line source) 0.47 / 0.384 dB |
-| Lloyd mirror, 100 Hz, paths to 70° | median \|ΔTL\| | Bellhop 0.0029 dB · MultimodalPE 0.0005 dB · Scooter 0.0315 dB · OAST 0.0403 dB · RAM 0.0693 dB (pinned grid; defaults 0.226 dB to 20°) |
+| Lloyd mirror, 100 Hz, paths to 70° | median \|ΔTL\| | Bellhop 0.0029 dB · MultimodalPE 0.0005 dB (0.0007 dB marching) · Scooter 0.0315 dB · OAST 0.0403 dB · RAM 0.0693 dB (pinned grid; defaults 0.251 dB to 20°) |
 | Rayleigh reflection, fluid half-space | largest \|R\| difference | Bounce 3.3e-16 · OASR about 1e-6 |
-| ASA upslope wedge, 25 Hz (COUPLE07) | RMS ΔTL at 30 m / 150 m | RAM 0.110 / 0.133 dB (pinned grid) · MultimodalPE 0.194 / 0.115 dB · Bellhop 1.834 / 2.141 dB · Kraken adiabatic 2.221 / 2.502 dB · Kraken coupled 2.756 / 2.392 dB |
+| ASA upslope wedge, 25 Hz (COUPLE07) | RMS ΔTL at 30 m / 150 m | RAM 0.110 / 0.133 dB (pinned grid) · MultimodalPE 0.197 / 0.130 dB · Bellhop 1.834 / 2.141 dB · Kraken adiabatic 2.221 / 2.502 dB · Kraken coupled 2.756 / 2.392 dB |
 | NORDA PE Workshop 3b, 250 Hz (COUPLE07) | median \|ΔTL\| | Kraken 0.067 dB · MultimodalPE 0.153 dB · RAM 0.160 dB · Scooter 0.192 dB · Bellhop 4.41 dB (loses the near-bed field) |
-| Corrugated seafloor, 25 Hz (COUPLE07, two-way) | mean TL offset, 10–18.09 km | MultimodalPE +1.57 dB · Kraken coupled +2.83 dB · RAM +4.70 dB (mpiramS) / +5.82 dB (ramgeo) — one-way engines |
+| Corrugated seafloor, 25 Hz (COUPLE07, two-way) | mean TL offset, 10–18.09 km | MultimodalPE +1.65 dB · Kraken coupled +2.83 dB · RAM +4.70 dB (mpiramS) / +5.82 dB (ramgeo) — one-way engines |
 | Bucker waveguide, 100 Hz (Scooter, checked against OAST) | median \|ΔTL\|, 2–20 km | OAST 0.0145 dB · Kraken with leaky modes 0.0198 dB (defaults 0.1235 dB) · MultimodalPE 0.0087 dB · RAM with a 2000 m deep domain 0.0776 dB (defaults 0.1188 dB) |
 | NORDA PE Workshop 4c, 25 Hz (COUPLE07) | median \|ΔTL\|, flat 5–150 km, at 150 m / 700 m | Kraken adiabatic 0.101 / 0.153 dB · RAM 0.279 / 0.413 dB · Kraken coupled fails on the shelf (mean −21.761 dB) |
 | Reverberation Modeling Workshop Problem XI, 250 Hz – 3.5 kHz (Scooter, checked against OAST) | median \|ΔTL\|, 0.1–10 km, at 250 Hz / 1 kHz / 3.5 kHz | Bellhop 0.401 / 0.1027 / 0.0302 dB · OAST 0.0272 / 0.0277 / 0.0381 dB · MultimodalPE 0.0156 dB at 250 Hz |
-| Four-layer wedge, 100 Hz (RAM on a fine grid: a cross-check) | median \|ΔTL\| | MultimodalPE 0.136 dB |
+| Four-layer wedge, 100 Hz (RAM on a fine grid: a cross-check) | median \|ΔTL\| | MultimodalPE 0.141 dB |
 
 <p>
 <a href="./docs/models/figures/validation_pekeris.png"><img src="./docs/models/figures/validation_pekeris.png" width="49%" alt="Kraken, Scooter, OAST, RAM and MultimodalPE over the Pekeris modal sum"></a>
@@ -438,7 +438,9 @@ which redistributes Collins' original.
 ### Multimodal PE
 
 uacpy's own solver; the theory is that of Tengjiao He and Wei Guo
-- He & Guo, "Wide-angle multimodal parabolic equations," *Proc. R. Soc. A* 482, 2026,
+- He & Guo, "Wide-angle multimodal parabolic equations: modelling of directional
+  sound propagation in stratified range-dependent fluid waveguides,"
+  *Proc. R. Soc. A* 482, 20251036, 2026,
   https://doi.org/10.1098/rspa.2025.1036
 
 ### OASES --- OAST, OASN, OASR, OASP, OASS, OASSP

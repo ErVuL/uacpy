@@ -239,7 +239,7 @@ Bellhop's `_features` and SPARC's `_supported_source_types` (§2.5).
 | `_check_time_series_request` | 2 | refuses a missing or unusable pulse pair (`_checks.require_timeseries_signal`) | SPARC |
 | `_multi_frequency_refusal` | 2 | a `ConfigurationError` naming a remedy that gives the mode's product: `BROADBAND` / `TIME_SERIES` for a field, one run per frequency for `RAYS` / `EIGENRAYS`, the same plus `BROADBAND` / `TIME_SERIES` for `ARRIVALS`, one run per frequency and `Modes.dispersion` for `MODES` | Bounce, OAST |
 | `_validate_geometry` | 2 | beam pattern, multi-depth source, source depths, receiver grid; nothing on a REFLECTION run, which reads no geometry | Bellhop |
-| `_check_source_depths` | 2 | refuses a source below `_max_receiver_depth` | RAM |
+| `_check_source_depths` | 2 | refuses a source below `_max_receiver_depth` | MultimodalPE, RAM |
 | `_max_receiver_depth` | 2 | the seafloor, or the deepest interface with `spec.traits.receivers_reach_sediment` | — |
 | `_source_below_domain_note` | 2 | `None`: no paragraph added to the source-depth refusal | — |
 | `_receiver_grid_is_paired` | 2 | `False`: the deck spans the depth-by-range product | Bellhop |

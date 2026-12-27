@@ -1,6 +1,7 @@
 """The :class:`MultimodalPE` engine class: its knobs, its declarations and
 the protocol hooks that resolve, write, launch, read and assemble a run."""
 
+import os
 import warnings
 from pathlib import Path
 from types import MappingProxyType
@@ -13,7 +14,8 @@ from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.acoustics.arrays import element_directivity
 from uacpy.core.boundary import BoundaryType
 from uacpy.core.exceptions import (
-    ConfigurationError, FallbackWarning, UnsupportedFeatureError,
+    ConfigurationError, FallbackWarning, ModelExecutionError,
+    NumericsWarning, UnsupportedFeatureError,
 )
 from uacpy.core.results import Field, PhaseReference
 from uacpy.core.run_settings import OutputSpec, RunMode
@@ -26,7 +28,7 @@ from uacpy.models._budget import memory_budget
 from uacpy.models._extract import (
     attach_output_paths, finish_broadband, mask_source_axis, result_kwargs,
 )
-from uacpy.models._knobs import positive_finite
+from uacpy.models._knobs import boolean_knob, positive_finite
 from uacpy.models._launch import (
     BinarySearch, Launch, openmp_thread_env, require_output, run_launch,
 )
@@ -38,12 +40,14 @@ from uacpy.models.base import (
 )
 from uacpy.models.multimodal_pe._grid import (
     DEFAULT_ACCURACY, DEFAULT_ANGLE_MAX_DEG, numerator_degree, resolve_grid,
-    spectral_band,
+    spectral_band, step_error,
 )
 from uacpy.models.multimodal_pe._media import media_along_range
 from uacpy.models.multimodal_pe._settings import MultimodalPESettings
 from uacpy.models.pe_grid import DEFAULT_N_PADE
-from uacpy.models.ram._domain import mask_absorbing_layer, water_alpha_band
+from uacpy.models.ram._domain import (
+    mask_absorbing_layer, steepest_slope_deg, water_alpha_band,
+)
 
 # File root of the deck and of the output the binary writes next to it.
 _BASE_NAME = 'multimodal_pe'
@@ -54,6 +58,11 @@ _BASE_NAME = 'multimodal_pe'
 _MODAL_MATRICES = 6
 _MEDIA_TOGETHER = 4
 _MATRICES_PER_MEDIUM = 3
+
+# Work of a march, range steps x Padé terms x n_basis cubed summed over the
+# launches, past which the run says it is long: about ten minutes on two
+# threads with the reference LAPACK.
+_LONG_MARCH = 3e12
 
 
 class MultimodalPE(PropagationModel):
@@ -70,10 +79,12 @@ class MultimodalPE(PropagationModel):
         one in ``uacpy/bin``.
     n_basis : int, optional
         Sine functions over the domain depth, at least 2. Default is None: 3
-        per half wavelength of the slowest medium.
+        per half wavelength of the slowest medium, more in water thinner than
+        a wavelength.
     dr : float, optional
-        Range step, m, positive; the environment is read once per step. Default
-        is None: the longest that meets ``accuracy`` and follows the seafloor.
+        Longest range step, m, positive; steps also end where the seabed or
+        the sound speed changes. Default is None: the longest that meets
+        ``accuracy`` and follows the seafloor.
     zmax : float, optional
         Depth of the domain, absorbing layer included, m, positive. Default is
         None: a wavelength below the deepest interface or receiver, plus the layer.
@@ -89,10 +100,11 @@ class MultimodalPE(PropagationModel):
         Damp the steeply evanescent waves over a range step, with a Padé
         numerator one degree under its denominator. Default is True.
     c0 : float, optional
-        Reference speed, m/s, positive. Default is None: Lytaev's Eq. (15).
+        Reference speed, m/s, positive. Default is None: the one that suits
+        ``angle_max_deg`` best.
     angle_max_deg : float, optional
-        Widest angle ``c0`` and ``dr`` carry, degrees, in (0, 90). Default is
-        None: 60.
+        Widest angle in the water ``c0`` and ``dr`` carry, degrees, in
+        (0, 90). Default is None: 60.
     accuracy : float, optional
         Budget of accumulated Padé error ``dr`` is chosen under, positive.
         Default is None: 1e-3.
@@ -118,15 +130,17 @@ class MultimodalPE(PropagationModel):
     ------
     ConfigurationError
         A knob out of range: ``value.not_a_number``, ``knob.not_finite``,
-        ``knob.not_positive``, ``knob.not_a_whole_count``, ``pade.above_bound``,
-        ``angle.out_of_range``; at run, ``zmax.above_the_media`` and
+        ``knob.not_positive``, ``knob.not_a_whole_count``, ``knob.not_boolean``,
+        ``pade.above_bound``, ``angle.out_of_range``; at run,
+        ``zmax.above_the_media``, ``dr.too_many_steps`` and
         ``memory.exceeds_free``.
     UnsupportedFeatureError
         At run: ``feature.unsupported``, a vacuum, rigid or tabulated seabed.
     ExecutableNotFoundError
         ``executable.not_found``: the binary missing or not executable.
     ModelExecutionError
-        The binary fails or exceeds ``timeout``.
+        The binary fails, exceeds ``timeout`` or returns a field that is not
+        the run's.
 
     Warns
     -----
@@ -134,8 +148,9 @@ class MultimodalPE(PropagationModel):
         A feature collapsed; a sea surface that is not vacuum, or a sound-speed
         sample above 0 m, dropped; a knob the run does not use.
     NumericsWarning
-        Receivers inside the absorbing layer, returned NaN; a peak memory over
-        half the host's free memory.
+        Receivers inside the absorbing layer, returned NaN; an automatic
+        ``dr`` that misses ``accuracy``; a run of many large range steps; a peak
+        memory over half the host's free memory.
 
     See Also
     --------
@@ -267,6 +282,7 @@ class MultimodalPE(PropagationModel):
             positive_finite(name, getattr(self, name))
         if self.n_basis is not None:
             whole_count('n_basis', self.n_basis, 2)
+        boolean_knob('damp_evanescent', self.damp_evanescent)
         # Past ten terms the Padé system is singular in double precision.
         if whole_count('n_pade', self.n_pade, 2) > 10:
             raise ConfigurationError(
@@ -326,6 +342,11 @@ class MultimodalPE(PropagationModel):
                         "'file' seabeds",
                     ])
 
+    def _check_source_depths(self, env, source) -> float:
+        """The deepest modelled interface, below which receivers warn. A source
+        in the half-space is not refused: the domain is sized to hold it."""
+        return self._max_receiver_depth(env)
+
     # ── stage 3: the settings of the run ─────────────────────────────────
 
     def _resolve_engine_settings(self, env, source, receiver, settings, *,
@@ -349,13 +370,17 @@ class MultimodalPE(PropagationModel):
         largest = max(grids, key=lambda grid: grid.n_basis)
         matrices = _MODAL_MATRICES
         if env.is_range_dependent:
-            matrices = max(matrices, _MEDIA_TOGETHER * (
+            matrices = max(matrices, min(_MEDIA_TOGETHER, _solver_threads()) * (
                 self.n_pade + _MATRICES_PER_MEDIUM))
-        peak = 16 * largest.n_basis ** 2 * matrices
+            self._note_march(env, grids, c0, xi_min, xi_max, accuracy, notices)
+        n_depths, n_ranges = receiver.depths.size, receiver.ranges.size
+        peak = (16 * largest.n_basis ** 2 * matrices
+                + 8 * n_depths * (largest.n_basis + 2 * n_ranges))
         headroom = memory_budget(
-            peak, model_name=self.model_name, what='projected matrices',
+            peak, model_name=self.model_name, what='projected matrices and field',
             detail=f"the solver's square matrices of {largest.n_basis} sine "
-                   f"functions at {largest.frequency:g} Hz take "
+                   f"functions at {largest.frequency:g} Hz and its field on "
+                   f"{n_depths} x {n_ranges} receivers take "
                    f"{peak / 2**30:.1f} GiB.",
             remediation="Lower the frequency, zmax or n_basis, or use RAM.")
         if headroom is not None:
@@ -372,8 +397,10 @@ class MultimodalPE(PropagationModel):
         and those that only size ``dr`` beside a pinned ``dr``."""
         def unused(names, reason):
             given = [name for name in names if self._caller_set(name)]
-            if self.n_pade == DEFAULT_N_PADE and 'n_pade' in given:
-                given.remove('n_pade')
+            for name, default in (('n_pade', DEFAULT_N_PADE),
+                                  ('damp_evanescent', True)):
+                if name in given and getattr(self, name) == default:
+                    given.remove(name)
             if given:
                 give_notice(
                     notices,
@@ -387,6 +414,41 @@ class MultimodalPE(PropagationModel):
                    'no range march')
         elif self._caller_set('dr'):
             unused(('accuracy',), 'it chooses dr, which is set')
+
+    def _note_march(self, env, grids, c0, xi_min, xi_max, accuracy,
+                    notices) -> None:
+        """The notices of a range march: an automatic ``dr`` at its shortest
+        that still misses ``accuracy``, and a run of many large steps."""
+        if self.dr is None:
+            worst, grid = max(
+                ((step_error(2.0 * np.pi * grid.frequency / c0 * grid.dr,
+                             self.n_pade, numerator_degree(
+                                 self.n_pade, self.damp_evanescent),
+                             xi_min, xi_max) * grid.n_steps, grid)
+                 for grid in grids), key=lambda pair: pair[0])
+            # The sections of the march add a step or so each to the count
+            # dr was chosen with.
+            if worst > 2.0 * accuracy:
+                give_notice(
+                    notices,
+                    f"{self.model_name}: at {grid.frequency:g} Hz the "
+                    f"automatic dr={grid.dr:.4g} m leaves an accumulated Padé "
+                    f"error of {worst:.2g}, over accuracy={accuracy:g}. Raise "
+                    f"n_pade ({self.n_pade}, at most 10) or lower "
+                    f"angle_max_deg.",
+                    NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
+        if (steepest_slope_deg(env) > 0.0
+                and sum(float(grid.n_steps) * self.n_pade * grid.n_basis**3
+                        for grid in grids) > _LONG_MARCH):
+            give_notice(
+                notices,
+                f"{self.model_name}: a long run: "
+                f"{sum(grid.n_steps for grid in grids)} range steps over "
+                f"{len(grids)} frequencies, each solving {self.n_pade} systems "
+                f"of up to {max(grid.n_basis for grid in grids)} sine "
+                f"functions. RAM is quicker here; a narrower band or lower "
+                f"frequencies shorten it.",
+                NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
 
     # ── stages 4-5: write, launch, read, build the result ────────────────
 
@@ -405,7 +467,9 @@ class MultimodalPE(PropagationModel):
         """Stage 4: the deck of launch ``inputs.launch``."""
         engine = inputs.settings.engine
         grid = engine.grids[inputs.launch]
-        media = media_along_range(inputs.env, grid, inputs.prepared)
+        media = media_along_range(
+            inputs.env, grid, float(inputs.receiver.ranges.max()) or 1.0,
+            inputs.prepared)
         self._log(f"{grid.frequency:g} Hz: {grid.n_basis} sine functions to "
                   f"{grid.zmax:.4g} m, {grid.n_steps} range step(s) of "
                   f"{grid.dr:.4g} m, {len(media)} medium/media")
@@ -422,8 +486,6 @@ class MultimodalPE(PropagationModel):
             n_pade=self.n_pade,
             numerator_degree=numerator_degree(self.n_pade,
                                               self.damp_evanescent),
-            dr=grid.dr,
-            n_steps=grid.n_steps,
             xi_band=(engine.xi_min, engine.xi_max),
             receiver_depths=inputs.receiver.depths,
             receiver_ranges=inputs.receiver.ranges,
@@ -455,8 +517,15 @@ class MultimodalPE(PropagationModel):
 
     def _read_output(self, inputs: StageInputs, deck: Path) -> np.ndarray:
         """Stage 4: the complex pressure of the launch on the receiver grid."""
-        return read_multimodal_pe_output(
+        pressure = read_multimodal_pe_output(
             inputs.work_dir / f'{_BASE_NAME}.out').pressure
+        expected = (inputs.receiver.depths.size, inputs.receiver.ranges.size)
+        if pressure.shape != expected or not np.isfinite(pressure).all():
+            raise ModelExecutionError(
+                self.model_name, 0,
+                stderr=f"the output holds a {pressure.shape} field, not a "
+                       f"finite one on the {expected} receiver grid.")
+        return pressure
 
     def _to_result(self, inputs: StageInputs, deck: Path, raw):
         """Stage 5: the :class:`Field` of the run, ``raw`` being the pressure
@@ -496,6 +565,12 @@ class MultimodalPE(PropagationModel):
         if settings.run_mode == RunMode.TIME_SERIES:
             field = finish_broadband(self.model_name, field, settings)
         return field
+
+
+def _solver_threads() -> int:
+    """How many threads the solver will start."""
+    setting = openmp_thread_env()[0].get('OMP_NUM_THREADS', '').split(',')[0]
+    return int(setting) if setting.strip().isdigit() else os.cpu_count() or 1
 
 
 def _beam_amplitudes(beam_pattern) -> Optional[np.ndarray]:

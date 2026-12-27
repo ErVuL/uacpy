@@ -20,7 +20,7 @@ figures; in your own work `Bellhop()` takes the fastest build installed.
 |---|-------|
 | 01 | Basic shallow-water propagation — Pekeris waveguide |
 | 02 | Sound-speed profiles — Munk, Pekeris, thermocline |
-| 03 | Five models on one thermocline environment at a single reference frequency (needs OASES, `./install.sh --oases yes`; runs the other models without it) |
+| 03 | Six models on one thermocline environment at a single reference frequency (needs OASES, `./install.sh --oases yes`; runs the other models without it) |
 | 04 | Bellhop advanced — all-features showcase, a multi-depth `Field` over `source_depth` summed as a phased array with `superpose(weights=)` |
 | 05 | RAM (mpiramS) — range-dependent bottom and bathymetry |
 | 06 | Kraken — adiabatic modes over a continental shelf; an antiphase source pair (`Source(weights=[1, -1])` → `Field.superpose()`) |
@@ -35,7 +35,7 @@ figures; in your own work `Bellhop()` takes the fastest build installed.
 | 15 | Elastic boundaries — both workflows compared |
 | 16 | Bellhop + BOUNCE integration, layered / range-dependent bottom |
 | 17 | Boundary conditions — top BC and layered bottoms |
-| 18 | Range-dependent bottom — adiabatic vs coupled modes vs RAM |
+| 18 | Range-dependent bottom — adiabatic vs coupled modes vs RAM and MultimodalPE |
 | 19 | Broadband — time series and transfer functions across models (needs OASES, `./install.sh --oases yes`; runs the other models without it) |
 | 20 | RAM multi-backend dispatch — mpiramS, RAMS (elastic), RAMSurf (rough) |
 | 21 | Bellhop vs RAM(ramsurf) on identical altimetry env |

@@ -1193,7 +1193,7 @@ if ! command_exists make; then
 fi
 echo -e "✓ make: ${GREEN}$(make --version | head -n1)${NC}"
 
-# LAPACK (always required: multimodal_pe). Sets LAPACK_LIBS to the first
+# LAPACK (multimodal_pe only: without it that solver is not built). Sets LAPACK_LIBS to the first
 # library set a program calling it links with: OpenBLAS, which factorises
 # several times faster than the reference library, then the reference one;
 # on macOS, Accelerate, which ships with the system.
@@ -1215,11 +1215,12 @@ find_lapack() {
     rm -rf "$probe"
     [ -n "$LAPACK_LIBS" ]
 }
-if ! find_lapack; then
-    fail_missing "LAPACK" \
-        "$(hint_for libopenblas-dev openblas-devel openblas openblas)"
+if find_lapack; then
+    echo -e "✓ LAPACK: ${GREEN}${LAPACK_LIBS}${NC}"
+else
+    echo -e "${YELLOW}⚠ LAPACK not found: the multimodal PE will not be built.${NC}"
+    echo -e "${YELLOW}$(hint_for libopenblas-dev openblas-devel openblas openblas)${NC}"
 fi
-echo -e "✓ LAPACK: ${GREEN}${LAPACK_LIBS}${NC}"
 
 # CMake (required for bellhopcxx/bellhopcuda only — not for the Fortran build)
 check_cmake() {
@@ -2022,7 +2023,11 @@ echo ""
 # Build multimodal_pe (uacpy's own multimodal PE solver)
 # -------------------------
 echo -e "${BLUE}=== Building multimodal_pe (multimodal PE) ===${NC}"
-if [ -d "$MULTIMODAL_PE_DIR" ]; then
+if [ -z "$LAPACK_LIBS" ]; then
+    echo -e "${YELLOW}LAPACK not found. Skipping multimodal_pe.${NC}"
+    STATUS_MULTIMODAL_PE="skipped"
+    NOTE_MULTIMODAL_PE="needs LAPACK"
+elif [ -d "$MULTIMODAL_PE_DIR" ]; then
     cd "$MULTIMODAL_PE_DIR"
 
     echo -e "${BLUE}Compiling multimodal_pe...${NC}"

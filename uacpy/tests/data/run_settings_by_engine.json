@@ -381,7 +381,7 @@
    "__class__": "uacpy.models.multimodal_pe.MultimodalPESettings",
    "accuracy": 0.001,
    "angle_max_deg": 60.0,
-   "c0": 1758.905909933786,
+   "c0": 1897.3665961010274,
    "grids": [
     {
      "absorber_top": 117.0,
@@ -405,16 +405,10 @@
     "n_pade": 8,
     "zmax": null
    },
-   "notices": [
-    {
-     "category": "FallbackWarning",
-     "message": "MultimodalPE: damp_evanescent is not used: the environment does not change with range, so there is no range march.",
-     "note": null
-    }
-   ],
-   "peak_memory_bytes": 525696,
-   "xi_max": 0.375,
-   "xi_min": -0.3749999999999999
+   "notices": [],
+   "peak_memory_bytes": 526944,
+   "xi_max": 0.5999999999999994,
+   "xi_min": -0.5999999999999999
   },
   "frequencies": [
    100.0

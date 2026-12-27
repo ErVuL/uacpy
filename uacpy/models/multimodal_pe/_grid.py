@@ -1,13 +1,15 @@
 """The discretisation of a multimodal PE launch: the domain depth, the number
 of sine functions and the range step, each derived where its knob is unset."""
 
+from typing import List, Tuple
+
 import numpy as np
 
 from uacpy.core.exceptions import ConfigurationError
 from uacpy.models._checks import speed_bounds, total_media_depth
 from uacpy.models.multimodal_pe._settings import MultimodalGrid
 from uacpy.models.pe_grid import (
-    DX_LADDER_STEPS_PER_WAVELENGTH, _bands, _propagator_taylor, optimal_c0,
+    DX_LADDER_STEPS_PER_WAVELENGTH, _propagator_taylor,
 )
 from uacpy.models.ram._domain import steepest_slope_deg, water_speed_bounds
 
@@ -28,6 +30,15 @@ SEABED_PAD_WAVELENGTHS = 1.0
 #: wavenumber integral by 0.5 % from 2 to 4).
 BASIS_PER_HALF_WAVELENGTH = 3.0
 
+#: Sine functions per water depth at the source over the domain depth, the
+#: larger count in water thinner than a wavelength (uacpy guidance: over sand
+#: at a depth of 0.1 wavelength the field is then within 0.2 dB of the
+#: wavenumber integral, 3.5 dB off without it).
+BASIS_PER_WATER_DEPTH = 2.0
+
+#: Most range steps a launch may take.
+MAX_RANGE_STEPS = 1_000_000
+
 #: The seafloor may move by one part in this many of the shortest wavelength
 #: per range step (uacpy guidance: on a 2 degree slope at 100 Hz the field is
 #: within 0.4 % of its limit, and the error grows as the step squared).
@@ -38,16 +49,18 @@ _DR_LADDER_RATIO = 1.2
 
 
 def spectral_band(env, *, c0, angle_max_deg):
-    """``(c0, xi_min, xi_max)``: the reference speed, ``c0`` as given or
-    :func:`~uacpy.models.pe_grid.optimal_c0`, and the band of
-    ``ξ = (k_r/k0)² − 1`` between the slowest water and the steeper of
-    ``angle_max_deg`` and the seabed's critical angle."""
+    """``(c0, xi_min, xi_max)``: the band of ``ξ = (k_r/k0)² − 1`` between the
+    horizontal wave of the slowest water and the steeper of the path at
+    ``angle_max_deg`` in the fastest water and the seabed's critical angle;
+    ``c0`` as given, or the speed that centres the band on 0, where the Padé
+    approximant is exact (the criterion of Lytaev 2023, Eq. 15)."""
     c_min, c_max = water_speed_bounds(env)
-    fastest = speed_bounds(env)[1]
+    steepest = min(np.cos(np.deg2rad(angle_max_deg)) / c_max,
+                   1.0 / speed_bounds(env)[1])
     if c0 is None:
-        c0 = optimal_c0(c_min, c_max, angle_max_deg, c_max_all=fastest)
-    band = _bands(c0, c_min, c_max, angle_max_deg, c_max_all=fastest)
-    return float(c0), band['xi_min'], band['xi_max']
+        c0 = np.sqrt(2.0 / (c_min**-2 + steepest**2))
+    return (float(c0), float((c0 * steepest)**2 - 1.0),
+            float((c0 / c_min)**2 - 1.0))
 
 
 def numerator_degree(n_pade: int, damp_evanescent: bool) -> int:
@@ -95,6 +108,41 @@ def range_step(env, frequency: float, rmax: float, *, c0, n_pade, degree,
     return float(min(max(dr, shortest), rmax))
 
 
+def changes_along_range(env) -> np.ndarray:
+    """The ranges (m) a step has to end at: where the seabed goes from one
+    column to the next, midway between them, and each range the sound speed
+    is given at."""
+    changes = []
+    if env.bottom.is_range_dependent:
+        ranges = np.unique(np.asarray(env.bottom.ranges, dtype=float))
+        changes.append((ranges[1:] + ranges[:-1]) / 2.0)
+    if env.ssp.is_range_dependent:
+        changes.append(np.asarray(env.ssp.ranges, dtype=float))
+    return np.unique(np.concatenate(changes)) if changes else np.empty(0)
+
+
+def range_sections(env, rmax: float, dr: float) -> List[Tuple[float, int]]:
+    """``(step, number of steps)`` of each section of the march from range 0
+    to ``rmax``: the sections end at :func:`changes_along_range`, each cut
+    into equal steps of at most ``dr``."""
+    if not env.is_range_dependent:
+        return [(rmax, 1)]
+    changes = changes_along_range(env)
+    # Changes a millimetre apart are one: a step needs a length.
+    inside = changes[(changes > 1e-3) & (changes < rmax - 1e-3)]
+    inside = inside[np.diff(inside, prepend=-1.0) > 1e-3]
+    lengths = np.diff(np.concatenate([[0.0], inside, [rmax]]))
+    counts = np.maximum(1, np.ceil(lengths / dr * (1.0 - 1e-12)))
+    if counts.sum() > MAX_RANGE_STEPS:
+        raise ConfigurationError(
+            f"MultimodalPE: dr={dr:g} m takes {counts.sum():.3g} range steps "
+            f"to {rmax:g} m, over the {MAX_RANGE_STEPS} a launch may take.",
+            remediation="Pass a longer dr, or leave dr and c0 unset.",
+            code='dr.too_many_steps', parameter='dr')
+    return [(float(length / count), int(count))
+            for length, count in zip(lengths, counts)]
+
+
 def resolve_grid(env, source, receiver, frequency: float, *, c0, xi_min,
                  xi_max, accuracy, knobs) -> MultimodalGrid:
     """The :class:`MultimodalGrid` of one launch; a knob the model
@@ -119,17 +167,20 @@ def resolve_grid(env, source, receiver, frequency: float, *, c0, xi_min,
             code='zmax.above_the_media', parameter='zmax')
     n_basis = knobs.n_basis
     if n_basis is None:
-        n_basis = int(np.ceil(BASIS_PER_HALF_WAVELENGTH * 2.0 * frequency
-                              / slowest * float(zmax)))
+        water = float(env.bathymetry.eval(range=0.0))
+        n_basis = int(np.ceil(float(zmax) * max(
+            BASIS_PER_HALF_WAVELENGTH * 2.0 * frequency / slowest,
+            BASIS_PER_WATER_DEPTH / water)))
     rmax = float(receiver.ranges.max()) or 1.0
     dr = knobs.dr
-    if dr is None:
-        dr = (range_step(env, frequency, rmax, c0=c0, n_pade=knobs.n_pade,
-                         degree=numerator_degree(knobs.n_pade,
-                                                 knobs.damp_evanescent),
-                         accuracy=accuracy, xi_min=xi_min, xi_max=xi_max)
-              if env.is_range_dependent else rmax)
+    if not env.is_range_dependent:
+        dr = rmax
+    elif dr is None:
+        dr = range_step(env, frequency, rmax, c0=c0, n_pade=knobs.n_pade,
+                        degree=numerator_degree(knobs.n_pade,
+                                                knobs.damp_evanescent),
+                        accuracy=accuracy, xi_min=xi_min, xi_max=xi_max)
     return MultimodalGrid(
         frequency=float(frequency), n_basis=int(n_basis), dr=float(dr),
-        n_steps=max(1, int(np.ceil(rmax / float(dr) * (1.0 - 1e-12)))),
+        n_steps=sum(n for _, n in range_sections(env, rmax, float(dr))),
         absorber_top=absorber_top, zmax=float(zmax))

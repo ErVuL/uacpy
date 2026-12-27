@@ -78,7 +78,7 @@ print(centre.n_frequencies)                        # the default band about 200 
 ## Aim a directional source
 
 `beam_pattern` is a table of `[angle_deg, level_dB]` rows, the angle from the
-horizontal and positive downward. Bellhop and Kraken read it.
+horizontal and positive downward. Bellhop, Kraken and MultimodalPE read it.
 
 ```python
 angles = np.linspace(-90.0, 90.0, 181)

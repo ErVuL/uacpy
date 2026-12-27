@@ -189,8 +189,8 @@ def test_ram_matches_the_coupled_mode_reference_in_the_asa_wedge(backend):
 
 @pytest.mark.requires_binary
 def test_the_multimodal_pe_matches_the_coupled_mode_reference_in_the_asa_wedge():
-    """MultimodalPE at its defaults reproduces COUPLE07's wedge: RMS 0.194 dB
-    at 30 m and 0.115 dB at 150 m, both nulls of the 30 m curve on the
+    """MultimodalPE at its defaults reproduces COUPLE07's wedge: RMS 0.197 dB
+    at 30 m and 0.130 dB at 150 m, both nulls of the 30 m curve on the
     reference sample. The bound is 0.4 dB, 2x the worst measurement.
 
     NULL CONTROL, asserted below: the slope removed, 6.095 and 5.757 dB RMS.
@@ -587,7 +587,7 @@ def test_one_way_engines_lose_more_to_the_corrugation_than_the_two_way_reference
 
 @pytest.mark.requires_binary
 def test_the_multimodal_pe_offset_beyond_the_corrugation():
-    """Beyond the corrugation MultimodalPE at its defaults sits +1.57 dB from
+    """Beyond the corrugation MultimodalPE at its defaults sits +1.65 dB from
     COUPLE07's two-way solution, on mean over 10-18.09 km. COUPLE07's own
     one-way pressure-matching run lands at +1.13 dB. Pinned on both sides: a
     change in either direction is news.
@@ -596,7 +596,7 @@ def test_the_multimodal_pe_offset_beyond_the_corrugation():
     """
     model = MultimodalPE(timeout=900)
     offset = _corrugation_far_offset(model)
-    assert 0.5 < offset < 2.5, f"mean TL offset {offset:+.2f} dB; measured +1.57"
+    assert 0.5 < offset < 2.5, f"mean TL offset {offset:+.2f} dB; measured +1.65"
     flat_offset = _corrugation_far_offset(model, corrugated=False)
     assert flat_offset < -1.0, f"flat guide {flat_offset:+.2f} dB; measured -1.97"
 
@@ -1268,13 +1268,13 @@ def _layered_wedge_env(layered=True):
 @pytest.mark.requires_binary
 def test_the_two_parabolic_equations_agree_in_the_four_layer_wedge():
     """MultimodalPE at its defaults against RAM (dr 3 m, dz 0.1 m) at 30 m
-    over 0.1-3.6 km, 100 Hz: 0.136 dB median, 0.330 dB p90. No independent
+    over 0.1-3.6 km, 100 Hz: 0.141 dB median, 0.329 dB p90. No independent
     solution is shipped for this case; the two share the one-way equation
     and nothing of its solution in depth. RAM is within 0.046 dB median of
     itself at dr 2 m, dz 0.05 m.
 
-    NULL CONTROL, asserted below: MultimodalPE without the layers, 0.580 dB
-    median and 2.692 dB p90 from the layered RAM field.
+    NULL CONTROL, asserted below: MultimodalPE without the layers, 0.602 dB
+    median and 2.695 dB p90 from the layered RAM field.
     """
     source = Source(depths=100.0, frequencies=100.0)
     receiver = Receiver(depths=[30.0], ranges=np.arange(100.0, 3601.0, 20.0))
