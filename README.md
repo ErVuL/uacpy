@@ -61,6 +61,7 @@ models — consistent `Environment` / `Source` / `Receiver` construction and
 | **Scooter**       | Wavenumber integration for range independent env                   |
 | **SPARC**         | Experimental time-marched FFP for pulses in range independent env  |
 | **RAM**           | Parabolic equation                                                 |
+| **MultimodalPE**  | Wide-angle parabolic equation on sine functions in depth           |
 | **OASES**         | OAST (TL) · OASN (covariance / MFP replicas) · OASR (reflection) · OASP (broadband TRF) · OASS (reverberation) · OASSP (scattered pulse) |
 | **Bounce**        | Reflection coefficients                                            |
 
@@ -72,9 +73,9 @@ models — consistent `Environment` / `Source` / `Receiver` construction and
 - **Communications** (`uacpy.comms`) — digital modems (PSK/QAM/OFDM…), equalization, FEC, and the **NATO JANUS** standard.
 - **Modelled channels for modems** — a Bellhop arrivals result becomes the baseband taps a link simulator runs, with its coherence bandwidth and channel regime.
 - **Multi-source superposition** — a source with several depths and complex weights runs in one call on every field model, so a phased vertical array is one run.
-- **Particle velocity and intensity** — the velocity a vector sensor measures, the active and reactive intensity and the impedances, from a Bellhop, Kraken, Scooter, RAM or OASP pressure field, along the transect or a sensor's own axes, and as time series (examples 51 and 52).
+- **Particle velocity and intensity** — the velocity a vector sensor measures, the active and reactive intensity and the impedances, from a Bellhop, Kraken, Scooter, RAM, MultimodalPE or OASP pressure field, along the transect or a sensor's own axes, and as time series (examples 51 and 52).
 - **Ambient noise** (`uacpy.noise`) — Wenz spectra (turbulence / wind / shipping / rain / thermal).
-- **Noise impact** — auditory-weighted SEL against the Southall et al. (2019) `EXPOSURE_THRESHOLDS`, and the cumulative exposure along a moving source's track.
+- **Noise impact** — auditory-weighted SEL against the Southall et al. (2019) `EXPOSURE_THRESHOLDS`, and the cumulative exposure of a moving source: along a straight track, or on a map around a GPS track over the real seafloor, up to the coast, for pulses or a continuous source such as a ship (examples 47, 53 and 54).
 - **Standards & metrics** — sound speed, decidecade bands, ship source levels (ISO 17208, or the Wales & Heitmeyer 2002 mean spectrum), marine‑mammal weighting.
 - **Visualization** — TL maps, rays, modes, fields, cross‑model comparisons.
 
@@ -128,8 +129,9 @@ missing; it does *not* install system packages itself.
 
 | Tool                     | Required for                                      |
 |--------------------------|---------------------------------------------------|
-| `python3`                | `install.sh` and uacpy itself (always)            |
-| `gfortran`, `make`       | the Fortran models: OALIB, mpiramS, ramsurf, ramgeo, OASES (always) |
+| `python3` (3.12 to 3.15) | `install.sh` and uacpy itself (always)            |
+| `gfortran`, `make`       | the Fortran models: OALIB, mpiramS, ramsurf, ramgeo, multimodal PE, OASES (always) |
+| LAPACK (OpenBLAS)        | the multimodal PE, not built without it; macOS has its own |
 | `git`                    | cloning uacpy and its submodules (always)         |
 | `tar`, `curl`            | downloading OASES (`--oases yes`)                 |
 | `cmake`, `g++`/`clang++` | C++ Bellhop (`--bellhop cxx`)                     |
@@ -144,17 +146,25 @@ missing; it does *not* install system packages itself.
 ```bash
 # Debian / Ubuntu
 sudo apt-get update
-sudo apt-get install -y gfortran make git \
+sudo apt-get install -y gfortran make git libopenblas-dev \
                         cmake g++ curl tar python3-venv python3-pip
 
 # Fedora / RHEL
-sudo dnf install -y gcc-gfortran make git \
+sudo dnf install -y gcc-gfortran make git openblas-devel \
                     cmake gcc-c++ curl tar python3-virtualenv python3-pip
 
 # Arch / Manjaro
-sudo pacman -S --needed gcc-fortran make git \
+sudo pacman -S --needed gcc-fortran make git openblas \
                         cmake gcc curl tar python python-pip
 ```
+
+> **Ubuntu 26.04:** install `liblapack-dev libblas-dev` in place of
+> `libopenblas-dev`. If OpenBLAS is already there, remove `libopenblas-dev`
+> and every `libopenblas0*` package, then run `./install.sh` again: its
+> `LAPACK` line reads `-llapack -lblas`. The `amd64v3` build of OpenBLAS
+> 0.3.32 [returns wrong eigenvectors](https://bugs.launchpad.net/bugs/2175491),
+> and `MultimodalPE` levels are then wrong by up to a few dB, with no error.
+> The plain LAPACK is right, and slower on range-dependent runs.
 
 For GPU Bellhop, additionally install the CUDA toolkit from your
 distribution or NVIDIA's site.
@@ -169,6 +179,21 @@ source uacpy_venv/bin/activate
 pip install -e .
 ./install.sh
 ```
+
+`pip install -e .` installs every Python package uacpy needs, and
+`./install.sh` builds the propagation models. Optional extras add to the
+first, and combine with a comma, as in `pip install -e ".[xarray,copernicus]"`:
+
+| Command                          | Adds                                                        |
+|----------------------------------|-------------------------------------------------------------|
+| `pip install -e ".[xarray]"`     | results to and from xarray and pandas, and NetCDF export    |
+| `pip install -e ".[copernicus]"` | Copernicus Marine ocean data (needs a free account)         |
+| `pip install -e ".[dev]"`        | the test and lint tools: pytest, flake8, mypy               |
+| `pip install -e ".[docs]"`       | Sphinx, to build the documentation site                     |
+
+> **Python 3.15:** `h5py` has no ready-made package for it yet (3.16.0,
+> December 2026). uacpy does not need it: NetCDF files are written with
+> `netCDF4`, which it installs. Only `engine='h5netcdf'` is unavailable there.
 
 `./install.sh` is interactive by default; pass `-y`, or a flag for every choice,
 to run it unattended:
@@ -281,39 +306,43 @@ each row's case in order (click for full size).
 
 | Benchmark (reference) | Metric | Measured |
 |---|---|---|
-| Pekeris waveguide, 50 Hz (KRAKEN manual eq. 2.19) | median \|ΔTL\| | Kraken 0.015 dB · Scooter 0.017 dB · OAST 0.02 dB (strong-field cells) · OASP 0.0068 dB · RAM 0.52 dB |
+| Pekeris waveguide, 50 Hz (KRAKEN manual eq. 2.19) | median \|ΔTL\| | Kraken 0.015 dB · Scooter 0.017 dB · OAST 0.02 dB (strong-field cells) · OASP 0.0068 dB · MultimodalPE 0.0119 dB · RAM 0.52 dB |
 | Ideal (pressure-release) waveguide | median \|ΔTL\| | Kraken 0.014 dB · RAM 0.0085 dB |
 | Rigid-bottom waveguide | median \|ΔTL\| | SPARC 0.17 dB |
 | Ideal wedge, 25 Hz (ASA Problem I, Buckingham & Tolstoy) | median \|ΔTL\| at 30 m / 150 m | Bellhop (line source) 0.47 / 0.384 dB |
+| Lloyd mirror, 100 Hz, paths to 70° | median \|ΔTL\| | Bellhop 0.0029 dB · MultimodalPE 0.0005 dB (0.0007 dB marching) · Scooter 0.0315 dB · OAST 0.0403 dB · RAM 0.0693 dB (pinned grid; defaults 0.251 dB to 20°) |
 | Rayleigh reflection, fluid half-space | largest \|R\| difference | Bounce 3.3e-16 · OASR about 1e-6 |
-| ASA upslope wedge, 25 Hz (COUPLE07) | RMS ΔTL at 30 m / 150 m | RAM 0.110 / 0.133 dB (pinned grid) · Bellhop 1.834 / 2.141 dB · Kraken adiabatic 2.221 / 2.502 dB · Kraken coupled 2.756 / 2.392 dB |
-| NORDA PE Workshop 3b, 250 Hz (COUPLE07) | median \|ΔTL\| | Kraken 0.067 dB · RAM 0.160 dB · Scooter 0.192 dB · Bellhop 4.41 dB (loses the near-bed field) |
-| Corrugated seafloor, 25 Hz (COUPLE07, two-way) | mean TL offset, 10–18.09 km | Kraken coupled +2.83 dB · RAM +4.70 dB (mpiramS) / +5.82 dB (ramgeo) — one-way engines |
-| Bucker waveguide, 100 Hz (Scooter, checked against OAST) | median \|ΔTL\|, 2–20 km | OAST 0.0145 dB · Kraken with leaky modes 0.0198 dB (defaults 0.1235 dB) · RAM with a 2000 m deep domain 0.0776 dB (defaults 0.1188 dB) |
+| ASA upslope wedge, 25 Hz (COUPLE07) | RMS ΔTL at 30 m / 150 m | RAM 0.110 / 0.133 dB (pinned grid) · MultimodalPE 0.197 / 0.130 dB · Bellhop 1.834 / 2.141 dB · Kraken adiabatic 2.221 / 2.502 dB · Kraken coupled 2.756 / 2.392 dB |
+| NORDA PE Workshop 3b, 250 Hz (COUPLE07) | median \|ΔTL\| | Kraken 0.067 dB · MultimodalPE 0.153 dB · RAM 0.160 dB · Scooter 0.192 dB · Bellhop 4.41 dB (loses the near-bed field) |
+| Corrugated seafloor, 25 Hz (COUPLE07, two-way) | mean TL offset, 10–18.09 km | MultimodalPE +1.65 dB · Kraken coupled +2.83 dB · RAM +4.70 dB (mpiramS) / +5.82 dB (ramgeo) — one-way engines |
+| Bucker waveguide, 100 Hz (Scooter, checked against OAST) | median \|ΔTL\|, 2–20 km | OAST 0.0145 dB · Kraken with leaky modes 0.0198 dB (defaults 0.1235 dB) · MultimodalPE 0.0087 dB · RAM with a 2000 m deep domain 0.0776 dB (defaults 0.1188 dB) |
 | NORDA PE Workshop 4c, 25 Hz (COUPLE07) | median \|ΔTL\|, flat 5–150 km, at 150 m / 700 m | Kraken adiabatic 0.101 / 0.153 dB · RAM 0.279 / 0.413 dB · Kraken coupled fails on the shelf (mean −21.761 dB) |
-| Reverberation Modeling Workshop Problem XI, 250 Hz – 3.5 kHz (Scooter, checked against OAST) | median \|ΔTL\|, 0.1–10 km, at 250 Hz / 1 kHz / 3.5 kHz | Bellhop 0.401 / 0.1027 / 0.0302 dB · OAST 0.0272 / 0.0277 / 0.0381 dB |
+| Reverberation Modeling Workshop Problem XI, 250 Hz – 3.5 kHz (Scooter, checked against OAST) | median \|ΔTL\|, 0.1–10 km, at 250 Hz / 1 kHz / 3.5 kHz | Bellhop 0.401 / 0.1027 / 0.0302 dB · OAST 0.0272 / 0.0277 / 0.0381 dB · MultimodalPE 0.0156 dB at 250 Hz |
+| Four-layer wedge, 100 Hz (RAM on a fine grid: a cross-check) | median \|ΔTL\| | MultimodalPE 0.141 dB |
 
 <p>
-<a href="./docs/models/figures/validation_pekeris.png"><img src="./docs/models/figures/validation_pekeris.png" width="49%" alt="Kraken, Scooter, OAST and RAM over the Pekeris modal sum"></a>
+<a href="./docs/models/figures/validation_pekeris.png"><img src="./docs/models/figures/validation_pekeris.png" width="49%" alt="Kraken, Scooter, OAST, RAM and MultimodalPE over the Pekeris modal sum"></a>
 <a href="./docs/models/figures/validation_ideal_waveguide.png"><img src="./docs/models/figures/validation_ideal_waveguide.png" width="49%" alt="Kraken and RAM over the pressure-release modal sum"></a>
 <a href="./docs/models/figures/validation_rigid_waveguide.png"><img src="./docs/models/figures/validation_rigid_waveguide.png" width="49%" alt="SPARC's deconvolved spectrum over the rigid-bottom modal sum"></a>
 <a href="./docs/models/figures/validation_ideal_wedge.png"><img src="./docs/models/figures/validation_ideal_wedge.png" width="49%" alt="Bellhop line source over the ideal-wedge series"></a>
+<a href="./docs/models/figures/validation_lloyd_mirror.png"><img src="./docs/models/figures/validation_lloyd_mirror.png" width="49%" alt="MultimodalPE, Bellhop, Scooter, OAST and RAM over the Lloyd mirror"></a>
 <a href="./docs/models/figures/validation_rayleigh.png"><img src="./docs/models/figures/validation_rayleigh.png" width="49%" alt="Bounce and OASR reflection over the Rayleigh coefficient"></a>
-<a href="./docs/models/figures/validation_asa_wedge.png"><img src="./docs/models/figures/validation_asa_wedge.png" width="49%" alt="RAM, Bellhop and Kraken over COUPLE07 in the ASA wedge"></a>
-<a href="./docs/models/figures/validation_pe_workshop_3b.png"><img src="./docs/models/figures/validation_pe_workshop_3b.png" width="49%" alt="Kraken, RAM, Scooter and Bellhop over COUPLE07 in Test Case 3b"></a>
-<a href="./docs/models/figures/validation_corrugated_seafloor.png"><img src="./docs/models/figures/validation_corrugated_seafloor.png" width="49%" alt="Kraken coupled and two RAM backends over the two-way COUPLE07 field"></a>
-<a href="./docs/models/figures/validation_bucker_waveguide.png"><img src="./docs/models/figures/validation_bucker_waveguide.png" width="49%" alt="OAST, Kraken and RAM over the Bucker wavenumber-integration table"></a>
+<a href="./docs/models/figures/validation_asa_wedge.png"><img src="./docs/models/figures/validation_asa_wedge.png" width="49%" alt="RAM, MultimodalPE, Bellhop and Kraken over COUPLE07 in the ASA wedge"></a>
+<a href="./docs/models/figures/validation_pe_workshop_3b.png"><img src="./docs/models/figures/validation_pe_workshop_3b.png" width="49%" alt="Kraken, RAM, MultimodalPE, Scooter and Bellhop over COUPLE07 in Test Case 3b"></a>
+<a href="./docs/models/figures/validation_corrugated_seafloor.png"><img src="./docs/models/figures/validation_corrugated_seafloor.png" width="49%" alt="Kraken coupled, MultimodalPE and two RAM backends over the two-way COUPLE07 field"></a>
+<a href="./docs/models/figures/validation_bucker_waveguide.png"><img src="./docs/models/figures/validation_bucker_waveguide.png" width="49%" alt="OAST, Kraken, RAM and MultimodalPE over the Bucker wavenumber-integration table"></a>
 <a href="./docs/models/figures/validation_pe_workshop_4c.png"><img src="./docs/models/figures/validation_pe_workshop_4c.png" width="49%" alt="Kraken and RAM over COUPLE07 in Test Case 4c"></a>
 <a href="./docs/models/figures/validation_problem_xi.png"><img src="./docs/models/figures/validation_problem_xi.png" width="49%" alt="Bellhop over the wavenumber-integration table in Problem XI at 3.5 kHz"></a>
+<a href="./docs/models/figures/validation_layered_wedge.png"><img src="./docs/models/figures/validation_layered_wedge.png" width="49%" alt="MultimodalPE over RAM in the four-layer wedge"></a>
 </p>
 
 ## 🧪 Testing
 
-UACPY uses **pytest**. The `test` extra installs it with `pytest-xdist`; the
-`dev` extra adds flake8, mypy and pytest-cov.
+UACPY uses **pytest**. The `dev` extra installs it with `pytest-xdist`,
+flake8, mypy and pytest-cov.
 
 ``` bash
-pip install -e ".[test]"        # or ".[dev]"
+pip install -e ".[dev]"
 pytest uacpy/tests/
 ```
 
@@ -429,6 +458,14 @@ which redistributes Collins' original.
 - Collins, *A split-step Padé solution for the parabolic equation method*, JASA 93, 1736–1742, 1993
 - Collins, *Users Guide for RAM versions 1.0 and 1.0p / RAMGeo*, NRL, 1999
 
+### Multimodal PE
+
+uacpy's own solver; the theory is that of Tengjiao He and Wei Guo
+- He & Guo, "Wide-angle multimodal parabolic equations: modelling of directional
+  sound propagation in stratified range-dependent fluid waveguides,"
+  *Proc. R. Soc. A* 482, 20251036, 2026,
+  https://doi.org/10.1098/rspa.2025.1036
+
 ### OASES --- OAST, OASN, OASR, OASP, OASS, OASSP
 
 Henrik Schmidt (Massachusetts Institute of Technology) --- https://acoustics.mit.edu/faculty/henrik/oases.html
@@ -444,7 +481,7 @@ when redistributing or modifying UACPY or its outputs.
 
 | Component                  | Location                           | How it ships                                     | License                                          |
 |----------------------------|------------------------------------|--------------------------------------------------|--------------------------------------------------|
-| UACPY wrapper              | this repository                    | source + Python package                          | GPL-3.0                                          |
+| UACPY, its multimodal PE solver included | this repository      | source + Python package                          | GPL-3.0                                          |
 | Acoustics Toolbox (Porter) | `uacpy/third_party/Acoustics-Toolbox/`   | vendored Fortran sources, **modified**           | GPL-3.0                                          |
 | bellhopcuda (Scripps MPL)  | `uacpy/third_party/bellhopcuda/`         | git submodule pinned to uacpy's fork (`ErVuL/bellhopcuda`): upstream `v1.5` + the Francois-Garrison fix in `MODIFICATIONS.md` | GPL-3.0                                       |
 | mpiramS (Dushaw)           | `uacpy/third_party/mpiramS/`             | vendored Fortran sources, **modified** (see `MODIFICATIONS.md`) | CC BY 4.0, as its Zenodo record states |
@@ -470,7 +507,7 @@ permissive and GPL-3.0-compatible.
 | **copernicusmarine** | Copernicus operational sound speed — the optional `[copernicus]` extra, not installed by default | EUPL-1.2 (lists GPL-3.0 as compatible) |
 | **xarray** | results to and from xarray (and NetCDF through it) — the optional `[xarray]` extra, not installed by default | Apache-2.0 |
 
-The test and development tooling (the `[test]` and `[dev]` extras) is not
+The test and development tooling (the `[dev]` extra) is not
 needed at runtime; all of it is MIT-, Apache-2.0- or BSD-3-Clause-licensed.
 
 ### External data sources

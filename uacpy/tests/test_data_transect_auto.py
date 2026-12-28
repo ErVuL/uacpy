@@ -9,7 +9,7 @@ import pytest
 
 from uacpy.data._geo import run_boundary_indices, run_representative_indices
 from uacpy.data import sound_speed as ss
-from uacpy.data import bathymetry as bath
+from uacpy.data import bathymetry as bath, tracks
 from uacpy.core.environment import SoundSpeedProfile
 from uacpy.core.exceptions import ConfigurationError
 
@@ -261,7 +261,7 @@ def test_the_bathy_cap_warning_quotes_the_spacing_of_n_minus_1_intervals(
     monkeypatch.setattr(bath, '_fetch_depths',
                         lambda points, **kw: np.full(len(points), 1500.0))
     a, b = (0.0, -40.0), (0.0, 40.0)
-    spacing_km = bath.transect_length(a, b) / 1000.0 / (50 - 1)
+    spacing_km = tracks.transect_length(a, b) / 1000.0 / (50 - 1)
     with pytest.warns(UserWarning, match=rf"~{spacing_km:.1f} km spacing"):
         bath.fetch_bathy_transect(a, b, n_points='auto', max_points=50)
 
@@ -279,7 +279,9 @@ def test_module_all_covers_what_the_package_reexports():
     from uacpy.data import seaice_local
     expected = {
         bath: ['fetch_bathy', 'fetch_bathy_transect', 'bathy_transect_sampling',
-               'fetch_bathy_grid', 'transect_length', 'transect_waypoints'],
+               'fetch_bathy_grid', 'fetch_radials'],
+        tracks: ['destination', 'points_along', 'transect_length',
+                 'transect_waypoints'],
         ss: ['fetch_ssp', 'fetch_ssp_transect', 'ssp_transect_sampling',
              'fetch_ts_profile', 'extend_ssp_below_data'],
         seaice_local: ['fetch_sea_ice_concentration', 'sea_ice_surface',
@@ -461,3 +463,15 @@ def test_only_auto_capable_callers_accept_the_auto_keyword():
     assert checked_n_points('auto', 'probe', allow_auto=True) == 'auto'
     with pytest.raises(ConfigurationError, match='not a sample count'):
         checked_n_points('auto', 'probe')
+
+
+def test_a_transect_inside_one_cell_gives_one_range_independent_column(
+        monkeypatch):
+    """A track that crosses a single WOA cell has one column to fetch."""
+    column = SoundSpeedProfile(depths=np.array([0.0, 100.0]),
+                               sound_speed=np.array([1500.0, 1490.0]))
+    monkeypatch.setattr(ss, '_fetch_ssp_backend', lambda point, **kw: column)
+    profile = ss.fetch_ssp_transect((56.60, -6.40), (56.62, -6.40))
+    assert profile.n_ranges == 1
+    np.testing.assert_array_equal(np.ravel(profile.sound_speed),
+                                  [1500.0, 1490.0])

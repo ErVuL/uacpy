@@ -482,7 +482,7 @@ def test_the_root_namespace_offers_no_stdlib_helper():
 
 
 @pytest.mark.parametrize('module', ['uacpy.analytic', 'uacpy.acoustics',
-                                    'uacpy.parallel'])
+                                    'uacpy.parallel', 'uacpy.exposure'])
 def test_a_module_facade_lists_only_its_public_names(module):
     """``dir()`` of a facade module is its ``__all__`` (plus dunders): the
     numpy, scipy and helper names it imports at module level stay out, as

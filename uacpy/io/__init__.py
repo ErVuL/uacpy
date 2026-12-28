@@ -20,6 +20,8 @@ Layout:
   (OAST/OASN/OASR/OASP/OASS/OASSP).
 * ``mpirams_writer`` / ``mpirams_reader`` — RAM mpiramS backend.
 * ``ramsurf_writer`` / ``ramsurf_reader`` — Collins rams0.5 / ramsurf1.5.
+* ``multimodal_pe_writer`` / ``multimodal_pe_reader`` — uacpy's multimodal
+  PE solver.
 * ``grn_reader`` — Scooter / SPARC Green's-function files, read into the
   ``GreensFunction`` result.
 * ``audio_io`` — ``.wav`` files: ``read_wav``, ``read_wav_info``,
@@ -116,6 +118,10 @@ from uacpy.io.ramsurf_writer import write_ram_in
 from uacpy.io.ramsurf_reader import (
     PeGrid, read_tl_line, read_tl_grid, read_pcomplex_grid,
 )
+from uacpy.io.multimodal_pe_writer import write_multimodal_pe_input
+from uacpy.io.multimodal_pe_reader import (
+    MultimodalPEFile, read_multimodal_pe_output,
+)
 from uacpy.io.audio_io import (
     WavInfo, read_wav, read_wav_info, read_wav_metadata, write_wav,
 )
@@ -148,6 +154,8 @@ __all__ = [
     "read_psif", "PsifFile",
     # ramsurf / rams (Collins) outputs
     "read_tl_line", "read_tl_grid", "read_pcomplex_grid", "PeGrid",
+    # Multimodal PE outputs
+    "read_multimodal_pe_output", "MultimodalPEFile",
     # OALIB writers
     "write_ssp",
     "write_multi_profile_env",
@@ -171,6 +179,8 @@ __all__ = [
     "write_water_attenuation_file",
     # ramsurf writer
     "write_ram_in",
+    # Multimodal PE writer
+    "write_multimodal_pe_input",
     # Audio
     "write_wav", "read_wav", "read_wav_info", "WavInfo", "read_wav_metadata",
 ]

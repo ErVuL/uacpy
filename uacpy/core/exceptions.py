@@ -373,7 +373,7 @@ class InvalidDepthError(UACPYError):
     """A source or receiver depth lies below the deepest point the model resolves.
 
     Its ``code`` is ``depth.beyond_domain``. That point is the seafloor, or the
-    sediment's bottom on Kraken, Scooter, SPARC, RAM and OASES.
+    sediment's bottom on Kraken, Scooter, SPARC, RAM, MultimodalPE and OASES.
 
     Parameters
     ----------

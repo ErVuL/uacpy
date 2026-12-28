@@ -15,7 +15,8 @@ from uacpy.core.constants import REFERENCE_PRESSURE_WATER
 from uacpy.core.acoustics.levels import _integrate_psd
 from uacpy.core._validate import (
     require_below_nyquist, require_finite, require_generator,
-    require_positive_finite_scalar, require_real_scalar,
+    canonical_choice, require_positive_finite_scalar, require_real_scalar,
+    require_real_signal,
 )
 import math
 import numbers
@@ -325,6 +326,82 @@ def gaussian_pulse(times: np.ndarray, delay: float,
     times = np.asarray(times, dtype=float)
     y = np.exp(-(((times - delay) / half_width) ** 2))
     return y
+
+
+def scale_to_source_level(waveform: np.ndarray, level_dB: float, *,
+                          kind: Literal['rms', 'peak', 'energy'],
+                          sample_rate: Optional[float] = None) -> np.ndarray:
+    """Return a waveform scaled to a source level, in Pa at 1 m.
+
+    The ``source_waveform`` of a run or a :class:`~uacpy.Field` whose levels
+    are to be absolute.
+
+    Parameters
+    ----------
+    waveform : ndarray
+        The 1-D real waveform, in any unit.
+    level_dB : float
+        Source level: dB re 1 µPa·m for ``'rms'`` and ``'peak'``, dB re
+        1 µPa²·m²·s for ``'energy'``.
+    kind : {'rms', 'peak', 'energy'}
+        What ``level_dB`` states: the root mean square over the whole
+        waveform, the zero-to-peak pressure, or the sound exposure.
+    sample_rate : float, optional
+        Sample rate, Hz, required by ``'energy'`` alone. Default is None.
+
+    Returns
+    -------
+    ndarray
+        The waveform, Pa at 1 m.
+
+    Raises
+    ------
+    ConfigurationError
+        ``choice.unknown`` (``kind``), ``value.missing`` (``sample_rate``),
+        ``signal.silent``, ``signal.complex``, ``signal.wrong_dimension``,
+        ``signal.not_finite`` (``waveform``), ``value.not_positive``,
+        ``value.not_finite``, ``value.not_a_number``.
+
+    See Also
+    --------
+    ricker_wavelet : A pulse to scale.
+    uacpy.acoustics.sound_exposure_level : The level ``'energy'`` sets.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from uacpy.acoustic_signal import scale_to_source_level, tone_burst
+    >>> from uacpy.acoustics import sound_exposure_level
+    >>> burst = tone_burst(1000.0, 10, sample_rate=48000.0)
+    >>> shot = scale_to_source_level(burst, 180.0, kind='energy',
+    ...                              sample_rate=48000.0)
+    >>> round(float(sound_exposure_level(shot, 48000.0)), 2)
+    180.0
+    """
+    who = 'scale_to_source_level'
+    kind = canonical_choice(kind, ('rms', 'peak', 'energy'), who, 'kind')
+    x = require_real_signal(waveform, who, name='waveform')
+    level = require_real_scalar(level_dB, f'{who}: level_dB',
+                                parameter='level_dB')
+    require_finite(level, f'{who}: level_dB', parameter='level_dB')
+    if not np.any(x):
+        raise ConfigurationError(
+            f"{who}: waveform is zero throughout, so it has no level to "
+            f"scale.", code='signal.silent', parameter='waveform')
+    if kind == 'peak':
+        size = np.max(np.abs(x))
+    elif kind == 'rms':
+        size = np.sqrt(np.mean(x ** 2))
+    elif sample_rate is None:
+        raise ConfigurationError(
+            f"{who}: an energy level needs sample_rate=, the time step the "
+            f"energy is summed over.",
+            code='value.missing', parameter='sample_rate')
+    else:
+        fs = require_positive_finite_scalar(sample_rate, who, 'sample_rate',
+                                            ' Hz')
+        size = np.sqrt(np.sum(x ** 2) / fs)
+    return x / size * REFERENCE_PRESSURE_WATER * 10.0 ** (level / 20.0)
 
 
 def lfm_chirp(

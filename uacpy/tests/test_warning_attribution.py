@@ -25,6 +25,7 @@ from __future__ import annotations
 import ast
 import importlib.util
 import os
+import sys
 import tempfile
 import warnings
 from collections import Counter, defaultdict
@@ -254,22 +255,25 @@ def test_skip_prefixes_stop_at_a_directory_boundary():
     assert not any(sibling.startswith(p) for p in USER_FRAME_SKIP)
 
 
-def test_a_prefix_equal_to_a_whole_filename_does_not_skip_that_frame():
+def test_a_module_stem_prefix_skips_the_frame_on_every_python():
     """The CPython rule the module-stem entries are shaped around.
 
-    A frame is skipped when its filename *starts with* an entry and is longer
-    than it. An entry equal to the filename in full skips nothing — so a
-    top-level module listed by its whole path would be inert, and a warning
-    raised two frames deep inside one would land on the outer of those two
-    frames instead of on the caller. Both readings are checked here against
-    the interpreter rather than assumed, because the whole shape of
-    ``USER_FRAME_SKIP``'s module entries follows from which one holds."""
+    A frame is skipped when its filename *starts with* an entry and, before
+    Python 3.14, is longer than it. An entry equal to the filename in full
+    skips nothing there — so a top-level module listed by its whole path would
+    be inert, and a warning raised two frames deep inside one would land on
+    the outer of those two frames instead of on the caller. From 3.14 it skips
+    the frame. A module-stem entry skips it on every version, which is why
+    ``USER_FRAME_SKIP``'s module entries are stems; both are checked here
+    against the interpreter rather than assumed."""
     module = _write_two_frame_module()
 
     with recorded_warnings() as record:
         module.SKIP = (module.__file__,)
         module.outer()                                  # whole-path entry
-    assert Path(_only_warning(record).filename) == Path(module.__file__)
+    landed = (_THIS_FILE if sys.version_info >= (3, 14)
+              else Path(module.__file__).resolve())
+    assert Path(_only_warning(record).filename).resolve() == landed
 
     with recorded_warnings() as record:
         module.SKIP = (module.__file__[:-len('.py')],)

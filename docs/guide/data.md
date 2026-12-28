@@ -40,6 +40,20 @@ plan = uacpy.data.bathy_transect_sampling(A, B, n_points='auto')
 print(plan['n_points'])
 ```
 
+## A fan of transects around a point
+
+{py:func}`~uacpy.data.fetch_radials` gives the end of one transect per compass
+bearing, cut where it meets the coast; each end makes an environment.
+
+```text
+site = (56.915, -6.27)
+ends, lengths = uacpy.data.fetch_radials(site, bearings_deg=range(0, 360, 10),
+                                         range_max=6000.0, depth_min=5.0)
+fan = [uacpy.data.fetch_environment(site, transect_to=end, date='2024-06-15',
+                                    bottom_sources='emodnet')
+       for end, length in zip(ends, lengths) if length > 0]
+```
+
 ## Fetch one axis
 
 Each axis has its own fetchers; their results go into an `Environment`

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import Tuple
 
+import matplotlib.ticker as _mticker
 import numpy as np
 
 from uacpy.core.units import m_to_km
@@ -104,6 +105,89 @@ def _depth_range_heatmap(ax, ranges, depths, data, **kw):
     if aspect is not None:
         ax.set_aspect(aspect)
     return im
+
+
+def _unwrap_lon_axis(lons):
+    """``(lons, wrapped)`` — a longitude axis made monotone over the antimeridian.
+
+    :func:`uacpy.data.fetch_bathy_grid` returns an axis that runs eastward but
+    is wrapped into [-180, 180), so a range crossing the antimeridian arrives as
+    ``[178 … 179.9, -179.9 … -178]``. Read literally that is a full-globe span in
+    the wrong order: ``min``/``max`` inflate the window to the whole world, and
+    the descending-axis test of the depth map fires on the wrap and mirrors
+    the relief east–west. Adding a turn at each wrap restores the real 4°
+    eastward span (``[178 … 182]``), which the extent, the graticule, the
+    contours and the hillshade cell size then all read correctly.
+
+    An axis with no wrap comes back untouched, so a plainly ascending or plainly
+    descending input keeps its own handling. A step of exactly 360° is two
+    samples on the same meridian — the two ends of a full-globe axis — and is a
+    real span rather than a wrap, so it is left alone as well.
+    """
+    lons = np.asarray(lons, dtype=float)
+    d = np.diff(lons)
+    turn = np.where((-360.0 < d) & (d < -180.0), 360.0,
+                    np.where((180.0 < d) & (d < 360.0), -360.0, 0.0))
+    if not turn.any():
+        return lons, False
+    return np.concatenate(([lons[0]], lons[0] + np.cumsum(d + turn))), True
+
+
+def _lon_label_value(lon):
+    """A tick's longitude folded into [-180, 180] for its label, so a tick at
+    182° in an unwrapped antimeridian window reads 178°W. A tick already in
+    range keeps its own value, sign included at the antimeridian itself."""
+    lon = float(lon)
+    if -180.0 <= lon <= 180.0:
+        return lon
+    folded = (lon + 180.0) % 360.0 - 180.0
+    return 180.0 if folded == -180.0 else folded
+
+
+def _lon_tick_label(lon):
+    """A longitude tick's label: folded into [-180, 180] and suffixed with its
+    hemisphere, so a tick at 182° reads 178°W."""
+    value = _lon_label_value(lon)
+    return f"{abs(value):.8g}°{'E' if value >= 0 else 'W'}"
+
+
+def _lat_tick_label(lat):
+    """A latitude tick's label, suffixed with its hemisphere."""
+    return f"{abs(lat):.8g}°{'N' if lat >= 0 else 'S'}"
+
+
+#: The labelled lines of every latitude-longitude map.
+_GRATICULE_STYLE = {'color': '1.0', 'lw': 0.6, 'alpha': 0.45}
+
+
+class _LongitudeLocator(_mticker.MaxNLocator):
+    """Round longitudes, as many as the axis is wide enough to label:
+    matplotlib counts on labels shorter than ``6.275°W``."""
+
+    def __init__(self):
+        super().__init__(6, steps=[1, 2, 2.5, 5, 10])
+
+    def __call__(self):
+        # A tick space is three font sizes wide.
+        self.set_params(nbins=int(np.clip(self.axis.get_tick_space() / 2.1,
+                                          1, 6)))
+        return super().__call__()
+
+
+def _geographic_axes(ax):
+    """The axes of every map with longitude (deg) on x and latitude (deg) on
+    y: named, ticks with their hemisphere, and the grid over the map. Tick
+    spacing, positions and labels the caller set stay."""
+    for axis, name, label in ((ax.xaxis, 'Longitude', _lon_tick_label),
+                              (ax.yaxis, 'Latitude', _lat_tick_label)):
+        axis.set_label_text(name)
+        if isinstance(axis.get_major_formatter(), _mticker.ScalarFormatter):
+            axis.set_major_formatter(
+                _mticker.FuncFormatter(lambda v, _pos, label=label: label(v)))
+    if isinstance(ax.xaxis.get_major_locator(), _mticker.AutoLocator):
+        ax.xaxis.set_major_locator(_LongitudeLocator())
+    ax.set_axisbelow(False)
+    ax.grid(which='major', **_GRATICULE_STYLE)
 
 
 def _flip_y(extent):

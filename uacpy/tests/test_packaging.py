@@ -55,6 +55,7 @@ _EXPECTED_PACKAGES = [
     "uacpy.models.bellhop",
     "uacpy.models.bounce",
     "uacpy.models.kraken",
+    "uacpy.models.multimodal_pe",
     "uacpy.models.oases",
     "uacpy.models.ram",
     "uacpy.models.scooter",
@@ -67,7 +68,7 @@ _EXPECTED_PACKAGES = [
 
 # Directory trees that live inside the repo (and inside uacpy/) but must
 # never be discovered as packages.
-_MUST_NOT_SHIP = ("uacpy_venv", "third_party", "bin", "examples", "tests")
+_MUST_NOT_SHIP = ("uacpy_venv", "third_party", "native", "bin", "examples", "tests")
 
 
 def _find_config():
@@ -469,7 +470,8 @@ def test_a_type_clean_subpackage_stays_at_zero_checker_errors(subpackage,
 # ── readers whose declared return type is a TypedDict ───────────────────────
 
 #: Directories under ``uacpy/`` that are not shipped code.
-_UNSHIPPED_DIRS = {'tests', 'examples', 'third_party', 'bin', '__pycache__'}
+_UNSHIPPED_DIRS = {'tests', 'examples', 'third_party', 'native', 'bin',
+                   '__pycache__'}
 
 #: The lowest number of ``TypedDict``-annotated returns the sweep below has to
 #: find. One parser carries one (``parse_oast_tl``); a sweep that found none

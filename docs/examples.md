@@ -1,6 +1,6 @@
 # Examples
 
-All <!-- generated: example-count -->52<!-- /generated --> runnable scripts live in `uacpy/examples/`. Run them **by script
+All <!-- generated: example-count -->54<!-- /generated --> runnable scripts live in `uacpy/examples/`. Run them **by script
 path** from the repo root — `python uacpy/examples/example_01_basic_shallow_water.py`
 — the form `run_all_examples.py` and the test suite use. The module form
 (`python -m uacpy.examples.example_01_…`) also works, from a source checkout;
@@ -20,7 +20,7 @@ figures; in your own work `Bellhop()` takes the fastest build installed.
 |---|-------|
 | 01 | Basic shallow-water propagation — Pekeris waveguide |
 | 02 | Sound-speed profiles — Munk, Pekeris, thermocline |
-| 03 | Five models on one thermocline environment at a single reference frequency (needs OASES, `./install.sh --oases yes`; runs the other models without it) |
+| 03 | Six models on one thermocline environment at a single reference frequency (needs OASES, `./install.sh --oases yes`; runs the other models without it) |
 | 04 | Bellhop advanced — all-features showcase, a multi-depth `Field` over `source_depth` summed as a phased array with `superpose(weights=)` |
 | 05 | RAM (mpiramS) — range-dependent bottom and bathymetry |
 | 06 | Kraken — adiabatic modes over a continental shelf; an antiphase source pair (`Source(weights=[1, -1])` → `Field.superpose()`) |
@@ -35,7 +35,7 @@ figures; in your own work `Bellhop()` takes the fastest build installed.
 | 15 | Elastic boundaries — both workflows compared |
 | 16 | Bellhop + BOUNCE integration, layered / range-dependent bottom |
 | 17 | Boundary conditions — top BC and layered bottoms |
-| 18 | Range-dependent bottom — adiabatic vs coupled modes vs RAM |
+| 18 | Range-dependent bottom — adiabatic vs coupled modes vs RAM and MultimodalPE |
 | 19 | Broadband — time series and transfer functions across models (needs OASES, `./install.sh --oases yes`; runs the other models without it) |
 | 20 | RAM multi-backend dispatch — mpiramS, RAMS (elastic), RAMSurf (rough) |
 | 21 | Bellhop vs RAM(ramsurf) on identical altimetry env |
@@ -70,6 +70,8 @@ figures; in your own work `Bellhop()` takes the fastest build installed.
 | 50 | A frequency sweep in parallel, with the PE grid each frequency needs — `models.optimize_grid` before the runs, `run_parallel` with one `Job` per frequency, and `grid_error` on the grid RAM marched |
 | 51 | Vector sensors and acoustic intensity in a shallow-water waveguide. |
 | 52 | A vector sensor's recording against the model, in north, east and down. |
+| 53 | The exposure a survey leaves on a real coast — a track that turns and changes tow depth, a fan of fetched transects at each waypoint, and the shots summed on a map for two firing intervals |
+| 54 | The exposure a ship leaves as it passes, slows down and waits. |
 
 <!-- /generated -->
 

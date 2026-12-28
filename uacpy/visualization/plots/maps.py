@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import numbers
 
 import numpy as np
 import matplotlib.pyplot as plt
@@ -9,9 +11,11 @@ import matplotlib.colors as _mcolors
 import matplotlib.collections as _mcoll
 import matplotlib.patheffects as _patheffects
 import matplotlib.ticker as _mticker
-from typing import Optional, Sequence, Tuple
+from scipy.interpolate import RegularGridInterpolator
+from scipy.ndimage import binary_erosion
+from typing import Optional, Sequence, Tuple, Union
 
-from uacpy.core.exceptions import ConfigurationError
+from uacpy.core.exceptions import ConfigurationError, NumericsWarning
 from uacpy.core.geo import EARTH_RADIUS
 from uacpy.core.units import km_to_m
 from uacpy.visualization.style import (SEA_ICE_MAP_COLORMAP,
@@ -21,9 +25,11 @@ from uacpy.visualization.plots._credits import (_credit_attributions,
                                                 _credit_held, _draw_credit,
                                                 _model_attribution)
 from uacpy.visualization.plots._figure import (_colorbar_extend,
-                                               _ConstrainedFigure, _title_or,
-                                               typed_plot_error)
-from uacpy.visualization.plots._grids import _cell_edge_extent
+                                               _ConstrainedFigure, _plot_warn,
+                                               _title_or, typed_plot_error)
+from uacpy.visualization.plots._grids import (_cell_edge_extent,
+                                              _geographic_axes,
+                                              _unwrap_lon_axis)
 from uacpy.visualization.plots._inputs import (_checked_decimation,
                                                _refuse_axes_after_carrier,
                                                _refuse_receiver_decimation)
@@ -31,8 +37,10 @@ from uacpy.visualization.plots._overlays import _draw_sea_ice
 from uacpy.visualization.plots._values import _default_value, _value_label
 # plot_overview composes a map panel with the TL field and the environment
 # cross-section, so it reaches across to those plotters.
-from uacpy.visualization.plots.fields import (plot_field, _draw_contours,
-                                              _drawn_levels, _value_mesh)
+from uacpy.visualization.plots.fields import (plot_field, _at_one_depth,
+                                              _draw_contours,
+                                              _draw_field, _drawn_levels,
+                                              _value_mesh)
 from uacpy.visualization.plots.environment import plot_environment
 
 
@@ -61,50 +69,6 @@ BATHYMETRY_CMAP = _mcolors.LinearSegmentedColormap.from_list('uacpy_bathy', [
     '#86c4cf', '#5aa6bd', '#3f86ab', '#2f6c98',
     '#235485', '#193f6e', '#112c54', '#0a1d3d',
 ])
-
-
-def _unwrap_lon_axis(lons):
-    """``(lons, wrapped)`` — a longitude axis made monotone over the antimeridian.
-
-    :func:`uacpy.data.fetch_bathy_grid` returns an axis that runs eastward but
-    is wrapped into [-180, 180), so a range crossing the antimeridian arrives as
-    ``[178 … 179.9, -179.9 … -178]``. Read literally that is a full-globe span in
-    the wrong order: ``min``/``max`` inflate the window to the whole world, and
-    the descending-axis test in :func:`_draw_depth` fires on the wrap and mirrors
-    the relief east–west. Adding a turn at each wrap restores the real 4°
-    eastward span (``[178 … 182]``), which the extent, the graticule, the
-    contours and the hillshade cell size then all read correctly.
-
-    An axis with no wrap comes back untouched, so a plainly ascending or plainly
-    descending input keeps its own handling. A step of exactly 360° is two
-    samples on the same meridian — the two ends of a full-globe axis — and is a
-    real span rather than a wrap, so it is left alone as well.
-    """
-    lons = np.asarray(lons, dtype=float)
-    d = np.diff(lons)
-    turn = np.where((-360.0 < d) & (d < -180.0), 360.0,
-                    np.where((180.0 < d) & (d < 360.0), -360.0, 0.0))
-    if not turn.any():
-        return lons, False
-    return np.concatenate(([lons[0]], lons[0] + np.cumsum(d + turn))), True
-
-
-def _lon_label_value(lon):
-    """A tick's longitude folded into [-180, 180] for its label, so a tick at
-    182° in an unwrapped antimeridian window reads 178°W. A tick already in
-    range keeps its own value, sign included at the antimeridian itself."""
-    lon = float(lon)
-    if -180.0 <= lon <= 180.0:
-        return lon
-    folded = (lon + 180.0) % 360.0 - 180.0
-    return 180.0 if folded == -180.0 else folded
-
-
-def _lon_tick_label(lon):
-    """A longitude tick's label: folded into [-180, 180] and suffixed with its
-    hemisphere, so a tick at 182° reads 178°W."""
-    value = _lon_label_value(lon)
-    return f"{abs(value):g}°{'E' if value >= 0 else 'W'}"
 
 
 _LABEL_OFFSET_PT = 6.0
@@ -165,8 +129,8 @@ def plot_bathymetry_map(
     transect=None,
     basemap: bool = True,
     coastline_resolution: str = '50m',
-    graticule: Optional[float] = 1.0,
-    graticule_minor: Optional[float] = 0.5,
+    graticule: Union[float, str, None] = 'auto',
+    graticule_minor: Optional[float] = None,
     cmap=None,
     relief: bool = True,
     relief_exag: float = 15.0,
@@ -200,10 +164,11 @@ def plot_bathymetry_map(
         Draw the Natural Earth coastline. Default is True.
     coastline_resolution : {'110m', '50m', '10m'}, optional
         Coastline scale. Default is ``'50m'``.
-    graticule : float, optional
-        Labelled graticule spacing (deg); None for none. Default is 1.0.
+    graticule : float or str, optional
+        Labelled graticule spacing (deg); None for none. Default is
+        ``'auto'``: fitted to the map.
     graticule_minor : float, optional
-        Unlabelled graticule spacing (deg); None for none. Default is 0.5.
+        Unlabelled graticule spacing (deg). Default is None: none.
     cmap : str or Colormap, optional
         Depth colormap. Default is None: the package's ``BATHYMETRY_CMAP``.
     relief : bool, optional
@@ -264,7 +229,7 @@ def plot_bathymetry_map(
     >>> depth = 1500.0 * np.hypot(lons - 8.5, lats[:, None] - 44.0)
     >>> fig, ax = uacpy.plot.plot_bathymetry_map(lats, lons, depth, basemap=False)
     >>> ax.get_xlabel(), ax.get_ylabel()
-    ('Longitude (°E)', 'Latitude (°N)')
+    ('Longitude', 'Latitude')
     >>> plt.show()
     """
     from uacpy.visualization.basemap import land_polygons
@@ -281,6 +246,14 @@ def plot_bathymetry_map(
         raise ConfigurationError(
             "plot_bathymetry_map: pass the BathyGrid fetch_bathy_grid "
             "returns, or all three arrays (lats, lons, depth).")
+    for name, spacing in (('graticule', graticule),
+                          ('graticule_minor', graticule_minor)):
+        if spacing is None or (name, spacing) == ('graticule', 'auto'):
+            continue
+        if not (isinstance(spacing, numbers.Real) and 0 <= spacing < np.inf):
+            raise ConfigurationError(
+                f"plot_bathymetry_map: {name} is a spacing in degrees or "
+                f"None{", or 'auto'" * (name == 'graticule')}; got {spacing!r}.")
     lats = np.asarray(lats, dtype=float)
     lons, lon_wrapped = _unwrap_lon_axis(lons)
     dm = np.ma.masked_invalid(depth)
@@ -320,7 +293,6 @@ def plot_bathymetry_map(
             _draw_land(ax, rings, turns, lon_rng, lat_rng) # coastal grid-cell bleed + crisp border
         ax.set_xlim(*lon_rng)
         ax.set_ylim(*lat_rng)
-        _draw_graticule(ax, lon_rng, lat_rng, graticule, graticule_minor, proj)
     else:
         # Land is tan with or without relief: the flat mesh paints a NaN cell
         # in the colormap's ``bad`` colour, the relief image leaves it
@@ -329,19 +301,7 @@ def plot_bathymetry_map(
         ax.set_facecolor(_PLAIN_MAP_LAND_COLOR)
         pc = _draw_depth(ax, lons, lats, depth, cm, relief, relief_exag, 1,
                          **mpl_kw)
-        if lon_wrapped:
-            # This branch draws no graticule, so its ticks are matplotlib's own
-            # numbers. An unwrapped window runs past 180, where a plain number
-            # reads 182 for a map that is at 178°W — so name the hemisphere on
-            # the tick, as the graticule branch does, and drop it from the axis
-            # label. A window that does not cross keeps plain degrees-east
-            # numbers.
-            ax.xaxis.set_major_formatter(
-                _mticker.FuncFormatter(lambda v, _pos: _lon_tick_label(v)))
-            ax.set_xlabel("Longitude")
-        else:
-            ax.set_xlabel("Longitude (°E)")
-        ax.set_ylabel("Latitude (°N)")
+    _draw_graticule(ax, lon_rng, lat_rng, graticule, graticule_minor, proj)
     # Equirectangular: on the ground 1° of longitude is cos(lat) as long as 1°
     # of latitude, so stretching the y axis by 1/cos(lat) makes the panel
     # distance-isotropic at the mid-latitude of the window — with and without
@@ -369,7 +329,7 @@ def plot_bathymetry_map(
         (a_lat, a_lon), (b_lat, b_lon) = transect
         pa, pb = proj(a_lat, a_lon), proj(b_lat, b_lon)
         # zorder 5/6 keep the transect line + A/B labels above the graticule
-        # (zorder 4, drawn on top of the map), so 'B' isn't crossed out by gridlines.
+        # drawn on top of the map, so 'B' isn't crossed out by gridlines.
         ax.plot([pa[0], pb[0]], [pa[1], pb[1]], '-', color='crimson', lw=2.5,
                 marker='o', mec='k', zorder=5, label='transect')
         for lbl, here, other in (('A', pa, pb), ('B', pb, pa)):
@@ -398,6 +358,252 @@ def plot_bathymetry_map(
         # The credit is the figure's supxlabel, which tight_layout lays out
         # with the panels.
         fig.tight_layout()
+    return fig, ax
+
+
+def _beside(lons, centre):
+    """``lons``, monotone, moved by whole turns to the one nearest the
+    ``centre`` longitude of the map they are drawn on."""
+    return lons + 360.0 * np.round((centre - np.mean(lons)) / 360.0)
+
+
+def _over_the_map(bathymetry, lats, lons, who):
+    """``(lats, lons, depths)``, ascending, of a ``BathyGrid`` over the map
+    with cells at ``lats`` and ``lons``: one row or column more on each side,
+    or the grid's last one held to the edge of the map's outer cells. A grid
+    of the whole globe continues past its ends; a warning tells of a grid that
+    stops short of a cell."""
+    grid_lons = _beside(_unwrap_lon_axis(bathymetry.lons)[0], np.mean(lons))
+    columns = np.arange(grid_lons.size)
+    step = np.max(np.abs(np.diff(grid_lons)), initial=0.0)
+    if np.ptp(grid_lons) + step > 360.0 - 1e-6:
+        around = np.concatenate([grid_lons + turn for turn in (-360, 0, 360)])
+        grid_lons, first = np.unique(np.round(around, 9), return_index=True)
+        columns = first % columns.size
+    short, taken, coords = False, [], []
+    for grid, index, cells in (
+            (np.asarray(bathymetry.lats, dtype=float), None, lats),
+            (grid_lons, columns, lons)):
+        order = np.argsort(grid)
+        grid = grid[order]
+        index = order if index is None else index[order]
+        low, high = np.min(cells), np.max(cells)
+        half = np.max(np.abs(np.diff(cells)), initial=0.0) / 2
+        short |= grid[0] > low + 1e-9 or grid[-1] < high - 1e-9
+        first = max(np.searchsorted(grid, low - half) - 1, 0)
+        last = np.searchsorted(grid, high + half, side='right') + 1
+        grid, index = grid[first:last], index[first:last]
+        if low - half < grid[0] <= low + 1e-9:
+            grid, index = np.r_[low - half, grid], np.r_[index[0], index]
+        if high - 1e-9 <= grid[-1] < high + half:
+            grid, index = np.r_[grid, high + half], np.r_[index, index[-1]]
+        coords.append(grid)
+        taken.append(index)
+    if short:
+        _plot_warn(f"{who}: bathymetry= does not cover the whole map; no land "
+                   f"is drawn past it.", NumericsWarning)
+    return *coords, np.asarray(bathymetry.depths, dtype=float)[np.ix_(*taken)]
+
+
+def _water_share(depths):
+    """1 on the water cells of a depth grid, 0 on its land (NaN): the coast is
+    its 0.5 level, halfway between two cells whatever the depth of the wet
+    one."""
+    return np.isfinite(depths).astype(float)
+
+
+def _without_the_land(field, lons, seafloor):
+    """The map, its longitudes ``lons`` in one piece, with NaN where
+    :func:`_draw_land_from_above` puts land, whose levels then fit no colour
+    and carry no contour or label. The cells along the coast stay, so the levels run up to it."""
+    grid_lats, grid_lons, depths = seafloor
+    water = _water_share(depths)
+    if water.min() == 1.0 or min(water.shape) < 2:
+        return field
+    share = RegularGridInterpolator((grid_lats, grid_lons), water, bounds_error=False,
+                                    fill_value=1.0)
+    cells = np.meshgrid(field.coords['latitude_deg'], lons, indexing='ij')
+    land = binary_erosion(share(tuple(cells)) < 0.5, np.ones((3, 3)),
+                          border_value=1)
+    return field.replace(data=np.where(land, np.nan, field.data))
+
+
+def _draw_land_from_above(ax, seafloor):
+    """The land and the coastline of ``seafloor`` (:func:`_over_the_map`)."""
+    lats, lons, depths = seafloor
+    water = _water_share(depths)
+    if water.min() == 0.0 and min(water.shape) > 1:
+        ax.contourf(lons, lats, water, levels=[-1.0, 0.5],
+                    colors=[_PLAIN_MAP_LAND_COLOR], zorder=2.3)
+        if water.max() == 1.0:
+            ax.contour(lons, lats, water, levels=[0.5], colors='black',
+                       linewidths=0.8, zorder=2.4)
+
+
+@contextlib.contextmanager
+def _limits_kept(ax):
+    """Draw over ``ax`` without a trace in its limits, now or at the next
+    autoscale, which stays as it was."""
+    on = ax.get_autoscalex_on(), ax.get_autoscaley_on()
+    ax.get_xlim(), ax.get_ylim()                 # a pending autoscale, done
+    seen = ax.dataLim.frozen()
+    ax.autoscale(False)
+    try:
+        yield
+    finally:
+        ax.dataLim.set(seen)
+        ax.set_autoscalex_on(on[0])
+        ax.set_autoscaley_on(on[1])
+
+
+@typed_plot_error
+def plot_exposure_map(
+    field,
+    ax=None,
+    *,
+    track=None,
+    bathymetry=None,
+    depth: Optional[float] = None,
+    contours: Optional[Sequence[float]] = None,
+    cmap: Optional[str] = None,
+    vmin: Optional[float] = None,
+    vmax: Optional[float] = None,
+    show_colorbar: bool = True,
+    title: Optional[str] = None,
+    figsize: Tuple[float, float] = (9, 6),
+    **mpl_kw,
+):
+    """Draw the cumulative exposure of a moving source on a latitude-longitude map.
+
+    The map :meth:`~uacpy.Field.accumulate_shots` or
+    :meth:`~uacpy.Field.accumulate_passage` returns, and what its ``plot``
+    calls.
+
+    Parameters
+    ----------
+    field : Field
+        ``kind='sound_exposure'`` on ``('latitude_deg', 'longitude_deg')``, a
+        ``'depth'`` axis first or not.
+    ax : matplotlib.axes.Axes, optional
+        Target axes. Default is None: a new figure.
+    track : array_like, optional
+        ``(lat, lon)`` points the source goes through, drawn as a line.
+        Default is None.
+    bathymetry : BathyGrid, optional
+        Draws the land, over the levels there, and the coastline. Default is
+        None.
+    depth : float, optional
+        Receiver depth (m) drawn, the nearest; required when the map holds
+        several. Default is None.
+    contours : sequence of float, optional
+        Levels (dB re the map's reference) contoured, an exposure criterion's
+        area. Default is None.
+    cmap : str, optional
+        Colormap. Default is None: the quantity's.
+    vmin : float, optional
+        Lower colour limit. Default is None: fitted.
+    vmax : float, optional
+        Upper colour limit. Default is None: fitted.
+    show_colorbar : bool, optional
+        Draw the colorbar. Default is True.
+    title : str, optional
+        Axes title, ``''`` for none. Default is None: automatic.
+    figsize : (float, float), optional
+        New figure size (inches). Default is (9, 6).
+    **mpl_kw
+        Matplotlib keywords for ``pcolormesh``.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    ax : matplotlib.axes.Axes
+        The axes.
+
+    Raises
+    ------
+    ConfigurationError
+        Without a code: not a sound exposure on a latitude-longitude map,
+        several depths without ``depth``, a ``track`` that is not
+        ``(lat, lon)`` rows, a ``bathymetry`` that is not a BathyGrid,
+        a bool or non-finite ``contours``, and input or a keyword matplotlib
+        cannot take, leaving no figure.
+
+    Warns
+    -----
+    NumericsWarning
+        A contour outside the map's range, not drawn; a ``bathymetry`` that
+        does not cover the map.
+
+    See Also
+    --------
+    uacpy.exposure_fans : The runs the map is summed from.
+    uacpy.data.fetch_bathy_grid : The grid ``bathymetry`` takes.
+    uacpy.plot.plot_track_exposure : Exposure around a straight track.
+
+    Examples
+    --------
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> import uacpy
+    >>> lats, lons = np.linspace(56.88, 56.95, 40), np.linspace(-6.39, -6.19, 60)
+    >>> away = np.hypot(lats[:, None] - 56.91, 0.55 * (lons + 6.29))
+    >>> plan = uacpy.Field(
+    ...     data=160.0 - 300.0 * away, kind='sound_exposure', unit='dB',
+    ...     coords={'latitude_deg': lats, 'longitude_deg': lons})
+    >>> grid = uacpy.data.BathyGrid(
+    ...     lats=lats, lons=lons,
+    ...     depths=np.where(lons > -6.22, np.nan, 80.0 - 600.0 * away))
+    >>> fig, ax = uacpy.plot.plot_exposure_map(
+    ...     plan, track=[(56.92, -6.34), (56.90, -6.25)], bathymetry=grid)
+    >>> ax.get_xlabel(), ax.get_ylabel()
+    ('Longitude', 'Latitude')
+    >>> plt.show()
+    """
+    who = 'plot_exposure_map'
+    axes = ['latitude_deg', 'longitude_deg']
+    if (getattr(field, 'kind', None) != 'sound_exposure'
+            or [name for name in field.coords if name != 'depth'] != axes):
+        got = (f"kind={field.kind!r} on axes {list(field.coords)}"
+               if hasattr(field, 'kind') and hasattr(field, 'coords')
+               else type(field).__name__)
+        raise ConfigurationError(
+            f"{who}: needs the sound exposure on a latitude-longitude map "
+            f"that accumulate_shots and accumulate_passage return; got {got}.")
+    field = _at_one_depth(field, depth, who)
+    lats = np.asarray(field.coords['latitude_deg'], dtype=float)
+    lons = _unwrap_lon_axis(field.coords['longitude_deg'])[0]
+    if track is not None:
+        track = np.asarray(track, dtype=float)
+        if track.ndim != 2 or track.shape[1] != 2 or not len(track):
+            raise ConfigurationError(
+                f"{who}: track= takes (lat, lon) rows, shape (n, 2); got "
+                f"shape {track.shape}.")
+        if not np.isfinite(track).all():
+            raise ConfigurationError(
+                f"{who}: track= holds a point that is not finite.")
+    if bathymetry is not None:
+        if not all(hasattr(bathymetry, name)
+                   for name in ('lats', 'lons', 'depths', 'provenance')):
+            raise ConfigurationError(
+                f"{who}: bathymetry= takes the BathyGrid fetch_bathy_grid "
+                f"returns; got {type(bathymetry).__name__}.")
+        seafloor = _over_the_map(bathymetry, lats, lons, who)
+        field = _without_the_land(field, lons, seafloor)
+
+    fig, ax = _draw_field(
+        field, ax, who=who, contours=contours, cmap=cmap, vmin=vmin, vmax=vmax,
+        show_colorbar=show_colorbar, title=title, figsize=figsize, **mpl_kw)
+    with _limits_kept(ax):
+        if bathymetry is not None:
+            _draw_land_from_above(ax, seafloor)
+        if track is not None:
+            ax.plot(_beside(np.unwrap(track[:, 1], period=360.0),
+                            np.mean(lons)), track[:, 0],
+                    color='black', linewidth=1.2, zorder=3,
+                    marker='o' if len(track) == 1 else None)
+    if bathymetry is not None and bathymetry.provenance is not None:
+        _draw_credit(fig, _credit_attributions([bathymetry.provenance]))
     return fig, ax
 
 
@@ -960,37 +1166,30 @@ def _draw_depth(ax, lons, lats, depth, cmap, relief, exag, zorder,
 
 
 def _draw_graticule(ax, lon_range, lat_range, major, minor, proj):
-    """Labelled lat/lon graticule on a (possibly projected) map axis.
-
-    ``major`` is the labelled spacing and ``minor`` the fine unlabelled one.
-    ``None`` on either drops that layer; ``None`` on ``major`` also drops the
-    tick labels, since they are the major ticks' own.
-    """
+    """The labelled lat/lon graticule of the depth map: ``major`` the spacing
+    of the labelled lines, ``'auto'`` for that of every other map
+    (:func:`_geographic_axes`), and ``minor`` that of fine unlabelled ones.
+    ``None`` or 0 on either drops its lines, and ``major``'s labels with
+    them."""
     def seq(rng, step):
         return np.arange(np.ceil(rng[0] / step) * step, rng[1] + 1e-6, step)
 
-    def fmt(v, pos_hemi, neg_hemi):
-        return f"{abs(v):g}°{pos_hemi if v >= 0 else neg_hemi}"
+    def at(step):                 # fixed locators, which move no axes limit
+        return (_mticker.FixedLocator([proj(0.0, lon)[0]
+                                       for lon in seq(lon_range, step)]),
+                _mticker.FixedLocator([proj(lat, 0.0)[1]
+                                       for lat in seq(lat_range, step)]))
 
     if major:
-        lon_maj, lat_maj = seq(lon_range, major), seq(lat_range, major)
-        ax.set_xticks([proj(0.0, lo)[0] for lo in lon_maj])
-        ax.set_xticklabels([_lon_tick_label(lo) for lo in lon_maj])
-        ax.set_yticks([proj(la, 0.0)[1] for la in lat_maj])
-        ax.set_yticklabels([fmt(la, 'N', 'S') for la in lat_maj])
+        if major != 'auto':
+            for axis, locator in zip((ax.xaxis, ax.yaxis), at(major)):
+                axis.set_major_locator(locator)
+        _geographic_axes(ax)
     else:
-        # Matplotlib's own auto-ticks would put unlabelled plain degrees where
-        # the caller asked for no graticule, so clear them instead.
         ax.set_xticks([])
         ax.set_yticks([])
-    ax.set_axisbelow(False)                             # graticule on top of the map
+        ax.set_axisbelow(False)                         # the minor lines
     if minor:
-        ax.set_xticks([proj(0.0, lo)[0] for lo in seq(lon_range, minor)], minor=True)
-        ax.set_yticks([proj(la, 0.0)[1] for la in seq(lat_range, minor)], minor=True)
-        ax.grid(which='minor', color='1.0', lw=0.3, alpha=0.25, zorder=4)
-    ax.grid(which='major', color='1.0', lw=0.6, alpha=0.45, zorder=4)
-    ax.tick_params(which='major', length=5, direction='out', labelsize='small')
-    ax.tick_params(which='minor', length=2.5, direction='out')
-    for spine in ax.spines.values():
-        spine.set_edgecolor('0.2')
-        spine.set_linewidth(1.0)
+        for axis, locator in zip((ax.xaxis, ax.yaxis), at(minor)):
+            axis.set_minor_locator(locator)
+        ax.grid(which='minor', color='1.0', lw=0.3, alpha=0.25)

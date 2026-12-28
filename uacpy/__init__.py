@@ -50,6 +50,7 @@ _LAZY_SUBMODULES = {
     'comms': 'uacpy.comms',
     'data': 'uacpy.data',
     'parallel': 'uacpy.parallel',
+    'exposure': 'uacpy.exposure',
     # The user-helper physics and the comparison metrics, as root modules
     # over uacpy.core.acoustics / uacpy.core.results.metrics.
     'acoustics': 'uacpy.acoustics',
@@ -78,6 +79,7 @@ _LAZY_ATTRS = {
     'run_parallel': ('uacpy.parallel', 'run_parallel'),
     'Job': ('uacpy.parallel', 'Job'),
     'ParallelResult': ('uacpy.parallel', 'ParallelResult'),
+    'exposure_fans': ('uacpy.exposure', 'exposure_fans'),
 }
 
 
@@ -91,7 +93,8 @@ if _TYPE_CHECKING:
     # hard pyright error. Kept in step with the tables
     # by ``test_every_lazy_name_is_statically_re_imported_for_type_checkers``.
     from uacpy import (  # noqa: F401
-        acoustic_signal, acoustics, analytic, comms, data, io, materials,
+        acoustic_signal, acoustics, analytic, comms, data, exposure, io,
+        materials,
         metrics, models, noise, parallel, plot, sonar, units, visualization,
     )
     from uacpy.core import (  # noqa: F401
@@ -115,9 +118,10 @@ if _TYPE_CHECKING:
         list_materials, load, materials_table, stack_fields,
     )
     from uacpy.models import (  # noqa: F401
-        Bellhop, Bounce, Kraken, OASES, OASN, OASP, OASR, OASS,
+        Bellhop, Bounce, Kraken, MultimodalPE, OASES, OASN, OASP, OASR, OASS,
         OASSP, OAST, PropagationModel, RAM, RunMode, SPARC, Scooter,
     )
+    from uacpy.exposure import exposure_fans  # noqa: F401
     from uacpy.parallel import Job, ParallelResult, run_parallel  # noqa: F401
 
 

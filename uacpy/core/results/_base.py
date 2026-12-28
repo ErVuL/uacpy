@@ -171,8 +171,8 @@ class PhaseReference(str, Enum):
     ----------
     TRAVELLING_WAVE
         ``H(f)`` carries ``exp(-i k0 r)``, so ``2*Re[ifft(H)]`` arrives at
-        ``t = r/c0``: Bellhop, Scooter, OAST, OASP, Kraken, RAM; and the sign of
-        a reflection coefficient's phase (Bounce, OASR).
+        ``t = r/c0``: Bellhop, Scooter, OAST, OASP, Kraken, RAM, MultimodalPE;
+        and the sign of a reflection coefficient's phase (Bounce, OASR).
     TIME_DOMAIN_NATIVE
         The payload is ``p(t)`` or its transform, no carrier left: SPARC's
         ``H(f)`` and every trace the synthesis builds.
@@ -326,6 +326,11 @@ _DOCUMENTED_METADATA: Dict[Tuple[str, str], Tuple[type, str]] = {
     ('RAM', 'pcomplex_file'): (str, 'pcomplex.bin complex-pressure output.'),
     ('RAM', 'in_file'): (str, 'ram.in input file consumed by the backend.'),
     ('RAM', 'psif_file'): (str, 'psif.dat broadband output from mpiramS.'),
+    ('MultimodalPE', 'in_file'): (
+        str, 'multimodal_pe.in, the deck of the last frequency solved.'),
+    ('MultimodalPE', 'out_file'): (
+        str, 'multimodal_pe.out, the complex pressure of the last frequency '
+        'solved; read it with uacpy.io.read_multimodal_pe_output.'),
     # ───────── OAST (TL via wavenumber integration) ─────────
     ('OAST', 'plt_file'): (str, 'OAST .plt output.'),
     ('OAST', 'oast_grid_shape'): (

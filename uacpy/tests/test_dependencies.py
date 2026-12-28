@@ -88,7 +88,7 @@ def test_the_xdist_floor_covers_the_scheduler_addopts_asks_for():
     addopts = config['tool']['pytest']['ini_options']['addopts']
     if '--dist=worksteal' not in addopts:
         pytest.skip("addopts no longer selects the worksteal scheduler")
-    floor = _floor(config['project']['optional-dependencies']['test'],
+    floor = _floor(config['project']['optional-dependencies']['dev'],
                    'pytest-xdist')
     assert floor >= (3, 2)
 
@@ -98,7 +98,7 @@ def test_the_pytest_floor_can_run_on_the_supported_pythons():
     >= 3.12: a 6.x floor declares an environment that cannot run the suite."""
     config = _pyproject()
     assert config['project']['requires-python'] == '>=3.12'
-    assert _floor(config['project']['optional-dependencies']['test'],
+    assert _floor(config['project']['optional-dependencies']['dev'],
                   'pytest') >= (7, 4)
 
 
@@ -108,13 +108,10 @@ def test_the_pytest_floor_can_run_on_the_supported_pythons():
 # ``test_the_recorded_wheel_floors_are_the_first_that_cover_every_python``
 # re-derives both directions from PyPI when a run asks for the network.
 _FIRST_WHEEL_ON_EVERY_ADVERTISED_PYTHON = {
-    'pyproj': ((3, 7, 0), '>=3.6.1,<3.7',
-               "pyproj publishes no cp312 wheel before 3.6.1 and no cp313 "
-               "wheel before 3.7.0"),
-    'pillow': ((10, 4), '>=10.1,<10.2',
-               "pillow 9.5's only cp312 wheels are win32 and win_amd64 "
-               "(10.0 is the first with a Linux cp312 wheel), and no release "
-               "before 10.4 publishes a cp313 wheel"),
+    'pyproj': ((3, 8, 0), '>=3.7,<3.8',
+               "pyproj publishes no cp315 wheel before 3.8.0"),
+    'pillow': ((12, 3), '>=12.2,<12.3',
+               "pillow publishes no cp315 wheel before 12.3"),
 }
 
 
@@ -133,9 +130,9 @@ def test_every_recorded_floor_has_a_wheel_on_every_advertised_python():
             _FIRST_WHEEL_ON_EVERY_ADVERTISED_PYTHON.items()):
         declared = _floor(core, name)
         # Pad the declared floor to the reference's length rather than
-        # truncating the reference to the declared one: ``pillow>=10`` is
-        # ``(10,)``, and a truncated ``(10,)`` reference would admit it —
-        # while pillow 10.0 through 10.3 publish no cp313 wheel at all.
+        # truncating the reference to the declared one: ``pillow>=12`` is
+        # ``(12,)``, and a truncated ``(12,)`` reference would admit it —
+        # while pillow 12.0 through 12.2 publish no cp315 wheel at all.
         padded = declared + (0,) * (len(first) - len(declared))
         assert padded >= first, (
             f"{name} floor is {'.'.join(map(str, declared))}, below "
@@ -163,7 +160,9 @@ def _resolves_from_wheels(band, python, tmp_path):
         [sys.executable, "-m", "pip", "download", "--no-deps",
          "--only-binary=:all:", "--implementation", "cp",
          "--python-version", ".".join(map(str, python)),
-         "--platform", "manylinux_2_17_x86_64", "-d", str(target), band],
+         # Older families' wheels are tagged 2_17, newer ones' only 2_28.
+         "--platform", "manylinux_2_17_x86_64",
+         "--platform", "manylinux_2_28_x86_64", "-d", str(target), band],
         capture_output=True, text=True, timeout=600)
     shutil.rmtree(target, ignore_errors=True)
     return proc.returncode == 0
@@ -207,7 +206,7 @@ def test_the_recorded_wheel_floors_are_the_first_that_cover_every_python(
     Upward: the recorded release resolves on **every** interpreter in
     ``classifiers``, not just the lowest — the table's claim is about all of
     them, and a gate that only asked about the lowest could not re-derive the
-    half that made 3.7.0 and 10.4 the answer rather than 3.6.1 and 10.1.
+    half that made 3.8.0 and 12.3 the answer.
 
     Downward: the recorded band below it fails on at least one of them, so a
     floor cannot be raised past what the evidence supports and still pass."""

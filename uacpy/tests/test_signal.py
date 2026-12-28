@@ -23,9 +23,11 @@ import warnings
 import numpy as np
 import pytest
 
+from uacpy import acoustic_signal
 from uacpy.acoustic_signal.frf import FRF
 from uacpy.acoustic_signal.generate import (
-    gaussian_pulse, hfm_chirp, lfm_chirp, ricker_wavelet, tone_burst,
+    gaussian_pulse, hfm_chirp, lfm_chirp, ricker_wavelet,
+    tone_burst,
 )
 from uacpy.acoustic_signal.generate import (
     make_bandlimited_noise, synthesize_noise_from_psd,
@@ -33,6 +35,7 @@ from uacpy.acoustic_signal.generate import (
 from uacpy.comms.constellations import (
     fsk_demodulate as _fsk_demodulate, fsk_modulate as _fsk_modulate,
 )
+from uacpy.acoustics import sound_exposure_level
 from uacpy.core.exceptions import ConfigurationError
 
 NAN = float('nan')
@@ -2317,3 +2320,37 @@ class TestTheAxisGuard:
         x = np.random.default_rng(0).standard_normal((2, 256))
         np.testing.assert_array_equal(welch(x, 1000.0, axis=1.0).power,
                                       welch(x, 1000.0, axis=1).power)
+
+
+class TestScaleToSourceLevel:
+    """A waveform in Pa at 1 m for a stated rms, peak or energy level."""
+
+    fs = 16000.0
+    pulse = ricker_wavelet(np.arange(-0.004, 0.004, 1 / 16000.0), 2800.0,
+                           delay=0.0)
+
+    def test_an_energy_level_is_the_sound_exposure_level_at_1_m(self):
+        scaled = acoustic_signal.scale_to_source_level(self.pulse, 180.0, kind='energy',
+                                       sample_rate=self.fs)
+        assert sound_exposure_level(scaled, self.fs) == pytest.approx(180.0)
+        np.testing.assert_allclose(scaled / scaled.min(),
+                                   self.pulse / self.pulse.min())
+
+    def test_a_peak_level_is_the_zero_to_peak_level_at_1_m(self):
+        scaled = acoustic_signal.scale_to_source_level(self.pulse, 210.0, kind='peak')
+        assert np.abs(scaled).max() == pytest.approx(1e-6 * 10 ** (210 / 20))
+
+    def test_an_rms_level_is_taken_over_the_whole_waveform(self):
+        scaled = acoustic_signal.scale_to_source_level(self.pulse, 190.0, kind='rms')
+        assert np.sqrt(np.mean(scaled ** 2)) == pytest.approx(
+            1e-6 * 10 ** (190 / 20))
+
+    @pytest.mark.parametrize('waveform, call, code', [
+        (pulse, {'kind': 'loud'}, 'choice.unknown'),
+        (pulse, {'kind': 'energy'}, 'value.missing'),
+        (np.zeros(8), {'kind': 'rms'}, 'signal.silent'),
+        (pulse + 0j, {'kind': 'rms'}, 'signal.complex')])
+    def test_what_has_no_level_to_scale_is_refused(self, waveform, call, code):
+        with pytest.raises(ConfigurationError) as excinfo:
+            acoustic_signal.scale_to_source_level(waveform, 180.0, **call)
+        assert excinfo.value.code == code

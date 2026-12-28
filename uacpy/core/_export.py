@@ -1101,6 +1101,7 @@ _SAVED_CLASS_HOMES = frozenset({
     'uacpy.models.bellhop',
     'uacpy.models.bounce',
     'uacpy.models.kraken',
+    'uacpy.models.multimodal_pe',
     'uacpy.models.oases',
     'uacpy.models.ram',
     'uacpy.models.scooter',

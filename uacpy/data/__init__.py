@@ -47,8 +47,10 @@ Examples
 
 from uacpy.data.bathymetry import (
     BathyGrid, fetch_bathy, fetch_bathy_transect, fetch_bathy_grid,
-    transect_length,
-    transect_waypoints, bathy_transect_sampling,
+    fetch_radials, bathy_transect_sampling,
+)
+from uacpy.data.tracks import (
+    destination, points_along, transect_length, transect_waypoints,
 )
 from uacpy.data.sound_speed import (
     TSProfile, fetch_ssp, fetch_ssp_transect, fetch_ts_profile,
@@ -120,6 +122,7 @@ __all__ = [
     'fetch_bathy',
     'fetch_bathy_transect',
     'BathyGrid', 'fetch_bathy_grid',
+    'fetch_radials', 'destination', 'points_along',
     'transect_length',
     'transect_waypoints', 'AlongTrack',
     'bathy_transect_sampling',

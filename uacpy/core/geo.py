@@ -3,8 +3,9 @@
 A carrier stores a coordinate as it was given (:func:`as_coordinate` checks it,
 either longitude sign convention within one full wrap) and a lookup wraps the
 longitude with :func:`normalize_lon`. :func:`great_circle_km`,
-:func:`central_angle`, :func:`geodesic_waypoints` and
-:func:`great_circle_midpoint` measure along the sphere of radius
+:func:`central_angle`, :func:`geodesic_waypoints`,
+:func:`great_circle_destination` and :func:`great_circle_midpoint` measure
+along the sphere of radius
 :data:`EARTH_RADIUS`; :func:`parse_date` turns every date form the data layer
 and :class:`~uacpy.core.environment.Environment` accept into a UTC calendar
 date.
@@ -16,12 +17,12 @@ from typing import Optional, Tuple, Union
 import numpy as np
 
 from uacpy.core.exceptions import ConfigurationError
-from uacpy.core._validate import real_scalar_or_none
+from uacpy.core._validate import real_scalar_or_none, require_real_array
 
 __all__ = [
-    'Coordinate', 'EARTH_RADIUS', 'EARTH_RADIUS_KM', 'as_coordinate',
+    'Coordinate', 'EARTH_RADIUS', 'EARTH_RADIUS_KM', 'as_coordinate', 'as_coordinates',
     'normalize_lon', 'central_angle', 'great_circle_km', 'geodesic_waypoints',
-    'great_circle_midpoint', 'parse_date',
+    'great_circle_destination', 'great_circle_midpoint', 'parse_date',
 ]
 
 
@@ -93,6 +94,18 @@ def as_coordinate(point, label: Optional[str] = None) -> Coordinate:
                         "within one full wrap.",
         )
     return lat, lon
+
+
+def as_coordinates(points, label: str, parameter: str) -> np.ndarray:
+    """``points`` as an ``(n, 2)`` array of ``(lat, lon)`` rows, at least one,
+    each checked by :func:`as_coordinate`. ``label`` starts every refusal and
+    ``parameter`` is the argument it carries."""
+    rows = require_real_array(points, label, parameter=parameter)
+    if rows.ndim != 2 or rows.shape[1] != 2 or not len(rows):
+        raise ConfigurationError(
+            f"{label} is one (lat, lon) per point, shape (n, 2); got shape "
+            f"{rows.shape}.", code='points.wrong_shape', parameter=parameter)
+    return np.array([as_coordinate(row, label) for row in rows])
 
 
 def normalize_lon(lon: float) -> float:
@@ -237,6 +250,27 @@ def _transect_bearings_deg(start: Coordinate, end: Coordinate, ranges, *,
     bearing = np.degrees(np.arctan2(east, north)) % 360.0
     # A tiny negative angle wraps to exactly 360.0 in floating point.
     return np.where(bearing >= 360.0, 0.0, bearing)
+
+
+def great_circle_destination(point: Coordinate, bearing_deg: float, distance
+                             ) -> Tuple[np.ndarray, np.ndarray]:
+    """``(lats, lons)`` reached from ``point`` along the great circle that
+    leaves it at compass bearing ``bearing_deg`` (from north toward east),
+    after each surface ``distance`` (m, any shape); longitudes in
+    ``[-180, 180)``. The inverse of :func:`great_circle_km` and
+    :func:`_transect_bearings_deg`, on the same sphere."""
+    lat, lon = np.radians(as_coordinate(point))
+    bearing = np.radians(bearing_deg)
+    ang = np.asarray(distance, dtype=float) / EARTH_RADIUS
+    # Components of the reached unit vector along the axis of the Earth, and
+    # toward and across the meridian of ``point``.
+    up = np.sin(lat) * np.cos(ang) + np.cos(lat) * np.sin(ang) * np.cos(bearing)
+    toward = (np.cos(lat) * np.cos(ang)
+              - np.sin(lat) * np.sin(ang) * np.cos(bearing))
+    across = np.sin(ang) * np.sin(bearing)
+    lats = np.degrees(np.arctan2(up, np.hypot(toward, across)))
+    lons = np.degrees(lon + np.arctan2(across, toward))
+    return lats, (lons + 180.0) % 360.0 - 180.0
 
 
 def great_circle_midpoint(start: Coordinate, end: Coordinate) -> Coordinate:

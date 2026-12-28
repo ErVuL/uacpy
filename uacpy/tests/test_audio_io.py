@@ -590,7 +590,9 @@ def test_an_excerpt_reads_only_its_own_frames(tmp_path):
     """The memory a read takes follows the frames it returns, not the file:
     1000 frames of a 200 000-frame 24-bit file peak near their own 8 kB of
     float64, and a whole read at its 1.6 MB output plus one decode block
-    (7 bytes per sample: the packed bytes and the widened int32 word)."""
+    (7 bytes per sample: the packed bytes and the widened int32 word), beside
+    the open file's buffer (128 KiB from Python 3.14, 8 KiB before)."""
+    import io
     import tracemalloc
     n = 200_000
     path = tmp_path / 'long.wav'
@@ -604,8 +606,10 @@ def test_an_excerpt_reads_only_its_own_frames(tmp_path):
         finally:
             tracemalloc.stop()
 
-    assert peak(start=150_000, frames=1000) < 64 * 1024
-    assert 8 * n <= peak() < 8 * n + 7 * audio_io._BLOCK_SAMPLES + 64 * 1024
+    assert (peak(start=150_000, frames=1000)
+            < 64 * 1024 + io.DEFAULT_BUFFER_SIZE)
+    assert 8 * n <= peak() < (8 * n + 7 * audio_io._BLOCK_SAMPLES + 64 * 1024
+                              + io.DEFAULT_BUFFER_SIZE)
 
 
 # ── the encoding, from the headers ─────────────────────────────────────────

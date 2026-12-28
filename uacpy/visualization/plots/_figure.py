@@ -66,7 +66,7 @@ def typed_plot_error(plotter=None, *, who=None, keywords_of=()):
     who`` on a labelled twin, which is handed the call's name (``Rays.plot``,
     ``plot_result``), or a carrier-class reading for a private plotter that
     several carrier classes share. Every other ``.plot()`` (a Field's sonar
-    maps, difference map, ambiguity surface and track plan view,
+    maps, difference map, ambiguity surface and views from above,
     ``GreensFunction``, the signal and comms results) calls its public
     plotter directly, so a refusal there names that plotter — the function
     the ``.plot()`` docstring says it calls.
@@ -356,16 +356,16 @@ def _label_shared_x_outer(ax) -> None:
 
 
 def _colorbar_extend(levels, clim) -> str:
-    """The colorbar ``extend`` of a map whose drawn ``levels`` (no no-energy
-    marker in them) are mapped on ``clim``: an arrow at each end of the
-    window a level runs past, so a saturated colour reads as "at least
-    this", not as the end value."""
+    """The colorbar ``extend`` of a map whose drawn ``levels`` are mapped on
+    ``clim``: an arrow at each end of the window a level runs past, so a
+    saturated colour reads as "at least this", not as the end value. A
+    no-energy cell (``±inf``) is past every window; a NaN is not drawn."""
     lo, hi = clim
-    finite = np.asarray(np.ma.filled(levels, np.nan), dtype=float)
-    finite = finite[np.isfinite(finite)]
-    if finite.size == 0 or lo is None or hi is None:
+    drawn = np.asarray(np.ma.filled(levels, np.nan), dtype=float)
+    drawn = drawn[~np.isnan(drawn)]
+    if drawn.size == 0 or lo is None or hi is None:
         return 'neither'
-    below, above = bool(finite.min() < lo), bool(finite.max() > hi)
+    below, above = bool(drawn.min() < lo), bool(drawn.max() > hi)
     if below and above:
         return 'both'
     return 'min' if below else 'max' if above else 'neither'

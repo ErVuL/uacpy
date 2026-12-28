@@ -1,6 +1,9 @@
 """The exposure a moving source delivers: one shot, a weighting, a track.
 
-A survey vessel tows a sparker across a 50 m shelf, firing once a second.
+A survey vessel tows a sparker in the southern North Sea, firing once a second.
+Depth, sound speed, sediment and absorption are fetched at SITE (offline cache,
+else live). The track sum takes that one environment in every direction: a
+flat, uniform site around a still receiver (example 53 takes a real coast).
 One broadband run gives each shot's sound exposure level (SEL) map,
 unweighted and weighted for two hearing groups (Southall et al. 2019); the
 track sum accumulates the shots a receiver hears at each distance from the
@@ -9,11 +12,13 @@ last panel follows one receiver's record during a passage. The source
 signature is illustrative: a Ricker wavelet at 2.8 kHz with an energy source
 level of 180 dB re 1 µPa²·s·m².
 
-Uses: RunMode.BROADBAND · Field.sound_exposure_level(weighting=) ·
+Uses: data.fetch_environment · RunMode.BROADBAND ·
+Field.sound_exposure_level(weighting=) ·
 Field.track_exposure(along=) · plot_track_exposure ·
 acoustics.track_exposure · acoustics.cumulative_sound_exposure_level(...).plot ·
 acoustics.sound_exposure_level(weighting=) · acoustics.sum_levels_dB ·
-sonar.detection_ranges · acoustic_signal.ricker_wavelet · plot_field
+sonar.detection_ranges · acoustic_signal.ricker_wavelet ·
+acoustic_signal.scale_to_source_level · plot_field
 """
 
 import os
@@ -22,7 +27,8 @@ from pathlib import Path
 import numpy as np
 import matplotlib.pyplot as plt
 import uacpy
-from uacpy.acoustic_signal import ricker_wavelet
+from uacpy import data
+from uacpy.acoustic_signal import ricker_wavelet, scale_to_source_level
 from uacpy.acoustics import (cumulative_sound_exposure_level,
                              sound_exposure_level, sum_levels_dB,
                              track_exposure)
@@ -32,15 +38,17 @@ OUT = Path(os.environ.get('UACPY_EXAMPLE_OUTPUT')
            or Path(__file__).parent / 'output')
 OUT.mkdir(parents=True, exist_ok=True)
 
+SITE, DATE = (54.2, 2.8), '2026-06-18'            # (lat, lon), picks the month
 SOURCE_DEPTH, RECEIVER_DEPTH = 3.0, 25.0         # m
 ESL = 180.0                                      # dB re 1 µPa²·s·m²
 SPEED, INTERVAL, LENGTH = 2.0, 1.0, 4000.0       # m/s, s between shots, m
 CPA, WINDOW = 200.0, 120.0                       # passage: m from the line, s
 
 # Env definition and one broadband run over the (depth, range) grid
-env = uacpy.Environment(name='Shelf', bathymetry=50.0,
-                        ssp=[(0.0, 1510.0), (20.0, 1508.0), (50.0, 1500.0)],
-                        bottom='sand', absorption=uacpy.Thorp())
+env = data.fetch_environment(
+    SITE, date=DATE, name='Southern North Sea', bottom_sources='emodnet',
+    with_absorption=True)
+print(env)
 ranges = np.linspace(10.0, 6000.0, 160)
 receiver = uacpy.Receiver(depths=np.linspace(5.0, 45.0, 9), ranges=ranges)
 model = uacpy.Bellhop(backend='fortran')
@@ -57,7 +65,7 @@ H = model.run(env, uacpy.Source(depths=SOURCE_DEPTH, frequencies=frequencies),
 # One shot, unweighted and weighted for the LF and VHF groups
 fs = 16000.0
 pulse = ricker_wavelet(np.arange(-0.004, 0.004, 1.0 / fs), 2800.0)
-waveform = pulse / np.sqrt(np.sum(pulse ** 2) / fs) * 1e-6 * 10 ** (ESL / 20)
+waveform = scale_to_source_level(pulse, ESL, kind='energy', sample_rate=fs)
 single = {name: H.sound_exposure_level(source_waveform=waveform,
                                        sample_rate=fs, weighting=w)
           for name, w in (('unweighted', None), ('LF', 'LF'), ('VHF', 'VHF'))}

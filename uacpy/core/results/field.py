@@ -11,7 +11,8 @@ from typing import (Optional, Dict, Any, List, Mapping, Tuple, TYPE_CHECKING,
 
 from uacpy.core._validate import (
     UNIFORM_STEP_RTOL, location_follows_transect, require_finite,
-    require_positive_finite_scalar, reject_complex, steps_are_uniform,
+    require_positive_finite_scalar, require_real_array, reject_complex,
+    steps_are_uniform,
 )
 from uacpy.core._weighting_inputs import (
     warn_in_air_group_in_water, warn_table_leaves_energy_out,
@@ -26,6 +27,7 @@ from uacpy.core.exceptions import (
     ConfigurationError, FallbackWarning, NumericsWarning, UnavailableViewError,
 )
 from uacpy.core._plotting import plotter
+from uacpy.core.geo import as_coordinates
 from uacpy.core._grid import (INTERP_METHODS, axis_match_tolerance,
                               coarse_axes, nearest_index_on_axis,
                               collapse_axis, finite_scalar_label,
@@ -51,6 +53,8 @@ from uacpy.core._export import (GLOBAL_ATTRS_KEY, _from_json, _to_json,
 from uacpy.core.results._base import (Result, _integer_index,
                                      _window_pair, coordinate_axis)
 from uacpy.core._repr import build, qty
+from uacpy.core.results._exposure_fans import (
+    FAN_AXES, accumulate_energy, passage_steps)
 from uacpy.core.results.speeds import SoundSpeeds
 
 if TYPE_CHECKING:                      # vector.py imports this module
@@ -1281,8 +1285,9 @@ class Field(Result):
         # A track product's range axis is the closest-approach distance
         # (track_exposure), not the range from one source.
         if self.track_events is not None:
-            bits.append(f"track sum of {self.track_events} events, range = "
-                        f"closest-approach distance")
+            bits.append(f"track sum of {self.track_events} events"
+                        + (", range = closest-approach distance"
+                           if 'range' in self.coords else ""))
         elif 'position' in self.coords and self.kind == 'sound_exposure':
             bits.append("track exposure per event, range = closest-approach "
                         "distance")
@@ -4054,6 +4059,248 @@ class Field(Result):
                 self, band, source_waveform, sample_rate), who)
         return result.replace(weighting=_weighting_label(weighting))
 
+    def accumulate_shots(self, shots, *, lats, lons,
+                         source_depths=None) -> "Field":
+        """Accumulate the SEL of shots along a track on a map, from these fans.
+
+        The energy sum over the shots, each seen through the fans of the two
+        waypoints around it: the track may turn, the shots be unevenly spaced.
+
+        Parameters
+        ----------
+        shots : array_like
+            ``(lat, lon)`` of each shot, decimal degrees, shape ``(n, 2)``.
+        lats, lons : array_like
+            The axes of the map, decimal degrees.
+        source_depths : float or array_like, optional
+            Depth (m) of the source, one or one per shot, within the fans'.
+            Default is None: the fans' own, when they hold one.
+
+        Returns
+        -------
+        Field
+            ``kind='sound_exposure'`` on ``(depth, latitude_deg,
+            longitude_deg)``, ``-inf`` where no shot delivers energy, NaN where
+            no fan reaches or a run gave no level; :attr:`track_events` the
+            shot count.
+
+        Raises
+        ------
+        ConfigurationError
+            ``fans.wrong_axes`` (not the whole map of
+            :func:`uacpy.exposure_fans`), ``fans.wrong_kind`` (fans of a
+            continuous source), ``points.wrong_shape`` (``shots``),
+            ``map.wrong_shape``, ``map.out_of_range`` (``lats``, ``lons``),
+            ``value.missing``, ``source_depths.wrong_count``,
+            ``source_depths.out_of_range`` (``source_depths``),
+            ``value.not_finite``, ``value.not_a_number``; without a code, a
+            shot that is no coordinate.
+
+        Warns
+        -----
+        NumericsWarning
+            No place of the map holds a level.
+
+        See Also
+        --------
+        uacpy.exposure_fans : Runs the fans.
+        accumulate_passage : A continuous source.
+        track_exposure : A straight track in one environment.
+        uacpy.plot.plot_exposure_map : What the map's ``plot`` calls.
+
+        Notes
+        -----
+        A shot farther from a place than the fans reach, or in a direction they
+        leave out (a gap of 180° or more), adds nothing there. A place nearer to
+        a shot than the first range takes the level there. The last level before
+        a coast holds over the range step the coast lies in. A shot off the track
+        takes the fans of the nearest point on it.
+        """
+        who = "Field.accumulate_shots"
+        self._require_fans(who, 'sound_exposure')
+        places = as_coordinates(shots, f'{who}: shots', 'shots')
+        depths = self._depths_within_the_fans(who, source_depths, len(places),
+                                              'shot')
+        return self._summed_on_a_map(who, places, depths,
+                                     np.ones(len(places)), lats, lons,
+                                     track_events=len(places))
+
+    def accumulate_passage(self, track, times, *, lats, lons,
+                           source_depths=None) -> "Field":
+        """Accumulate the exposure of a continuous source's passage on a map, from these fans.
+
+        The received level integrated over the time the source takes along its
+        track: it may turn, change speed or stay.
+
+        Parameters
+        ----------
+        track : array_like
+            ``(lat, lon)`` places the source passes, in order, decimal degrees,
+            shape ``(n, 2)``, at least two. One place twice is a stay.
+        times : array_like
+            Time at each place, s from any origin, increasing.
+        lats, lons : array_like
+            The axes of the map, decimal degrees.
+        source_depths : float or array_like, optional
+            Depth (m) of the source, one or one per place, within the fans'.
+            Default is None: the fans' own, when they hold one.
+
+        Returns
+        -------
+        Field
+            ``kind='sound_exposure'`` on ``(depth, latitude_deg,
+            longitude_deg)``, ``-inf`` and NaN as :meth:`accumulate_shots`
+            leaves them.
+
+        Raises
+        ------
+        ConfigurationError
+            ``fans.wrong_kind`` (fans of a ``source_waveform``),
+            ``points.too_few`` (``track``), ``times.wrong_count``,
+            ``axis.not_increasing`` (``times``), and those of
+            :meth:`accumulate_shots`.
+
+        Warns
+        -----
+        NumericsWarning
+            No place of the map holds a level.
+
+        See Also
+        --------
+        uacpy.exposure_fans : Runs the fans, with ``source_psd_dB=``.
+        accumulate_shots : The pulses of a source.
+        uacpy.plot.plot_exposure_map : What the map's ``plot`` calls.
+
+        Notes
+        -----
+        Speed and depth change evenly between two places; a place off the track
+        of the fans takes those of the nearest point on it. The integral takes
+        steps no longer than the first range of the fans, nearer than which the
+        level holds.
+        """
+        who = "Field.accumulate_passage"
+        self._require_fans(who, 'level')
+        places = as_coordinates(track, f'{who}: track', 'track')
+        if len(places) < 2:
+            raise ConfigurationError(
+                f"{who}: track holds one place; it needs at least two.",
+                remediation="Give the place of a source that stays twice, at "
+                            "the start and at the end of its stay.",
+                code='points.too_few', parameter='track')
+        clock = require_real_array(times, f'{who}: times', parameter='times')
+        require_finite(clock, f'{who}: times', parameter='times')
+        if clock.shape != (len(places),):
+            raise ConfigurationError(
+                f"{who}: times is one time per place of the track; got shape "
+                f"{clock.shape} for {len(places)} places.",
+                code='times.wrong_count', parameter='times')
+        if np.any(np.diff(clock) <= 0.0):
+            raise ConfigurationError(
+                f"{who}: times must increase along the track.",
+                code='axis.not_increasing', parameter='times')
+        depths = self._depths_within_the_fans(who, source_depths, len(places),
+                                              'place')
+        steps, at_depths, seconds = passage_steps(
+            places, clock, depths, self.ranges[0], self.coords['source_depth'])
+        return self._summed_on_a_map(
+            who, steps, at_depths, seconds, lats, lons, kind='sound_exposure',
+            **_received_level_quantity('sound_exposure',
+                                       REFERENCE_PRESSURE_WATER))
+
+    def _require_fans(self, who: str, kind: str) -> None:
+        """Refuse a field that is no whole map of :func:`uacpy.exposure_fans`,
+        or whose fans hold the other ``kind``: one shot's exposure
+        (``'sound_exposure'``) or a continuous source's level (``'level'``)."""
+        if (self.kind not in ('sound_exposure', 'level')
+                or tuple(self.axes) != FAN_AXES
+                or not {'latitude_deg', 'longitude_deg'}
+                <= set(self.aux_coords)):
+            raise ConfigurationError(
+                f"{who}: needs the whole map uacpy.exposure_fans returns, on "
+                f"{FAN_AXES}; got kind={self.kind!r} on axes {self.axes}.",
+                remediation="Accumulate first, then select a depth of the map.",
+                code='fans.wrong_axes')
+        if self.kind != kind:
+            holds, method = (
+                ('the level of a continuous source', 'accumulate_passage')
+                if self.kind == 'level' else
+                ("one shot's exposure", 'accumulate_shots'))
+            raise ConfigurationError(
+                f"{who}: these fans hold {holds}.",
+                remediation=f"Call Field.{method}.", code='fans.wrong_kind')
+
+    def _depths_within_the_fans(self, who: str, source_depths, count: int,
+                                each: str) -> np.ndarray:
+        """``source_depths`` as ``count`` depths (m), one per ``each``, inside
+        the source depths the fans hold; their own depth for ``None``."""
+        held = self.coords['source_depth']
+        if source_depths is None and held.size > 1:
+            raise ConfigurationError(
+                f"{who}: the fans hold {held.size} source depths; pass "
+                f"source_depths=, one or one per {each}.",
+                code='value.missing', parameter='source_depths')
+        depths = np.atleast_1d(require_real_array(
+            held if source_depths is None else source_depths,
+            f'{who}: source_depths', parameter='source_depths'))
+        if depths.shape not in ((1,), (count,)):
+            raise ConfigurationError(
+                f"{who}: source_depths is one depth or one per {each}; got "
+                f"{depths.size} for {count} {each}s.",
+                code='source_depths.wrong_count', parameter='source_depths')
+        outside = depths[~((depths >= held[0]) & (depths <= held[-1]))]
+        if outside.size:
+            raise ConfigurationError(
+                f"{who}: a source depth of {outside[0]:g} m is outside the "
+                f"{held[0]:g} to {held[-1]:g} m the fans hold.",
+                remediation="Give exposure_fans a Source over every depth "
+                            "of the track.",
+                code='source_depths.out_of_range', parameter='source_depths')
+        return np.broadcast_to(depths, count)
+
+    def _summed_on_a_map(self, who: str, places, depths, weights, lats, lons,
+                         **changes) -> "Field":
+        """The energy of the fans, ``weights`` times each of the ``places``
+        ``(n, 2)`` at ``depths``, on the map ``lats`` by ``lons``, with the
+        :meth:`replace` ``changes`` of the result."""
+        axes = {}
+        for name, values, limit in (('lats', lats, 90.0),
+                                    ('lons', lons, 360.0)):
+            axis = np.atleast_1d(require_real_array(
+                values, f'{who}: {name}', parameter=name))
+            require_finite(axis, f'{who}: {name}', parameter=name)
+            if axis.ndim != 1 or not axis.size:
+                raise ConfigurationError(
+                    f"{who}: {name} is one axis of the map, 1-D; got shape "
+                    f"{axis.shape}.", code='map.wrong_shape', parameter=name)
+            if np.abs(axis).max() > limit:
+                raise ConfigurationError(
+                    f"{who}: {name} lies within ±{limit:g} degrees; got "
+                    f"{axis[np.argmax(np.abs(axis))]:g}.",
+                    code='map.out_of_range', parameter=name)
+            axes[name] = axis
+        total = accumulate_energy(
+            10.0 ** (self.data / 10.0),
+            waypoints=np.column_stack([self.aux_coords['latitude_deg'][1],
+                                       self.aux_coords['longitude_deg'][1]]),
+            source_depths=self.coords['source_depth'],
+            bearings=self.coords['bearing_deg'], ranges=self.ranges,
+            shots=places, shot_depths=depths, weights=weights,
+            lats=axes['lats'], lons=axes['lons'])
+        if np.all(np.isnan(total)):
+            missing = (' or needs a level where the fans hold NaN'
+                       if np.isnan(self.data).any() else '')
+            warnings.warn(
+                f"{who}: no place of the map holds a level: every one is out "
+                f"of the {self.ranges[-1]:g} m and the bearings the fans "
+                f"reach (are lats and lons swapped?){missing}.",
+                NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
+        with np.errstate(divide='ignore'):
+            levels = 10.0 * np.log10(total)
+        return self.replace(
+            data=levels, coords={'depth': self.depths,
+                                 'latitude_deg': axes['lats'],
+                                 'longitude_deg': axes['lons']}, **changes)
+
     def track_exposure(self, positions, *, closest_approach,
                        along=None, event_duration=None,
                        per_event: bool = False) -> "Field":
@@ -4565,6 +4812,8 @@ class Field(Result):
           values; a ``(source_depth, range)`` cut is one picture;
         - the plan view of a track (``plot_track_exposure``) for a field
           along a track;
+        - the map (``plot_exposure_map``) for a sound exposure over latitude
+          and longitude;
         - the sonar map of a ``(depth, range)`` field of kind
           ``'signal_excess'`` (``plot_signal_excess``, with its SE = 0 dB
           detection boundary) or ``'probability_of_detection'``
@@ -4587,6 +4836,10 @@ class Field(Result):
             return '_plot_source_depth_panels'
         if 'along' in coords and 'position' not in coords:
             return 'plot_track_exposure'
+        if (self.kind == 'sound_exposure'
+                and [name for name in coords if name != 'depth']
+                == ['latitude_deg', 'longitude_deg']):
+            return 'plot_exposure_map'
         if list(coords) == ['depth', 'range']:
             if self.kind == 'signal_excess':
                 return 'plot_signal_excess'
@@ -4613,12 +4866,16 @@ class Field(Result):
     @property
     def _draws_env(self) -> bool:
         """Whether this field's view draws an environment: every view but
-        the plan view of a track, which is seen from above."""
-        return self._plotter_name() != 'plot_track_exposure'
+        the two seen from above, of a track and of a map."""
+        return self._plotter_name() not in ('plot_track_exposure',
+                                            'plot_exposure_map')
 
     def _env_refusal(self, who: str) -> str:
-        """The refusal of ``env=`` on the plan view of a track: there is no
-        depth section for an environment to be drawn on."""
+        """The refusal of ``env=`` on a view from above: there is no depth
+        section for an environment to be drawn on."""
+        if self._plotter_name() == 'plot_exposure_map':
+            return (f"{who}: env= has no effect on an exposure map. Drop "
+                    "env=; bathymetry= draws the seafloor.")
         return (f"{who}: env= has no effect on a track plan view. "
                 "Drop env=.")
 

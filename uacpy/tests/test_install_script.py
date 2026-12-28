@@ -262,11 +262,13 @@ def _build_record_harness(tmp_path, bin_root, extra=""):
         'OVERALL=ok\n'
         'STATUS_OALIB=ok; STATUS_BELLHOPCUDA=ok; STATUS_MPIRAMS=ok\n'
         'STATUS_RAMSURF=ok; STATUS_RAMGEO=ok; STATUS_OASES=skipped\n'
+        'STATUS_MULTIMODAL_PE=ok\n'
         'STATUS_DATA=skipped\n'
         + "".join(f'BIN_DIR_{name}="{bin_root}/{sub}"\n' for name, sub in (
             ("OALIB", "oalib"), ("BELLHOP", "bellhopcuda"),
             ("OASES", "oases"), ("MPIRAMS", "mpirams"),
-            ("RAMSURF", "ramsurf"), ("RAMGEO", "ramgeo")))
+            ("RAMSURF", "ramsurf"), ("RAMGEO", "ramgeo"),
+            ("MULTIMODAL_PE", "multimodal_pe")))
         + _list("OALIB_REQUIRED_BASENAMES") + _list("POSSIBLE_OASES_BINS")
         + extra
     )
@@ -688,12 +690,12 @@ def test_the_documented_invocations_parse():
 
 
 def _overall(*statuses):
-    """The verdict install.sh reaches for seven component statuses."""
+    """The verdict install.sh reaches for eight component statuses."""
     assignments = "\n".join(
         f'{name}="{value}"' for name, value in zip(
             ("STATUS_OALIB", "STATUS_BELLHOPCUDA", "STATUS_OASES",
              "STATUS_MPIRAMS", "STATUS_RAMSURF", "STATUS_RAMGEO",
-             "STATUS_DATA"), statuses))
+             "STATUS_DATA", "STATUS_MULTIMODAL_PE"), statuses))
     script = (
         "RED=''; YELLOW=''; GREEN=''; NC=''\n" + assignments + "\n"
         + _extract(r'^OVERALL="ok"\n.*?^fi$') + "\n"
@@ -1428,7 +1430,7 @@ class _Install:
         self.bin = tmp_path / "bin"
         bhc_dir, oalib_dir = tmp_path / "bellhopcuda", tmp_path / "at"
         for sub in ("oalib", "bellhopcuda", "oases", "mpirams", "ramsurf",
-                    "ramgeo"):
+                    "ramgeo", "multimodal_pe"):
             (self.bin / sub).mkdir(parents=True)
         (bhc_dir / "bin").mkdir(parents=True)
         for name in bhc_tree:
@@ -1444,7 +1446,8 @@ class _Install:
                 "BELLHOPCUDA": ("skipped" if bellhop == "fortran" else
                                 "ok" if bellhop_built else "failed"),
                 "OASES": "skipped", "MPIRAMS": "skipped",
-                "RAMSURF": "skipped", "RAMGEO": "skipped"}
+                "RAMSURF": "skipped", "RAMGEO": "skipped",
+                "MULTIMODAL_PE": "skipped"}
         if not models:
             rows = dict.fromkeys(rows, "skipped")
         rows.update(status or {})
@@ -1455,7 +1458,8 @@ class _Install:
             f'BIN_DIR_{name}="{self.bin / sub}"\n' for name, sub in (
                 ("OALIB", "oalib"), ("BELLHOP", "bellhopcuda"),
                 ("OASES", "oases"), ("MPIRAMS", "mpirams"),
-                ("RAMSURF", "ramsurf"), ("RAMGEO", "ramgeo")))
+                ("RAMSURF", "ramsurf"), ("RAMGEO", "ramgeo"),
+                ("MULTIMODAL_PE", "multimodal_pe")))
         setup += (
             f'BUILD_MODELS={1 if models else 0}\n'
             f'BELLHOP_VERSION="{bellhop}"\n'
@@ -1733,10 +1737,11 @@ def test_a_data_only_run_names_the_binaries_it_leaves_in_place(tmp_path):
     run = _Install(tmp_path, models=False, earlier={
         "oalib": _OALIB_PROGRAMS, "oases": _OASES_PROGRAMS,
         "mpirams": ["s_mpiram"], "ramsurf": ["rams0.5", "ramsurf1.5"],
-        "ramgeo": ["ramgeo"]})
+        "ramgeo": ["ramgeo"], "multimodal_pe": ["multimodal_pe"]})
     for name, binary in (("OALIB", "kraken.exe"), ("OASES", "oassp2"),
                          ("MPIRAMS", "s_mpiram"), ("RAMSURF", "ramsurf1.5"),
-                         ("RAMGEO", "ramgeo")):
+                         ("RAMGEO", "ramgeo"),
+                         ("MULTIMODAL_PE", "multimodal_pe")):
         status, note = run.row(name)
         assert status == "skipped"
         assert note.startswith("skipped (--no-models); kept from an earlier "
@@ -1778,11 +1783,11 @@ def test_a_row_that_is_not_ok_says_what_its_bin_directory_holds(tmp_path):
     assert "missing: ramgeo" in run.row("RAMGEO")[1]
 
 
-#: The RAM family: its component name in install.sh, the directory under
+#: The PE solvers: the component name in install.sh, the directory under
 #: ``uacpy/bin`` it installs into, and its executables.
 _RAM_COMPONENTS = pytest.mark.parametrize("component, programs", [
     ("MPIRAMS", ("s_mpiram",)), ("RAMSURF", ("rams0.5", "ramsurf1.5")),
-    ("RAMGEO", ("ramgeo",))])
+    ("RAMGEO", ("ramgeo",)), ("MULTIMODAL_PE", ("multimodal_pe",))])
 
 
 def _ram_step(tmp_path, component, make_status, built=(), stale=(),
@@ -1914,6 +1919,8 @@ _MAKE_BUILDS = {
     "MPIRAMS": r'^    cd "\$MPIRAMS_DIR"\n.*?^    MPIRAMS_STATUS=[^\n]*\n',
     "RAMSURF": r'^    cd "\$RAMSURF_DIR"\n.*?^    RAMSURF_STATUS=[^\n]*\n',
     "RAMGEO": r'^    cd "\$RAMGEO_DIR"\n.*?^    RAMGEO_STATUS=[^\n]*\n',
+    "MULTIMODAL_PE": (r'^    cd "\$MULTIMODAL_PE_DIR"\n'
+                      r'.*?^    MULTIMODAL_PE_STATUS=[^\n]*\n'),
 }
 _EVERY_MAKE_BUILD = pytest.mark.parametrize("component", sorted(_MAKE_BUILDS))
 
@@ -1964,6 +1971,7 @@ class _Build:
             + f'BIN_DIR_{self.component}="{self.bin_dir}"\n'
             + f'BUILD_LOG_DIR="{self.logs}"\nFORCE={force}\n'
             + f'FORTRAN_ARCH_FLAGS="{arch}"\nFC_ID="{compiler}"\n'
+            + 'LAPACK_LIBS="-lopenblas"\n'
             + _extract(_MAKE_BUILDS[self.component]) + "\n"
         )
         result = _run_bash(script)
@@ -2180,7 +2188,7 @@ def test_the_build_record_says_when_a_component_is_not_installed(tmp_path):
     flags = _recorded_flags(tmp_path, bin_root,
                             MPIRAMS_FFLAGS="-O2 this run's, build failed")
     for label in ("OALIB FFLAGS   ", "mpiramS FFLAGS ", "ramsurf FFLAGS ",
-                  "ramgeo FFLAGS  "):
+                  "ramgeo FFLAGS  ", "multimodal_pe FFLAGS "):
         assert f"{label}: <not installed>\n" in flags, flags
 
 
@@ -2825,10 +2833,10 @@ def _flag_sets(names):
                            _INSTALL_SH.read_text(), re.M))
 
 
-#: The flag variables of the RAM builds: mpiramS compiles with one and links
-#: with the other; the Collins codes compile and link in one command.
+#: The flag variables of the PE builds: mpiramS compiles with one and links
+#: with the other; the others compile and link in one command.
 _RAM_FLAG_SETS = ("MPIRAMS_FFLAGS", "MPIRAMS_LDFLAGS", "RAMSURF_FFLAGS",
-                  "RAMGEO_FFLAGS")
+                  "RAMGEO_FFLAGS", "MULTIMODAL_PE_FFLAGS")
 
 
 def test_fast_math_is_never_passed_without_keeping_nan_and_inf():
@@ -2864,7 +2872,7 @@ def test_every_ram_flag_set_turns_floating_point_contraction_off():
     The flag comes after the architecture flags, so it holds whatever
     ``UACPY_FORTRAN_ARCH_FLAGS`` carries, and every set is one ``make``
     receives — the vendored Makefiles' own defaults do not have it."""
-    sets = _flag_sets(r"(?:MPIRAMS|RAMSURF|RAMGEO)_\w*FLAGS")
+    sets = _flag_sets(r"(?:MPIRAMS|RAMSURF|RAMGEO|MULTIMODAL_PE)_\w*FLAGS")
     assert sorted(sets) == sorted(_RAM_FLAG_SETS), sorted(sets)
     body = _INSTALL_SH.read_text()
     for name, value in sets.items():

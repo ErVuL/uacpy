@@ -1,8 +1,8 @@
 # uacpy
 
 uacpy runs the classical underwater-acoustic propagation models (Bellhop,
-Kraken, Scooter, SPARC, RAM, OASES and Bounce) through one Python API, and adds
-toolkits for signal processing, sonar, communications, ambient noise and ocean
+Kraken, Scooter, SPARC, RAM, OASES and Bounce) and a multimodal parabolic
+equation of its own through one Python API, and adds toolkits for signal processing, sonar, communications, ambient noise and ocean
 data. You describe the ocean once, as an `Environment`, a `Source` and a
 `Receiver`; every engine takes the same three and returns the same result
 types, so changing the model is a one-word change.

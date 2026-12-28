@@ -20,7 +20,10 @@ import numpy as np
 import pytest
 import warnings
 
-from uacpy.core.exceptions import ConfigurationError
+import uacpy
+from uacpy.core.exceptions import (
+    ConfigurationError, DataFetchError, NumericsWarning,
+)
 from uacpy.core.results import Field
 from uacpy.core.results.quantities import is_loss
 from uacpy.acoustic_signal import tone_burst
@@ -1180,6 +1183,549 @@ class TestATrackMapSumsTheSingleEventMap:
                            match='or a received-level map'):
             free_field().track_exposure([0.0], closest_approach=[100.0],
                                         event_duration=1.0)
+
+
+_SITE = (56.9, -6.3)
+
+
+def _spherical_fans(waypoints, source_depths=(5.0,), gains=(0.0,),
+                    bearings=np.arange(0.0, 360.0, 30.0), silent=(),
+                    kind='sound_exposure'):
+    """Fans of ``200 - 20 log10(r)``, ``gains`` dB louder per source depth
+    and without energy on the bearings ``silent``."""
+    ranges = np.geomspace(10.0, 8000.0, 400)
+    data = np.empty((len(waypoints), len(source_depths), len(bearings), 1,
+                     ranges.size))
+    data[:] = 200.0 - 20.0 * np.log10(ranges)
+    data += np.asarray(gains)[:, None, None, None]
+    data[:, :, np.isin(bearings, silent)] = -np.inf
+    lats, lons = np.transpose(waypoints)
+    return Field(
+        data=data, kind=kind, unit='dB', frequencies=[1000.0],
+        coords={'waypoint': np.arange(len(waypoints)),
+                'source_depth': source_depths, 'bearing_deg': bearings,
+                'depth': [30.0], 'range': ranges},
+        aux_coords={'latitude_deg': ('waypoint', lats),
+                    'longitude_deg': ('waypoint', lons)})
+
+
+def _at(bearing, distance, start=_SITE):
+    return uacpy.data.destination(start, bearing_deg=bearing,
+                                  distance=distance)
+
+
+class TestShotsAccumulateOverTheFansOfATrack:
+    """``Field.accumulate_shots``: the energy sum of shots anywhere along a
+    track, on a latitude-longitude map."""
+
+    def test_a_straight_line_gives_the_track_sum(self):
+        positions = np.arange(-1000.0, 1001.0, 50.0)
+        shots = [_at(90.0, x) if x >= 0 else _at(270.0, -x)
+                 for x in positions]
+        fans = _spherical_fans([shots[0], shots[-1]])
+        lat, lon = _at(0.0, 500.0)
+        plan = fans.accumulate_shots(shots, lats=[lat], lons=[lon])
+        line = fans.at(waypoint=0, bearing_deg=0.0).at(source_depth=5.0)
+        expected = line.track_exposure(positions, closest_approach=[500.0])
+        assert plan.axes == ['depth', 'latitude_deg', 'longitude_deg']
+        assert plan.track_events == positions.size
+        np.testing.assert_allclose(plan.data.ravel(), expected.data.ravel(),
+                                   atol=0.01)
+
+    def test_a_track_that_turns_sums_each_shot_at_its_own_distance(self):
+        corner = _at(90.0, 1000.0)
+        shots = [_SITE, corner, _at(0.0, 1000.0, corner)]
+        fans = _spherical_fans(shots)
+        place = _at(45.0, 700.0)
+        plan = fans.accumulate_shots(shots, lats=[place[0]], lons=[place[1]])
+        distances = [uacpy.data.transect_length(s, place) for s in shots]
+        assert float(plan.data.squeeze()) == pytest.approx(
+            10 * np.log10(sum(1e20 / d ** 2 for d in distances)), abs=0.01)
+
+    def test_a_shot_between_two_waypoints_takes_both_fans(self):
+        ends = [_SITE, _at(90.0, 1000.0)]
+        fans = _spherical_fans(ends)
+        louder = np.array(fans.data)
+        louder[1] += 10.0 * np.log10(3.0)
+        fans = fans.replace(data=louder, aux_coords=fans.aux_coords)
+        shot = _at(90.0, 500.0)
+        lat, lon = _at(0.0, 400.0, shot)
+        plan = fans.accumulate_shots([shot], lats=[lat], lons=[lon])
+        assert float(plan.data.squeeze()) == pytest.approx(
+            200.0 - 20 * np.log10(400.0) + 10 * np.log10(2.0), abs=0.02)
+
+    def test_a_shot_depth_between_two_follows_the_power_law(self):
+        # An energy that grows as the source depth squared, as near the
+        # surface: +20 log10 of the depth.
+        fans = _spherical_fans([_SITE], source_depths=[2.0, 8.0],
+                               gains=20 * np.log10([2.0, 8.0]))
+        lat, lon = _at(0.0, 400.0)
+        plan = fans.accumulate_shots([_SITE], source_depths=[3.0],
+                                     lats=[lat], lons=[lon])
+        assert float(plan.data.squeeze()) == pytest.approx(
+            200.0 - 20 * np.log10(400.0) + 20 * np.log10(3.0), abs=0.01)
+
+    def test_no_energy_past_a_coast_and_no_data_beyond_the_fans(self):
+        fans = _spherical_fans([_SITE], silent=[60.0, 90.0, 120.0])
+        (lat, east), (_, west) = _at(90.0, 1000.0), _at(270.0, 1000.0)
+        plan = fans.accumulate_shots([_SITE], lats=[lat, lat + 1.0],
+                                     lons=[west, east])
+        (level, past_the_coast), beyond = plan.data[0]
+        assert np.isfinite(level) and past_the_coast == -np.inf
+        assert np.all(np.isnan(beyond))
+
+    def test_a_waypoint_given_twice_is_a_source_that_stays(self):
+        place = _at(0.0, 1000.0)
+        for track in ([_SITE, _SITE], [_SITE, _SITE, _at(90.0, 500.0)]):
+            plan = _spherical_fans(track).accumulate_shots(
+                [_SITE], lats=[place[0]], lons=[place[1]])
+            assert float(plan.data.squeeze()) == pytest.approx(140.0,
+                                                               abs=0.01)
+
+    def test_the_last_level_holds_up_to_the_range_past_a_coast(self):
+        fans = _spherical_fans([_SITE])
+        ranges = fans.ranges
+        data = np.array(fans.data)
+        data[..., ranges > 1000.0] = -np.inf
+        fans = fans.replace(data=data, aux_coords=fans.aux_coords)
+        last, silent, beyond = ranges[np.searchsorted(ranges, 1000.0) + [
+            -1, 0, 1]]
+        levels = [float(fans.accumulate_shots(
+            [_SITE], lats=[p[0]], lons=[p[1]]).data.squeeze())
+            for p in (_at(0.0, 0.1 * last + 0.9 * silent),
+                      _at(0.0, 0.5 * (silent + beyond)))]
+        assert levels[0] == pytest.approx(200.0 - 20.0 * np.log10(last),
+                                          abs=1e-3)
+        assert levels[1] == -np.inf
+
+    def test_the_first_level_holds_back_over_a_silent_step(self):
+        fans = _spherical_fans([_SITE])
+        ranges = fans.ranges
+        data = np.array(fans.data)
+        data[..., ranges < 1000.0] = -np.inf
+        fans = fans.replace(data=data, aux_coords=fans.aux_coords)
+        silent, first = ranges[np.searchsorted(ranges, 1000.0) + [-1, 0]]
+        place = _at(0.0, 0.5 * (silent + first))
+        level = float(fans.accumulate_shots(
+            [_SITE], lats=[place[0]], lons=[place[1]]).data.squeeze())
+        assert level == pytest.approx(200.0 - 20.0 * np.log10(first),
+                                      abs=1e-3)
+
+    @pytest.mark.parametrize('missing', ['waypoint', 'bearing', 'range'])
+    def test_a_missing_level_leaves_out_only_the_places_that_need_it(
+            self, missing):
+        """A NaN that counts for nothing in a place leaves its level."""
+        fans = _spherical_fans([_SITE, _at(90.0, 3000.0)])
+        data = np.array(fans.data)
+        if missing == 'waypoint':
+            data[1] = np.nan
+        elif missing == 'bearing':
+            data[:, :, 1] = np.nan
+        else:
+            data[..., 0] = np.nan
+        fans = fans.replace(data=data, aux_coords=fans.aux_coords)
+        # North, on a bearing; past the last range the last one holds alone.
+        distance = 500.0 if missing != 'range' else fans.ranges[1] + 0.1
+        place = _at(0.0, distance)
+        level = float(fans.accumulate_shots(
+            [_SITE], lats=[place[0]], lons=[place[1]]).data.squeeze())
+        assert level == pytest.approx(200.0 - 20.0 * np.log10(distance),
+                                      abs=0.01)
+
+    def test_a_map_without_a_level_names_the_missing_ones(self):
+        fans = _spherical_fans([_SITE])
+        fans = fans.replace(data=np.full(fans.data.shape, np.nan),
+                            aux_coords=fans.aux_coords)
+        with pytest.warns(NumericsWarning, match='the fans hold NaN'):
+            fans.accumulate_shots([_SITE], lats=[_SITE[0]], lons=[_SITE[1]])
+
+    def test_a_direction_the_fans_leave_out_holds_no_data(self):
+        fans = _spherical_fans([_SITE], bearings=np.array([0.0, 45.0, 90.0]))
+        levels = [float(fans.accumulate_shots(
+            [_SITE], lats=[p[0]], lons=[p[1]]).data.squeeze())
+            for p in (_at(60.0, 1000.0), _at(225.0, 1000.0))]
+        assert levels[0] == pytest.approx(140.0, abs=0.01)
+        assert np.isnan(levels[1])
+
+    def test_shots_accumulate_across_the_antimeridian(self):
+        start = (10.0, 179.995)
+        shots = [start, _at(90.0, 1000.0, start)]
+        place = _at(45.0, 700.0, start)
+        plan = _spherical_fans(shots).accumulate_shots(
+            shots, lats=[place[0]], lons=[place[1]])
+        distances = [uacpy.data.transect_length(s, place) for s in shots]
+        assert float(plan.data.squeeze()) == pytest.approx(
+            10 * np.log10(sum(1e20 / d ** 2 for d in distances)), abs=0.01)
+
+    def test_a_map_out_of_reach_of_every_shot_is_warned_of(self):
+        with pytest.warns(NumericsWarning, match='reach'):
+            _spherical_fans([_SITE]).accumulate_shots(
+                [_SITE], lats=[_SITE[1]], lons=[_SITE[0]])
+
+    @pytest.mark.parametrize('call, code', [
+        ({'source_depths': [9.0]}, 'source_depths.out_of_range'),
+        ({'source_depths': [2.0, 3.0]}, 'source_depths.wrong_count'),
+        ({'source_depths': None}, 'value.missing'),
+        ({'lats': [123.1]}, 'map.out_of_range'),
+        ({'lats': np.zeros((2, 2))}, 'map.wrong_shape'),
+        ({'shots': [56.9, -6.3]}, 'points.wrong_shape')])
+    def test_shots_or_a_map_the_fans_cannot_take_are_refused(self, call,
+                                                             code):
+        fans = _spherical_fans([_SITE], source_depths=[2.0, 8.0],
+                               gains=[0.0, 0.0])
+        call = {'shots': [_SITE], 'lats': [56.9], 'lons': [-6.31],
+                'source_depths': 4.0, **call}
+        with pytest.raises(ConfigurationError) as excinfo:
+            fans.accumulate_shots(call.pop('shots'), **call)
+        assert excinfo.value.code == code
+
+    def test_a_map_that_is_no_whole_set_of_fans_is_refused(self):
+        for field in (free_field(), _spherical_fans([_SITE]).at(depth=30.0)):
+            with pytest.raises(ConfigurationError) as excinfo:
+                field.accumulate_shots([_SITE], lats=[56.9], lons=[-6.31])
+            assert excinfo.value.code == 'fans.wrong_axes'
+
+
+class TestAContinuousSourceAccumulatesOverItsPassage:
+    """``Field.accumulate_passage``: the time integral of the level along a
+    track given by its places and times."""
+
+    def passage(self, track, times, place, waypoints=None, **kwargs):
+        fans = _spherical_fans(track if waypoints is None else waypoints,
+                               kind='level')
+        plan = fans.accumulate_passage(track, times, lats=[place[0]],
+                                       lons=[place[1]], **kwargs)
+        assert plan.kind == 'sound_exposure'
+        assert plan.reference_unit == 'Pa²·s'
+        return float(plan.data.squeeze())
+
+    def test_a_source_that_stays_adds_ten_log_of_the_time(self):
+        assert self.passage([_SITE, _SITE], [0.0, 600.0], _at(40.0, 1000.0)
+                            ) == pytest.approx(140.0 + 10 * np.log10(600.0),
+                                               abs=0.01)
+
+    @pytest.mark.parametrize('abeam', [30.0, 500.0])
+    def test_a_straight_passage_is_the_closed_form(self, abeam):
+        # The integral of dt / (abeam² + (v·t)²) from -1 to 1 km at 5 m/s.
+        track = [_at(270.0, 1000.0), _at(90.0, 1000.0)]
+        exact = 200.0 + 10 * np.log10(
+            2 * np.arctan(1000.0 / abeam) / (abeam * 5.0))
+        assert self.passage(track, [0.0, 400.0], _at(0.0, abeam)
+                            ) == pytest.approx(exact, abs=0.02)
+
+    def test_the_legs_add_whatever_their_speeds_and_the_clock(self):
+        track = [_SITE, _at(90.0, 800.0), _at(90.0, 800.0),
+                 _at(60.0, 1500.0)]
+        times = 1.7e9 + np.array([0.0, 100.0, 700.0, 1000.0])
+        place = _at(0.0, 400.0)
+        legs = [self.passage(track[k:k + 2], times[k:k + 2], place, track)
+                for k in range(3)]
+        assert self.passage(track, times, place) == pytest.approx(
+            10 * np.log10(sum(10 ** (leg / 10) for leg in legs)), abs=0.01)
+
+    def test_the_depth_runs_from_one_place_of_the_track_to_the_next(self):
+        fans = _spherical_fans([_SITE], source_depths=[2.0, 8.0],
+                               gains=[0.0, 6.0], kind='level')
+        lat, lon = _at(0.0, 500.0)
+
+        def heard(depths, times=(0.0, 60.0)):
+            return float(fans.accumulate_passage(
+                [_SITE, _at(90.0, 200.0)], times, source_depths=depths,
+                lats=[lat], lons=[lon]).data.squeeze())
+        assert heard([8.0, 8.0]) == pytest.approx(heard(2.0) + 6.0)
+        assert heard(2.0) + 1.0 < heard([2.0, 8.0]) < heard(8.0) - 1.0
+
+    def test_saved_fans_give_the_same_passage(self, tmp_path):
+        fans = _spherical_fans([_SITE], kind='level')
+        fans.to_netcdf(tmp_path / 'fans.nc')
+        back = uacpy.load(tmp_path / 'fans.nc')
+        call = dict(track=[_SITE, _at(90.0, 500.0)], times=[0.0, 100.0],
+                    lats=[56.905], lons=[-6.3])
+        np.testing.assert_allclose(back.accumulate_passage(**call).data,
+                                   fans.accumulate_passage(**call).data)
+
+    def test_a_source_that_sinks_in_place_is_heard_at_every_depth(self):
+        # Energy as the square of the depth, the mean of z² from 2 to 8 m.
+        fans = _spherical_fans([_SITE], source_depths=[2.0, 8.0],
+                               gains=[0.0, 20 * np.log10(4.0)], kind='level')
+        lat, lon = _at(0.0, 1000.0)
+        plan = fans.accumulate_passage(
+            [_SITE, _SITE], [0.0, 60.0], source_depths=[2.0, 8.0],
+            lats=[lat], lons=[lon])
+        assert float(plan.data.squeeze()) == pytest.approx(
+            140.0 + 10 * np.log10(60.0 * 28.0 / 4.0), abs=0.02)
+
+    @pytest.mark.parametrize('call, code', [
+        ({'times': [0.0]}, 'times.wrong_count'),
+        ({'times': [0.0, 0.0]}, 'axis.not_increasing'),
+        ({'times': [0.0, np.nan]}, 'value.not_finite'),
+        ({'track': [_SITE], 'times': [0.0]}, 'points.too_few'),
+        ({'source_depths': [5.0, 5.0, 5.0]}, 'source_depths.wrong_count')])
+    def test_a_track_without_its_times_is_refused(self, call, code):
+        call = {'track': [_SITE, _at(90.0, 100.0)], 'times': [0.0, 10.0],
+                'lats': [56.9], 'lons': [-6.31], **call}
+        with pytest.raises(ConfigurationError) as excinfo:
+            _spherical_fans([_SITE], kind='level').accumulate_passage(
+                call.pop('track'), call.pop('times'), **call)
+        assert excinfo.value.code == code
+
+    def test_pulses_and_a_continuous_source_are_not_mixed_up(self):
+        place = dict(lats=[56.9], lons=[-6.31])
+        with pytest.raises(ConfigurationError,
+                           match='accumulate_passage') as shots:
+            _spherical_fans([_SITE], kind='level').accumulate_shots(
+                [_SITE], **place)
+        with pytest.raises(ConfigurationError,
+                           match='accumulate_shots') as passage:
+            _spherical_fans([_SITE]).accumulate_passage(
+                [_SITE, _SITE], [0.0, 1.0], **place)
+        assert shots.value.code == passage.value.code == 'fans.wrong_kind'
+
+
+class _Mirror:
+    """A model that needs no binary: the closed-form Lloyd mirror."""
+
+    def run(self, env, source, receiver, *, run_mode=None):
+        return uacpy.analytic.lloyd_mirror(source, receiver)
+
+
+class _Warner(_Mirror):
+    """The mirror, saying three warnings that differ in a number."""
+
+    def run(self, env, source, receiver, *, run_mode=None):
+        for n in range(3):
+            warnings.warn(f'clipped {n} rays', NumericsWarning, stacklevel=1)
+        return super().run(env, source, receiver)
+
+
+class _Failing(_Mirror):
+    def run(self, env, source, receiver, *, run_mode=None):
+        raise ConfigurationError('no rays')
+
+
+class TestExposureFansRunTheTransectsOfATrack:
+    RANGES = np.array([200.0, 1000.0, 5000.0, 9000.0, 15000.0])
+
+    def fans(self, environment, points, depths=(50.0,), **kwargs):
+        return uacpy.exposure_fans(
+            _Mirror(), environment, points,
+            uacpy.Source(depths=[4.0, 8.0],
+                         frequencies=np.arange(100.0, 1000.0, 50.0)),
+            uacpy.Receiver(depths=list(depths), ranges=self.RANGES),
+            source_waveform=tone_burst(500.0, 5, sample_rate=RATE),
+            sample_rate=RATE, n_workers=1, **kwargs)
+
+    def test_one_environment_is_the_same_on_every_bearing(self, tmp_path):
+        env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
+        fans = self.fans(env, [_SITE, _at(90.0, 400.0)], weighting='LF',
+                         bearings_deg=[0.0, 120.0, 240.0])
+        assert fans.axes == ['waypoint', 'source_depth', 'bearing_deg',
+                             'depth', 'range']
+        assert fans.kind == 'sound_exposure' and fans.weighting == 'LF'
+        one = _Mirror().run(
+            env, uacpy.Source(depths=8.0,
+                              frequencies=np.arange(100.0, 1000.0, 50.0)),
+            uacpy.Receiver(depths=[50.0], ranges=self.RANGES)
+        ).sound_exposure_level(
+            source_waveform=tone_burst(500.0, 5, sample_rate=RATE),
+            sample_rate=RATE, weighting='LF')
+        for bearing in range(3):
+            np.testing.assert_allclose(fans.data[1, 1, bearing], one.data)
+        path = tmp_path / 'fans.nc'
+        fans.to_netcdf(path)
+        back = uacpy.load(path)
+        shot = dict(source_depths=5.0, lats=[56.91], lons=[-6.3])
+        np.testing.assert_allclose(
+            back.accumulate_shots([_SITE], **shot).data,
+            fans.accumulate_shots([_SITE], **shot).data)
+
+    @pytest.mark.parametrize('weighting', [None, 'LF'])
+    def test_a_spectrum_gives_the_level_received_over_the_band(self,
+                                                               weighting):
+        # Uneven steps: each frequency stands for its own share of the band.
+        frequencies = np.array([100.0, 150.0, 250.0, 450.0, 850.0])
+        widths = np.array([50.0, 75.0, 150.0, 300.0, 400.0])
+        source = uacpy.Source(depths=[4.0, 8.0], frequencies=frequencies)
+        receiver = uacpy.Receiver(depths=[50.0], ranges=self.RANGES)
+        env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
+
+        def psd(f):
+            return 150.0 - 20.0 * np.log10(f / 100.0)
+
+        def fans(spectrum):
+            return uacpy.exposure_fans(
+                _Mirror(), env, [_SITE], source, receiver, n_workers=1,
+                source_psd_dB=spectrum, weighting=weighting,
+                bearings_deg=[0.0, 180.0])
+        level = fans(psd)
+        assert (level.kind, level.weighting) == ('level', weighting)
+        gain = (0.0 if weighting is None else
+                uacpy.acoustics.frequency_weighting(frequencies, weighting))
+        H = _Mirror().run(env, uacpy.Source(depths=8.0,
+                                            frequencies=frequencies),
+                          receiver)
+        power = np.moveaxis(np.abs(H.data) ** 2,
+                            H.axes.index('frequency'), -1)
+        np.testing.assert_allclose(
+            level.data[0, 1, 1].squeeze(),
+            10 * np.log10((power * widths * 10 ** ((psd(frequencies) + gain)
+                                                   / 10)).sum(-1)).squeeze())
+        table = np.array([50.0, 1000.0])
+        np.testing.assert_allclose(fans((table, psd(table))).data, level.data)
+
+    @pytest.mark.parametrize('signal, code', [
+        ({}, 'value.missing'),
+        ({'source_waveform': np.ones(8)}, 'value.missing'),
+        ({'source_waveform': np.ones(8), 'sample_rate': RATE,
+          'source_psd_dB': np.ones_like}, 'source_signal.given_twice'),
+        ({'source_psd_dB': np.ones_like, 'sample_rate': RATE},
+         'source_signal.given_twice'),
+        ({'source_psd_dB': ([150.0, 900.0], [1.0, 1.0])},
+         'source_psd.not_covered'),
+        ({'source_psd_dB': ([900.0, 50.0], [1.0, 1.0])},
+         'source_psd.wrong_form'),
+        ({'source_psd_dB': 150.0}, 'source_psd.wrong_form'),
+        ({'source_psd_dB': lambda f: np.ones(3)}, 'source_psd.wrong_form'),
+        ({'source_psd_dB': lambda f: f * np.nan}, 'value.not_finite')])
+    def test_one_source_signal_is_required(self, signal, code):
+        with pytest.raises(ConfigurationError) as excinfo:
+            uacpy.exposure_fans(
+                _Mirror(), uacpy.Environment(bathymetry=100.0, ssp=1500.0),
+                [_SITE], uacpy.Source(depths=4.0, frequencies=[100.0, 200.0]),
+                uacpy.Receiver(depths=[50.0], ranges=self.RANGES), **signal)
+        assert excinfo.value.code == code
+
+    @pytest.mark.parametrize('signal', [
+        {'source_psd_dB': lambda f: 150.0 + 0.0 * f},
+        {'source_waveform': tone_burst(500.0, 5, sample_rate=RATE),
+         'sample_rate': RATE}])
+    def test_a_weighting_function_reaches_the_workers(self, signal):
+        def fans(weighting):
+            return uacpy.exposure_fans(
+                _Mirror(), uacpy.Environment(bathymetry=100.0, ssp=1500.0),
+                [_SITE], uacpy.Source(depths=4.0, frequencies=np.arange(
+                    100.0, 1000.0, 50.0)),
+                uacpy.Receiver(depths=[50.0], ranges=self.RANGES),
+                weighting=weighting, n_workers=2, **signal)
+        weighted = fans(lambda f: np.where(f > 300.0, -6.0, -np.inf))
+        table = fans(([300.1, 1e5], [-6.0, -6.0]))
+        assert weighted.weighting == 'custom'
+        np.testing.assert_allclose(weighted.data, table.data)
+
+    def test_a_weighting_is_checked_before_a_transect_is_fetched(
+            self, monkeypatch):
+        def fetch_radials(point, **kwargs):
+            raise AssertionError('fetched')
+
+        monkeypatch.setattr(uacpy.data, 'fetch_radials', fetch_radials)
+        with pytest.raises(ConfigurationError, match='XX'):
+            self.fans(dict(ssp=1500.0), [_SITE], weighting='XX')
+
+    def test_a_spectrum_needs_a_band(self):
+        with pytest.raises(ConfigurationError) as excinfo:
+            uacpy.exposure_fans(
+                _Mirror(), uacpy.Environment(bathymetry=100.0, ssp=1500.0),
+                [_SITE], uacpy.Source(depths=4.0, frequencies=100.0),
+                uacpy.Receiver(depths=[50.0], ranges=self.RANGES),
+                source_psd_dB=np.ones_like)
+        assert excinfo.value.code == 'frequencies.no_band'
+
+    def test_a_fetched_fan_is_silent_past_the_coast_and_below_the_seabed(
+            self, tmp_path, monkeypatch):
+        pytest.importorskip('netCDF4')
+        from uacpy.data import _cache
+        from uacpy.tests._cache_builders import _write_gebco
+        monkeypatch.setenv('UACPY_DATA_CACHE', str(tmp_path))
+        _write_gebco(tmp_path, land_at=(0.0, 0.0))
+        _cache.invalidate_grids()
+        # The land cell ends 11 km west of the point; the sea is 1500 m deep.
+        fans = self.fans(
+            dict(ssp=1500.0, bottom='sand', bathymetry_sources='local'),
+            [(0.0, 0.6)], bearings_deg=[90.0, 270.0], depths=(50.0, 2000.0))
+        heard = np.isfinite(fans.data[0, 0])
+        np.testing.assert_array_equal(heard[0], [[True] * 5, [False] * 5])
+        np.testing.assert_array_equal(
+            heard[1], [[True] * 4 + [False], [False] * 5])
+        _cache.invalidate_grids()
+
+    def test_like_warnings_of_the_runs_are_said_once(self):
+        env = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
+        with recorded_warnings() as caught:
+            uacpy.exposure_fans(
+                _Warner(), env, [_SITE],
+                uacpy.Source(depths=4.0,
+                             frequencies=np.arange(100.0, 1000.0, 50.0)),
+                uacpy.Receiver(depths=[50.0], ranges=self.RANGES),
+                source_waveform=tone_burst(500.0, 5, sample_rate=RATE),
+                sample_rate=RATE, n_workers=1)
+        said = [str(w.message) for w in caught if 'clipped' in str(w.message)]
+        assert len(said) == 1 and '3 time(s)' in said[0]
+
+    @pytest.mark.parametrize('environment, call, code', [
+        (None, {'bearings_deg': [0.0, 360.0]}, 'bearings.repeated'),
+        (None, {'bearings_deg': []}, 'value.empty'),
+        (None, {'points': _SITE}, 'points.wrong_shape'),
+        ('sand', {}, 'environment.wrong_type'),
+        ({'transect_to': (0.0, 0.0)}, {}, 'environment.keyword_set_here')])
+    def test_fans_that_cannot_be_laid_out_are_refused(self, environment,
+                                                      call, code):
+        if environment is None:
+            environment = uacpy.Environment(bathymetry=100.0, ssp=1500.0)
+        call = dict(call)
+        with pytest.raises(ConfigurationError) as excinfo:
+            self.fans(environment, call.pop('points', [_SITE]), **call)
+        assert excinfo.value.code == code
+
+    def test_a_receiver_at_the_source_is_refused(self):
+        # An engine has no field at range 0, and the track passes there.
+        with pytest.raises(ConfigurationError) as excinfo:
+            uacpy.exposure_fans(
+                _Mirror(), uacpy.Environment(bathymetry=100.0, ssp=1500.0),
+                [_SITE], uacpy.Source(depths=4.0, frequencies=[100.0, 200.0]),
+                uacpy.Receiver(depths=[50.0], ranges=[0.0, 100.0]),
+                source_waveform=tone_burst(500.0, 5, sample_rate=RATE),
+                sample_rate=RATE)
+        assert excinfo.value.code == 'receiver.no_positive_range'
+
+    def test_a_run_that_fails_names_its_transect(self):
+        with pytest.raises(ConfigurationError, match='no rays') as excinfo:
+            uacpy.exposure_fans(
+                _Failing(), uacpy.Environment(bathymetry=100.0, ssp=1500.0),
+                [_SITE], uacpy.Source(depths=4.0, frequencies=[100.0, 200.0]),
+                uacpy.Receiver(depths=[50.0], ranges=self.RANGES),
+                source_waveform=tone_burst(500.0, 5, sample_rate=RATE),
+                sample_rate=RATE, n_workers=1)
+        assert any('every waypoint' in n for n in excinfo.value.__notes__)
+
+    def test_a_fetch_that_fails_names_its_waypoint(self, monkeypatch):
+        def fetch_radials(point, **kwargs):
+            warnings.warn('coarse data', NumericsWarning, stacklevel=1)
+            if point[0] < 0.0:
+                raise DataFetchError('on land')
+            return [], []
+
+        monkeypatch.setattr(uacpy.data, 'fetch_radials', fetch_radials)
+        with (pytest.warns(NumericsWarning, match='coarse data'),
+              pytest.raises(DataFetchError) as excinfo):
+            self.fans(dict(ssp=1500.0), [_SITE, (-10.0, 0.0)])
+        assert any('waypoint 1' in n for n in excinfo.value.__notes__)
+
+    @pytest.mark.parametrize('sources, coast', [
+        ('LOCAL', 'local'), (['local'], 'local'), ('gebco', 'gebco'),
+        (None, 'gebco')])
+    def test_the_coast_is_read_as_the_bathymetry_is(self, monkeypatch,
+                                                    sources, coast):
+        asked = {}
+
+        def fetch_radials(point, **kwargs):
+            asked.update(kwargs)
+            return [], []
+
+        monkeypatch.setattr(uacpy.data, 'fetch_radials', fetch_radials)
+        with pytest.raises(ConfigurationError) as excinfo:
+            self.fans(dict(bathymetry_sources=sources, timeout=5.0), [_SITE])
+        assert excinfo.value.code == 'receiver.none_in_water'
+        assert (asked['source'], asked['timeout']) == (coast, 5.0)
 
 
 class TestThePeakIsTheOtherHalfOfTheDualMetric:

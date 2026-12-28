@@ -1,6 +1,6 @@
 # uacpy CI — minimal smoke test.
 #
-# Scope: Linux (ubuntu-latest), Python 3.12 and 3.13 (one job each),
+# Scope: Linux (ubuntu-24.04), Python 3.12, 3.13, 3.14 and 3.15 (one job each),
 # --bellhop cxx, --oases yes.
 # What this DOES test: native Fortran/C builds + the python package against
 # the standard test markers.
@@ -47,14 +47,17 @@ concurrency:
 jobs:
   test:
     name: Build native binaries + run tests (Python ${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    # Not ubuntu-latest: on Ubuntu 26.04 the amd64v3 OpenBLAS returns wrong
+    # eigenvectors from zgeev, and MultimodalPE wrong levels with them
+    # (https://bugs.launchpad.net/bugs/2175491).
+    runs-on: ubuntu-24.04
     # One job per Python version the pyproject classifiers advertise.
     # fail-fast is off: a failure on one version must not cancel the other
     # and hide whether it passes there.
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13"]
+        python-version: ["3.12", "3.13", "3.14", "3.15"]
     # Per-job wall-clock cap so a hung Fortran process can't burn 6h of
     # CI minutes on a stuck build. Sized for the cold-cache worst case: an
     # OASES source download + full native build (~15 min) plus the test
@@ -83,7 +86,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            gfortran make cmake g++ curl tar
+            gfortran make cmake g++ curl tar libopenblas-dev
 
       - name: Install Python package (editable + dev extras)
         run: pip install -e ".[dev]"
@@ -108,10 +111,14 @@ jobs:
       # and the build section), not the whole script: keying on all of
       # install.sh rotated the cache — and forced a fresh MIT download and
       # rebuild — for every unrelated edit, message wording included.
+      # The key names the runner image: binaries built on a newer one need
+      # its newer glibc.
       # The key is the same for every matrix job: the OASES sources and
       # binaries do not depend on the Python version. Jobs that both miss
-      # both download and build; the one that finishes second finds the key
+      # both download and build; the one that saves second finds the key
       # already saved, which actions/cache reports without failing the job.
+      # Saved right after the build, not at the end of the job: a failing test
+      # must not lose the download.
       - name: Compute OASES cache key
         id: oases-key
         run: |
@@ -121,14 +128,14 @@ jobs:
           key=$(awk '/^OASES_URL=/{on=1} on{print} on && /^# -------------------------$/ && NR>1100{exit}' install.sh | sha256sum | cut -c1-16)
           echo "key=${key}" >> "$GITHUB_OUTPUT"
 
-      - name: Cache OASES build
+      - name: Restore OASES build
         id: cache-oases
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: |
             uacpy/third_party/oases
             uacpy/bin/oases
-          key: oases-${{ runner.os }}-${{ steps.oases-key.outputs.key }}
+          key: oases-ubuntu-24.04-${{ steps.oases-key.outputs.key }}
 
       # Builds oalib + bellhopcxx + mpiramS + ramsurf locally. OASES is
       # downloaded from MIT (acoustics.mit.edu) and built only on cache
@@ -136,6 +143,15 @@ jobs:
       # tree when present.
       - name: Build native binaries
         run: ./install.sh -y --bellhop cxx --oases yes
+
+      - name: Save OASES build
+        if: steps.cache-oases.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            uacpy/third_party/oases
+            uacpy/bin/oases
+          key: ${{ steps.cache-oases.outputs.cache-primary-key }}
 
       - name: Lint (flake8 — real bugs only)
         run: |

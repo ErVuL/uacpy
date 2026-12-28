@@ -41,29 +41,15 @@ _OASES_MODEL_CLASSES = frozenset(
     entry.class_name for entry in ENGINES.values()
     if 'oases' in entry.requires) | {"OASES"}
 
-# Examples that need a noticeably longer subprocess timeout (deep-ocean /
-# multi-model / Lytaev-grid / live-fetch runs may take several minutes each).
-_LONG_TIMEOUT_STEMS = {
-    "example_02_sound_speed_profiles",
-    "example_17_boundary_conditions_layered",
-    "example_22_ram_lytaev_grid",
-    # Two Bellhop broadband runs over 3923 frequencies (a 9 x 160 map and the
-    # 61 distances one receiver hears) plus the synthesis of each: measured
-    # 58 s standalone with two worker threads busy elsewhere, so a loaded
-    # session overruns the 120 s tier.
-    "example_47_moving_source_exposure",
-    # Four OASES programs on one elastic seabed: measured 93 s run alone
-    # (2026-11-22), and over the 120 s tier in two full-suite runs.
-    "example_13_oases_suite",
-    # Measured 45 s run alone and 69 s alone at a load of 16-23
-    # (2026-11-28), and over the 120 s tier in three full-suite runs.
-    "example_03_thermocline_models",
-}
+# Wall-clock limit of an example's subprocess, s. It is there to stop a hung
+# run, not to time a slow one: under ``-n`` on a slow CI runner an example that
+# takes 27 s alone has overrun 120 s.
+_TIMEOUT = 360
 
 # The heaviest examples: GIF encoding across five solvers, and a broadband
 # three-model comparison measured at ~133 s NOMINAL on an idle 2-worker run —
 # under a fully loaded `-n logical` session (~3x contention) that already
-# overruns the 360 s tier, so the tier assignment follows the measurement.
+# overruns 360 s, so the tier assignment follows the measurement.
 _EXTRA_LONG_TIMEOUT_STEMS = {
     "example_19_broadband_comparison",
     "example_26_wave_propagation",
@@ -81,13 +67,16 @@ _EXTRA_LONG_TIMEOUT_STEMS = {
 # only need the network as a fallback when the cache is absent. ``_example_marks``
 # therefore tags them ``requires_network`` ONLY when the cache cannot satisfy
 # them; with the cache present they run in the default suite, offline.
+# Each names the datasets that assemble its environment offline.
 _NETWORK_STEMS = {
-    "example_37_realworld_environment",
+    "example_37_realworld_environment": ("gebco", "woa23", "emodnet"),
+    "example_47_moving_source_exposure": ("gebco", "woa23", "emodnet",
+                                          "glodap"),
+    "example_53_exposure_map_of_a_survey": ("gebco", "woa23", "emodnet",
+                                            "glodap"),
+    "example_54_exposure_of_a_passing_ship": ("gebco", "woa23", "emodnet",
+                                              "glodap"),
 }
-
-# Datasets example_37 needs to assemble its environment offline (GEBCO bathy,
-# WOA23 SSP, EMODnet seabed for the North Sea transect).
-_EXAMPLE_37_DATASETS = ("gebco", "woa23", "emodnet")
 
 
 def _offline_cache_ready(datasets):
@@ -176,7 +165,7 @@ def _example_marks(example: Path):
     if needs_oases:
         marks.append(pytest.mark.requires_oases)
     if example.stem in _NETWORK_STEMS and not _offline_cache_ready(
-        _EXAMPLE_37_DATASETS
+        _NETWORK_STEMS[example.stem]
     ):
         # No usable cache → the example would fall back to the live services,
         # so it genuinely needs the network here.
@@ -242,20 +231,18 @@ def _check_pngs_well_formed(example_dir: Path) -> None:
 def test_example_runs(example, tmp_path):
     """Run an example end-to-end, verify clean exit + any PNG output.
 
-    The three tiers below are wall-clock subprocess timeouts, so they measure
-    contention as much as work: an example sized against the default 120 s on
-    an idle machine can exceed it when the suite runs under ``-n`` and every
-    worker is spawning its own binary. A timeout here is therefore evidence
+    The two tiers below are wall-clock subprocess timeouts, so they measure
+    contention as much as work: an example well inside the default on an idle
+    machine can exceed it when the suite runs under ``-n`` and every worker is
+    spawning its own binary. A timeout here is therefore evidence
     about the machine first and the example second — re-run the case alone
     before treating it as a real failure, and do not raise the bound to make a
     contended run go green.
     """
     if example.stem in _EXTRA_LONG_TIMEOUT_STEMS:
         timeout = 900
-    elif example.stem in _LONG_TIMEOUT_STEMS:
-        timeout = 360
     else:
-        timeout = 120
+        timeout = _TIMEOUT
     # Each example runs in a per-test scratch dir that UACPY_EXAMPLE_OUTPUT
     # (set by _run) also names as its output directory, so its PNGs land
     # here — isolated from examples/output/ and visible to the checks below.
@@ -1078,12 +1065,11 @@ def test_every_documentation_figure_builds(module, tmp_path):
 
 def test_every_long_timeout_tier_names_a_real_example_or_page():
     """A misspelled stem in a tier would leave its example on the default
-    timeout without a word; the OASES suite and its doc page sit near
-    their default limits and are in the long tiers."""
+    timeout without a word; the OASES doc page sits near its
+    default limit and is in the long tier."""
     stems = {p.stem for p in ALL_EXAMPLES}
-    assert _LONG_TIMEOUT_STEMS | _EXTRA_LONG_TIMEOUT_STEMS <= stems
+    assert _EXTRA_LONG_TIMEOUT_STEMS <= stems
     assert _LONG_FIGURE_MODULES <= {p.stem for p in FIGURE_MODULES}
-    assert "example_13_oases_suite" in _LONG_TIMEOUT_STEMS
     assert "oases" in _LONG_FIGURE_MODULES
 
 

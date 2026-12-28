@@ -395,3 +395,85 @@ def test_a_bad_sample_count_raises_the_typed_configuration_error(bad):
     from uacpy.data.bathymetry import bathy_transect_sampling
     with pytest.raises(ConfigurationError, match='is not a sample count'):
         bathy_transect_sampling((45.0, -30.0), (46.0, -30.0), n_points=bad)
+
+
+# ── radials: a fan of transects cut at the coast (land cell at (0, 0)) ───────
+
+_OFF_THE_LAND = (0.0, 2.0)
+
+
+@pytest.fixture
+def gebco_cache(tmp_path, monkeypatch):
+    pytest.importorskip('netCDF4')
+    from uacpy.data import _cache
+    from uacpy.tests._cache_builders import _write_gebco
+    monkeypatch.setenv('UACPY_DATA_CACHE', str(tmp_path))
+    _write_gebco(tmp_path, land_at=(0.0, 0.0))
+    _cache.invalidate_grids()
+    yield
+    _cache.invalidate_grids()
+
+
+def _radials(bearings=None, **kwargs):
+    return uacpy.data.fetch_radials(
+        _OFF_THE_LAND, bearings_deg=bearings,
+        **{'range_max': 300e3, 'source': 'local', **kwargs})
+
+
+def test_a_radial_runs_to_its_range_or_stops_short_of_the_coast(gebco_cache):
+    (east, west), lengths = _radials([90.0, 270.0])
+    shore = uacpy.data.transect_length(_OFF_THE_LAND, (0.0, 0.5))
+    assert lengths[0] == pytest.approx(300e3)
+    assert shore - 50.0 < lengths[1] < shore
+    for end, length in zip((east, west), lengths):
+        assert uacpy.data.transect_length(_OFF_THE_LAND, end) == (
+            pytest.approx(length))
+
+
+def test_a_radial_that_clips_the_corner_of_a_land_cell_is_cut(gebco_cache):
+    # The ray crosses about 200 m of land behind the corner (0.5, 0.5).
+    _ends, (length,) = _radials([288.42])
+    assert length < 200e3
+
+
+def test_every_radial_is_a_transect_the_bathymetry_fetcher_accepts(gebco_cache):
+    ends, _lengths = _radials([90.0, 270.0, 288.42])
+    for end in ends:
+        for n in (2, 7, 50):
+            uacpy.data.fetch_bathy_transect(_OFF_THE_LAND, end, n_points=n,
+                                            source='local')
+
+
+def test_a_fan_needs_water_deeper_than_its_least_depth(gebco_cache):
+    _ends, (length,) = _radials([90.0], depth_min=1000.0)
+    assert length == pytest.approx(300e3)
+    with pytest.raises(DataFetchError, match='1500 m deep'):
+        _radials([90.0], depth_min=2000.0)
+    with pytest.raises(DataFetchError, match='land'):
+        uacpy.data.fetch_radials((0.0, 0.0), bearings_deg=[0.0],
+                                 range_max=1e3, source='local')
+
+
+def test_a_live_fan_asks_each_cell_once(monkeypatch):
+    asked = []
+
+    def elevations(coords, **kwargs):
+        asked.extend(coords)
+        return np.full(len(coords), -80.0)
+
+    monkeypatch.setattr(bathymetry, '_fetch_elevations', elevations)
+    ends, _lengths = uacpy.data.fetch_radials(
+        (56.9, -6.3), bearings_deg=np.arange(0.0, 360.0, 10.0),
+        range_max=6000.0)
+    assert len(ends) == 36
+    assert len(set(asked)) == len(asked) < 1200
+
+
+@pytest.mark.parametrize('bad, code', [
+    ({'range_max': 0.0}, 'value.not_positive'),
+    ({'source': 'gmrt'}, 'choice.unknown'),
+    ({'bearings': []}, 'value.empty')])
+def test_a_fan_refuses_a_bad_range_or_source(gebco_cache, bad, code):
+    with pytest.raises(ConfigurationError) as excinfo:
+        _radials(**{'bearings': [0.0], **bad})
+    assert excinfo.value.code == code

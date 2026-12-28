@@ -1142,7 +1142,7 @@ def test_every_reference_entry_has_examples_and_see_also():
 #: an example that only builds one still needs it), an OASES one, or the
 #: network: the example carries the matching marker.
 _ENGINE_CALL = re.compile(
-    r"\b(Bellhop|Kraken|Scooter|SPARC|Bounce|RAM)\s*\(")
+    r"\b(Bellhop|Kraken|Scooter|SPARC|Bounce|RAM|MultimodalPE)\s*\(")
 _OASES_CALL = re.compile(r"\b(OAST|OASN|OASR|OASP|OASS|OASSP)\s*\(")
 _NETWORK_CALL = re.compile(r"\b(fetch_\w+|download_\w+_db)\s*\(")
 _PYTHON_BLOCK = re.compile(r"^```python[^\n]*\n(.*?)^```", re.S | re.M)

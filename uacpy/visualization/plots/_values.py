@@ -31,6 +31,8 @@ _AXIS_LABELS = {
     'frequency':    ('Frequency', 'Hz'),
     'time':         ('Time', 's'),
     'source_depth': ('Source depth', 'm'),
+    'latitude_deg': ('Latitude', '°N'),
+    'longitude_deg': ('Longitude', '°E'),
 }
 
 
@@ -388,8 +390,8 @@ def _no_energy_as_gap(levels_dB) -> np.ndarray:
 
     Such a sample is not a level, so a line breaks there and the sample
     takes no part in the fitted axis, and a bar is not drawn to an infinite
-    height — the line plots' counterpart of the grey no-energy cells of a
-    dB heatmap. Display only: the result keeps its value."""
+    height — the line plots' counterpart of the no-energy cells of a dB
+    heatmap. Display only: the result keeps its value."""
     levels = np.array(np.ma.filled(np.ma.asarray(levels_dB, dtype=float),
                                    np.nan), dtype=float)
     levels[np.isinf(levels)] = np.nan
@@ -432,9 +434,9 @@ def _loss_limits(datasets) -> Tuple[Optional[float], Optional[float]]:
     multiple of :data:`_LOSS_LIMIT_STEP_DB`. Several maps drawn to be
     compared therefore share the window that holds each one's own, whatever
     their grids' sizes. A level past the limits takes the end colour and
-    the colorbar an arrow at that end; a no-energy cell takes
-    ``style.NO_ENERGY_COLOR``; a NaN cell (outside the modelled domain)
-    renders as the axes background."""
+    the colorbar an arrow at that end, and so does a no-energy cell at the
+    quiet end; a NaN cell (outside the modelled domain) renders as the axes
+    background."""
     spans = []
     for data in datasets:
         levels = np.asarray(np.ma.filled(np.ma.asarray(data, dtype=float),

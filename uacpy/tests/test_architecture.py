@@ -553,6 +553,10 @@ class TestEveryDrawableTypeNamesItsPlotter:
                 np.arange(-500.0, 501.0, 100.0),
                 closest_approach=np.linspace(10.0, 2000, 12),
                 along=np.linspace(-1500.0, 1500.0, 13)),
+            'exposure map': Field(
+                data=np.ones((2, 3)), kind='sound_exposure', unit='dB',
+                coords={'latitude_deg': np.array([56.0, 57.0]),
+                        'longitude_deg': np.array([-7.0, -6.0, -5.0])}),
             'signal excess': Field(data=np.ones((2, 3)), coords=plane,
                                    kind='signal_excess', unit='dB'),
             'detection probability': Field(data=np.full((2, 3), 0.5),
@@ -1232,6 +1236,7 @@ _WARNING_FORWARDERS = {
     ('models/_notices.py', 'message_notice'),
     ('core/run_settings.py', '_saved_notice'),
     ('parallel.py', '_reemit_job_warnings'),
+    ('exposure.py', '_raise_like_ones_once'),
     ('models/base.py', '_announce_engine_settings'),
     ('core/results/vector.py', '_say_once'),
 }
@@ -1321,7 +1326,7 @@ _LAYER_ORDER = (
     ('sonar', 'analytic'),
     ('io', 'data'),
     ('models',),
-    ('parallel',),
+    ('parallel', 'exposure'),
     ('visualization',),
     ('__root__', '__main__', 'acoustics', 'materials', 'metrics', 'plot',
      'units'),
@@ -1490,7 +1495,7 @@ def test_the_signal_layer_imports_without_the_results_layer():
 _SUFFIX_SWEEP_MODULES = (
     'uacpy', 'uacpy.models', 'uacpy.io', 'uacpy.acoustic_signal',
     'uacpy.noise', 'uacpy.sonar', 'uacpy.comms', 'uacpy.data',
-    'uacpy.parallel', 'uacpy.acoustics', 'uacpy.metrics', 'uacpy.materials',
+    'uacpy.parallel', 'uacpy.exposure', 'uacpy.acoustics', 'uacpy.metrics', 'uacpy.materials',
     'uacpy.units', 'uacpy.analytic', 'uacpy.plot')
 
 
@@ -1783,6 +1788,8 @@ _WRITER_ENGINES = {
     ('io/mpirams_writer.py', 'write_mpirams_inpe'): 'RAM',
     ('io/mpirams_writer.py', 'write_mpirams_sediment'): 'RAM',
     ('io/ramsurf_writer.py', 'write_ram_in'): 'RAM',
+    ('io/multimodal_pe_writer.py',
+     'write_multimodal_pe_input'): 'MultimodalPE',
     ('io/oalib_writer.py', 'write_fieldflp'): 'Kraken',
     ('io/oalib_writer.py', 'write_field3dflp'): 'Kraken',
     ('io/oalib_writer.py', 'write_kraken_env_file'): 'Kraken',

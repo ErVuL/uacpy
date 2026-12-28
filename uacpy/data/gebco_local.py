@@ -22,7 +22,7 @@ from uacpy.core.geo import as_coordinate
 from uacpy.data._geo import depth_from_elevation, lon_linspace
 from uacpy.data._netcdf import NetcdfGrid, netcdf_lock
 
-__all__ = ['point_depth', 'depths_along', 'region_grid']
+__all__ = ['point_depth', 'depths_along', 'elevations_at', 'region_grid']
 
 
 class _GebcoGrid(NetcdfGrid):
@@ -173,6 +173,12 @@ def depths_along(lats, lons):
         out[k] = depth_from_elevation(g.elevation(la, lo), la, lo,
                                       dataset='GEBCO')
     return out
+
+
+def elevations_at(coords):
+    """Elevations (m, positive up, land included) at ``(lat, lon)`` pairs."""
+    g = _grid()
+    return np.array([g.elevation(la, lo) for la, lo in coords], dtype=float)
 
 
 def region_grid(lat_range, lon_range, n_lat, n_lon):

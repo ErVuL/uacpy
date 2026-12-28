@@ -158,14 +158,16 @@ def test_importing_uacpy_replaces_the_genuine_stdlib_formatwarning():
     assert seen['installed'] is True, seen
 
 
+@pytest.mark.parametrize('module', ['warnings', '_py_warnings'])
 def test_install_replaces_a_formatter_defined_in_the_warnings_module(
-        restore_formatwarning):
+        restore_formatwarning, module):
     # Stand-in for the stdlib default, faked so the case runs in-process:
-    # CPython defines `formatwarning` in the pure-Python `warnings` module.
+    # CPython defines `formatwarning` in the pure-Python `warnings` module,
+    # from 3.14 in `_py_warnings`.
     def stdlib_like(message, category, filename, lineno, line=None):
         return 'stdlib'
 
-    stdlib_like.__module__ = 'warnings'
+    stdlib_like.__module__ = module
     warnings.formatwarning = stdlib_like
     install_warning_formatter()
     assert warnings.formatwarning is _uacpy_format_warning
@@ -283,7 +285,7 @@ def test_the_warning_formatter_can_be_declined():
     every other library's warnings too — so a host gets the same opt-out
     spelling the child stack limit's RLIMIT change has
     (``UACPY_NO_STACK_RAISE``)."""
-    assert _formatter_module('1') == 'warnings'
+    assert _formatter_module('1') in ('warnings', '_py_warnings')
 
 
 @pytest.mark.parametrize("value", ['0', 'false', 'no', ''])

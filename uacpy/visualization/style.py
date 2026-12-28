@@ -137,11 +137,9 @@ PROBABILITY_COLORMAP = 'RdYlGn'
 # its 1-D view: the green end of the probability map above.
 DETECTED_COLOR = 'tab:green'
 
-# A cell the model reported no energy for (an infinite dB value, a loss of
-# +inf or a level of -inf) on a dB heatmap. It is not a level, so it takes no
-# colour of the value scale: a flat grey that none of the maps above contains,
-# distinct from a level past the window (the window's end colour) and from a
-# cell with no data (NaN, the axes background).
+# A cell of a difference map with no difference: no energy, or no number, in
+# either field. Blank, it would read as the diverging map's neutral colour,
+# 0 dB of agreement, so it takes a flat grey that map does not contain.
 NO_ENERGY_COLOR = '0.6'
 
 

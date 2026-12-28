@@ -78,7 +78,7 @@ print(centre.n_frequencies)                        # the default band about 200 
 ## Aim a directional source
 
 `beam_pattern` is a table of `[angle_deg, level_dB]` rows, the angle from the
-horizontal and positive downward. Bellhop and Kraken read it.
+horizontal and positive downward. Bellhop, Kraken and MultimodalPE read it.
 
 ```python
 angles = np.linspace(-90.0, 90.0, 181)
@@ -107,8 +107,8 @@ seabed is refused.
   pressure with its compressional decay.
 - Scooter and SPARC compute through the sediment layers and return `NaN` only
   below the deepest one.
-- RAM returns its field down to the top of its absorbing layer, and `NaN`
-  inside it.
+- RAM and MultimodalPE return their field down to the top of their absorbing
+  layer, and `NaN` inside it.
 - Bellhop returns `NaN` below the seafloor.
 
 {py:meth}`~uacpy.Field.mask_below_seafloor` puts every engine on the water

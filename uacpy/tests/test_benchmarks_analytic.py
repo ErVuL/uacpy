@@ -33,7 +33,10 @@ import pytest
 pytestmark = [pytest.mark.benchmark, pytest.mark.requires_binary]
 
 from uacpy import (Environment, SoundSpeedProfile, BoundaryProperties, Bathymetry,
-                   Source, Receiver, Kraken, Scooter, RAM, Bounce, Bellhop, RunMode)
+                   Source, Receiver, Kraken, MultimodalPE, Scooter, RAM, Bounce,
+                   Bellhop, RunMode)
+from uacpy.analytic import free_field, lloyd_mirror
+from uacpy.models import OAST
 
 # g/cm^3 — the analytic solutions below take rho_w = 1, so every Environment
 # here pins water_density to it rather than the sea-water default.
@@ -346,6 +349,16 @@ def test_oast_tl_matches_pekeris_modal_sum():
     assert np.percentile(d[good], 90) < 1.0, f"p90 |dTL|={np.percentile(d[good], 90):.3f} dB"
 
 
+def test_multimodal_pe_tl_matches_pekeris_modal_sum():
+    """MultimodalPE absolute TL matches the analytic Pekeris modal sum:
+    measured median 0.0119 dB, p90 0.0581 dB, max 0.181 dB."""
+    src, rcv = _modal_src_rcv()
+    d, _ = _modal_abs_dtl(MultimodalPE(timeout=120).compute_field(
+        _pekeris_env(), src, rcv).dB)
+    assert np.median(d) < 0.1, f"median |dTL|={np.median(d):.3f} dB"
+    assert np.max(d) < 0.6, f"max |dTL|={np.max(d):.3f} dB"
+
+
 def test_ram_tl_matches_pekeris_modal_sum():
     """RAM (parabolic equation) absolute TL agrees with the analytic Pekeris
     modal sum within PE accuracy on a shallow 100 m / 50 Hz waveguide. The
@@ -647,6 +660,71 @@ def test_bellhop_lloyd_mirror():
                      .ravel() - tl_ana)
     assert np.max(d_gauss) < 3.0, f"max |dTL|={np.max(d_gauss):.2f} dB"
     assert np.median(d_gauss[ranges < 400.0]) < 1.0
+
+
+STEEP_ANGLES = np.arange(-10.0, 70.1, 0.5)
+
+
+def _steep_lloyd_case(marched=False):
+    """A 100 Hz source 100 m deep over a matched bottom, and receivers 500 m
+    away at ``STEEP_ANGLES`` below the source (degrees). ``marched`` lets the
+    sound speed grow by 0.001 m/s to the receivers, which changes the field
+    by nothing audible and makes a parabolic equation take range steps."""
+    ssp = SoundSpeedProfile(
+        depths=[0.0, 1500.0], ranges=[0.0, 500.0],
+        sound_speed=[[C_W, C_W + 1e-3]] * 2) if marched else C_W
+    env = Environment(
+        water_density=RHO_WATER, bathymetry=1500.0, ssp=ssp,
+        bottom=BoundaryProperties(sound_speed=C_W, density=RHO_WATER,
+                                  attenuation=0.0))
+    return (env, Source(depths=100.0, frequencies=100.0),
+            Receiver(depths=100.0 + 500.0 * np.tan(np.deg2rad(STEEP_ANGLES)),
+                     ranges=[500.0]))
+
+
+# Each engine is built by its test: this module is imported where none is
+# installed.
+@pytest.mark.parametrize('engine, widest, measured, bounds', [
+    pytest.param(lambda: MultimodalPE(timeout=300), 70.0, (0.0005, 0.0025),
+                 (0.01, 0.05), id='MultimodalPE'),
+    pytest.param(lambda: MultimodalPE(timeout=300), 70.0, (0.0007, 0.0317),
+                 (0.01, 0.1), id='MultimodalPE-marched'),
+    pytest.param(lambda: Bellhop(timeout=300), 70.0, (0.0029, 0.0223), (0.03, 0.1),
+                 id='Bellhop'),
+    pytest.param(lambda: Scooter(timeout=300), 70.0, (0.0315, 0.1058), (0.1, 0.3),
+                 id='Scooter'),
+    pytest.param(lambda: OAST(timeout=300), 70.0, (0.0403, 0.1805), (0.12, 0.5),
+                 id='OAST'),
+    pytest.param(lambda: RAM(timeout=300, dr=2.0, dz=0.25), 70.0, (0.0693, 0.4251),
+                 (0.2, 1.0), id='RAM-pinned'),
+    pytest.param(lambda: RAM(timeout=300), 20.0, (0.251, 1.613), (0.6, 3.0),
+                 id='RAM'),
+])
+def test_engines_follow_the_lloyd_mirror_to_steep_angles(
+        engine, widest, measured, bounds, request):
+    """The two-path field 500 m from the source, from 10 degrees above it to
+    ``widest`` below, after He & Guo, Proc. R. Soc. A 482 (2026),
+    Fig. 16. RAM's automatic grid carries about 20 degrees: past them it is
+    1.83 dB median off over 20-40 degrees, so it is scored below 20 and, on a
+    pinned grid, over the whole span. MultimodalPE takes no range step where
+    nothing changes with range, so it also runs the case that makes it.
+
+    NULL CONTROL, asserted below: the source without its surface image is
+    4.35 dB median from the reference.
+    """
+    env, source, receiver = _steep_lloyd_case(
+        marched='marched' in request.node.callspec.id)
+    reference = lloyd_mirror(source, receiver, sound_speed=C_W).dB.ravel()
+    kept = STEEP_ANGLES <= widest
+    d = np.abs(engine().run(env, source, receiver).dB.ravel()
+               - reference)[kept]
+    assert np.median(d) < bounds[0], \
+        f"median |dTL|={np.median(d):.4f} dB; measured {measured[0]}"
+    assert np.percentile(d, 90) < bounds[1], \
+        f"p90 |dTL|={np.percentile(d, 90):.4f} dB; measured {measured[1]}"
+
+    free = free_field(source, receiver, sound_speed=C_W).dB.ravel()
+    assert np.median(np.abs(free - reference)) > 3.0
 
 
 def test_semicoherent_is_the_lloyd_shaded_incoherent_sum():

@@ -567,6 +567,7 @@ COORDINATE_UNITS: Mapping[str, str] = MappingProxyType({
     'x': 'm', 'y': 'm', 'z': 'm', 'along': 'm', 'position': 'm',
     'frequency': 'Hz', 'time': 's',
     'angle_deg': 'deg', 'bearing_deg': 'deg',
+    'latitude_deg': 'deg', 'longitude_deg': 'deg',
     'phase_speed': 'm/s', 'wavenumber': 'rad/m',
 })
 

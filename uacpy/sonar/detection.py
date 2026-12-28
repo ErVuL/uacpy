@@ -564,7 +564,8 @@ def detection_threshold_energy(
     if np.isfinite(error_dB):
         # Compared as printed, so a warning never reads "1.00 dB — more
         # than the 1 dB it claims".
-        outside = round(abs(error_dB), 2) > _DT_APPROXIMATION_TOLERANCE_DB
+        outside = bool(
+            round(abs(error_dB), 2) > _DT_APPROXIMATION_TOLERANCE_DB)
         detail = (f"it is optimistic by {-error_dB:.2f} dB here (exact "
                   f"threshold {exact_dB:.2f} dB)" if error_dB < 0 else
                   f"it is off by {error_dB:.2f} dB here (exact threshold "

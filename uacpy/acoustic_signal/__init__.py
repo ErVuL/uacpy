@@ -98,6 +98,7 @@ _EXPORTS = {
     'sparc_pulse': 'generate', 'gaussian_pulse': 'generate',
     'hfm_chirp': 'generate', 'lfm_chirp': 'generate', 'nwave': 'generate',
     'ricker_wavelet': 'generate', 'tone_burst': 'generate',
+    'scale_to_source_level': 'generate',
     # generate: coded sequences
     'bpsk_modulate': 'generate', 'make_mseq_probe': 'generate',
     'm_sequence': 'generate',
@@ -205,7 +206,8 @@ if _typing.TYPE_CHECKING:
     from uacpy.acoustic_signal.generate import (  # noqa: F401
         bpsk_modulate, gaussian_pulse, hfm_chirp, lfm_chirp, m_sequence,
         make_bandlimited_noise, make_mseq_probe, nwave, ricker_wavelet,
-        sparc_pulse, synthesize_noise_from_psd, tone_burst,
+        scale_to_source_level, sparc_pulse, synthesize_noise_from_psd,
+        tone_burst,
     )
     from uacpy.acoustic_signal.spectral import (  # noqa: F401
         BAND_TYPES, constant_q, level_histogram, level_percentiles,

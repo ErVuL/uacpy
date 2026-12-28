@@ -15,13 +15,13 @@ that also swallows every sibling path sharing the package directory's name —
 ``<pkg>_venv/lib/...``, a ``<pkg>.egg-info`` — and attribution then walks past
 the frame it wanted.
 
-Dropping the suffix is what makes a module entry match at all. CPython skips a
-frame whose filename *starts with* an entry and is longer than it; an entry
-equal to the filename in full skips nothing. Listed by its whole path, a
-top-level module is inert, and a warning raised two frames deep inside one
-(``run_parallel`` calling its own reaper, say) lands on the outer of those two
-frames rather than on the caller. Both endings are pinned by tests, in both
-directions.
+Dropping the suffix is what makes a module entry match on every Python. Before
+3.14, CPython skips a frame whose filename *starts with* an entry and is longer
+than it; an entry equal to the filename in full skips nothing. Listed by its
+whole path, a top-level module is inert there, and a warning raised two frames
+deep inside one (``run_parallel`` calling its own reaper, say) lands on the
+outer of those two frames rather than on the caller. Both endings are pinned
+by tests, in both directions.
 
 ``tests`` and ``examples`` are excluded because their files play the caller
 role the attribution points at.
@@ -47,11 +47,12 @@ from pathlib import Path
 _PACKAGE_DIR = Path(__file__).parent.parent
 
 #: Suffix dropped from a top-level module's path to keep its entry a *strict*
-#: prefix of that module's filename. CPython skips a frame whose filename
-#: starts with an entry and is longer than it; an entry equal to the filename
-#: in full does not skip. A module listed by its whole path is therefore inert,
-#: and a warning raised two frames deep inside one lands on the outer of those
-#: two frames instead of on the caller (measured, both ways).
+#: prefix of that module's filename. Before Python 3.14, CPython skips a frame
+#: whose filename starts with an entry and is longer than it; an entry equal
+#: to the filename in full does not skip. A module listed by its whole path is
+#: therefore inert there, and a warning raised two frames deep inside one lands
+#: on the outer of those two frames instead of on the caller (measured, both
+#: ways).
 _MODULE_SUFFIX = '.py'
 
 USER_FRAME_SKIP = tuple(
