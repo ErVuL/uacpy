@@ -18,6 +18,7 @@ import matplotlib.collections as mcoll
 import matplotlib.contour as mcontour
 import matplotlib.figure as mfig
 import matplotlib.pyplot as plt
+import matplotlib.ticker as mticker
 from matplotlib.transforms import Bbox
 
 import uacpy
@@ -41,8 +42,8 @@ from uacpy.visualization.plots.fields import (compare,
                                               plot_detection_probability,
                                               plot_signal_excess)
 from uacpy.data._geo import lon_linspace
-from uacpy.visualization.plots.maps import (_unwrap_lon_axis,
-                                            plot_overview)
+from uacpy.visualization.plots._grids import _unwrap_lon_axis
+from uacpy.visualization.plots.maps import plot_overview
 from uacpy.visualization.plots.noise import plot_source_level, plot_wenz
 from uacpy.visualization.plots.rays_modes import plot_rays, plot_modes_heatmap
 from uacpy.visualization.plots.signal import (_clamped_freq_limits,
@@ -2240,6 +2241,7 @@ class TestBathymetryMap:
         depth[14:, :] = np.nan                           # land in the north
         fig, ax = plots.plot_bathymetry_map(lats, lons, depth, basemap=False,
                                             relief=relief, graticule=None,
+                                            graticule_minor=None,
                                             show_colorbar=False)
         try:
             fig.canvas.draw()
@@ -2338,9 +2340,8 @@ class TestAntimeridianMap:
         plt.close(fig)
 
     def test_a_crossing_map_names_the_hemisphere_on_the_plain_branch_too(self):
-        """``basemap=False`` draws no graticule, so its ticks are matplotlib's
-        own numbers. Over an unwrapped window those run past 180, where a plain
-        number reads 182 for a map that is at 178°W."""
+        """An unwrapped window runs past 180, where a plain number reads 182
+        for a map that is at 178°W."""
         fig, ax = plots.plot_bathymetry_map(*self._crossing(), basemap=False)
         fig.canvas.draw()
         labels = [t.get_text() for t in ax.get_xticklabels() if t.get_text()]
@@ -2348,19 +2349,6 @@ class TestAntimeridianMap:
         assert all(label.endswith(('°E', '°W')) for label in labels), labels
         assert any(label.endswith('°W') for label in labels), labels
         assert ax.get_xlabel() == 'Longitude'
-        plt.close(fig)
-
-    def test_a_non_crossing_map_keeps_plain_degrees_east_on_the_plain_branch(self):
-        """The counterpart: a window that does not cross keeps the numbering
-        and the axis label it has always had."""
-        lons = np.linspace(0.0, 10.0, self._N)
-        lats = np.linspace(36.0, 44.0, self._N)
-        depth = np.tile(np.linspace(100.0, 5000.0, self._N), (self._N, 1))
-        fig, ax = plots.plot_bathymetry_map(lats, lons, depth, basemap=False)
-        fig.canvas.draw()
-        labels = [t.get_text() for t in ax.get_xticklabels() if t.get_text()]
-        assert not any(label.endswith(('°E', '°W')) for label in labels), labels
-        assert ax.get_xlabel() == 'Longitude (°E)'
         plt.close(fig)
 
     def test_a_crossing_map_labels_its_ticks_by_hemisphere(self, monkeypatch):
@@ -4683,11 +4671,10 @@ def test_a_no_energy_cell_is_dropped_whichever_sign_the_dB_view_carries():
     plt.close(fig)
 
 
-class TestTheNoEnergyCellIsDrawnApart:
-    """A no-energy cell is not a loss past the window: on a dB heatmap it is
-    painted ``style.NO_ENERGY_COLOR``, while a real loss past the window takes
-    the end colour and the colorbar an arrow, so the figure tells the two
-    apart."""
+class TestTheNoEnergyCellTakesTheQuietEndColour:
+    """A no-energy cell is no level, so it sets no colour limit; on a dB
+    heatmap it takes the colour of the scale's quiet end, as a level past
+    the window does, and the colorbar an arrow there. A NaN cell is blank."""
 
     @staticmethod
     def _tl_field():
@@ -4712,26 +4699,100 @@ class TestTheNoEnergyCellIsDrawnApart:
                      if c.get_gid() == _fields._NO_ENERGY_GID]
         return values, no_energy
 
-    def test_a_no_energy_cell_leaves_the_scale_and_is_painted_grey(self):
-        from matplotlib.colors import to_rgba
-        from uacpy.visualization.style import NO_ENERGY_COLOR
+    def test_a_no_energy_cell_leaves_the_scale_and_takes_its_quiet_end(self):
         field = self._tl_field()
         fig, ax = plot_field(field)
         try:
-            (value,), (grey,) = self._meshes(ax)
+            (value,), (silent,) = self._meshes(ax)
             drawn = np.ma.filled(np.ma.asarray(value.get_array()), np.nan)
             drawn = drawn.reshape(21, 50)
             assert np.isnan(drawn[5, 12])               # off the value scale
             assert drawn[4, 32] == pytest.approx(160.0)  # a real level stays
-            paint = grey.to_rgba(np.ma.asarray(grey.get_array()))
+            paint = silent.to_rgba(np.ma.asarray(silent.get_array()))
             paint = np.asarray(paint).reshape(21, 50, 4)
-            np.testing.assert_allclose(paint[5, 12], to_rgba(NO_ENERGY_COLOR))
-            assert paint[4, 32][3] == 0.0               # the 160 dB is not grey
+            np.testing.assert_allclose(paint[5, 12], value.to_rgba(1e3))
+            assert paint[4, 32][3] == 0.0      # the 160 dB is the value mesh's
             assert _colorbars(fig)[0].extend == 'max'
         finally:
             plt.close(fig)
 
-    def test_a_field_inside_the_window_draws_no_arrow_and_no_grey(self):
+    @pytest.mark.parametrize('value, end', [('dB', 'max'), ('level', 'min')])
+    def test_the_bar_has_an_arrow_at_the_quiet_end(self, value, end):
+        """With every level inside the window, the no-energy cells alone put
+        the arrow at the largest loss, or at the lowest level; one bar over
+        several panels carries it too, its window fitted or pinned."""
+        field = self._tl_field()
+        inside = Field(data=np.where((field.data != 0)
+                                     & (np.abs(field.data) < 1e-7), 1e-3,
+                                     field.data),
+                       coords=field.coords, model='Synthetic',
+                       source_depths=np.array([50.0]), frequencies=100.0)
+        try:
+            fig, _ = plot_field(inside, value=value)
+            assert _colorbars(fig)[0].extend == end
+            fig, _ = compare_models([inside, inside], labels=['a', 'b'],
+                                    value=value)
+            assert _colorbars(fig)[0].extend == end
+            for limits in ({}, dict(vmin=-200.0, vmax=200.0)):
+                fig, axes = plt.subplots(1, 2)
+                for ax in axes:
+                    plot_field(inside, ax=ax, value=value,
+                               show_colorbar=False, **limits)
+                assert plots.shared_colorbar(fig, axes).extend == end
+            depths = Field(
+                data=np.stack([inside.data, inside.data]),
+                coords={'source_depth': np.array([20.0, 50.0]),
+                        **inside.coords},
+                model='Synthetic', source_depths=np.array([20.0, 50.0]),
+                frequencies=100.0)
+            fig, _ = plots.plot_source_depth_panels(depths, value=value)
+            assert _colorbars(fig)[0].extend == end
+        finally:
+            plt.close('all')
+
+    def test_a_cell_the_seabed_covers_puts_no_arrow_on_the_bar(self):
+        """No energy only under the drawn seabed: the reader sees none of
+        those cells, so the bar claims none."""
+        depths = np.linspace(0.0, 100.0, 11)
+        p = np.full((11, 10), 1e-3, dtype=complex)
+        p[8:, :] = 0.0                                  # 80 m and below
+        field = Field(data=p, coords={
+            'depth': depths, 'range': np.linspace(100.0, 1000.0, 10)},
+            model='Synthetic', source_depths=np.array([50.0]),
+            frequencies=100.0)
+        env = uacpy.Environment(name='e', bathymetry=75.0, ssp=1500.0)
+        try:
+            fig, _ = plot_field(field, env=env)
+            assert _colorbars(fig)[0].extend == 'neither'
+            fig, _ = compare_models([field, field], labels=['a', 'b'], env=env)
+            assert _colorbars(fig)[0].extend == 'neither'
+            fig, _ = plot_field(field, env=env, seabed='line')
+            assert _colorbars(fig)[0].extend == 'max'
+        finally:
+            plt.close('all')
+
+    def test_each_cell_takes_the_end_its_own_sign_gives(self):
+        """A signal excess holds -inf where no echo arrives and +inf where
+        nothing masks it: each takes its own end of the map."""
+        se = np.linspace(-30.0, 30.0, 6 * 8).reshape(6, 8)
+        se[2, 3], se[4, 5] = -np.inf, np.inf
+        field = Field(data=se, coords={
+            'depth': np.linspace(0.0, 50.0, 6),
+            'range': np.linspace(100.0, 800.0, 8)},
+            model='Synthetic', source_depths=np.array([50.0]),
+            frequencies=100.0, kind='signal_excess', unit='dB')
+        fig, ax = plot_signal_excess(field)
+        try:
+            (value,), (silent,) = self._meshes(ax)
+            paint = np.asarray(silent.to_rgba(np.ma.asarray(
+                silent.get_array()))).reshape(6, 8, 4)
+            np.testing.assert_allclose(paint[2, 3], value.to_rgba(-1e3))
+            np.testing.assert_allclose(paint[4, 5], value.to_rgba(1e3))
+            assert _colorbars(fig)[0].extend == 'both'
+        finally:
+            plt.close(fig)
+
+    def test_a_field_inside_the_window_draws_no_arrow(self):
         field = self._tl_field()
         clean = Field(data=np.where(np.abs(field.data) < 1e-7, 1e-3,
                                     field.data),
@@ -4745,7 +4806,7 @@ class TestTheNoEnergyCellIsDrawnApart:
         finally:
             plt.close(fig)
 
-    def test_the_signal_excess_map_paints_a_no_energy_cell_grey(self):
+    def test_the_signal_excess_map_paints_it_the_lowest_colour(self):
         depths = np.linspace(0.0, 100.0, 21)
         ranges = np.linspace(100.0, 5000.0, 50)
         se = np.linspace(-30.0, 30.0, 21 * 50).reshape(21, 50)
@@ -4755,10 +4816,13 @@ class TestTheNoEnergyCellIsDrawnApart:
                       frequencies=100.0, kind='signal_excess', unit='dB')
         fig, ax = plot_signal_excess(field)
         try:
-            (value,), (grey,) = self._meshes(ax)
+            (value,), (silent,) = self._meshes(ax)
             assert value.get_clim() == pytest.approx((-30.0, 30.0))
             drawn = np.ma.filled(np.ma.asarray(value.get_array()), np.nan)
             assert np.isnan(drawn.reshape(21, 50)[5, 12])
+            paint = np.asarray(silent.to_rgba(np.ma.asarray(
+                silent.get_array()))).reshape(21, 50, 4)
+            np.testing.assert_allclose(paint[5, 12], value.to_rgba(-1e3))
         finally:
             plt.close(fig)
 
@@ -4772,7 +4836,7 @@ class TestTheNoEnergyCellIsDrawnApart:
                 assert len(values) == 1 and len(no_energy) == 1
         finally:
             plt.close(fig)
-        # The grey mesh describes no value, so one bar over the panels still
+        # The no-energy mesh describes no value, so one bar over the panels still
         # finds one colour scale.
         fig, axes = plt.subplots(1, 2)
         try:
@@ -4784,10 +4848,8 @@ class TestTheNoEnergyCellIsDrawnApart:
 
     def test_the_strip_down_to_the_seabed_takes_the_cell_colour(self):
         """The strip that carries a column's deepest water cell down to the
-        seabed line is grey under a no-energy cell, and on the value scale
-        under a level."""
-        from matplotlib.colors import to_rgba
-        from uacpy.visualization.style import NO_ENERGY_COLOR
+        seabed line takes the quiet end's colour under a no-energy cell, and
+        is on the value scale under a level."""
         depths = np.linspace(0.0, 100.0, 11)
         ranges = np.linspace(100.0, 1000.0, 10)
         p = np.full((11, 10), 1e-3, dtype=complex)
@@ -4801,11 +4863,11 @@ class TestTheNoEnergyCellIsDrawnApart:
         try:
             strips = [c for c in ax.collections
                       if type(c) is mcoll.PolyCollection]
-            greys = [s for s in strips if s.get_array() is None]
+            silent = [s for s in strips if s.get_array() is None]
             values = [s for s in strips if s.get_array() is not None]
-            assert len(greys) == 1 and len(greys[0].get_paths()) == 5
-            np.testing.assert_allclose(greys[0].get_facecolor()[0],
-                                       to_rgba(NO_ENERGY_COLOR))
+            assert len(silent) == 1 and len(silent[0].get_paths()) == 5
+            np.testing.assert_allclose(silent[0].get_facecolor()[0],
+                                       values[0].to_rgba(1e3))
             assert len(values) == 1 and len(values[0].get_paths()) == 5
             np.testing.assert_allclose(values[0].get_array(), 60.0)
         finally:
@@ -5258,7 +5320,7 @@ def _pd_field(n_depth, n_range):
 
 
 class TestEveryMapPlotterContoursByOneRule:
-    """``contours=`` is one keyword on the five map plotters with one rule:
+    """``contours=`` is one keyword on the six map plotters with one rule:
     any sequence or array of levels; a level outside the map is reported in
     one warning and the rest drawn; a one-sample axis draws none and warns
     while the map renders."""
@@ -5277,6 +5339,13 @@ class TestEveryMapPlotterContoursByOneRule:
                                   closest_approach=np.linspace(10.0, 2000, 12),
                                   along=np.linspace(-1500.0, 1500.0, 13))
 
+    @staticmethod
+    def _map():
+        return Field(data=np.linspace(0.0, 20.0, 42).reshape(6, 7),
+                     coords={'latitude_deg': np.linspace(56.88, 56.95, 6),
+                             'longitude_deg': np.linspace(-6.39, -6.19, 7)},
+                     kind='sound_exposure', unit='dB')
+
     def _call(self, name, levels):
         if name == 'plot_field':
             return plots.plot_field(self._tl(), contours=levels)
@@ -5289,10 +5358,13 @@ class TestEveryMapPlotterContoursByOneRule:
         if name == 'plot_detection_probability':
             return plots.plot_detection_probability(_pd_field(6, 7),
                                                     contours=levels)
+        if name == 'plot_exposure_map':
+            return plots.plot_exposure_map(self._map(), contours=levels)
         return plots.plot_track_exposure(self._plan(), contours=levels)
 
     NAMES = ['plot_field', 'compare_models', 'plot_signal_excess',
-             'plot_detection_probability', 'plot_track_exposure']
+             'plot_detection_probability', 'plot_track_exposure',
+             'plot_exposure_map']
 
     def _inside(self, name):
         if name == 'plot_detection_probability':
@@ -5300,6 +5372,8 @@ class TestEveryMapPlotterContoursByOneRule:
         if name == 'plot_track_exposure':
             values = np.asarray(self._plan().data)
             return np.quantile(values, [0.3, 0.6])
+        if name == 'plot_exposure_map':
+            return np.array([5.0, 10.0])
         return np.array([0.0, 10.0])
 
     @staticmethod
@@ -11451,6 +11525,432 @@ class TestArrivalsPlotIsOneReceiversChannel:
         assert ax.get_title().startswith('Arrivals at 60 m depth, 1 km')
 
 
+class TestEveryLatitudeLongitudeMapHasTheSameAxes:
+    """A Field over latitude and longitude, an exposure map, and the depth
+    map with and without its coastline."""
+
+    LATS = np.linspace(56.88, 56.95, 30)
+    LONS = np.linspace(-6.39, -6.19, 40)
+    NAMES = ['field', 'exposure', 'depth', 'depth with a coastline']
+
+    @pytest.fixture(autouse=True)
+    def no_coastline_source(self, monkeypatch):
+        monkeypatch.setattr('uacpy.visualization.basemap.land_polygons',
+                            lambda *a, **k: None)
+
+    def _draw(self, name, **keywords):
+        data = np.linspace(100.0, 150.0, 1200).reshape(30, 40)
+        if name in ('field', 'exposure'):
+            kind = 'level' if name == 'field' else 'sound_exposure'
+            fig, ax = Field(data=data, kind=kind, unit='dB', coords={
+                'latitude_deg': self.LATS, 'longitude_deg': self.LONS}).plot(
+                    **keywords)
+        else:
+            fig, ax = plots.plot_bathymetry_map(
+                self.LATS, self.LONS, data, basemap=name != 'depth',
+                **keywords)
+        fig.canvas.draw()
+        return ax
+
+    @pytest.mark.parametrize('name', NAMES)
+    def test_the_ticks_name_their_hemisphere(self, name):
+        ax = self._draw(name)
+        assert (ax.get_xlabel(), ax.get_ylabel()) == ('Longitude', 'Latitude')
+        assert '6.3°W' in [t.get_text() for t in ax.get_xticklabels()]
+        assert '56.92°N' in [t.get_text() for t in ax.get_yticklabels()]
+
+    @pytest.mark.parametrize('name', NAMES)
+    def test_the_tick_spacing_of_the_caller_stays(self, name):
+        _, ax = plt.subplots()
+        spacing = [mticker.MultipleLocator(0.02) for _ in 'xy']
+        ax.xaxis.set_major_locator(spacing[0])
+        ax.yaxis.set_major_locator(spacing[1])
+        self._draw(name, ax=ax)
+        assert ax.xaxis.get_major_locator() is spacing[0]
+        assert ax.yaxis.get_major_locator() is spacing[1]
+
+    @pytest.mark.parametrize('name', ['graticule', 'graticule_minor'])
+    @pytest.mark.parametrize('spacing', ['AUTO', -1.0, np.nan, [1.0]])
+    def test_a_graticule_spacing_is_a_positive_number(self, name, spacing):
+        before = plt.get_fignums()
+        with pytest.raises(ConfigurationError, match=f'{name} is a spacing'):
+            self._draw('depth', **{name: spacing})
+        assert plt.get_fignums() == before
+
+    @pytest.mark.parametrize('name', NAMES)
+    def test_one_grid_is_drawn_over_the_map(self, name):
+        ax = self._draw(name)
+        lines = ax.get_xgridlines() + ax.get_ygridlines()
+        assert lines and all(line.get_visible() for line in lines)
+        assert {(line.get_color(), line.get_alpha(), line.get_linewidth())
+                for line in lines} == {('1.0', 0.45, 0.6)}
+        assert ax.xaxis.get_zorder() > max(
+            c.get_zorder() for c in [*ax.collections, *ax.images])
+
+    @pytest.mark.parametrize('name', NAMES)
+    def test_the_longitudes_stand_apart(self, name):
+        ax = self._draw(name)
+        boxes = [t.get_window_extent() for t in ax.get_xticklabels()
+                 if t.get_text()]
+        assert len(boxes) >= 3
+        assert all(a.x1 < b.x0 for a, b in zip(boxes, boxes[1:]))
+
+    @pytest.mark.parametrize('name', NAMES)
+    @pytest.mark.parametrize('lats, lons, size', [
+        (np.linspace(-80.0, 80.0, 30), np.linspace(-180.0, 180.0, 40), (8, 5)),
+        (np.linspace(-20.0, 20.0, 30), np.linspace(-30.0, 30.0, 40), (8, 5)),
+        (np.linspace(56.88, 56.95, 30), np.linspace(-6.39, -6.19, 40), (3, 2.5)),
+        (np.linspace(-17.0002, -17.0, 30), np.linspace(-178.3002, -178.3, 40),
+         (8, 5)),
+    ], ids=['globe', 'ocean', 'small panel', 'harbour'])
+    def test_the_labels_fit_any_map(self, name, lats, lons, size,
+                                    monkeypatch):
+        monkeypatch.setattr(self, 'LATS', lats, raising=False)
+        monkeypatch.setattr(self, 'LONS', lons, raising=False)
+        ax = self._draw(name, figsize=size)
+        for axis, side in ((ax.xaxis, 'x'), (ax.yaxis, 'y')):
+            boxes = [t.get_window_extent() for t, at in
+                     zip(axis.get_ticklabels(), axis.get_ticklocs())
+                     if axis.get_view_interval()[0] <= at
+                     <= axis.get_view_interval()[1]]
+            assert boxes
+            assert all(getattr(a, side + '1') < getattr(b, side + '0')
+                       for a, b in zip(boxes, boxes[1:]))
+
+    @pytest.mark.parametrize('basemap', [True, False])
+    def test_a_graticule_spacing_is_drawn_as_given(self, basemap):
+        lats, lons = np.linspace(54.0, 60.0, 30), np.linspace(-12.0, -2.0, 40)
+        _, ax = plots.plot_bathymetry_map(
+            lats, lons, np.ones((30, 40)), basemap=basemap, graticule=2.0,
+            graticule_minor=1.0)
+        np.testing.assert_allclose(ax.get_xticks(), np.arange(-12.0, -1.0, 2.0))
+        np.testing.assert_allclose(ax.get_yticks(), np.arange(54.0, 61.0, 2.0))
+        assert ax.xaxis.get_minorticklocs().size
+
+    @pytest.mark.parametrize('name', ['field', 'exposure', 'depth'])
+    def test_limits_the_caller_pinned_stay(self, name):
+        fig, ax = plt.subplots()
+        ax.set(xlim=(-6.3, -6.25), ylim=(56.9, 56.92))
+        self._draw(name, ax=ax)
+        assert ax.get_xlim() == (-6.3, -6.25)
+        assert ax.get_ylim() == (56.9, 56.92)
+
+    def test_a_graticule_spacing_moves_no_pinned_limit(self):
+        fig, ax = plt.subplots()
+        ax.set(xlim=(5.0, 5.4), ylim=(44.2, 44.5))
+        plots.plot_bathymetry_map(
+            np.linspace(43.0, 46.0, 30), np.linspace(3.0, 8.0, 40),
+            np.ones((30, 40)), ax=ax, basemap=False, graticule=1.0,
+            graticule_minor=0.5)
+        assert ax.get_xlim() == (5.0, 5.4) and ax.get_ylim() == (44.2, 44.5)
+
+    def test_the_ticks_the_caller_named_stay(self):
+        fig, ax = plt.subplots()
+        ax.set_xticks([-6.35, -6.25], ['a', 'b'])
+        self._draw('field', ax=ax)
+        assert [t.get_text() for t in ax.get_xticklabels()] == ['a', 'b']
+
+    @pytest.mark.parametrize('name', NAMES)
+    def test_a_map_wrapped_at_the_antimeridian_is_one_piece(self, name,
+                                                            monkeypatch):
+        lons = np.linspace(179.0, 181.0, 40)
+        monkeypatch.setattr(self, 'LONS', (lons + 180.0) % 360.0 - 180.0,
+                            raising=False)
+        with recorded_warnings() as caught:
+            ax = self._draw(name)
+        assert ax.get_xlim() == pytest.approx((179.0, 181.0), abs=0.06)
+        assert not caught
+
+    def test_a_tick_keeps_its_digits_and_its_side(self):
+        ax = self._draw('field')
+        lon, lat = (axis.get_major_formatter() for axis in (ax.xaxis, ax.yaxis))
+        assert [lon(v) for v in (2.5, 182.0, 179.9205, -6.300000000000001)
+                ] == ['2.5°E', '178°W', '179.9205°E', '6.3°W']
+        assert lat(-56.92) == '56.92°S'
+
+    @pytest.mark.parametrize('basemap', [True, False])
+    def test_a_depth_map_without_a_graticule_has_no_ticks(self, basemap):
+        _, ax = plots.plot_bathymetry_map(
+            self.LATS, self.LONS, np.ones((30, 40)), graticule=None,
+            graticule_minor=None, basemap=basemap)
+        assert not len(ax.get_xticks()) and not ax.get_xlabel()
+
+
+class TestTheExposureMap:
+    """``plot_exposure_map``: the levels as ``plot_field`` draws them, with
+    the land, the coastline and the track over them."""
+
+    LATS = np.linspace(56.88, 56.95, 30)
+    LONS = np.linspace(-6.39, -6.19, 40)
+    TRACK = [(56.92, -6.34), (56.92, -6.28), (56.90, -6.25)]
+
+    def _plan(self, *, depths=None, lons=LONS, kind='sound_exposure'):
+        level = 160.0 - 300.0 * np.hypot(
+            self.LATS[:, None] - 56.91, 0.55 * (self.LONS + 6.29))
+        coords = {'latitude_deg': self.LATS, 'longitude_deg': lons}
+        if depths is not None:
+            level = np.stack([level + 10.0 * i for i in range(len(depths))])
+            coords = {'depth': np.asarray(depths), **coords}
+        return Field(data=level, coords=coords, kind=kind, unit='dB')
+
+    def _grid(self, *, land=True, shift=0.0, provenance=None):
+        """20 m at the west edge to 120 m, and land east of -6.22."""
+        lats = np.linspace(56.8, 57.0, 41)
+        lons = np.linspace(-6.5, -6.1, 81)
+        depths = np.tile(np.interp(lons, [-6.39, -6.19], [20.0, 120.0]),
+                         (41, 1))
+        if land:
+            depths[:, lons > -6.22] = np.nan
+        return uacpy.data.BathyGrid(lats=lats, lons=lons + shift,
+                                    depths=depths, provenance=provenance)
+
+    @staticmethod
+    def _contour_sets(ax):
+        return [c for c in ax.collections
+                if isinstance(c, mcontour.ContourSet)]
+
+    def test_the_levels_are_those_plot_field_draws(self):
+        plan = self._plan()
+        _, plain = plots.plot_field(plan, contours=[155.0])
+        _, ax = plots.plot_exposure_map(
+            plan, contours=[155.0], track=self.TRACK, bathymetry=self._grid())
+        ours, theirs = _fields._value_mesh(ax), _fields._value_mesh(plain)
+        ours_at = np.ma.masked_invalid(ours.get_array()).reshape(30, 40)
+        water = self.LONS < -6.23
+        np.testing.assert_array_equal(
+            ours_at[:, water], theirs.get_array().reshape(30, 40)[:, water])
+        assert ours.get_clim() == theirs.get_clim()
+        assert ours.get_cmap().name == theirs.get_cmap().name
+        # The grid and the track reach past the map, whose frame stays.
+        assert ax.get_xlim() == plain.get_xlim()
+        assert ax.get_ylim() == plain.get_ylim()
+        assert ax.get_aspect() == plain.get_aspect()
+
+    def test_plot_draws_the_map(self):
+        """``plan.plot()`` takes the map's keywords; ``env=`` is refused."""
+        plan = self._plan()
+        _, ax = plan.plot(track=self.TRACK, bathymetry=self._grid())
+        np.testing.assert_allclose(ax.lines[0].get_xydata(),
+                                   np.asarray(self.TRACK)[:, ::-1])
+        with pytest.raises(ConfigurationError, match='bathymetry='):
+            plan.plot(env=uacpy.Environment(bathymetry=100.0, ssp=1500.0))
+
+    def test_a_cut_of_the_map_is_a_line(self):
+        _, ax = self._plan().at(latitude_deg=56.91).plot()
+        assert len(ax.lines) == 1 and not ax.collections
+
+    def test_the_coast_runs_between_the_land_and_the_water_cells(self):
+        """The grid's last water column is at -6.22 and its first land one
+        at -6.215."""
+        _, ax = plots.plot_exposure_map(self._plan(), bathymetry=self._grid())
+        land, coast = self._contour_sets(ax)
+        x = np.concatenate([p.vertices[:, 0] for p in coast.get_paths()])
+        np.testing.assert_allclose(x, -6.2175, atol=1e-6)
+        x = np.concatenate([p.vertices[:, 0] for p in land.get_paths()])
+        assert x.min() == pytest.approx(-6.2175) and x.max() >= ax.get_xlim()[1]
+        assert land.get_zorder() > _fields._value_mesh(ax).get_zorder()
+
+    def test_the_land_of_a_fine_grid_fills_the_edge_cells(self):
+        """The outer cells reach half a cell past the axis: the land too."""
+        fine = np.linspace(-6.5, -6.1, 2001)
+        lats = np.linspace(56.8, 57.0, 1001)
+        grid = uacpy.data.BathyGrid(
+            lats=lats, lons=fine,
+            depths=np.tile(np.where(fine > -6.22, np.nan, 50.0), (1001, 1)))
+        _, ax = self._plan().plot(bathymetry=grid)
+        land = np.concatenate([p.vertices for p in
+                               self._contour_sets(ax)[0].get_paths()])
+        assert land[:, 0].max() >= ax.get_xlim()[1]
+        assert land[:, 1].min() <= ax.get_ylim()[0]
+        assert land[:, 1].max() >= ax.get_ylim()[1]
+
+    @pytest.mark.parametrize('flip', [1, -1])
+    def test_a_grid_on_the_cells_of_the_map_reaches_its_edges(self, flip):
+        """The outer half cells of the map take the grid's last row and
+        column; places past a grid that stops short are no land."""
+        grid = uacpy.data.BathyGrid(
+            lats=self.LATS[::flip], lons=self.LONS,
+            depths=np.tile(np.where(self.LONS > -6.22, np.nan, 50.0), (30, 1)))
+        with recorded_warnings() as caught:
+            _, ax = self._plan().plot(bathymetry=grid)
+        land = np.concatenate([p.vertices for p in
+                               self._contour_sets(ax)[0].get_paths()])
+        assert land[:, 0].max() == pytest.approx(ax.get_xlim()[1])
+        assert land[:, 1].min() == pytest.approx(ax.get_ylim()[0])
+        assert land[:, 1].max() == pytest.approx(ax.get_ylim()[1])
+        assert not caught
+
+    @pytest.mark.parametrize('lons', [np.arange(-180.0, 180.5, 0.5),
+                                      np.arange(0.0, 360.0, 0.5)])
+    @pytest.mark.parametrize('centre', [0.0, 180.0, 185.0])
+    def test_a_grid_of_the_globe_covers_a_map_anywhere(self, lons, centre):
+        """Land on the eastern half of the map, on either side of the
+        grid's own ends."""
+        from_centre = (lons - centre + 180.0) % 360.0 - 180.0
+        lats = np.linspace(56.0, 58.0, 5)
+        grid = uacpy.data.BathyGrid(
+            lats=lats, lons=lons,
+            depths=np.tile(np.where(from_centre > 0.2, np.nan, 50.0), (5, 1)))
+        with recorded_warnings() as caught:
+            _, ax = self._plan(lons=np.linspace(centre - 1.0, centre + 1.0, 40)
+                               ).plot(bathymetry=grid)
+        land = np.concatenate([p.vertices for p in
+                               self._contour_sets(ax)[0].get_paths()])
+        assert land[:, 0].min() == pytest.approx(centre + 0.25)
+        assert land[:, 0].max() >= ax.get_xlim()[1]
+        assert not caught
+
+    def test_open_sea_and_all_land_draw_no_coastline(self):
+        with recorded_warnings() as caught:
+            _, ax = plots.plot_exposure_map(
+                self._plan(), bathymetry=self._grid(land=False))
+            assert not self._contour_sets(ax)
+            grid = self._grid()
+            grid = uacpy.data.BathyGrid(lats=grid.lats, lons=grid.lons,
+                                        depths=np.full(grid.depths.shape,
+                                                       np.nan))
+            _, ax = plots.plot_exposure_map(self._plan(), bathymetry=grid)
+            assert len(self._contour_sets(ax)) == 1            # the land
+        assert not caught
+
+    def test_the_levels_under_the_land_are_not_contoured(self):
+        """The 145 dB contour crosses the coast at -6.2175: its line and its
+        label stay on the water."""
+        _, ax = plots.plot_exposure_map(self._plan(), contours=[145.0],
+                                        bathymetry=self._grid())
+        line = self._contour_sets(ax)[0]
+        x = np.concatenate([p.vertices[:, 0] for p in line.get_paths()])
+        step = np.diff(self.LONS)[0]
+        assert -6.2175 - step < x.max() < -6.2175 + 2 * step
+        assert all(text.get_position()[0] < -6.2175 for text in ax.texts)
+
+    def test_the_land_at_the_edge_of_the_map_sets_no_colour(self):
+        plan = self._plan()
+        data = np.array(plan.data)
+        data[..., -1] = 300.0                   # the easternmost cells: land
+        _, ax = plots.plot_exposure_map(
+            plan.replace(data=data), bathymetry=self._grid())
+        assert ax.collections[0].get_clim()[1] < 200.0
+
+    def test_the_overlays_leave_the_axes_to_what_is_drawn_next(self):
+        """Neither the grid nor the track moves the limits, then or later;
+        what the caller draws next does."""
+        plan = self._plan()
+        east = self._plan(lons=self.LONS + 0.3)
+        fig, axes = plt.subplots(1, 2, sharex=True, sharey=True)
+        _, plain = plt.subplots(1, 2, sharex=True, sharey=True)
+        for i, one in enumerate((plan, east)):
+            one.plot(ax=axes[i], bathymetry=self._grid(shift=0.3 * i),
+                     track=self.TRACK)
+            plots.plot_field(one, ax=plain[i])
+        assert axes[0].get_xlim() == plain[0].get_xlim()
+        assert axes[0].get_ylim() == plain[0].get_ylim()
+        axes[0].plot([-7.0], [56.9], 'o')
+        assert axes[0].get_xlim()[0] < -7.0
+
+    def test_limits_the_caller_pinned_stay(self):
+        fig, ax = plt.subplots()
+        ax.set(xlim=(-6.3, -6.2), ylim=(56.9, 56.94))
+        self._plan().plot(ax=ax, bathymetry=self._grid(), track=self.TRACK)
+        assert ax.get_xlim() == (-6.3, -6.2)
+        assert ax.get_ylim() == (56.9, 56.94)
+
+    def test_the_keywords_of_the_map_are_applied(self):
+        fig, ax = plt.subplots()
+        _, drawn = plots.plot_exposure_map(
+            self._plan(), ax=ax, vmin=130.0, vmax=150.0, cmap='magma',
+            title='Survey', show_colorbar=False, alpha=0.5,
+            track=self.TRACK, bathymetry=self._grid())
+        mesh = _fields._value_mesh(ax)
+        assert drawn is ax and fig.axes == [ax]
+        assert mesh.get_clim() == (130.0, 150.0)
+        assert mesh.get_cmap().name == 'magma' and mesh.get_alpha() == 0.5
+        assert ax.get_title() == 'Survey'
+        coast = self._contour_sets(ax)[-1].get_zorder()
+        assert mesh.get_zorder() < coast < ax.lines[0].get_zorder()
+
+    def test_the_grid_is_drawn_over_the_levels_and_the_land(self):
+        fig, ax = self._plan().plot(bathymetry=self._grid(), track=self.TRACK)
+        fig.canvas.draw()
+        assert all(line.get_visible()
+                   for line in ax.get_xgridlines() + ax.get_ygridlines())
+        land, coast = self._contour_sets(ax)
+        assert (_fields._value_mesh(ax).get_zorder() < land.get_zorder()
+                < coast.get_zorder() < ax.xaxis.get_zorder()
+                < ax.lines[0].get_zorder())
+
+    def test_a_grid_that_stops_short_of_the_map_warns(self):
+        grid = self._grid()
+        west = grid.lons < -6.3
+        short = uacpy.data.BathyGrid(lats=grid.lats, lons=grid.lons[west],
+                                     depths=grid.depths[:, west])
+        for bathymetry in (short, self._grid(shift=5.0)):
+            with pytest.warns(uacpy.NumericsWarning, match='does not cover'):
+                self._plan().plot(bathymetry=bathymetry)
+
+    def test_a_map_of_one_row_takes_the_same_keywords(self):
+        plan = self._plan()
+        row = Field(data=plan.data[None, :1], kind='sound_exposure',
+                    unit='dB', coords={'depth': [15.0],
+                                       'latitude_deg': self.LATS[:1],
+                                       'longitude_deg': self.LONS})
+        _, ax = row.plot(track=self.TRACK, depth=15.0)
+        assert len(ax.lines) == 1
+
+    def test_a_one_point_track_is_a_marker(self):
+        _, ax = self._plan().plot(track=[(56.92, -6.34)])
+        assert ax.lines[0].get_marker() == 'o'
+
+    def test_several_depths_need_one_chosen(self):
+        plan = self._plan(depths=[10.0, 30.0])
+        with pytest.raises(ConfigurationError, match='depth='):
+            plan.plot()
+        _, ax = plan.plot(depth=30.0)
+        assert _fields._value_mesh(ax).get_array().max() == pytest.approx(
+            plan.data[1].max())
+
+    def test_a_map_across_the_antimeridian_keeps_its_overlays(self):
+        """A map around 180 degrees given past it, its grid and track in
+        [-180, 180): both land on the map."""
+        turn = 180.0 + 6.29
+        plan = self._plan(lons=self.LONS + turn)
+        grid = self._grid(shift=turn)
+        lons = (grid.lons + 180.0) % 360.0 - 180.0
+        grid = uacpy.data.BathyGrid(lats=grid.lats, lons=lons,
+                                    depths=grid.depths)
+        track = [(56.92, 179.95), (56.92, 180.0), (56.91, -180.0),
+                 (56.90, -179.96)]
+        _, ax = plots.plot_exposure_map(plan, track=track, bathymetry=grid)
+        np.testing.assert_allclose(ax.lines[0].get_xdata(),
+                                   [179.95, 180.0, 180.0, 180.04])
+        coast = self._contour_sets(ax)[1].get_paths()[0].vertices[:, 0]
+        np.testing.assert_allclose(coast, -6.2175 + turn, atol=1e-6)
+
+    def test_the_grids_source_is_credited(self):
+        from uacpy.data import SOURCES, DataProvenance
+        record = DataProvenance(source=SOURCES['gebco'])
+        fig, _ = plots.plot_exposure_map(
+            self._plan(), bathymetry=self._grid(provenance=record))
+        assert 'GEBCO' in fig._supxlabel.get_text()
+
+    @pytest.mark.parametrize('keywords, match', [
+        (dict(track=[56.9, -6.3]), 'track='),
+        (dict(track=np.empty((0, 2))), 'track='),
+        (dict(track=[(56.9, np.nan)]), 'finite'),
+        (dict(bathymetry=np.ones((3, 3))), 'BathyGrid'),
+    ])
+    def test_what_it_cannot_draw_is_refused(self, keywords, match):
+        with pytest.raises(ConfigurationError, match=match):
+            plots.plot_exposure_map(self._plan(), **keywords)
+        assert not plt.get_fignums()
+
+    def test_a_field_that_is_no_exposure_map_is_refused(self):
+        with pytest.raises(ConfigurationError, match='latitude-longitude'):
+            plots.plot_exposure_map(self._plan(kind='level'))
+        with pytest.raises(ConfigurationError, match='latitude-longitude'):
+            plots.plot_exposure_map(np.ones((3, 3)))
+
+
 class TestATrackPlanViewDrawsTheMapAroundItsLine:
     """``plot_track_exposure`` draws ``Field.track_exposure(..., along=)``
     from above: along-track by distance from the line, mirrored, with the
@@ -11472,9 +11972,9 @@ class TestATrackPlanViewDrawsTheMapAroundItsLine:
                                   closest_approach=np.linspace(10.0, 2000.0, 20),
                                   along=np.linspace(-1500.0, 1500.0, 31))
 
-    def test_a_cell_no_event_reached_is_grey_and_outside_the_scale(self):
-        """The -inf of the cells every event misses is not a level: it is
-        painted grey, the colour window spans the computed levels, a contour
+    def test_a_cell_no_event_reached_is_outside_the_scale(self):
+        """The -inf of the cells every event misses is not a level: it takes
+        the lowest colour, the colour window spans the computed levels, a contour
         level below every computed level has no line, and a window pinned
         inside the levels ends the bar in an arrow."""
         plan = self.plan(silent_beyond=1500.0)
@@ -11486,10 +11986,13 @@ class TestATrackPlanViewDrawsTheMapAroundItsLine:
                 plan, contours=[levels.min() - 50.0])
         assert ax.collections[0].get_clim() == pytest.approx(
             (levels.min(), levels.max()))
-        grey, = [c for c in ax.collections
+        mesh, = [c for c in ax.collections
                  if c.get_gid() == _fields._NO_ENERGY_GID]
         n_near = int(silent[..., plan.coords['range'] > 0].sum())
-        assert np.ma.count(grey.get_array()) == silent.sum() + n_near
+        assert np.ma.count(mesh.get_array()) == silent.sum() + n_near
+        np.testing.assert_allclose(mesh.to_rgba(-1.0),
+                                   ax.collections[0].to_rgba(-1e3))
+        assert fig.axes[-1]._colorbar.extend == 'min'
         assert any('outside' in str(w.message) for w in caught)
         fig, ax = plots.plot_track_exposure(plan, vmin=float(np.median(levels)))
         assert fig.axes[-1]._colorbar.extend == 'min'

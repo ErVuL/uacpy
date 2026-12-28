@@ -553,6 +553,10 @@ class TestEveryDrawableTypeNamesItsPlotter:
                 np.arange(-500.0, 501.0, 100.0),
                 closest_approach=np.linspace(10.0, 2000, 12),
                 along=np.linspace(-1500.0, 1500.0, 13)),
+            'exposure map': Field(
+                data=np.ones((2, 3)), kind='sound_exposure', unit='dB',
+                coords={'latitude_deg': np.array([56.0, 57.0]),
+                        'longitude_deg': np.array([-7.0, -6.0, -5.0])}),
             'signal excess': Field(data=np.ones((2, 3)), coords=plane,
                                    kind='signal_excess', unit='dB'),
             'detection probability': Field(data=np.full((2, 3), 0.5),

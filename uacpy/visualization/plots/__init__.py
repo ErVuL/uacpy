@@ -67,7 +67,7 @@ from uacpy.visualization.plots.environment import (
     plot_bottom_properties, plot_absorption,
 )
 from uacpy.visualization.plots.maps import (
-    plot_bathymetry_map, plot_overview, plot_sea_ice_map,
+    plot_bathymetry_map, plot_exposure_map, plot_overview, plot_sea_ice_map,
 )
 from uacpy.visualization.plots.signal import (
     draw_slowness_line, draw_sound_cone, plot_fk, plot_radon, plot_taup,
@@ -263,6 +263,7 @@ __all__ = [
     'plot_detection_probability',
     'draw_contours',
     'plot_track_exposure',
+    'plot_exposure_map',
     'compare',
     'compare_models',
     'plot_field_difference',

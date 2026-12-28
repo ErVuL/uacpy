@@ -57,8 +57,9 @@ their rate positionally right after them (`welch(x, fs)`,
   *Computational Ocean Acoustics*, §2.3.5: a free point source is
   $e^{-ik_0r}/r$ (Jensen, who writes $e^{-i\omega t}$, prints the
   conjugate). The transmission loss is then $-20\log_{10}|p|$
-  (`Field.dB`), in dB re 1 m. A zero pressure is a loss of `+inf`; `NaN`
-  marks a cell with no data. A real `Field` is already in dB.
+  (`Field.dB`), in dB re 1 m. A zero pressure is a loss of `+inf`, which
+  a map draws in the quietest colour of its scale; `NaN` marks a cell with no
+  data, left blank. A real `Field` is already in dB.
 - The convention is the same for every engine, so their losses compare
   directly: each binary's own normalisation is bridged in the model layer.
   A raw file reader (`uacpy.io.read_shd_file`, `GreensFunction.to_field`)

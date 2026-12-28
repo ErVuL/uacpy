@@ -4106,6 +4106,7 @@ class Field(Result):
         uacpy.exposure_fans : Runs the fans.
         accumulate_passage : A continuous source.
         track_exposure : A straight track in one environment.
+        uacpy.plot.plot_exposure_map : What the map's ``plot`` calls.
 
         Notes
         -----
@@ -4168,6 +4169,7 @@ class Field(Result):
         --------
         uacpy.exposure_fans : Runs the fans, with ``source_psd_dB=``.
         accumulate_shots : The pulses of a source.
+        uacpy.plot.plot_exposure_map : What the map's ``plot`` calls.
 
         Notes
         -----
@@ -4285,10 +4287,12 @@ class Field(Result):
             shots=places, shot_depths=depths, weights=weights,
             lats=axes['lats'], lons=axes['lons'])
         if np.all(np.isnan(total)):
+            missing = (' or needs a level where the fans hold NaN'
+                       if np.isnan(self.data).any() else '')
             warnings.warn(
                 f"{who}: no place of the map holds a level: every one is out "
                 f"of the {self.ranges[-1]:g} m and the bearings the fans "
-                f"reach (are lats and lons swapped?).",
+                f"reach (are lats and lons swapped?){missing}.",
                 NumericsWarning, skip_file_prefixes=USER_FRAME_SKIP)
         with np.errstate(divide='ignore'):
             levels = 10.0 * np.log10(total)
@@ -4808,6 +4812,8 @@ class Field(Result):
           values; a ``(source_depth, range)`` cut is one picture;
         - the plan view of a track (``plot_track_exposure``) for a field
           along a track;
+        - the map (``plot_exposure_map``) for a sound exposure over latitude
+          and longitude;
         - the sonar map of a ``(depth, range)`` field of kind
           ``'signal_excess'`` (``plot_signal_excess``, with its SE = 0 dB
           detection boundary) or ``'probability_of_detection'``
@@ -4830,6 +4836,10 @@ class Field(Result):
             return '_plot_source_depth_panels'
         if 'along' in coords and 'position' not in coords:
             return 'plot_track_exposure'
+        if (self.kind == 'sound_exposure'
+                and [name for name in coords if name != 'depth']
+                == ['latitude_deg', 'longitude_deg']):
+            return 'plot_exposure_map'
         if list(coords) == ['depth', 'range']:
             if self.kind == 'signal_excess':
                 return 'plot_signal_excess'
@@ -4856,12 +4866,16 @@ class Field(Result):
     @property
     def _draws_env(self) -> bool:
         """Whether this field's view draws an environment: every view but
-        the plan view of a track, which is seen from above."""
-        return self._plotter_name() != 'plot_track_exposure'
+        the two seen from above, of a track and of a map."""
+        return self._plotter_name() not in ('plot_track_exposure',
+                                            'plot_exposure_map')
 
     def _env_refusal(self, who: str) -> str:
-        """The refusal of ``env=`` on the plan view of a track: there is no
-        depth section for an environment to be drawn on."""
+        """The refusal of ``env=`` on a view from above: there is no depth
+        section for an environment to be drawn on."""
+        if self._plotter_name() == 'plot_exposure_map':
+            return (f"{who}: env= has no effect on an exposure map. Drop "
+                    "env=; bathymetry= draws the seafloor.")
         return (f"{who}: env= has no effect on a track plan view. "
                 "Drop env=.")
 

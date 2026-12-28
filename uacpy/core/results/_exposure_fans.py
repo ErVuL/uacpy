@@ -125,7 +125,9 @@ def accumulate_energy(energy, *, waypoints, source_depths, bearings, ranges,
     for place, east, north, depth, times in zip(places, easts, norths,
                                                 shot_depths, weights):
         a, b, share = _track_weights(place, track)
-        fans = [(1.0 - share) * end[a] + share * end[b] for end in steps]
+        # A term of no weight is left out: its level may be missing (NaN).
+        fans = [end[a] if share == 0.0 else end[b] if share == 1.0
+                else (1.0 - share) * end[a] + share * end[b] for end in steps]
         if len(source_depths) > 1:
             upper = int(np.clip(np.searchsorted(source_depths, depth), 1,
                                 len(source_depths) - 1))
@@ -156,7 +158,9 @@ def accumulate_energy(energy, *, waypoints, source_depths, bearings, ranges,
         for fan, part in zip(fans, (1.0 - out, out)):
             rows = np.moveaxis(fan, 1, 2).reshape(-1, n_depths)
             for bearing, weight in ((first, 1.0 - across), (second, across)):
-                total[near] += (times * weight * part)[:, None] * rows.take(
-                    bearing * n_ranges + j, axis=0)
+                weight = times * weight * part
+                used = np.flatnonzero(weight)
+                total[near[used]] += weight[used, None] * rows.take(
+                    (bearing * n_ranges + j)[used], axis=0)
     total[~reached] = np.nan
     return total.T.reshape(n_depths, len(lats), len(lons))

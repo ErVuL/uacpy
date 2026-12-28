@@ -11,7 +11,8 @@ the same all along: a ship that waits is quieter than this, and one ship can be
 10 dB or more away from the mean. Example 53 takes a source of pulses.
 
 Uses: exposure_fans(source_psd_dB=) · Field.accumulate_passage ·
-noise.ship_source_level_wales_heitmeyer · data.points_along
+noise.ship_source_level_wales_heitmeyer · data.points_along ·
+data.fetch_bathy_grid · Field.plot(track=, bathymetry=)
 """
 
 import os
@@ -49,10 +50,11 @@ if __name__ == '__main__':
     plan = fans.accumulate_passage(
         TRACK, TIMES, lats=np.linspace(56.880, 56.950, 120),
         lons=np.linspace(-6.39, -6.19, 180)).at(depth=LISTEN)
-    fig, ax = plt.subplots(figsize=(8, 5.5), layout='constrained')
-    plan.plot(ax=ax, vmin=125, vmax=165, contours=[150],
-              title='A ship that passes and waits')
-    ax.plot(*np.transpose(TRACK)[::-1], color='black', linewidth=1.0)
+    fig, ax = plt.subplots(figsize=(8, 6.2), layout='constrained')
+    seafloor = data.fetch_bathy_grid((56.875, 56.955), (-6.40, -6.18),
+                                     n_lat=20, n_lon=53)   # GEBCO's cells
+    plan.plot(ax=ax, track=TRACK, bathymetry=seafloor, contours=[150],
+              vmin=125, vmax=165, title='A ship that passes and waits')
     print(f"loudest place: {np.nanmax(plan.data):.0f} dB, TTS onset {TTS:g} dB")
     fig.savefig(OUT / 'example_54_exposure_of_a_passing_ship.png', dpi=150)
     plt.close(fig)

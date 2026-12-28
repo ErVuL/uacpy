@@ -223,7 +223,8 @@ print(passage.axes, passage.data.round(1))
 For a track that turns, or a real seafloor and coast, run
 {py:func}`uacpy.exposure_fans` along the track and sum its shots on a map with
 {py:meth}`~uacpy.Field.accumulate_shots`, or integrate a ship's passage with
-{py:meth}`~uacpy.Field.accumulate_passage`
+{py:meth}`~uacpy.Field.accumulate_passage`. The map's
+`plot(track=, bathymetry=)` draws it with the track and the land
 ([reference](../reference/exposure.md), examples 53 and 54).
 
 <!-- figure-script: results.py -->

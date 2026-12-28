@@ -1298,6 +1298,47 @@ class TestShotsAccumulateOverTheFansOfATrack:
                                           abs=1e-3)
         assert levels[1] == -np.inf
 
+    def test_the_first_level_holds_back_over_a_silent_step(self):
+        fans = _spherical_fans([_SITE])
+        ranges = fans.ranges
+        data = np.array(fans.data)
+        data[..., ranges < 1000.0] = -np.inf
+        fans = fans.replace(data=data, aux_coords=fans.aux_coords)
+        silent, first = ranges[np.searchsorted(ranges, 1000.0) + [-1, 0]]
+        place = _at(0.0, 0.5 * (silent + first))
+        level = float(fans.accumulate_shots(
+            [_SITE], lats=[place[0]], lons=[place[1]]).data.squeeze())
+        assert level == pytest.approx(200.0 - 20.0 * np.log10(first),
+                                      abs=1e-3)
+
+    @pytest.mark.parametrize('missing', ['waypoint', 'bearing', 'range'])
+    def test_a_missing_level_leaves_out_only_the_places_that_need_it(
+            self, missing):
+        """A NaN that counts for nothing in a place leaves its level."""
+        fans = _spherical_fans([_SITE, _at(90.0, 3000.0)])
+        data = np.array(fans.data)
+        if missing == 'waypoint':
+            data[1] = np.nan
+        elif missing == 'bearing':
+            data[:, :, 1] = np.nan
+        else:
+            data[..., 0] = np.nan
+        fans = fans.replace(data=data, aux_coords=fans.aux_coords)
+        # North, on a bearing; past the last range the last one holds alone.
+        distance = 500.0 if missing != 'range' else fans.ranges[1] + 0.1
+        place = _at(0.0, distance)
+        level = float(fans.accumulate_shots(
+            [_SITE], lats=[place[0]], lons=[place[1]]).data.squeeze())
+        assert level == pytest.approx(200.0 - 20.0 * np.log10(distance),
+                                      abs=0.01)
+
+    def test_a_map_without_a_level_names_the_missing_ones(self):
+        fans = _spherical_fans([_SITE])
+        fans = fans.replace(data=np.full(fans.data.shape, np.nan),
+                            aux_coords=fans.aux_coords)
+        with pytest.warns(NumericsWarning, match='the fans hold NaN'):
+            fans.accumulate_shots([_SITE], lats=[_SITE[0]], lons=[_SITE[1]])
+
     def test_a_direction_the_fans_leave_out_holds_no_data(self):
         fans = _spherical_fans([_SITE], bearings=np.array([0.0, 45.0, 90.0]))
         levels = [float(fans.accumulate_shots(

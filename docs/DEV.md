@@ -1337,7 +1337,8 @@ plotting lives in `uacpy.visualization.plots`**, reached as `uacpy.plot`
 - `visualization/plots/` — every result/carrier plots via `.plot()`, with
   the plotter its class names in `_plotter` (`_draws_env` says whether that
   view takes `env=`; `Field._plotter_name()` picks among a field's views by
-  what it holds: one panel per source depth, the track plan view, the sonar
+  what it holds: one panel per source depth, the track plan view, the
+  exposure map, the sonar
   maps, the difference map, the ambiguity surface): `plot_result(result,
   env=…)` for a result, to the per-type renderers (`plot_rays`,
   `plot_arrivals`, `plot_mode_shapes`, …) through their labelled twins
@@ -1348,8 +1349,10 @@ plotting lives in `uacpy.visualization.plots`**, reached as `uacpy.plot`
   the public `plot_environment`, `plot_ssp`, `plot_range_profile` and
   `plot_absorption`; a signal or comms result's `.plot()` calls its plotter
   directly, as do a Field's sonar maps, difference map, ambiguity surface and
-  track plan view and `GreensFunction.plot()`, so a refusal there names that
-  public plotter (the one the `.plot()` docstring names). Public free
+  views from above (track, exposure map) and `GreensFunction.plot()`, so a
+  refusal there names that public plotter (the one the `.plot()` docstring
+  names). Every latitude-longitude map takes its axes and grid from
+  `_grids._geographic_axes`. Public free
   functions remain
   for the grid/flexible renderers (`plot_field`, `plot_transfer_function`,
   `plot_impulse_response`), alternate views

@@ -10,7 +10,8 @@ The same fans give a second map in seconds: a shot every two seconds.
 Example 47 takes the same sum over a flat, uniform sea.
 
 Uses: exposure_fans · Field.accumulate_shots · data.points_along ·
-acoustic_signal.scale_to_source_level · Field.plot(contours=)
+acoustic_signal.scale_to_source_level · data.fetch_bathy_grid ·
+Field.plot(track=, bathymetry=, contours=)
 """
 
 import os
@@ -56,15 +57,17 @@ if __name__ == '__main__':
     print(fans)
 
     # The shots on the map, then half of them
+    seafloor = data.fetch_bathy_grid((56.875, 56.955), (-6.40, -6.18),
+                                     n_lat=20, n_lon=53)   # GEBCO's cells
     fig, axes = plt.subplots(1, 2, figsize=(14, 5.5), layout='constrained')
     for ax, every in zip(axes, (1, 2)):
         plan = fans.accumulate_shots(
             shots[::every], source_depths=depths[::every],
             lats=np.linspace(56.880, 56.950, 120),
             lons=np.linspace(-6.39, -6.19, 180)).at(depth=LISTEN)
-        plan.plot(ax=ax, vmin=120, vmax=155, contours=[TTS],
+        plan.plot(ax=ax, track=PATH, bathymetry=seafloor, contours=[TTS],
+                  vmin=120, vmax=155,
                   title=f'A shot every {every * INTERVAL:g} s')
-        ax.plot(*np.transpose(PATH)[::-1], color='black', linewidth=1.0)
         print(f"a shot every {every * INTERVAL:g} s: "
               f"{np.mean(plan.data > TTS):.0%} of the map above {TTS:g} dB")
     fig.savefig(OUT / 'example_53_exposure_map_of_a_survey.png', dpi=150)

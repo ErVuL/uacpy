@@ -56,7 +56,12 @@ shots = uacpy.data.points_along(path, spacing=10.0)     # speed x interval
 plan = fans.accumulate_shots(shots, lats=np.linspace(56.89, 56.92, 60),
                              lons=np.linspace(-6.37, -6.31, 80))
 print(plan.axes, plan.track_events)
+fig, ax = plan.plot(track=path)
 ```
+
+`plot` draws the map with {py:func}`~uacpy.plot.plot_exposure_map`:
+`bathymetry=`, a grid of {py:func}`~uacpy.data.fetch_bathy_grid`, adds the land
+and the coastline, and `contours=` the area over a threshold.
 
 A ship gives its noise as a spectrum, and its track as places and times: here
 it waits five minutes at the turn.

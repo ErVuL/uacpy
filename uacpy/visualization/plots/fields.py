@@ -38,7 +38,8 @@ from uacpy.visualization.plots._figure import (_axes_colorbar, _axes_pair,
                                                _mark_keywords_not_taken,
                                                _plot_warn, _title_or,
                                                typed_plot_error)
-from uacpy.visualization.plots._grids import _cell_edges
+from uacpy.visualization.plots._grids import (_cell_edges, _geographic_axes,
+                                              _unwrap_lon_axis)
 from uacpy.visualization.plots._inputs import (
     _checked_decimation, _checked_dynamic_range_dB,
     _refuse_receiver_decimation)
@@ -686,7 +687,7 @@ def _extend_water_cells_to_seafloor(ax, mesh, x_km, depths, Z, env,
     whose seabed, at its own range, lies above that centre, so a NaN cell in
     mid-water keeps its whole footprint blank. A no-energy cell
     (``marked``, NaN in ``Z``) is a water cell too, and its strip takes
-    ``style.NO_ENERGY_COLOR``, as the cell itself does. Nothing is drawn
+    the cell's own colour (:func:`_past_scale_colormap`). Nothing is drawn
     for a column with no masked cell under its water (a receiver grid that
     stops above the seabed stays where it stops), and no masked value is
     drawn."""
@@ -696,15 +697,15 @@ def _extend_water_cells_to_seafloor(ax, mesh, x_km, depths, Z, env,
                      np.nan)
     if x_km.size < 2 or depths.size < 2 or np.any(np.diff(depths) <= 0):
         return None
-    marked = (np.zeros(Z.shape, dtype=bool) if marked is None
-              else np.asarray(marked, dtype=bool))
+    marked = np.zeros(Z.shape) if marked is None else marked
     x_edges = _cell_edges(x_km, 0.0)
     z_edges = _cell_edges(depths, 0.0)
     bathy_km = (m_to_km(np.asarray(env.bathymetry.ranges, dtype=float))
                 if env.bathymetry.varies_with_range else np.array([]))
-    polygons, values, no_energy = [], [], []
+    polygons, values, no_energy, colours = [], [], [], []
+    past_scale = _past_scale_colormap(mesh)
     for j in range(x_km.size):
-        water = np.flatnonzero(np.isfinite(Z[:, j]) | marked[:, j])
+        water = np.flatnonzero(np.isfinite(Z[:, j]) | (marked[:, j] != 0))
         if water.size == 0 or water[-1] + 1 >= depths.size:
             continue
         i = water[-1]
@@ -726,6 +727,7 @@ def _extend_water_cells_to_seafloor(ax, mesh, x_km, depths, Z, env,
             np.concatenate(([top, top], bottom[::-1]))))
         if marked[i, j]:
             no_energy.append(strip)
+            colours.append(past_scale(int(marked[i, j] > 0)))
         else:
             polygons.append(strip)
             values.append(Z[i, j])
@@ -738,7 +740,7 @@ def _extend_water_cells_to_seafloor(ax, mesh, x_km, depths, Z, env,
         ax.add_collection(patch, autolim=False)
     if no_energy:
         ax.add_collection(_mcoll.PolyCollection(
-            no_energy, facecolors=NO_ENERGY_COLOR, **style), autolim=False)
+            no_energy, facecolors=colours, **style), autolim=False)
     return patch
 
 
@@ -784,17 +786,18 @@ def _mesh_with_singleton_bands(ax, x_plot, x_name, y_plot, y_name, Z, env,
 
 def _split_no_energy(Z):
     """``(levels, marked)``: the dB array ``Z`` as floats with its no-energy
-    cells (``±inf``) set to NaN, and the boolean mask of those cells,
-    ``None`` when there are none.
+    cells (``±inf``) set to NaN, and an array holding the sign of each of
+    those cells and 0 elsewhere, ``None`` when there are none.
 
-    Such a cell is not a level, so it takes no colour of the value scale, no
-    part in the colour limits and no part in a contour line;
-    :func:`_draw_no_energy_cells` paints those cells in their own colour."""
+    Such a cell is not a level, so it takes no part in the colour limits and
+    none in a contour line; :func:`_draw_no_energy_cells` paints those cells
+    the colour of the scale's quiet end."""
     levels = np.array(np.ma.filled(Z, np.nan), dtype=float)
-    marked = np.isinf(levels)
-    if not marked.any():
+    silent = np.isinf(levels)
+    if not silent.any():
         return levels, None
-    levels[marked] = np.nan
+    marked = np.where(silent, np.sign(levels), 0.0)
+    levels[silent] = np.nan
     return levels, marked
 
 
@@ -808,21 +811,38 @@ def _drawn_levels(field, value, *, who):
     return np.asarray(arr, dtype=float)
 
 
-def _draw_no_energy_cells(ax, x_plot, x_name, y_plot, y_name, marked, env,
-                          **kw):
-    """Paint the cells ``marked`` holds in ``style.NO_ENERGY_COLOR``, on the
-    heatmap's own cell grid, where the value mesh left them blank.
+def _bar_levels(field, value, env, seabed, *, who):
+    """What the ``value`` map of ``field`` shows, for the arrows of its
+    colorbar: :func:`_drawn_levels` with the no-energy cells of a dB view
+    kept (``±inf``), less the cells the seabed fill covers."""
+    arr = _value_array(field, value, who=who)[0]
+    return _levels_in_view(
+        np.asarray(np.ma.filled(arr, np.nan), dtype=float), field, env, seabed)
 
-    A cell the model reported no energy for is not a loss past the colour
-    window, so it is not drawn in the window's end colour, which a real level
-    beyond the scale also takes; and it is not blank, which is a cell with no
-    data (NaN, outside the modelled domain). ``kw`` are the value mesh's
-    matplotlib keywords (``rasterized``, ``alpha`` …), so both meshes render
-    alike."""
+
+def _past_scale_colormap(mesh):
+    """The two colours ``mesh`` gives a value past its window, below then
+    above, on a scale of -1 to 1."""
+    cmap = mesh.get_cmap()
+    return ListedColormap([cmap.get_under(), cmap.get_over()])
+
+
+def _draw_no_energy_cells(ax, mesh, x_plot, x_name, y_plot, y_name, marked,
+                          env, **kw):
+    """Paint the no-energy cells, whose sign ``marked`` holds
+    (:func:`_split_no_energy`), on the cell grid of the value ``mesh``, which
+    left them blank.
+
+    A cell the model reported no energy for is quieter than any level, so it
+    is drawn as a level past that end of the window is: the top one on a loss
+    (``+inf``), the bottom one on a level (``-inf``). It is not blank, which
+    is a cell with no data (NaN, outside the modelled domain). ``kw`` are the value
+    mesh's matplotlib keywords (``rasterized``, ``alpha`` …), so both meshes
+    render alike."""
     overlay = _mesh_with_singleton_bands(
         ax, x_plot, x_name, y_plot, y_name,
-        np.ma.masked_where(~marked, np.zeros(marked.shape)), env,
-        cmap=ListedColormap([NO_ENERGY_COLOR]), vmin=0.0, vmax=1.0, **kw)
+        np.ma.masked_equal(marked, 0.0), env,
+        cmap=_past_scale_colormap(mesh), vmin=-1.0, vmax=1.0, **kw)
     overlay.set_gid(_NO_ENERGY_GID)
     return overlay
 
@@ -1027,8 +1047,8 @@ def _plot_field_2d(
     Z = arr
     no_energy = None
     if value in _DB_VALUES:
-        # A no-energy cell leaves the value mesh (NaN) and is painted in
-        # its own colour below; it is not a level of either dB view.
+        # A no-energy cell leaves the value mesh (NaN) and is painted the
+        # scale's quiet end below; it is not a level of either dB view.
         Z, no_energy = _split_no_energy(Z)
 
     x_coord = field.coords[x_name]
@@ -1114,6 +1134,8 @@ def _plot_field_2d(
 
     # Both axes go through _coord_axis, so a range axis reads in km whether it
     # lands on x or on y — same scale as every other view of that axis.
+    if x_name == 'longitude_deg':
+        x_coord, _ = _unwrap_lon_axis(x_coord)
     x_plot, x_label = _coord_axis(x_coord, x_name, field)
     y_plot, y_label = _coord_axis(y_coord, y_name, field)
 
@@ -1126,15 +1148,16 @@ def _plot_field_2d(
     if fitted:
         im.set_gid(_FITTED_LIMITS_GID)
     if no_energy is not None:
-        _draw_no_energy_cells(ax, x_plot, x_name, y_plot, y_name, no_energy,
-                              env, **mpl_kw)
+        _draw_no_energy_cells(ax, im, x_plot, x_name, y_plot, y_name,
+                              no_energy, env, **mpl_kw)
     ax.set_xlabel(x_label)
     ax.set_ylabel(y_label)
     # Any depth-denoting y axis (depth, source_depth) is positive-down
     # (core/results/field.py documents both in metres below the surface).
     if y_name.endswith('depth'):
         invert_yaxis_once(ax)
-    if (y_name, x_name) == ('latitude_deg', 'longitude_deg'):
+    seen_from_above = (y_name, x_name) == ('latitude_deg', 'longitude_deg')
+    if seen_from_above:
         # A km north drawn as long as a km east at the middle of the map.
         ax.set_aspect(1.0 / np.cos(np.radians(np.mean(y_coord))))
     _draw_contours(ax, x_plot, y_plot, Z, contours, who=who,
@@ -1142,8 +1165,13 @@ def _plot_field_2d(
                    unit=_CONTOUR_UNIT.get(value, ''), alpha=0.8)
     if show_colorbar:
         _axes_colorbar(fig, im, ax=ax, label=value_label,
-                            extend=_colorbar_extend(Z, im.get_clim()))
-    ax.grid(True, alpha=0.3, zorder=0)
+                            extend=_colorbar_extend(
+                                _levels_in_view(arr, field, env, seabed),
+                                im.get_clim()))
+    if seen_from_above:
+        _geographic_axes(ax)
+    else:
+        ax.grid(True, alpha=0.3, zorder=0)
     if title is not None:
         ax.set_title(title)
     elif field.kind == 'signal_excess':
@@ -1782,6 +1810,19 @@ def _across_track(off_km, *maps):
     return centres, edges, rows
 
 
+def _at_one_depth(field, depth, who):
+    """The view from above at one receiver ``depth``: the nearest, or the
+    only one when ``depth`` is ``None``."""
+    if 'depth' not in field.coords:
+        return field
+    depths = np.atleast_1d(field.coords['depth'])
+    if depth is None and depths.size > 1:
+        raise ConfigurationError(
+            f"{who}: the map holds {depths.size} receiver depths; pick "
+            f"one with depth=.")
+    return field.at(depth=depths[0] if depth is None else depth)
+
+
 @typed_plot_error
 def plot_track_exposure(
     field: Field,
@@ -1883,13 +1924,7 @@ def plot_track_exposure(
             f"returns; got kind={field.kind!r} on axes {list(field.coords)}.",
             remediation="Pass along= (receiver along-track coordinates) to "
                         "track_exposure.")
-    if 'depth' in field.coords:
-        depths = np.atleast_1d(field.coords['depth'])
-        if depth is None and depths.size > 1:
-            raise ConfigurationError(
-                f"{who}: the map holds {depths.size} receiver depths; pick "
-                f"one with depth=.")
-        field = field.at(depth=depths[0] if depth is None else depth)
+    field = _at_one_depth(field, depth, who)
     if list(field.coords) != ['along', 'range']:
         raise ConfigurationError(
             f"{who}: expected axes ['along', 'range'] after the depth is "
@@ -1897,10 +1932,9 @@ def plot_track_exposure(
     along_km = m_to_km(np.asarray(field.coords['along'], dtype=float))
     off_km = m_to_km(np.asarray(field.coords['range'], dtype=float))
     # A no-energy cell is not a level: it leaves the colour scale and the
-    # contours (NaN) and is painted grey, as on the field maps.
+    # contours (NaN) and is painted the lowest colour, as on the field maps.
     values, no_energy = _split_no_energy(field.data)       # (along, range)
-    marked = (np.zeros(values.shape) if no_energy is None
-              else no_energy.astype(float))
+    marked = np.zeros(values.shape) if no_energy is None else no_energy
     across, across_edges, (image, marked) = _across_track(off_km, values,
                                                           marked)
     along_edges = _cell_edges(along_km, _band_half('along', along_km, None))
@@ -1912,9 +1946,9 @@ def plot_track_exposure(
     if no_energy is not None:
         overlay = ax.pcolormesh(
             along_edges, across_edges,
-            np.ma.masked_where(marked != 1.0, np.zeros(marked.shape)),
-            shading='flat', cmap=ListedColormap([NO_ENERGY_COLOR]),
-            vmin=0.0, vmax=1.0, **mpl_kw)
+            np.ma.masked_where(~(np.abs(marked) == 1.0), marked),
+            shading='flat', cmap=_past_scale_colormap(im),
+            vmin=-1.0, vmax=1.0, **mpl_kw)
         overlay.set_gid(_NO_ENERGY_GID)
     if positions is None:
         ax.axhline(0.0, color='black', linewidth=1.0)
@@ -1939,7 +1973,10 @@ def plot_track_exposure(
         label = f'{field.weighting}-weighted cumulative SEL {unit}'
     if show_colorbar:
         _axes_colorbar(fig, im, ax=ax, label=label,
-                            extend=_colorbar_extend(image, im.get_clim()))
+                            extend=_colorbar_extend(
+                                np.where(np.abs(marked) == 1.0,
+                                         np.copysign(np.inf, marked), image),
+                                im.get_clim()))
     ax.set_xlabel('Along track (km)')
     ax.set_ylabel('Distance from track (km)')
     ax.set_aspect('auto')
@@ -2448,8 +2485,9 @@ def compare_models(
         if mesh is not None:
             im_last = mesh
     # One arrow per end of the shared window that any panel's levels run past.
-    drawn = np.concatenate([_drawn_levels(f, value, who='compare_models')
-                            .ravel() for f in fields])
+    drawn = np.concatenate([
+        _bar_levels(f, value, env, seabed, who='compare_models').ravel()
+        for f in fields])
     extend = (_colorbar_extend(drawn, im_last.get_clim())
               if im_last is not None else 'neither')
     for ax in axes_flat[n:]:
@@ -2546,7 +2584,7 @@ def shared_colorbar(fig, axes, *, label=None, **colorbar_kw):
             remediation="Pass the panel (or the array of panels) the bar "
                         "should describe.")
 
-    found = []
+    found, past_the_scale = [], []
     for ax in panels:
         # Contour overlays are Collections too, so the heatmap is identified by
         # type rather than by position in ax.collections; the no-energy mesh
@@ -2555,6 +2593,10 @@ def shared_colorbar(fig, axes, *, label=None, **colorbar_kw):
                   if isinstance(arr, _mcoll.QuadMesh)
                   and arr.get_gid() != _NO_ENERGY_GID]
         found.extend(meshes + list(ax.images))
+        # Its cells still put an arrow at their end of the bar.
+        past_the_scale.extend(
+            np.inf * np.ma.compressed(arr.get_array())
+            for arr in ax.collections if arr.get_gid() == _NO_ENERGY_GID)
     if not found:
         raise ConfigurationError(
             "shared_colorbar: none of these axes carries a heatmap.",
@@ -2573,11 +2615,6 @@ def shared_colorbar(fig, axes, *, label=None, **colorbar_kw):
                   max(mesh.get_clim()[1] for mesh in fitted))
         for mesh in fitted:
             mesh.set_clim(*shared)
-        colorbar_kw.setdefault('extend', _colorbar_extend(
-            np.concatenate([np.ma.filled(np.ma.asarray(mesh.get_array(),
-                                                       dtype=float),
-                                         np.nan).ravel() for mesh in fitted]),
-            shared))
 
     # A panel that draws no level (all NaN, or all no-energy) has no scale
     # a bar could mislabel, so it is held to nothing.
@@ -2597,6 +2634,12 @@ def shared_colorbar(fig, axes, *, label=None, **colorbar_kw):
                             "panel, or give each its own colorbar. One bar "
                             "over two scales describes one panel and "
                             "mislabels the other.")
+    colorbar_kw.setdefault('extend', _colorbar_extend(
+        np.concatenate([np.ma.filled(np.ma.asarray(mesh.get_array(),
+                                                   dtype=float),
+                                     np.nan).ravel() for mesh in drawn]
+                       + past_the_scale),
+        ref_clim))
     colorbar_kw.setdefault('fraction', 0.02)
     colorbar_kw.setdefault('pad', 0.02)
     return fig.colorbar(reference, ax=panels, label=label, **colorbar_kw)
@@ -2617,8 +2660,8 @@ def plot_field_difference(
     """Draw a difference map, ``field - reference`` in dB, symmetric about zero.
 
     The Field :func:`uacpy.metrics.tl_difference` returns, positive where
-    ``field`` reads higher; a NaN cell is drawn in the no-energy grey, not the
-    neutral colour. A 1-D difference is drawn as a line.
+    ``field`` reads higher; a NaN cell is drawn grey, not the neutral
+    colour. A 1-D difference is drawn as a line.
 
     Parameters
     ----------
@@ -2719,7 +2762,7 @@ def plot_field_difference(
     if not is_line:
         # A NaN cell has no difference — no energy, or no number, in either
         # field — and blank it would read as the neutral colour, 0 dB of
-        # agreement: it takes the no-energy grey instead. Only the mesh this
+        # agreement: it takes a grey instead. Only the mesh this
         # call drew: one a caller drew earlier on the same ``ax=`` is theirs.
         for mesh in ax.collections:
             if (isinstance(mesh, _mcoll.QuadMesh)
@@ -3057,8 +3100,9 @@ def _plot_source_depth_panels(field, *, who: str,
         fig.suptitle(title, fontweight='bold')
     label = (_time_trace_label(planes[0]) if _is_time_domain(planes[0])
              else _value_label(planes[0], value, who=who))
-    drawn = (np.concatenate([_drawn_levels(plane, value, who=who).ravel()
-                             for plane in planes]) if one_bar else None)
+    drawn = (np.concatenate([
+        _bar_levels(plane, value, env, kwargs.get('seabed'), who=who).ravel()
+        for plane in planes]) if one_bar else None)
     # The figure's layout engine places the panels (constrained layout on a
     # figure this plotter opened, the caller's own otherwise), so the shared
     # bar steals its space from them, as in compare_models.
