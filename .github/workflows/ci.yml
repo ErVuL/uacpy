@@ -1,6 +1,6 @@
 # uacpy CI — minimal smoke test.
 #
-# Scope: Linux (ubuntu-24.04), Python 3.12 and 3.13 (one job each),
+# Scope: Linux (ubuntu-24.04), Python 3.12, 3.13, 3.14 and 3.15 (one job each),
 # --bellhop cxx, --oases yes.
 # What this DOES test: native Fortran/C builds + the python package against
 # the standard test markers.
@@ -57,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13"]
+        python-version: ["3.12", "3.13", "3.14", "3.15"]
     # Per-job wall-clock cap so a hung Fortran process can't burn 6h of
     # CI minutes on a stuck build. Sized for the cold-cache worst case: an
     # OASES source download + full native build (~15 min) plus the test

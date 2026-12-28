@@ -43,6 +43,8 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     # PyPI rejects any upload carrying an unregistered classifier, and this is
     # the spelling reserved for asking it to. It enforces the clone-first
     # install flow recorded under [tool.setuptools.exclude-package-data] below: this
@@ -65,16 +67,13 @@ dependencies = [
     "netCDF4>=1.7",
     "shapely>=2.0",
     # pyproj and pillow floors are each family's first release carrying a Linux
-    # wheel for every interpreter in `classifiers` above. pyproj publishes no
-    # cp312 wheel before 3.6.1 and no cp313 wheel before 3.7.0; pillow 9.5's
-    # only cp312 wheels are win32 and win_amd64 (10.0 is the first with a
-    # Linux cp312 wheel) and no release before 10.4 publishes a cp313 wheel.
-    # Below these the declared minimum environment cannot be built from wheels
-    # on the primary supported platform (README: Linux, with Windows via WSL2)
-    # on both 3.12 and 3.13.
-    "pyproj>=3.7.0",
+    # wheel for every interpreter in `classifiers` above: no pyproj before
+    # 3.8.0 and no pillow before 12.3 publishes a cp315 wheel. Below these the
+    # declared minimum environment cannot be built from wheels on the primary
+    # supported platform (README: Linux, with Windows via WSL2) on every one.
+    "pyproj>=3.8.0",
     "tifffile>=2021.1",
-    "pillow>=10.4",
+    "pillow>=12.3",
 ]
 
 [project.optional-dependencies]
@@ -96,7 +95,7 @@ xarray = [
     "xarray>=2024.1",
 ]
 
-test = [
+dev = [
     # Floors are what this project's own config needs, not the oldest release
     # that ever worked: pytest gained Python 3.12 support in 7.3.2 (the
     # requires-python floor above), and the ``--dist=worksteal`` in addopts
@@ -121,13 +120,11 @@ test = [
     # (`uacpy.core._export`: h5netcdf first, else netCDF4). Its round-trip
     # tests sit behind an importorskip, so without it they skip and the
     # h5netcdf branch is never run. h5py is its HDF5 backend, which recent
-    # h5netcdf no longer installs by itself.
-    "h5netcdf>=1.3",
-    "h5py>=3.8",
-]
-
-dev = [
-    "uacpy[test]",
+    # h5netcdf no longer installs by itself. h5py 3.16 has no cp315 wheel,
+    # and h5netcdf cannot open a file without it, so 3.15 installs neither
+    # and those tests skip there; drop both markers once h5py ships one.
+    "h5netcdf>=1.3; python_version < '3.15'",
+    "h5py>=3.8; python_version < '3.15'",
     "pytest-cov",
     "flake8",
     # The gate that holds the type-clean subpackages at zero errors
@@ -183,9 +180,9 @@ uacpy = ["third_party/*", "third_party/**/*", "native/*", "native/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["uacpy/tests"]
-# pytest-xdist is in the `test` extra and runs the suite in parallel
+# pytest-xdist is in the `dev` extra and runs the suite in parallel
 # by default (one worker per logical CPU, work-stealing scheduler).
-# Install with `pip install -e ".[test]"`; override with `-n 0` for a
+# Install with `pip install -e ".[dev]"`; override with `-n 0` for a
 # single-process run when debugging.
 # Live-network tests (``requires_network``) hit external NOAA/GMRT servers
 # and are minutes-long + server-dependent, so they are deselected by default.

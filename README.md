@@ -129,7 +129,7 @@ missing; it does *not* install system packages itself.
 
 | Tool                     | Required for                                      |
 |--------------------------|---------------------------------------------------|
-| `python3`                | `install.sh` and uacpy itself (always)            |
+| `python3` (3.12 to 3.15) | `install.sh` and uacpy itself (always)            |
 | `gfortran`, `make`       | the Fortran models: OALIB, mpiramS, ramsurf, ramgeo, multimodal PE, OASES (always) |
 | LAPACK (OpenBLAS)        | the multimodal PE, not built without it; macOS has its own |
 | `git`                    | cloning uacpy and its submodules (always)         |
@@ -179,6 +179,21 @@ source uacpy_venv/bin/activate
 pip install -e .
 ./install.sh
 ```
+
+`pip install -e .` installs every Python package uacpy needs, and
+`./install.sh` builds the propagation models. Optional extras add to the
+first, and combine with a comma, as in `pip install -e ".[xarray,copernicus]"`:
+
+| Command                          | Adds                                                        |
+|----------------------------------|-------------------------------------------------------------|
+| `pip install -e ".[xarray]"`     | results to and from xarray and pandas, and NetCDF export    |
+| `pip install -e ".[copernicus]"` | Copernicus Marine ocean data (needs a free account)         |
+| `pip install -e ".[dev]"`        | the test and lint tools: pytest, flake8, mypy               |
+| `pip install -e ".[docs]"`       | Sphinx, to build the documentation site                     |
+
+> **Python 3.15:** `h5py` has no ready-made package for it yet (3.16.0,
+> December 2026). uacpy does not need it: NetCDF files are written with
+> `netCDF4`, which it installs. Only `engine='h5netcdf'` is unavailable there.
 
 `./install.sh` is interactive by default; pass `-y`, or a flag for every choice,
 to run it unattended:
@@ -323,11 +338,11 @@ each row's case in order (click for full size).
 
 ## 🧪 Testing
 
-UACPY uses **pytest**. The `test` extra installs it with `pytest-xdist`; the
-`dev` extra adds flake8, mypy and pytest-cov.
+UACPY uses **pytest**. The `dev` extra installs it with `pytest-xdist`,
+flake8, mypy and pytest-cov.
 
 ``` bash
-pip install -e ".[test]"        # or ".[dev]"
+pip install -e ".[dev]"
 pytest uacpy/tests/
 ```
 
@@ -492,7 +507,7 @@ permissive and GPL-3.0-compatible.
 | **copernicusmarine** | Copernicus operational sound speed — the optional `[copernicus]` extra, not installed by default | EUPL-1.2 (lists GPL-3.0 as compatible) |
 | **xarray** | results to and from xarray (and NetCDF through it) — the optional `[xarray]` extra, not installed by default | Apache-2.0 |
 
-The test and development tooling (the `[test]` and `[dev]` extras) is not
+The test and development tooling (the `[dev]` extra) is not
 needed at runtime; all of it is MIT-, Apache-2.0- or BSD-3-Clause-licensed.
 
 ### External data sources

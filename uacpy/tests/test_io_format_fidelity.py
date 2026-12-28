@@ -1112,8 +1112,10 @@ class TestReadPsifFullContract:
         layout, so the field is a view of the records read: the reader's
         peak is one field plus the records' z and length markers
         (tracemalloc, which numpy reports its buffers to), the copy the
-        mpiramS memory budget counts."""
+        mpiramS memory budget counts, beside the open file's buffer
+        (128 KiB from Python 3.14, 8 KiB before)."""
         import gc
+        import io
         import tracemalloc
         from scipy.io import FortranFile
         from uacpy.io.mpirams_reader import read_psif
@@ -1138,7 +1140,7 @@ class TestReadPsifFullContract:
             tracemalloc.stop()
         field = 16 * nf * nzo * nr
         records = (16 * nf + 16) * nzo * nr
-        assert field <= peak <= 1.1 * records
+        assert field <= peak <= 1.1 * records + io.DEFAULT_BUFFER_SIZE
         np.testing.assert_array_equal(
             out.pe_field, np.transpose(values[:, :, 0::2]
                                        + 1j * values[:, :, 1::2], (1, 2, 0)))

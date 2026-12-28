@@ -213,14 +213,15 @@ def install_warning_formatter() -> None:
     current = warnings.formatwarning
     # A formatter that is neither the stdlib's nor a previous install of this
     # one was set by the host application first — respect it rather than
-    # clobbering process-wide rendering. Both module spellings count as the
+    # clobbering process-wide rendering. Three module spellings count as the
     # stdlib default: CPython defines `formatwarning` in the pure-Python
-    # `warnings` module, but the C accelerator `_warnings` shadows parts of it,
+    # `warnings` module, from 3.14 in `_py_warnings`, which `warnings`
+    # re-exports, but the C accelerator `_warnings` shadows parts of it,
     # so a build that sourced the default from there must still be replaced.
     # An `endswith('warnings')` test would be wrong here — a host application
     # with its own `myapp.warnings` submodule would match and get clobbered.
     if (current is not _uacpy_format_warning
             and getattr(current, '__module__', '') not in (
-                'warnings', '_warnings')):
+                'warnings', '_py_warnings', '_warnings')):
         return
     warnings.formatwarning = _uacpy_format_warning

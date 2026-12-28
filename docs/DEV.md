@@ -1732,7 +1732,7 @@ flake8 uacpy/ --exclude=uacpy/third_party,uacpy/uacpy/third_party \
        --count --select=E9,F63,F7,F82,F401,F811,F841,F541 --show-source --statistics
 ```
 
-CI runs on Ubuntu, once on Python 3.12 and once on 3.13, with
+CI runs on Ubuntu, once each on Python 3.12, 3.13, 3.14 and 3.15, with
 `--bellhop cxx --oases yes`. macOS, WSL, the CUDA build, and the
 no-OASES partial install are advertised but not validated by CI — test
 locally before submitting
