@@ -1,6 +1,6 @@
 # uacpy CI — minimal smoke test.
 #
-# Scope: Linux (ubuntu-latest), Python 3.12 and 3.13 (one job each),
+# Scope: Linux (ubuntu-24.04), Python 3.12 and 3.13 (one job each),
 # --bellhop cxx, --oases yes.
 # What this DOES test: native Fortran/C builds + the python package against
 # the standard test markers.
@@ -47,7 +47,10 @@ concurrency:
 jobs:
   test:
     name: Build native binaries + run tests (Python ${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    # Not ubuntu-latest: on Ubuntu 26.04 the amd64v3 OpenBLAS returns wrong
+    # eigenvectors from zgeev, and MultimodalPE wrong levels with them
+    # (https://bugs.launchpad.net/bugs/2175491).
+    runs-on: ubuntu-24.04
     # One job per Python version the pyproject classifiers advertise.
     # fail-fast is off: a failure on one version must not cancel the other
     # and hide whether it passes there.
@@ -108,6 +111,8 @@ jobs:
       # and the build section), not the whole script: keying on all of
       # install.sh rotated the cache — and forced a fresh MIT download and
       # rebuild — for every unrelated edit, message wording included.
+      # The key names the runner image: binaries built on a newer one need
+      # its newer glibc.
       # The key is the same for every matrix job: the OASES sources and
       # binaries do not depend on the Python version. Jobs that both miss
       # both download and build; the one that finishes second finds the key
@@ -128,7 +133,7 @@ jobs:
           path: |
             uacpy/third_party/oases
             uacpy/bin/oases
-          key: oases-${{ runner.os }}-${{ steps.oases-key.outputs.key }}
+          key: oases-ubuntu-24.04-${{ steps.oases-key.outputs.key }}
 
       # Builds oalib + bellhopcxx + mpiramS + ramsurf locally. OASES is
       # downloaded from MIT (acoustics.mit.edu) and built only on cache
