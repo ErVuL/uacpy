@@ -158,6 +158,12 @@ sudo pacman -S --needed gcc-fortran make git openblas \
                         cmake gcc curl tar python python-pip
 ```
 
+> **Ubuntu 26.04:** install `liblapack-dev libblas-dev` in place of
+> `libopenblas-dev`, and leave `libopenblas0` uninstalled. The `amd64v3` build
+> of its OpenBLAS 0.3.32 [returns wrong eigenvectors](https://bugs.launchpad.net/bugs/2175491),
+> and `MultimodalPE` levels are then wrong by up to a few dB, with no error.
+> The plain LAPACK is right, and slower on range-dependent runs.
+
 For GPU Bellhop, additionally install the CUDA toolkit from your
 distribution or NVIDIA's site.
 
