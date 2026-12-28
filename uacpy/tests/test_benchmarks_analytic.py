@@ -682,20 +682,22 @@ def _steep_lloyd_case(marched=False):
                      ranges=[500.0]))
 
 
+# Each engine is built by its test: this module is imported where none is
+# installed.
 @pytest.mark.parametrize('engine, widest, measured, bounds', [
-    pytest.param(MultimodalPE(timeout=300), 70.0, (0.0005, 0.0025),
+    pytest.param(lambda: MultimodalPE(timeout=300), 70.0, (0.0005, 0.0025),
                  (0.01, 0.05), id='MultimodalPE'),
-    pytest.param(MultimodalPE(timeout=300), 70.0, (0.0007, 0.0317),
+    pytest.param(lambda: MultimodalPE(timeout=300), 70.0, (0.0007, 0.0317),
                  (0.01, 0.1), id='MultimodalPE-marched'),
-    pytest.param(Bellhop(timeout=300), 70.0, (0.0029, 0.0223), (0.03, 0.1),
+    pytest.param(lambda: Bellhop(timeout=300), 70.0, (0.0029, 0.0223), (0.03, 0.1),
                  id='Bellhop'),
-    pytest.param(Scooter(timeout=300), 70.0, (0.0315, 0.1058), (0.1, 0.3),
+    pytest.param(lambda: Scooter(timeout=300), 70.0, (0.0315, 0.1058), (0.1, 0.3),
                  id='Scooter'),
-    pytest.param(OAST(timeout=300), 70.0, (0.0403, 0.1805), (0.12, 0.5),
+    pytest.param(lambda: OAST(timeout=300), 70.0, (0.0403, 0.1805), (0.12, 0.5),
                  id='OAST'),
-    pytest.param(RAM(timeout=300, dr=2.0, dz=0.25), 70.0, (0.0693, 0.4251),
+    pytest.param(lambda: RAM(timeout=300, dr=2.0, dz=0.25), 70.0, (0.0693, 0.4251),
                  (0.2, 1.0), id='RAM-pinned'),
-    pytest.param(RAM(timeout=300), 20.0, (0.251, 1.613), (0.6, 3.0),
+    pytest.param(lambda: RAM(timeout=300), 20.0, (0.251, 1.613), (0.6, 3.0),
                  id='RAM'),
 ])
 def test_engines_follow_the_lloyd_mirror_to_steep_angles(
@@ -714,7 +716,8 @@ def test_engines_follow_the_lloyd_mirror_to_steep_angles(
         marched='marched' in request.node.callspec.id)
     reference = lloyd_mirror(source, receiver, sound_speed=C_W).dB.ravel()
     kept = STEEP_ANGLES <= widest
-    d = np.abs(engine.run(env, source, receiver).dB.ravel() - reference)[kept]
+    d = np.abs(engine().run(env, source, receiver).dB.ravel()
+               - reference)[kept]
     assert np.median(d) < bounds[0], \
         f"median |dTL|={np.median(d):.4f} dB; measured {measured[0]}"
     assert np.percentile(d, 90) < bounds[1], \

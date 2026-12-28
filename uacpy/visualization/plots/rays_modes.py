@@ -270,7 +270,8 @@ def _plot_rays(
         if color is not None:
             ray_color = color
         elif color_by == 'bounces':
-            ray_color = color_map.get(kind, _UNCLASSIFIED_COLOUR)
+            ray_color = (_UNCLASSIFIED_COLOUR if kind is None
+                         else color_map.get(kind, _UNCLASSIFIED_COLOUR))
         else:
             ray_color = color_map['bottom']
         ax.plot(m_to_km(r), z, color=ray_color, alpha=alpha,
