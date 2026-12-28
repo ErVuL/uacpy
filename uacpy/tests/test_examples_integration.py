@@ -63,6 +63,9 @@ _LONG_TIMEOUT_STEMS = {
     # Measured 45 s run alone and 69 s alone at a load of 16-23
     # (2026-11-28), and over the 120 s tier in three full-suite runs.
     "example_03_thermocline_models",
+    # Measured 27 s run alone (2026-12-28), 25 s of it the Kraken and Bellhop
+    # binaries, and over the 120 s tier in a full CI run on a slow runner.
+    "example_44_two_models_one_chain",
 }
 
 # The heaviest examples: GIF encoding across five solvers, and a broadband
