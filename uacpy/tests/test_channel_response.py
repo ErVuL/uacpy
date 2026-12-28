@@ -1745,23 +1745,28 @@ class TestALongListCostsItsArrivalsNotItsSpan:
     its arrivals times its delay span: 1000 arrivals over 4 s at 48 kHz
     take about 1 s through a reception and 1.7 s into an impulse response,
     where an impulse per arrival over the whole record took 12.5 s and
-    10.6 s. The same 300 arrivals spread over 4 s cost about what they do
-    over 0.25 s."""
+    10.6 s. The cost is counted in samples transformed, not timed: a busy
+    machine stretches either side of a ratio of times."""
 
     FS = 48000.0
 
     @staticmethod
-    def _seconds(call):
-        import time
-        best = np.inf
-        for _ in range(2):
-            begin = time.perf_counter()
+    def _samples_transformed(call, monkeypatch):
+        """Samples ``np.fft.irfft``, which builds the impulses, returns."""
+        irfft, sizes = np.fft.irfft, []
+
+        def counted(*args, **kwargs):
+            out = irfft(*args, **kwargs)
+            sizes.append(out.size)
+            return out
+        with monkeypatch.context() as patch:
+            patch.setattr(np.fft, 'irfft', counted)
             call()
-            best = min(best, time.perf_counter() - begin)
-        return best
+        return sum(sizes)
 
     @pytest.mark.parametrize('route', ['reception', 'impulse_response'])
-    def test_spreading_the_arrivals_does_not_multiply_the_cost(self, route):
+    def test_spreading_the_arrivals_does_not_multiply_the_cost(
+            self, route, monkeypatch):
         from uacpy.acoustic_signal import (arrival_impulse_response,
                                            simulate_arrival_reception)
         rng = np.random.default_rng(0)
@@ -1778,7 +1783,11 @@ class TestALongListCostsItsArrivalsNotItsSpan:
                     trace_frequency=3000.0, phases=phases)
             return lambda: arrival_impulse_response(
                 amps, delays, sample_rate=self.FS, phases=phases)
-        assert self._seconds(run(4.0)) < 3.0 * self._seconds(run(0.25))
+        narrow = self._samples_transformed(run(0.25), monkeypatch)
+        wide = self._samples_transformed(run(4.0), monkeypatch)
+        # Every arrival's impulse was counted, so the ratio means something.
+        assert narrow >= unit.size * 2 * 4096
+        assert wide < 1.5 * narrow
 
 
 class TestAStartAfterTheArrivalsIsRefused:
