@@ -7,8 +7,8 @@ merchant ships). A fan of transects leaves each waypoint over the fetched
 seafloor, up to the coast; the received level is then integrated over the time
 of the passage, weighted for low-frequency cetaceans, whose TTS onset for
 non-impulsive sound is 179 dB (Southall et al. 2019, Table 6). The spectrum is
-the same all along: a ship that waits is quieter than this. Example 53 takes a
-source of pulses.
+the same all along: a ship that waits is quieter than this, and one ship can be
+10 dB or more away from the mean. Example 53 takes a source of pulses.
 
 Uses: exposure_fans(source_psd_dB=) · Field.accumulate_passage ·
 noise.ship_source_level_wales_heitmeyer · data.points_along
