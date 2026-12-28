@@ -1,6 +1,7 @@
-"""Tests for the shared geographic helpers (uacpy.data._geo) and the
-geodesy of uacpy.core.geo: coordinate pairs, great-circle waypoints and
-midpoints, the bearing of a transect at a range, dates."""
+"""Tests for the shared geographic helpers (uacpy.data._geo,
+uacpy.data.tracks) and the geodesy of uacpy.core.geo: coordinate pairs,
+great-circle waypoints and midpoints, the bearing of a transect at a range,
+dates."""
 
 import numpy as np
 import pytest
@@ -180,7 +181,7 @@ def test_transect_length_pins_the_documented_geodesic():
     # the shared EARTH_RADIUS (6 371 008.8 m) gives 319 797.92 m. The WGS84
     # ellipsoidal length is 319 906.6 m, 0.034 % longer — within the
     # documented few-parts-in-10³ spherical approximation.
-    from uacpy.data.bathymetry import transect_length
+    from uacpy.data.tracks import transect_length
     A, B = (48.2, -8.0), (45.6, -6.2)
     assert transect_length(A, B) == pytest.approx(319797.9, abs=0.05)
     assert transect_length(B, A) == transect_length(A, B)
@@ -191,7 +192,7 @@ def test_geodesic_waypoints_round_trip_the_endpoints():
     # First/last waypoints equal the requested endpoints, and the range axis
     # runs 0 → transect_length, strictly increasing.
     from uacpy.core.geo import geodesic_waypoints
-    from uacpy.data.bathymetry import transect_length
+    from uacpy.data.tracks import transect_length
     A, B = (48.2, -8.0), (45.6, -6.2)
     lats, lons, ranges = geodesic_waypoints(A, B, 7)
     assert (lats[0], lons[0]) == pytest.approx(A)
@@ -244,7 +245,7 @@ def test_env_max_range_matches_the_transect_length():
     # transect length, and env.transect carries the two endpoints.
     import uacpy
     from uacpy.core.geo import geodesic_waypoints
-    from uacpy.data.bathymetry import transect_length
+    from uacpy.data.tracks import transect_length
     A, B = (48.2, -8.0), (45.6, -6.2)
     _, _, ranges = geodesic_waypoints(A, B, 5)
     env = uacpy.Environment(
@@ -414,3 +415,74 @@ def test_the_bearing_refuses_endpoints_that_define_no_great_circle(
     assert excinfo.value.code == code
     assert excinfo.value.parameter == 'transect'
     assert str(excinfo.value).startswith('_transect_bearings_deg:')
+
+
+@pytest.mark.parametrize('bearing', [0.0, 37.0, 215.0, 359.0])
+@pytest.mark.parametrize('point', [(56.9, -6.3), (-41.0, 179.99)])
+def test_a_destination_lies_at_its_distance_and_bearing(point, bearing):
+    end = uacpy.data.destination(point, bearing_deg=bearing, distance=6000.0)
+    assert uacpy.data.transect_length(point, end) == pytest.approx(6000.0,
+                                                                   abs=1e-3)
+    turn = float(_transect_bearings_deg(point, end, 0.0)) - bearing
+    assert (turn + 180.0) % 360.0 - 180.0 == pytest.approx(0.0, abs=1e-4)
+    assert -180.0 <= end[1] < 180.0
+
+
+@pytest.mark.parametrize('bearing, distance, code', [
+    (np.nan, 1.0, 'value.not_finite'), (0.0, -1.0, 'value.negative'),
+    (0.0, np.inf, 'value.not_finite')])
+def test_a_destination_refuses_what_is_no_bearing_or_distance(
+        bearing, distance, code):
+    with pytest.raises(ConfigurationError) as excinfo:
+        uacpy.data.destination((56.9, -6.3), bearing_deg=bearing,
+                               distance=distance)
+    assert excinfo.value.code == code
+
+
+def test_points_along_a_path_keep_their_spacing_through_a_turn():
+    start = (56.9, -6.3)
+    corner = uacpy.data.destination(start, bearing_deg=90.0, distance=250.0)
+    end = uacpy.data.destination(corner, bearing_deg=0.0, distance=200.0)
+    points = uacpy.data.points_along([start, corner, end], spacing=100.0)
+    # 450 m of path: 0, 100 and 200 m on the first leg, then 50 and 150 m
+    # past the corner.
+    assert points.shape == (5, 2)
+    np.testing.assert_allclose(points[0], start)
+    assert [uacpy.data.transect_length(start, p) for p in points[1:3]] == (
+        pytest.approx([100.0, 200.0], abs=1e-3))
+    assert [uacpy.data.transect_length(corner, p) for p in points[3:]] == (
+        pytest.approx([50.0, 150.0], abs=1e-3))
+
+
+def test_points_along_a_path_reach_an_end_a_whole_spacing_away():
+    start = (56.9, -6.3)
+    end = uacpy.data.destination(start, bearing_deg=30.0, distance=400.0)
+    points = uacpy.data.points_along([start, end], spacing=100.0)
+    assert len(points) == 5
+    np.testing.assert_allclose(points[-1], end, atol=1e-9)
+
+
+def test_points_along_pass_over_a_point_given_twice():
+    path = [(56.9, -6.3), (56.92, -6.3), (56.93, -6.2)]
+    np.testing.assert_allclose(
+        uacpy.data.points_along([path[0], *path], spacing=100.0),
+        uacpy.data.points_along(path, spacing=100.0))
+
+
+def test_points_along_a_long_path_do_not_repeat_its_end():
+    end = uacpy.data.destination((0.0, 0.0), bearing_deg=90.0,
+                                 distance=2_000_000.6)
+    points = uacpy.data.points_along([(0.0, 0.0), end], spacing=1.0)
+    assert len(points) == 2_000_001
+
+
+@pytest.mark.parametrize('path, spacing, code', [
+    ([(56.9, -6.3)], 10.0, 'points.too_few'),
+    (5.0, 10.0, 'points.wrong_shape'),
+    ([(56.9, -6.3), (56.9, -6.3)], 10.0, 'transect.coincident_endpoints'),
+    ([(56.9, -6.3), (57.0, -6.3)], 0.0, 'value.not_positive')])
+def test_points_along_refuses_what_is_no_path_or_spacing(path, spacing,
+                                                         code):
+    with pytest.raises(ConfigurationError) as excinfo:
+        uacpy.data.points_along(path, spacing=spacing)
+    assert excinfo.value.code == code

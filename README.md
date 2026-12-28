@@ -75,7 +75,7 @@ models — consistent `Environment` / `Source` / `Receiver` construction and
 - **Multi-source superposition** — a source with several depths and complex weights runs in one call on every field model, so a phased vertical array is one run.
 - **Particle velocity and intensity** — the velocity a vector sensor measures, the active and reactive intensity and the impedances, from a Bellhop, Kraken, Scooter, RAM, MultimodalPE or OASP pressure field, along the transect or a sensor's own axes, and as time series (examples 51 and 52).
 - **Ambient noise** (`uacpy.noise`) — Wenz spectra (turbulence / wind / shipping / rain / thermal).
-- **Noise impact** — auditory-weighted SEL against the Southall et al. (2019) `EXPOSURE_THRESHOLDS`, and the cumulative exposure along a moving source's track.
+- **Noise impact** — auditory-weighted SEL against the Southall et al. (2019) `EXPOSURE_THRESHOLDS`, and the cumulative exposure of a moving source: along a straight track, or on a map around a GPS track over the real seafloor, up to the coast, for pulses or a continuous source such as a ship (examples 47, 53 and 54).
 - **Standards & metrics** — sound speed, decidecade bands, ship source levels (ISO 17208, or the Wales & Heitmeyer 2002 mean spectrum), marine‑mammal weighting.
 - **Visualization** — TL maps, rays, modes, fields, cross‑model comparisons.
 

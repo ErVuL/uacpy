@@ -12,7 +12,7 @@ Field.window · Field.broadband_loss(source_waveform=) ·
 Field.sound_exposure_level · Field.peak_sound_pressure_level ·
 metrics.tl_difference · Field.to_time_trace(source_waveform=) ·
 Arrivals.synthesis_band / energy_support · acoustic_signal.tone_burst /
-lfm_chirp · plot_field · plot_waveform
+lfm_chirp / scale_to_source_level · plot_field · plot_waveform
 """
 
 import os
@@ -21,7 +21,8 @@ from pathlib import Path
 import numpy as np
 import matplotlib.pyplot as plt
 import uacpy
-from uacpy.acoustic_signal import lfm_chirp, tone_burst
+from uacpy.acoustic_signal import (lfm_chirp, scale_to_source_level,
+                                   tone_burst)
 from uacpy.plot import plot_field, plot_waveform
 
 OUT = Path(os.environ.get('UACPY_EXAMPLE_OUTPUT')
@@ -85,11 +86,10 @@ plt.close(fig)
 
 # A 20 ms burst at SOURCE_LEVEL: its own loss, its SEL and its peak SPL
 pulse = tone_burst(TONE, 20, sample_rate=RATE)
-unit = pulse / np.sqrt(np.mean(pulse ** 2))
-waveform = unit * 1e-6 * 10 ** (SOURCE_LEVEL / 20.0)    # rms pressure at 1 m (Pa)
+waveform = scale_to_source_level(pulse, SOURCE_LEVEL, kind='rms')    # Pa at 1 m
 exposure = H.sound_exposure_level(source_waveform=waveform, sample_rate=RATE)
 peak = H.peak_sound_pressure_level(source_waveform=waveform, sample_rate=RATE)
-burst_loss = H.broadband_loss(source_waveform=unit, sample_rate=RATE)
+burst_loss = H.broadband_loss(source_waveform=pulse, sample_rate=RATE)
 esl = SOURCE_LEVEL + 10.0 * np.log10(pulse.size / RATE)   # Ainslie Eq. 3.155
 print(f"burst: SEL {np.nanmedian(exposure.dB):.2f} dB re 1 µPa²·s, "
       f"ESL - TPL {np.nanmedian(esl - burst_loss.tl):.2f} dB, peak SPL "

@@ -83,6 +83,7 @@ uacpy/
     ├── native/              uacpy's own Fortran sources (§9)
     ├── bin/                 Gitignored; populated by install.sh
     ├── parallel.py          run_parallel / Job — parallel batch runner
+    ├── exposure.py          exposure_fans — a moving source's exposure around a track
     ├── metrics.py           tl_rmse / tl_max_error / tl_bias (core.results.metrics shim)
     ├── _log.py              Single log channel + warning formatter
     ├── __main__.py          `python -m uacpy`: version, engine_status table, verdict
@@ -1440,7 +1441,10 @@ downloaded by `install.sh --data`, `*_live.py` calls a web service:
   great-circle / transect geometry, netCDF read helpers, date normalisation.
 - `bathymetry.py` — the bathymetry chain (`fetch_bathy`, `fetch_bathy_transect`,
   `fetch_bathy_grid`): the installed GEBCO grid first, else GEBCO via
-  OpenTopoData; GMRT and the EMODnet DTM live.
+  OpenTopoData; GMRT and the EMODnet DTM live. `fetch_radials` cuts a fan of
+  transects at the coast of GEBCO.
+- `tracks.py` — the points of a transect or a track, with no dataset
+  (`destination`, `points_along`, `transect_length`, `transect_waypoints`).
 - `sound_speed.py` — WOA23 (`fetch_ssp`, `fetch_ssp_transect`, `fetch_ts_profile`)
   + the private `_assemble_range_dependent(columns, ranges)` helper both transect fetchers share.
 - `copernicus.py` — Copernicus Marine operational SSP (`copernicusmarine` is an
@@ -2034,7 +2038,7 @@ counted apart from `core`). A layer imports only its own rank or below:
 5  sonar, analytic
 6  io, data
 7  models
-8  parallel
+8  parallel, exposure
 9  visualization
 10 the top-level modules: uacpy/__init__.py, __main__, acoustics, materials,
    metrics, plot, units

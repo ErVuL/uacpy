@@ -35,20 +35,24 @@ from typing import List, Optional, Sequence, Tuple, Union
 import numpy as np
 
 from uacpy.core.bathymetry import Bathymetry
-from uacpy.core.geo import EARTH_RADIUS
 from uacpy.core.exceptions import (
     ConfigurationError, DataFetchError, FallbackWarning, IOWarning,
 )
 from uacpy.core._warn_frames import USER_FRAME_SKIP
 from uacpy.core.geo import (
     Coordinate, as_coordinate, normalize_lon, central_angle,
-    geodesic_waypoints, EARTH_RADIUS_KM,
+    geodesic_waypoints, great_circle_destination, EARTH_RADIUS_KM,
+)
+from uacpy.core._validate import (
+    canonical_choice, require_finite, require_non_negative,
+    require_positive_finite_scalar, require_real_array, require_real_scalar,
 )
 from uacpy.data._geo import (
     lon_linspace, checked_max_points, auto_budget, default_n_points,
     checked_n_points, checked_explicit_n_points, require_source,
-    cell_half_diagonal_km, checked_offset,
+    cell_half_diagonal_km, checked_offset, depth_from_elevation,
 )
+from uacpy.data.tracks import destination
 from uacpy.data import _cache
 from uacpy.data._chain import (CACHE_BACKEND, SourceChain, SourceProvider,
                                first_answer, lower_source_spec,
@@ -61,7 +65,7 @@ from uacpy.core._plotting import plotter
 from uacpy.data.sources import SOURCES, DataProvenance
 
 __all__ = ['fetch_bathy', 'fetch_bathy_transect', 'bathy_transect_sampling',
-           'fetch_bathy_grid', 'transect_length', 'transect_waypoints']
+           'fetch_bathy_grid', 'fetch_radials']
 
 DEFAULT_BASE_URL = 'https://api.opentopodata.org/v1'
 DEFAULT_DATASET = 'gebco2020'
@@ -74,6 +78,13 @@ GEBCO_NATIVE_KM = 0.45
 #: guidance.
 DEFAULT_BATHY_TRANSECT_POINTS = 50
 MAX_LOCATIONS_PER_REQUEST = 100  # OpenTopoData public-host limit
+#: Cells per degree of the 15 arc-second GEBCO grid.
+_GEBCO_CELLS_PER_DEGREE = 240
+
+#: m, the step at which :func:`fetch_radials` looks up the cells under a ray:
+#: a ray crosses at most this much of a cell it does not see.
+_RADIAL_STEP = 10.0
+
 MAX_GRID_REQUESTS = 100          # safety cap for fetch_bathy_grid (≤10 000 points)
 #: Minimum spacing (s) between consecutive OpenTopoData calls, honouring the
 #: public host's documented ≤1 request/s limit so a multi-chunk grid/transect
@@ -886,81 +897,139 @@ def fetch_bathy_grid(
                                                        dataset)))
 
 
-def transect_length(start: Coordinate, end: Coordinate) -> float:
-    """Return the great-circle length from ``start`` to ``end``, m.
+def fetch_radials(
+    point: Coordinate,
+    *,
+    bearings_deg,
+    range_max: float,
+    depth_min: float = 0.0,
+    source: str = 'gebco',
+    timeout: float = 60.0,
+    verbose: Union[bool, str] = False,
+) -> Tuple[List[Coordinate], np.ndarray]:
+    """Fetch the ends of a fan of transects from ``point``, each cut at the coast.
 
-    The geodesic the transect fetchers sample, so it is the largest range of a
-    fetched transect; 0.0 for coincident ends.
-
-    Parameters
-    ----------
-    start, end : (float, float)
-        Transect endpoints ``(lat, lon)``, decimal degrees; ranges run from
-        ``start``.
-
-    Returns
-    -------
-    float
-        The length, m.
-
-    See Also
-    --------
-    transect_waypoints : Points along the same geodesic.
-
-    Examples
-    --------
-    >>> import uacpy
-    >>> length = uacpy.data.transect_length((45.0, -6.0), (45.0, -5.0))
-    >>> round(length / 1000.0, 1)
-    78.6
-    """
-    return central_angle(start, end) * EARTH_RADIUS
-
-
-def transect_waypoints(start: Coordinate, end: Coordinate, *, n_points: int
-                       ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Return evenly spaced waypoints on the great circle ``start`` to ``end``.
-
-    The geodesic every transect fetcher samples, so data of your own lands on
-    the same range axis as the fetched layers.
+    A radial stops before the first GEBCO cell that is land or no deeper than
+    ``depth_min``, so ``fetch_environment(point, transect_to=end)`` meets water
+    all along.
 
     Parameters
     ----------
-    start, end : (float, float)
-        Transect endpoints ``(lat, lon)``, decimal degrees; ranges run from
-        ``start``.
-    n_points : int
-        Waypoints, at least 2.
+    point : (float, float)
+        Common start ``(lat, lon)``, decimal degrees.
+    bearings_deg : array_like
+        Compass bearing of each radial, degrees from north toward east.
+    range_max : float
+        Length of a radial that meets no coast, m.
+    depth_min : float, optional
+        Depth a radial stays deeper than, m. Default is 0: the coast.
+    source : {'gebco', 'local'}, optional
+        The installed GEBCO grid, else its online service, or the installed
+        grid only. Default is ``'gebco'``.
+    timeout : float, optional
+        Network timeout of each request, s. Default is 60.0.
+    verbose : bool or str, optional
+        Logging gate: ``False``/``'off'``/``'silent'`` (warnings only),
+        ``True``/``'info'`` or ``'debug'``. Default is False.
 
     Returns
     -------
-    lats, lons : numpy.ndarray
-        The waypoints, decimal degrees, shape ``(n_points,)``.
-    ranges : numpy.ndarray
-        Their range from ``start``, m, 0 to :func:`transect_length`.
+    ends : list of (float, float)
+        The end ``(lat, lon)`` of each radial, decimal degrees.
+    lengths : numpy.ndarray
+        The length of each radial, m; 0 where the coast is within some 20 m.
 
     Raises
     ------
     ConfigurationError
-        ``transect.coincident_endpoints``, ``transect.antipodal_endpoints``
-        (``end``); without a code: an ``n_points`` that is not a count of at
-        least 2.
+        ``choice.unknown`` (``source``), ``value.not_positive``
+        (``range_max``), ``value.negative`` (``depth_min``), ``value.empty``
+        (``bearings_deg``), ``value.not_finite``, ``value.not_a_number``,
+        ``fan.too_many_cells`` (for the online service); without a code: a
+        malformed ``point``.
+    DataFetchError
+        ``point`` is on land or no deeper than ``depth_min``; the service
+        fails.
 
     See Also
     --------
-    transect_length : The geodesic's length.
-    fetch_environment : Takes a bathymetry built on these ranges.
+    destination : One point at a bearing, with no data.
+    fetch_environment : Takes ``point`` and an end as its transect.
 
     Examples
     --------
     >>> import uacpy
-    >>> lats, lons, ranges = uacpy.data.transect_waypoints(
-    ...     (45.0, -6.0), (45.0, -5.0), n_points=5)
-    >>> ranges.shape, round(float(ranges[-1]))
-    ((5,), 78626)
+    >>> ends, lengths = uacpy.data.fetch_radials(
+    ...     (56.9, -6.3), bearings_deg=range(0, 360, 10),
+    ...     range_max=6000.0)  # doctest: +SKIP
     """
-    n_points = checked_n_points(n_points, 'transect_waypoints')
-    return geodesic_waypoints(start, end, n_points)
+    who = 'fetch_radials'
+    source = canonical_choice(source, ('gebco', 'local'), who, 'source')
+    range_max = require_positive_finite_scalar(range_max, who, 'range_max',
+                                               ' m')
+    depth_min = require_real_scalar(depth_min, f'{who}: depth_min',
+                                    parameter='depth_min')
+    require_non_negative(depth_min, f'{who}: depth_min',
+                         parameter='depth_min')
+    bearings = np.atleast_1d(require_real_array(
+        bearings_deg, f'{who}: bearings_deg', parameter='bearings_deg'))
+    require_finite(bearings, f'{who}: bearings_deg', parameter='bearings_deg')
+    if not bearings.size:
+        raise ConfigurationError(f"{who}: bearings_deg is empty.",
+                                 code='value.empty', parameter='bearings_deg')
+
+    steps = np.linspace(0.0, range_max,
+                        int(np.ceil(range_max / _RADIAL_STEP)) + 1)
+    # The cell under every step of every radial, each looked up once.
+    tracks = [great_circle_destination(point, b, steps) for b in bearings]
+    cells = np.floor([((lats + 90.0) * _GEBCO_CELLS_PER_DEGREE,
+                       (lons + 180.0) * _GEBCO_CELLS_PER_DEGREE)
+                      for lats, lons in tracks]).astype(int)
+    pairs, of_step = np.unique(np.moveaxis(cells, 1, -1).reshape(-1, 2),
+                               axis=0, return_inverse=True)
+    centres = (pairs + 0.5) / _GEBCO_CELLS_PER_DEGREE - (90.0, 180.0)
+    elevations, _answered = _cache_first(
+        source, lambda backend: _cell_elevations(
+            [tuple(c) for c in centres.tolist()], backend=backend, who=who,
+            timeout=timeout, verbose=verbose),
+        who=who, chained=False)
+    elevations = elevations[of_step].reshape(bearings.size, steps.size)
+
+    depth = depth_from_elevation(elevations[0, 0], *as_coordinate(point),
+                                 dataset='GEBCO')
+    if depth <= depth_min:
+        raise DataFetchError(
+            f"{who}: the water at {tuple(point)} is {depth:.0f} m deep, not "
+            f"deeper than depth_min={depth_min:g} m.",
+            remediation="Start the fan in deeper water, or lower depth_min.")
+    ends, lengths = [], []
+    for bearing, too_shallow in zip(bearings, -elevations <= depth_min):
+        # One step back from the last deep one, clear of the cell's edge.
+        last = (max(int(np.argmax(too_shallow)) - 2, 0) if too_shallow.any()
+                else steps.size - 1)
+        lengths.append(steps[last])
+        ends.append(destination(point, bearing_deg=bearing,
+                                distance=steps[last]))
+    return ends, np.array(lengths)
+
+
+def _cell_elevations(coords, *, backend, who, timeout, verbose):
+    """GEBCO elevations (m, positive up) at ``coords``, from the installed
+    grid (``'local'``) or OpenTopoData (``'api'``), which is asked for no more
+    requests than one map grid."""
+    if backend == 'local':
+        return _backend_module(backend).elevations_at(coords)
+    n_requests = -(-len(coords) // MAX_LOCATIONS_PER_REQUEST)   # ceil-div
+    if n_requests > MAX_GRID_REQUESTS:
+        raise ConfigurationError(
+            f"{who}: the radials cross {len(coords)} cells, {n_requests} "
+            f"requests (> {MAX_GRID_REQUESTS}).",
+            remediation="Install the grid (./install.sh --data gebco), or "
+                        "ask for fewer or shorter radials.",
+            code='fan.too_many_cells')
+    return _fetch_elevations(coords, dataset=DEFAULT_DATASET,
+                             base_url=DEFAULT_BASE_URL, timeout=timeout,
+                             verbose=verbose)
 
 
 def _fetch_elevations(

@@ -25,7 +25,8 @@ import importlib
 import inspect
 
 NAMESPACES = (
-    'uacpy', 'uacpy.models', 'uacpy.parallel', 'uacpy.materials', 'uacpy.units',
+    'uacpy', 'uacpy.models', 'uacpy.parallel', 'uacpy.exposure',
+    'uacpy.materials', 'uacpy.units',
     'uacpy.core.results', 'uacpy.metrics', 'uacpy.analytic', 'uacpy.acoustics',
     'uacpy.acoustic_signal', 'uacpy.comms', 'uacpy.noise', 'uacpy.sonar',
     'uacpy.io', 'uacpy.data', 'uacpy.plot', 'uacpy.visualization',
@@ -75,6 +76,8 @@ PAGES = {
         ('uacpy', ['OASES', 'OAST', 'OASN', 'OASR', 'OASP', 'OASS', 'OASSP'])]),
     'reference/parallel': ('Parallel runs', [
         ('uacpy', ['run_parallel', 'Job', 'ParallelResult'])]),
+    'reference/exposure': ('Exposure of a moving source', [
+        ('uacpy', ['exposure_fans'])]),
     # -- the results -----------------------------------------------------------
     'reference/results/index': ('Results', [
         ('uacpy', ['Result', 'PhaseReference', 'load', 'ResultStack',
@@ -195,6 +198,8 @@ PAGES = {
                        'data.glodap_local')]),
     'reference/data/bathymetry': ('Bathymetry', [
         ('uacpy.data', 'module:data.bathymetry data.emodnet_local')]),
+    'reference/data/tracks': ('Tracks and transects', [
+        ('uacpy.data', 'module:data.tracks')]),
     'reference/data/seabed': ('Seabed', [
         ('uacpy.data', 'module:data.sediment data.sediment_db '
                        'data.crust1_local data.globsed_local data.graw_local '
@@ -226,6 +231,7 @@ GROUPS = (
     ('Results', 'reference/metrics'),
     ('Results', 'reference/analytic'),
     ('Acoustics', 'reference/acoustics/'),
+    ('Acoustics', 'reference/exposure'),
     ('Signal processing', 'reference/signal/'),
     ('Communications', 'reference/comms/'),
     ('Noise and sonar', 'reference/noise'),
@@ -245,6 +251,7 @@ GUIDES = {
     'reference/source_receiver': 'guide/source-receiver',
     'reference/materials_units': 'guide/utilities',
     'reference/parallel': 'guide/utilities',
+    'reference/exposure': 'guide/results',
     'reference/results/': 'guide/results',
     'reference/saving': 'guide/results',
     'reference/metrics': 'guide/utilities',

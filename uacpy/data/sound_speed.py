@@ -501,7 +501,8 @@ def fetch_ssp_transect(
     Returns
     -------
     SoundSpeedProfile
-        Range-dependent, ranges from ``start``.
+        Range-dependent, ranges from ``start``; range-independent where the
+        track stays in one cell.
 
     Raises
     ------
@@ -602,6 +603,9 @@ def _assemble_range_dependent(columns, ranges) -> SoundSpeedProfile:
                 f"columns; each input must be a 1-D profile.",
                 remediation="Pass one single-range SoundSpeedProfile per "
                             "range in ranges.")
+    if len(columns) == 1:
+        # The whole track lies in one cell: its profile does not vary.
+        return columns[0]
     ranges = np.asarray(ranges, dtype=float)
     order = np.argsort(ranges, kind='stable')
     ranges = ranges[order]

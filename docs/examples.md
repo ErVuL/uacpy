@@ -1,6 +1,6 @@
 # Examples
 
-All <!-- generated: example-count -->52<!-- /generated --> runnable scripts live in `uacpy/examples/`. Run them **by script
+All <!-- generated: example-count -->54<!-- /generated --> runnable scripts live in `uacpy/examples/`. Run them **by script
 path** from the repo root — `python uacpy/examples/example_01_basic_shallow_water.py`
 — the form `run_all_examples.py` and the test suite use. The module form
 (`python -m uacpy.examples.example_01_…`) also works, from a source checkout;
@@ -70,6 +70,8 @@ figures; in your own work `Bellhop()` takes the fastest build installed.
 | 50 | A frequency sweep in parallel, with the PE grid each frequency needs — `models.optimize_grid` before the runs, `run_parallel` with one `Job` per frequency, and `grid_error` on the grid RAM marched |
 | 51 | Vector sensors and acoustic intensity in a shallow-water waveguide. |
 | 52 | A vector sensor's recording against the model, in north, east and down. |
+| 53 | The exposure a survey leaves on a real coast — a track that turns and changes tow depth, a fan of fetched transects at each waypoint, and the shots summed on a map for two firing intervals |
+| 54 | The exposure a ship leaves as it passes, slows down and waits. |
 
 <!-- /generated -->
 

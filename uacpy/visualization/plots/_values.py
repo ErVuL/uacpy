@@ -31,6 +31,8 @@ _AXIS_LABELS = {
     'frequency':    ('Frequency', 'Hz'),
     'time':         ('Time', 's'),
     'source_depth': ('Source depth', 'm'),
+    'latitude_deg': ('Latitude', '°N'),
+    'longitude_deg': ('Longitude', '°E'),
 }
 
 

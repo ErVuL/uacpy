@@ -1134,6 +1134,9 @@ def _plot_field_2d(
     # (core/results/field.py documents both in metres below the surface).
     if y_name.endswith('depth'):
         invert_yaxis_once(ax)
+    if (y_name, x_name) == ('latitude_deg', 'longitude_deg'):
+        # A km north drawn as long as a km east at the middle of the map.
+        ax.set_aspect(1.0 / np.cos(np.radians(np.mean(y_coord))))
     _draw_contours(ax, x_plot, y_plot, Z, contours, who=who,
                    fmt=_CONTOUR_FMT.get(value, '%g'), linewidth=1.5,
                    unit=_CONTOUR_UNIT.get(value, ''), alpha=0.8)

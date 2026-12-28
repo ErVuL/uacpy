@@ -68,8 +68,9 @@ from uacpy.data._chain import (CACHE_BACKEND, MissingPrerequisiteError,
                                unused_setting_notices)
 from uacpy.data.bathymetry import (
     _refuse_a_dry_point,
-    _BATHY_CHAIN, transect_length,
+    _BATHY_CHAIN,
 )
+from uacpy.data.tracks import transect_length
 from uacpy.core.sediment import (DEFAULT_GRAIN_SIZE_MODEL,
                                  _canonical_grain_size_selection)
 from uacpy.data.sediment import transect_fetcher

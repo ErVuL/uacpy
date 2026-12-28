@@ -45,6 +45,8 @@ print(received.shape)
 
 ## Pitfalls
 
-- **A source level is a separate multiply.** A record for a 0 dB source
-  becomes Pa at SL (dB re 1 µPa² m²) as
+- **A source level is a separate step.** The generators return unit
+  amplitudes; {py:func}`~uacpy.acoustic_signal.scale_to_source_level` gives
+  the pressure at 1 m for an rms, peak or energy source level. A record
+  computed for a 0 dB source becomes Pa at SL (dB re 1 µPa² m²) as
   `x * REFERENCE_PRESSURE_WATER * 10**(SL/20)`.

@@ -1232,6 +1232,7 @@ _WARNING_FORWARDERS = {
     ('models/_notices.py', 'message_notice'),
     ('core/run_settings.py', '_saved_notice'),
     ('parallel.py', '_reemit_job_warnings'),
+    ('exposure.py', '_raise_like_ones_once'),
     ('models/base.py', '_announce_engine_settings'),
     ('core/results/vector.py', '_say_once'),
 }
@@ -1321,7 +1322,7 @@ _LAYER_ORDER = (
     ('sonar', 'analytic'),
     ('io', 'data'),
     ('models',),
-    ('parallel',),
+    ('parallel', 'exposure'),
     ('visualization',),
     ('__root__', '__main__', 'acoustics', 'materials', 'metrics', 'plot',
      'units'),
@@ -1490,7 +1491,7 @@ def test_the_signal_layer_imports_without_the_results_layer():
 _SUFFIX_SWEEP_MODULES = (
     'uacpy', 'uacpy.models', 'uacpy.io', 'uacpy.acoustic_signal',
     'uacpy.noise', 'uacpy.sonar', 'uacpy.comms', 'uacpy.data',
-    'uacpy.parallel', 'uacpy.acoustics', 'uacpy.metrics', 'uacpy.materials',
+    'uacpy.parallel', 'uacpy.exposure', 'uacpy.acoustics', 'uacpy.metrics', 'uacpy.materials',
     'uacpy.units', 'uacpy.analytic', 'uacpy.plot')
 
 

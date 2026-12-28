@@ -52,6 +52,11 @@ _LONG_TIMEOUT_STEMS = {
     # 58 s standalone with two worker threads busy elsewhere, so a loaded
     # session overruns the 120 s tier.
     "example_47_moving_source_exposure",
+    # 72 transects of two tow depths over 982 frequencies: measured 56 s on
+    # 8 idle cores.
+    "example_53_exposure_map_of_a_survey",
+    # 144 transects over 190 frequencies: measured 47 s on 8 cores, three busy.
+    "example_54_exposure_of_a_passing_ship",
     # Four OASES programs on one elastic seabed: measured 93 s run alone
     # (2026-11-22), and over the 120 s tier in two full-suite runs.
     "example_13_oases_suite",
@@ -81,13 +86,16 @@ _EXTRA_LONG_TIMEOUT_STEMS = {
 # only need the network as a fallback when the cache is absent. ``_example_marks``
 # therefore tags them ``requires_network`` ONLY when the cache cannot satisfy
 # them; with the cache present they run in the default suite, offline.
+# Each names the datasets that assemble its environment offline.
 _NETWORK_STEMS = {
-    "example_37_realworld_environment",
+    "example_37_realworld_environment": ("gebco", "woa23", "emodnet"),
+    "example_47_moving_source_exposure": ("gebco", "woa23", "emodnet",
+                                          "glodap"),
+    "example_53_exposure_map_of_a_survey": ("gebco", "woa23", "emodnet",
+                                            "glodap"),
+    "example_54_exposure_of_a_passing_ship": ("gebco", "woa23", "emodnet",
+                                              "glodap"),
 }
-
-# Datasets example_37 needs to assemble its environment offline (GEBCO bathy,
-# WOA23 SSP, EMODnet seabed for the North Sea transect).
-_EXAMPLE_37_DATASETS = ("gebco", "woa23", "emodnet")
 
 
 def _offline_cache_ready(datasets):
@@ -176,7 +184,7 @@ def _example_marks(example: Path):
     if needs_oases:
         marks.append(pytest.mark.requires_oases)
     if example.stem in _NETWORK_STEMS and not _offline_cache_ready(
-        _EXAMPLE_37_DATASETS
+        _NETWORK_STEMS[example.stem]
     ):
         # No usable cache → the example would fall back to the live services,
         # so it genuinely needs the network here.
