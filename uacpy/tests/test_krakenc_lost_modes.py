@@ -667,8 +667,8 @@ def test_a_track_names_each_profile_that_lost_modes(monkeypatch):
 
 def _sloping_sand(frequency=120.0):
     """Two profiles over the 'sand' half-space, 200 and 110 m: the second
-    meshes 90 m of sand pad, where krakenc's first mesh finds hundreds of
-    spurious roots and its last keeps a handful, so its mode file runs on
+    meshes 90 m of sand pad, where krakenc's first mesh can find hundreds of
+    spurious roots and its last keeps a handful, so its mode file can run on
     past the last profile (``krakenc.f90:263``, ``:720``, ``:122``)."""
     env = Environment(name='sloping-sand',
                       bathymetry=[(0.0, 200.0), (1000.0, 110.0)],
@@ -682,7 +682,8 @@ def _sloping_sand(frequency=120.0):
 def test_a_mode_file_longer_than_its_profiles_is_checked(tmp_path):
     """The regression of a sloping-sand track: the check read the records
     past the last profile as a profile and stopped the run. It reads the
-    deck's two profiles, and the file is longer than them."""
+    deck's two profiles. How many records krakenc leaves past them depends
+    on the compiler (none to over a thousand), so the test adds its own."""
     from uacpy.io._parsers import parse_mode_blocks
     from uacpy.io.modes_reader import _ModFile
     env, source, receiver = _sloping_sand()
@@ -694,14 +695,25 @@ def test_a_mode_file_longer_than_its_profiles_is_checked(tmp_path):
     assert not [n for n in field.run_settings.notes
                 if 'not checked' in n]
     (mod,) = tmp_path.rglob('*.mod')
-    assert [b.profile for b in parse_mode_blocks(mod, n_profiles=2)] == [1, 2]
     with open(mod, 'rb') as handle:
         reader = _ModFile(handle, str(mod))
         records = reader.file_size // reader.record_bytes
         end = 0
         for _profile in range(2):
             end = reader.next_block(end + 5, reader.mode_count(end + 5))
-    assert records > end
+        assert records >= end
+        handle.seek(0)
+        profiles = handle.read(end * reader.record_bytes)
+        # Record 7 is the first profile's first eigenvector.
+        shape = profiles[7 * reader.record_bytes:8 * reader.record_bytes]
+    mod.write_bytes(profiles)
+    alone = list(parse_mode_blocks(mod, n_profiles=2))
+    mod.write_bytes(profiles + 20 * shape)
+    longer = list(parse_mode_blocks(mod, n_profiles=2))
+    assert [b.profile for b in longer] == [1, 2]
+    for block, expected in zip(longer, alone):
+        np.testing.assert_array_equal(block.k, expected.k)
+        np.testing.assert_array_equal(block.phi, expected.phi)
 
 
 _UNREAD = ('lost-mode check: the mode set at 50 Hz not checked: the mode '

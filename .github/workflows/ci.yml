@@ -115,8 +115,10 @@ jobs:
       # its newer glibc.
       # The key is the same for every matrix job: the OASES sources and
       # binaries do not depend on the Python version. Jobs that both miss
-      # both download and build; the one that finishes second finds the key
+      # both download and build; the one that saves second finds the key
       # already saved, which actions/cache reports without failing the job.
+      # Saved right after the build, not at the end of the job: a failing test
+      # must not lose the download.
       - name: Compute OASES cache key
         id: oases-key
         run: |
@@ -126,9 +128,9 @@ jobs:
           key=$(awk '/^OASES_URL=/{on=1} on{print} on && /^# -------------------------$/ && NR>1100{exit}' install.sh | sha256sum | cut -c1-16)
           echo "key=${key}" >> "$GITHUB_OUTPUT"
 
-      - name: Cache OASES build
+      - name: Restore OASES build
         id: cache-oases
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: |
             uacpy/third_party/oases
@@ -141,6 +143,15 @@ jobs:
       # tree when present.
       - name: Build native binaries
         run: ./install.sh -y --bellhop cxx --oases yes
+
+      - name: Save OASES build
+        if: steps.cache-oases.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            uacpy/third_party/oases
+            uacpy/bin/oases
+          key: ${{ steps.cache-oases.outputs.cache-primary-key }}
 
       - name: Lint (flake8 — real bugs only)
         run: |
