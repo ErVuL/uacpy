@@ -45,7 +45,11 @@ $$
 \prod_l \left(\frac{k_l - k}{k_l + k}\right)^2 .
 $$
 
-What the sweep misses, the echoes, is iterated to `tolerance` (GMRES [3]); where
+The ten $k_l$ are fixed multiples of $\omega/(1500\ \mathrm{m/s})$, five for
+propagating and five for evanescent waves, from the formula that makes the
+largest return smallest [3]. They set the number of iterations, not the result.
+
+What the sweep misses, the echoes, is iterated to `tolerance` (GMRES [4]); where
 the iterations stall, the run starts again on slightly shorter slabs, and where
 the echoes are too many, the chain is eliminated exactly. Below the media, depth
 becomes $z(1 + i)$ over a layer deep enough for the waves that graze the
@@ -56,7 +60,9 @@ Helmholtz equation", *J. Comput. Phys.* 314, 800-823, 2016.
 [2] M. N. Guddati and K.-W. Lim, "Continued fraction absorbing boundary
 conditions for convex polygonal domains", *Int. J. Numer. Methods Eng.* 66,
 949-977, 2006.
-[3] Y. Saad and M. H. Schultz, "GMRES: A generalized minimal residual algorithm
+[3] V. Druskin, S. Güttel and L. Knizhnerman, "Near-optimal perfectly matched
+layers for indefinite Helmholtz problems", *SIAM Rev.* 58, 90-116, 2016.
+[4] Y. Saad and M. H. Schultz, "GMRES: A generalized minimal residual algorithm
 for solving nonsymmetric linear systems", *SIAM J. Sci. Stat. Comput.* 7,
 856-869, 1986.
 

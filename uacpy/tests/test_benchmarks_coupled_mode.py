@@ -909,8 +909,8 @@ def test_a_one_way_pe_loses_the_stepped_field_once_the_step_reflects():
 
 @pytest.mark.requires_binary
 @pytest.mark.parametrize('deeper, measured, bounds', [
-    (D2_WEAK, (0.0036, 0.0136), (0.02, 0.07)),
-    (D2_STRONG, (0.0521, 0.2433), (0.2, 0.8))])
+    (D2_WEAK, (0.0035, 0.0119), (0.02, 0.07)),
+    (D2_STRONG, (0.0531, 0.2435), (0.2, 0.8))])
 def test_star_keeps_the_stepped_field_where_the_step_reflects(
         deeper, measured, bounds):
     """STAR on the two-way reference beyond both steps, the one that reflects

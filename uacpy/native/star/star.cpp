@@ -84,11 +84,14 @@ constexpr int kFields = 3;  // pressure, radial and vertical displacement
 
 // Outgoing layers: layer j lets a wave of horizontal wavenumber k (in units of
 // k0) back with the amplitude ((k_j - k)/(k_j + k))^2 (Guddati's midpoint-
-// integrated linear elements of length 2i/k_j). One set for every environment:
-// imaginary k_j for evanescent waves, nearly real ones for guided waves.
-const vector<Complex> kLayers = {{0, 2.2},       {0, 1.0065},    {.9874, .0779}, {.5755, .0454},
-                                 {0, .5718},     {.2665, .0210}, {0, .2346},     {0, .1768},
-                                 {.1261, .0099}, {.0737, .0058}};
+// integrated linear elements of length 2i/k_j). One set for every environment,
+// from Zolotarev's problem (Druskin, Guettel and Knizhnerman, SIAM Rev. 58,
+// 90-116, 2016): the n constants that return least between a and b are
+//   b dn((2 m - 1) K / (2 n)), m = 1 to n, of modulus sqrt(1 - a^2/b^2),
+// K the complete elliptic integral. Five of them from 0.07 to 1.05 are for guided
+// waves; five from 0.1 to 5, times i, are for evanescent waves.
+const vector<Complex> kLayers = {{0.9680, 0}, {0.5680, 0}, {0.2711, 0}, {0.1294, 0}, {0.0759, 0},
+                                 {0, 4.3720}, {0, 1.9599}, {0, 0.7071}, {0, 0.2551}, {0, 0.1144}};
 
 constexpr int kBasis = 30;                // GMRES vectors a section leaves room for
 constexpr int kKept = kBasis / 2;         // iterations whose swept vectors share that room

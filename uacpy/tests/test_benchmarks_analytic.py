@@ -361,7 +361,7 @@ def test_multimodal_pe_tl_matches_pekeris_modal_sum():
 
 def test_star_tl_matches_pekeris_modal_sum():
     """STAR absolute TL matches the analytic Pekeris modal sum: measured
-    median 0.0019 dB, p90 0.0085 dB, max 0.015 dB."""
+    median 0.0007 dB, p90 0.0095 dB, max 0.018 dB."""
     src, rcv = _modal_src_rcv()
     d, _ = _modal_abs_dtl(STAR(timeout=120).compute_field(
         _pekeris_env(), src, rcv).dB)

@@ -308,18 +308,18 @@ each row's case in order (click for full size).
 
 | Benchmark (reference) | Metric | Measured |
 |---|---|---|
-| Pekeris waveguide, 50 Hz (KRAKEN manual eq. 2.19) | median \|ΔTL\| | Kraken 0.015 dB · Scooter 0.017 dB · OAST 0.02 dB (strong-field cells) · OASP 0.0068 dB · MultimodalPE 0.0119 dB · STAR 0.0019 dB · RAM 0.52 dB |
+| Pekeris waveguide, 50 Hz (KRAKEN manual eq. 2.19) | median \|ΔTL\| | Kraken 0.015 dB · Scooter 0.017 dB · OAST 0.02 dB (strong-field cells) · OASP 0.0068 dB · MultimodalPE 0.0119 dB · STAR 0.0007 dB · RAM 0.52 dB |
 | Ideal (pressure-release) waveguide | median \|ΔTL\| | Kraken 0.014 dB · RAM 0.0085 dB |
 | Rigid-bottom waveguide | median \|ΔTL\| | SPARC 0.17 dB |
 | Ideal wedge, 25 Hz (ASA Problem I, Buckingham & Tolstoy) | median \|ΔTL\| at 30 m / 150 m | Bellhop (line source) 0.47 / 0.384 dB |
 | Lloyd mirror, 100 Hz, paths to 70° | median \|ΔTL\| | Bellhop 0.0029 dB · MultimodalPE 0.0005 dB (0.0007 dB marching) · STAR 0.0005 dB · Scooter 0.0315 dB · OAST 0.0403 dB · RAM 0.0693 dB (pinned grid; defaults 0.251 dB to 20°) |
 | Rayleigh reflection, fluid half-space | largest \|R\| difference | Bounce 3.3e-16 · OASR about 1e-6 |
 | ASA upslope wedge, 25 Hz (COUPLE07) | RMS ΔTL at 30 m / 150 m | RAM 0.110 / 0.133 dB (pinned grid) · MultimodalPE 0.197 / 0.130 dB · STAR 0.026 / 0.039 dB · Bellhop 1.834 / 2.141 dB · Kraken adiabatic 2.221 / 2.502 dB · Kraken coupled 2.756 / 2.392 dB |
-| NORDA PE Workshop 3b, 250 Hz (COUPLE07) | median \|ΔTL\| | Kraken 0.067 dB · STAR 0.150 dB · MultimodalPE 0.153 dB · RAM 0.160 dB · Scooter 0.192 dB · Bellhop 4.41 dB (loses the near-bed field) |
+| NORDA PE Workshop 3b, 250 Hz (COUPLE07) | median \|ΔTL\| | Kraken 0.067 dB · STAR 0.149 dB · MultimodalPE 0.153 dB · RAM 0.160 dB · Scooter 0.192 dB · Bellhop 4.41 dB (loses the near-bed field) |
 | Corrugated seafloor, 25 Hz (COUPLE07, two-way) | mean TL offset, 10–18.09 km | two-way: STAR −0.39 dB; one-way: MultimodalPE +1.65 dB · Kraken coupled +2.83 dB · RAM +4.70 dB (mpiramS) / +5.82 dB (ramgeo) |
-| Bucker waveguide, 100 Hz (Scooter, checked against OAST) | median \|ΔTL\|, 2–20 km | OAST 0.0145 dB · Kraken with leaky modes 0.0198 dB (defaults 0.1235 dB) · MultimodalPE 0.0087 dB · STAR 0.0076 dB · RAM with a 2000 m deep domain 0.0776 dB (defaults 0.1188 dB) |
+| Bucker waveguide, 100 Hz (Scooter, checked against OAST) | median \|ΔTL\|, 2–20 km | OAST 0.0145 dB · Kraken with leaky modes 0.0198 dB (defaults 0.1235 dB) · MultimodalPE 0.0087 dB · STAR 0.0081 dB · RAM with a 2000 m deep domain 0.0776 dB (defaults 0.1188 dB) |
 | NORDA PE Workshop 4c, 25 Hz (COUPLE07) | median \|ΔTL\|, flat 5–150 km, at 150 m / 700 m | STAR 0.060 / 0.107 dB · Kraken adiabatic 0.101 / 0.153 dB · RAM 0.279 / 0.413 dB · Kraken coupled fails on the shelf (mean −21.761 dB) |
-| Reverberation Modeling Workshop Problem XI, 250 Hz – 3.5 kHz (Scooter, checked against OAST) | median \|ΔTL\|, 0.1–10 km, at 250 Hz / 1 kHz / 3.5 kHz | Bellhop 0.401 / 0.1027 / 0.0302 dB · OAST 0.0272 / 0.0277 / 0.0381 dB · MultimodalPE 0.0156 dB and STAR 0.0204 dB at 250 Hz |
+| Reverberation Modeling Workshop Problem XI, 250 Hz – 3.5 kHz (Scooter, checked against OAST) | median \|ΔTL\|, 0.1–10 km, at 250 Hz / 1 kHz / 3.5 kHz | Bellhop 0.401 / 0.1027 / 0.0302 dB · OAST 0.0272 / 0.0277 / 0.0381 dB · MultimodalPE 0.0156 dB and STAR 0.0205 dB at 250 Hz |
 | Four-layer wedge, 100 Hz (RAM on a fine grid: a cross-check) | median \|ΔTL\| | STAR 0.089 dB · MultimodalPE 0.141 dB |
 
 <p>
@@ -475,6 +475,8 @@ uacpy's own solver, experimental; its sweep, its open boundaries and its iterati
   equation," *J. Comput. Phys.* 314, 800–823, 2016
 - Guddati & Lim, "Continued fraction absorbing boundary conditions for convex
   polygonal domains," *Int. J. Numer. Methods Eng.* 66, 949–977, 2006
+- Druskin, Güttel & Knizhnerman, "Near-optimal perfectly matched layers for
+  indefinite Helmholtz problems," *SIAM Rev.* 58, 90–116, 2016
 - Saad & Schultz, "GMRES: A generalized minimal residual algorithm for solving
   nonsymmetric linear systems," *SIAM J. Sci. Stat. Comput.* 7, 856–869, 1986
 

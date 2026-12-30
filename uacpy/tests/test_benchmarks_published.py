@@ -432,7 +432,7 @@ def test_the_multimodal_pe_matches_the_pe_workshop_3b_reference():
 @pytest.mark.requires_binary
 def test_star_matches_the_pe_workshop_3b_reference():
     """STAR at its defaults on Test Case 3b, source and receiver half a metre
-    above a lossy bottom: median 0.150 dB, p90 1.20 dB from COUPLE07's 28
+    above a lossy bottom: median 0.149 dB, p90 1.19 dB from COUPLE07's 28
     modes. OAST is as far from that table.
 
     NULL CONTROL, asserted below: a lossless bottom, 11.49 dB median.
@@ -440,8 +440,8 @@ def test_star_matches_the_pe_workshop_3b_reference():
     model = STAR(timeout=900)
 
     median, p90, offsets = _pe3b_agreement(model)
-    assert median < 0.35, f"median |dTL| {median:.3f} dB; measured 0.150"
-    assert p90 < 1.8, f"p90 |dTL| {p90:.3f} dB; measured 1.20"
+    assert median < 0.35, f"median |dTL| {median:.3f} dB; measured 0.149"
+    assert p90 < 1.8, f"p90 |dTL| {p90:.3f} dB; measured 1.19"
     assert np.max(np.abs(offsets)) <= 20.0, f"null offsets {offsets} m"
 
     null_median, _, _ = _pe3b_agreement(model, attenuation=0.0)
@@ -828,13 +828,13 @@ def test_the_multimodal_pe_reproduces_the_bucker_waveguide():
 @pytest.mark.requires_binary
 def test_star_reproduces_the_bucker_waveguide():
     """STAR at its defaults on Bucker's waveguide over 2-20 km: median
-    0.0076 dB, p90 0.0315 dB.
+    0.0081 dB, p90 0.0293 dB.
 
     NULL CONTROL, asserted below: a density-1.0 half-space, 2.57 dB median.
     """
     median, p90 = _bucker_agreement(STAR(timeout=900))
-    assert median < 0.03, f"median |dTL| {median:.4f} dB; measured 0.0076"
-    assert p90 < 0.12, f"p90 |dTL| {p90:.4f} dB; measured 0.0315"
+    assert median < 0.03, f"median |dTL| {median:.4f} dB; measured 0.0081"
+    assert p90 < 0.12, f"p90 |dTL| {p90:.4f} dB; measured 0.0293"
 
     null_median, _ = _bucker_agreement(STAR(timeout=900), bottom_density=1.0)
     assert null_median > 1.0, f"density-1.0 run only {null_median:.2f} dB median away"
@@ -996,14 +996,14 @@ def test_the_multimodal_pe_follows_problem_xi_at_250_hz():
 
 @pytest.mark.requires_binary
 def test_star_follows_problem_xi_at_250_hz():
-    """STAR at its defaults on Problem XI at 250 Hz: median 0.0204 dB, p90
-    0.0887 dB.
+    """STAR at its defaults on Problem XI at 250 Hz: median 0.0205 dB, p90
+    0.0906 dB.
 
     NULL CONTROL, asserted below: lossless sand, 2.48 dB median.
     """
     median, p90 = _problem_xi_agreement(STAR(timeout=900), 250)
-    assert median < 0.06, f"median |dTL| {median:.4f} dB; measured 0.0204"
-    assert p90 < 0.25, f"p90 |dTL| {p90:.4f} dB; measured 0.0887"
+    assert median < 0.06, f"median |dTL| {median:.4f} dB; measured 0.0205"
+    assert p90 < 0.25, f"p90 |dTL| {p90:.4f} dB; measured 0.0906"
 
     null_median, _ = _problem_xi_agreement(STAR(timeout=900), 250,
                                            attenuation=0.0)
@@ -1144,7 +1144,7 @@ def test_engines_follow_pe_workshop_4c_up_the_slope_and_onto_the_shelf(engine, b
     RAM 0.279 / 1.172 and 0.413 / 1.832 dB, Kraken 0.101 / 0.425 and
     0.153 / 0.584 dB. Over the slope and the shelf, RMS of the 5 km
     intensity averages at 150 m: RAM 0.457 and 0.547 dB, Kraken 1.253 and
-    1.409 dB, STAR 0.060 / 0.270 and 0.107 / 0.399 dB, then 0.463 and
+    1.409 dB, STAR 0.060 / 0.270 and 0.107 / 0.402 dB, then 0.463 and
     0.291 dB. RAM's p90 over the flat part is the widest figure; its
     automatic grid here is ramgeo's (dr 37.95 m, dz raised to 1.051 m to fit
     the binary's arrays, 19.7 s), and mpirams pinned to dr 10 m, dz 0.5 m,
