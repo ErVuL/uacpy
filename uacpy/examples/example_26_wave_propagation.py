@@ -1,7 +1,7 @@
 """Animated wave propagation — wave-equation solvers against a ray solver.
 
 A pulse crossing a Pekeris waveguide and bouncing off the seafloor, computed
-six ways on one grid, as a snapshot sheet and as one GIF per solver.
+seven ways on one grid, as a snapshot sheet and as one GIF per solver.
 
 * SPARC marches time natively, over the same water with a rigid floor: its
   deck carries only vacuum and rigid boundaries and it refuses the
@@ -12,16 +12,16 @@ six ways on one grid, as a snapshot sheet and as one GIF per solver.
   `run_settings.engine.rmax`), so the folded replica stays outside the
   record whatever T_MAX is. At 1500 m/s, 0.18 s puts the front at 270 m —
   past the array, so reflections are visible.
-* RAM, MultimodalPE, Scooter and Kraken get there through broadband H(f) → IFFT, which is a
-  wave-equation solution too.
+* RAM, MultimodalPE, STAR, Scooter and Kraken get there through broadband
+  H(f) → IFFT, which is a wave-equation solution too.
 * Bellhop is the contrast: its TIME_SERIES output is a per-receiver
   delay-and-sum of arrivals, so the 2-D animation is a grid of independent
   traces rather than a coherent wavefield — the "wave" is stitched from
   neighbouring receivers. At 200 Hz over 50 m of water the eigenray sum still
   tracks the modal field; at lower frequencies or shorter ranges it does not.
 
-Uses: RunMode.TIME_SERIES on six solvers · source_waveform= / sample_rate= /
-output_duration= · Field.shift / Field.window (one display window across six
+Uses: RunMode.TIME_SERIES on seven solvers · source_waveform= / sample_rate= /
+output_duration= · Field.shift / Field.window (one display window across seven
 solvers) · plot_time_snapshots · save_animation
 """
 
@@ -109,6 +109,7 @@ fields = {
     'RAM': run('RAM', uacpy.RAM(dr=1.0, dz=0.498753, c0=1500.0, n_pade=6),
                waveform),
     'MultimodalPE': run('MultimodalPE', uacpy.MultimodalPE(), waveform),
+    'STAR': run('STAR', uacpy.STAR(), waveform),
     'Kraken': run('Kraken', uacpy.Kraken(), waveform),
     'Bellhop': run('Bellhop', uacpy.Bellhop(backend='fortran',
                                             launch_angles_deg=(-89.9, 89.9)),

@@ -62,6 +62,7 @@ models — consistent `Environment` / `Source` / `Receiver` construction and
 | **SPARC**         | Experimental time-marched FFP for pulses in range independent env  |
 | **RAM**           | Parabolic equation                                                 |
 | **MultimodalPE**  | Wide-angle parabolic equation on sine functions in depth           |
+| **STAR**          | Experimental two-way wave equation, fluid and elastic, on a mesh fitted to surface, seabed and ice |
 | **OASES**         | OAST (TL) · OASN (covariance / MFP replicas) · OASR (reflection) · OASP (broadband TRF) · OASS (reverberation) · OASSP (scattered pulse) |
 | **Bounce**        | Reflection coefficients                                            |
 
@@ -73,7 +74,7 @@ models — consistent `Environment` / `Source` / `Receiver` construction and
 - **Communications** (`uacpy.comms`) — digital modems (PSK/QAM/OFDM…), equalization, FEC, and the **NATO JANUS** standard.
 - **Modelled channels for modems** — a Bellhop arrivals result becomes the baseband taps a link simulator runs, with its coherence bandwidth and channel regime.
 - **Multi-source superposition** — a source with several depths and complex weights runs in one call on every field model, so a phased vertical array is one run.
-- **Particle velocity and intensity** — the velocity a vector sensor measures, the active and reactive intensity and the impedances, from a Bellhop, Kraken, Scooter, RAM, MultimodalPE or OASP pressure field, along the transect or a sensor's own axes, and as time series (examples 51 and 52).
+- **Particle velocity and intensity** — the velocity a vector sensor measures, the active and reactive intensity and the impedances, from a Bellhop, Kraken, Scooter, RAM, MultimodalPE, STAR or OASP pressure field, along the transect or a sensor's own axes, and as time series (examples 51 and 52).
 - **Ambient noise** (`uacpy.noise`) — Wenz spectra (turbulence / wind / shipping / rain / thermal).
 - **Noise impact** — auditory-weighted SEL against the Southall et al. (2019) `EXPOSURE_THRESHOLDS`, and the cumulative exposure of a moving source: along a straight track, or on a map around a GPS track over the real seafloor, up to the coast, for pulses or a continuous source such as a ship (examples 47, 53 and 54).
 - **Standards & metrics** — sound speed, decidecade bands, ship source levels (ISO 17208, or the Wales & Heitmeyer 2002 mean spectrum), marine‑mammal weighting.
@@ -132,10 +133,11 @@ missing; it does *not* install system packages itself.
 | `python3` (3.12 to 3.15) | `install.sh` and uacpy itself (always)            |
 | `gfortran`, `make`       | the Fortran models: OALIB, mpiramS, ramsurf, ramgeo, multimodal PE, OASES (always) |
 | LAPACK (OpenBLAS)        | the multimodal PE, not built without it; macOS has its own |
+| `g++`/`clang++`, Eigen 3 | STAR, not built without them                      |
 | `git`                    | cloning uacpy and its submodules (always)         |
 | `tar`, `curl`            | downloading OASES (`--oases yes`)                 |
 | `cmake`, `g++`/`clang++` | C++ Bellhop (`--bellhop cxx`)                     |
-| CUDA toolkit (`nvcc`)    | GPU Bellhop (`--bellhop cuda`); required, with no fallback to cxx |
+| CUDA toolkit (`nvcc`)    | GPU Bellhop (`--bellhop cuda`); required, with no fallback to cxx. STAR on a GPU: added where `nvcc` is found |
 
 ---
 
@@ -147,15 +149,15 @@ missing; it does *not* install system packages itself.
 # Debian / Ubuntu
 sudo apt-get update
 sudo apt-get install -y gfortran make git libopenblas-dev \
-                        cmake g++ curl tar python3-venv python3-pip
+                        libeigen3-dev cmake g++ curl tar python3-venv python3-pip
 
 # Fedora / RHEL
 sudo dnf install -y gcc-gfortran make git openblas-devel \
-                    cmake gcc-c++ curl tar python3-virtualenv python3-pip
+                    eigen3-devel cmake gcc-c++ curl tar python3-virtualenv python3-pip
 
 # Arch / Manjaro
 sudo pacman -S --needed gcc-fortran make git openblas \
-                        cmake gcc curl tar python python-pip
+                        eigen cmake gcc curl tar python python-pip
 ```
 
 > **Ubuntu 26.04:** install `liblapack-dev libblas-dev` in place of
@@ -166,7 +168,7 @@ sudo pacman -S --needed gcc-fortran make git openblas \
 > and `MultimodalPE` levels are then wrong by up to a few dB, with no error.
 > The plain LAPACK is right, and slower on range-dependent runs.
 
-For GPU Bellhop, additionally install the CUDA toolkit from your
+For GPU Bellhop, or STAR on a GPU, additionally install the CUDA toolkit from your
 distribution or NVIDIA's site.
 
 **2. Clone, create venv, install**
@@ -221,7 +223,7 @@ to run it unattended:
 xcode-select --install
 
 # Build dependencies. The 'gcc' formula provides gfortran on macOS.
-brew install gcc cmake curl python
+brew install gcc cmake curl python eigen
 ```
 
 CUDA Bellhop is **not** available on macOS (no NVIDIA toolkit). The C++
@@ -306,34 +308,34 @@ each row's case in order (click for full size).
 
 | Benchmark (reference) | Metric | Measured |
 |---|---|---|
-| Pekeris waveguide, 50 Hz (KRAKEN manual eq. 2.19) | median \|ΔTL\| | Kraken 0.015 dB · Scooter 0.017 dB · OAST 0.02 dB (strong-field cells) · OASP 0.0068 dB · MultimodalPE 0.0119 dB · RAM 0.52 dB |
+| Pekeris waveguide, 50 Hz (KRAKEN manual eq. 2.19) | median \|ΔTL\| | Kraken 0.015 dB · Scooter 0.017 dB · OAST 0.02 dB (strong-field cells) · OASP 0.0068 dB · MultimodalPE 0.0119 dB · STAR 0.0019 dB · RAM 0.52 dB |
 | Ideal (pressure-release) waveguide | median \|ΔTL\| | Kraken 0.014 dB · RAM 0.0085 dB |
 | Rigid-bottom waveguide | median \|ΔTL\| | SPARC 0.17 dB |
 | Ideal wedge, 25 Hz (ASA Problem I, Buckingham & Tolstoy) | median \|ΔTL\| at 30 m / 150 m | Bellhop (line source) 0.47 / 0.384 dB |
-| Lloyd mirror, 100 Hz, paths to 70° | median \|ΔTL\| | Bellhop 0.0029 dB · MultimodalPE 0.0005 dB (0.0007 dB marching) · Scooter 0.0315 dB · OAST 0.0403 dB · RAM 0.0693 dB (pinned grid; defaults 0.251 dB to 20°) |
+| Lloyd mirror, 100 Hz, paths to 70° | median \|ΔTL\| | Bellhop 0.0029 dB · MultimodalPE 0.0005 dB (0.0007 dB marching) · STAR 0.0005 dB · Scooter 0.0315 dB · OAST 0.0403 dB · RAM 0.0693 dB (pinned grid; defaults 0.251 dB to 20°) |
 | Rayleigh reflection, fluid half-space | largest \|R\| difference | Bounce 3.3e-16 · OASR about 1e-6 |
-| ASA upslope wedge, 25 Hz (COUPLE07) | RMS ΔTL at 30 m / 150 m | RAM 0.110 / 0.133 dB (pinned grid) · MultimodalPE 0.197 / 0.130 dB · Bellhop 1.834 / 2.141 dB · Kraken adiabatic 2.221 / 2.502 dB · Kraken coupled 2.756 / 2.392 dB |
-| NORDA PE Workshop 3b, 250 Hz (COUPLE07) | median \|ΔTL\| | Kraken 0.067 dB · MultimodalPE 0.153 dB · RAM 0.160 dB · Scooter 0.192 dB · Bellhop 4.41 dB (loses the near-bed field) |
-| Corrugated seafloor, 25 Hz (COUPLE07, two-way) | mean TL offset, 10–18.09 km | MultimodalPE +1.65 dB · Kraken coupled +2.83 dB · RAM +4.70 dB (mpiramS) / +5.82 dB (ramgeo) — one-way engines |
-| Bucker waveguide, 100 Hz (Scooter, checked against OAST) | median \|ΔTL\|, 2–20 km | OAST 0.0145 dB · Kraken with leaky modes 0.0198 dB (defaults 0.1235 dB) · MultimodalPE 0.0087 dB · RAM with a 2000 m deep domain 0.0776 dB (defaults 0.1188 dB) |
-| NORDA PE Workshop 4c, 25 Hz (COUPLE07) | median \|ΔTL\|, flat 5–150 km, at 150 m / 700 m | Kraken adiabatic 0.101 / 0.153 dB · RAM 0.279 / 0.413 dB · Kraken coupled fails on the shelf (mean −21.761 dB) |
-| Reverberation Modeling Workshop Problem XI, 250 Hz – 3.5 kHz (Scooter, checked against OAST) | median \|ΔTL\|, 0.1–10 km, at 250 Hz / 1 kHz / 3.5 kHz | Bellhop 0.401 / 0.1027 / 0.0302 dB · OAST 0.0272 / 0.0277 / 0.0381 dB · MultimodalPE 0.0156 dB at 250 Hz |
-| Four-layer wedge, 100 Hz (RAM on a fine grid: a cross-check) | median \|ΔTL\| | MultimodalPE 0.141 dB |
+| ASA upslope wedge, 25 Hz (COUPLE07) | RMS ΔTL at 30 m / 150 m | RAM 0.110 / 0.133 dB (pinned grid) · MultimodalPE 0.197 / 0.130 dB · STAR 0.026 / 0.039 dB · Bellhop 1.834 / 2.141 dB · Kraken adiabatic 2.221 / 2.502 dB · Kraken coupled 2.756 / 2.392 dB |
+| NORDA PE Workshop 3b, 250 Hz (COUPLE07) | median \|ΔTL\| | Kraken 0.067 dB · STAR 0.150 dB · MultimodalPE 0.153 dB · RAM 0.160 dB · Scooter 0.192 dB · Bellhop 4.41 dB (loses the near-bed field) |
+| Corrugated seafloor, 25 Hz (COUPLE07, two-way) | mean TL offset, 10–18.09 km | two-way: STAR −0.39 dB; one-way: MultimodalPE +1.65 dB · Kraken coupled +2.83 dB · RAM +4.70 dB (mpiramS) / +5.82 dB (ramgeo) |
+| Bucker waveguide, 100 Hz (Scooter, checked against OAST) | median \|ΔTL\|, 2–20 km | OAST 0.0145 dB · Kraken with leaky modes 0.0198 dB (defaults 0.1235 dB) · MultimodalPE 0.0087 dB · STAR 0.0076 dB · RAM with a 2000 m deep domain 0.0776 dB (defaults 0.1188 dB) |
+| NORDA PE Workshop 4c, 25 Hz (COUPLE07) | median \|ΔTL\|, flat 5–150 km, at 150 m / 700 m | STAR 0.060 / 0.107 dB · Kraken adiabatic 0.101 / 0.153 dB · RAM 0.279 / 0.413 dB · Kraken coupled fails on the shelf (mean −21.761 dB) |
+| Reverberation Modeling Workshop Problem XI, 250 Hz – 3.5 kHz (Scooter, checked against OAST) | median \|ΔTL\|, 0.1–10 km, at 250 Hz / 1 kHz / 3.5 kHz | Bellhop 0.401 / 0.1027 / 0.0302 dB · OAST 0.0272 / 0.0277 / 0.0381 dB · MultimodalPE 0.0156 dB and STAR 0.0204 dB at 250 Hz |
+| Four-layer wedge, 100 Hz (RAM on a fine grid: a cross-check) | median \|ΔTL\| | STAR 0.089 dB · MultimodalPE 0.141 dB |
 
 <p>
-<a href="./docs/models/figures/validation_pekeris.png"><img src="./docs/models/figures/validation_pekeris.png" width="49%" alt="Kraken, Scooter, OAST, RAM and MultimodalPE over the Pekeris modal sum"></a>
+<a href="./docs/models/figures/validation_pekeris.png"><img src="./docs/models/figures/validation_pekeris.png" width="49%" alt="Kraken, Scooter, OAST, RAM, MultimodalPE and STAR over the Pekeris modal sum"></a>
 <a href="./docs/models/figures/validation_ideal_waveguide.png"><img src="./docs/models/figures/validation_ideal_waveguide.png" width="49%" alt="Kraken and RAM over the pressure-release modal sum"></a>
 <a href="./docs/models/figures/validation_rigid_waveguide.png"><img src="./docs/models/figures/validation_rigid_waveguide.png" width="49%" alt="SPARC's deconvolved spectrum over the rigid-bottom modal sum"></a>
 <a href="./docs/models/figures/validation_ideal_wedge.png"><img src="./docs/models/figures/validation_ideal_wedge.png" width="49%" alt="Bellhop line source over the ideal-wedge series"></a>
-<a href="./docs/models/figures/validation_lloyd_mirror.png"><img src="./docs/models/figures/validation_lloyd_mirror.png" width="49%" alt="MultimodalPE, Bellhop, Scooter, OAST and RAM over the Lloyd mirror"></a>
+<a href="./docs/models/figures/validation_lloyd_mirror.png"><img src="./docs/models/figures/validation_lloyd_mirror.png" width="49%" alt="MultimodalPE, STAR, Bellhop, Scooter, OAST and RAM over the Lloyd mirror"></a>
 <a href="./docs/models/figures/validation_rayleigh.png"><img src="./docs/models/figures/validation_rayleigh.png" width="49%" alt="Bounce and OASR reflection over the Rayleigh coefficient"></a>
-<a href="./docs/models/figures/validation_asa_wedge.png"><img src="./docs/models/figures/validation_asa_wedge.png" width="49%" alt="RAM, MultimodalPE, Bellhop and Kraken over COUPLE07 in the ASA wedge"></a>
-<a href="./docs/models/figures/validation_pe_workshop_3b.png"><img src="./docs/models/figures/validation_pe_workshop_3b.png" width="49%" alt="Kraken, RAM, MultimodalPE, Scooter and Bellhop over COUPLE07 in Test Case 3b"></a>
-<a href="./docs/models/figures/validation_corrugated_seafloor.png"><img src="./docs/models/figures/validation_corrugated_seafloor.png" width="49%" alt="Kraken coupled, MultimodalPE and two RAM backends over the two-way COUPLE07 field"></a>
-<a href="./docs/models/figures/validation_bucker_waveguide.png"><img src="./docs/models/figures/validation_bucker_waveguide.png" width="49%" alt="OAST, Kraken, RAM and MultimodalPE over the Bucker wavenumber-integration table"></a>
-<a href="./docs/models/figures/validation_pe_workshop_4c.png"><img src="./docs/models/figures/validation_pe_workshop_4c.png" width="49%" alt="Kraken and RAM over COUPLE07 in Test Case 4c"></a>
+<a href="./docs/models/figures/validation_asa_wedge.png"><img src="./docs/models/figures/validation_asa_wedge.png" width="49%" alt="RAM, MultimodalPE, STAR, Bellhop and Kraken over COUPLE07 in the ASA wedge"></a>
+<a href="./docs/models/figures/validation_pe_workshop_3b.png"><img src="./docs/models/figures/validation_pe_workshop_3b.png" width="49%" alt="Kraken, RAM, MultimodalPE, STAR, Scooter and Bellhop over COUPLE07 in Test Case 3b"></a>
+<a href="./docs/models/figures/validation_corrugated_seafloor.png"><img src="./docs/models/figures/validation_corrugated_seafloor.png" width="49%" alt="Kraken coupled, MultimodalPE, STAR and two RAM backends over the two-way COUPLE07 field"></a>
+<a href="./docs/models/figures/validation_bucker_waveguide.png"><img src="./docs/models/figures/validation_bucker_waveguide.png" width="49%" alt="OAST, Kraken, RAM, MultimodalPE and STAR over the Bucker wavenumber-integration table"></a>
+<a href="./docs/models/figures/validation_pe_workshop_4c.png"><img src="./docs/models/figures/validation_pe_workshop_4c.png" width="49%" alt="Kraken, RAM and STAR over COUPLE07 in Test Case 4c"></a>
 <a href="./docs/models/figures/validation_problem_xi.png"><img src="./docs/models/figures/validation_problem_xi.png" width="49%" alt="Bellhop over the wavenumber-integration table in Problem XI at 3.5 kHz"></a>
-<a href="./docs/models/figures/validation_layered_wedge.png"><img src="./docs/models/figures/validation_layered_wedge.png" width="49%" alt="MultimodalPE over RAM in the four-layer wedge"></a>
+<a href="./docs/models/figures/validation_layered_wedge.png"><img src="./docs/models/figures/validation_layered_wedge.png" width="49%" alt="MultimodalPE and STAR over RAM in the four-layer wedge"></a>
 </p>
 
 ## 🧪 Testing
@@ -466,6 +468,18 @@ uacpy's own solver; the theory is that of Tengjiao He and Wei Guo
   *Proc. R. Soc. A* 482, 20251036, 2026,
   https://doi.org/10.1098/rspa.2025.1036
 
+### STAR
+
+uacpy's own solver, experimental; its sweep, its open boundaries and its iteration are those of
+- Eslaminia & Guddati, "A double-sweeping preconditioner for the Helmholtz
+  equation," *J. Comput. Phys.* 314, 800–823, 2016
+- Guddati & Lim, "Continued fraction absorbing boundary conditions for convex
+  polygonal domains," *Int. J. Numer. Methods Eng.* 66, 949–977, 2006
+- Saad & Schultz, "GMRES: A generalized minimal residual algorithm for solving
+  nonsymmetric linear systems," *SIAM J. Sci. Stat. Comput.* 7, 856–869, 1986
+
+It is built on the [Eigen](https://eigen.tuxfamily.org) headers (MPL 2.0), found on the machine.
+
 ### OASES --- OAST, OASN, OASR, OASP, OASS, OASSP
 
 Henrik Schmidt (Massachusetts Institute of Technology) --- https://acoustics.mit.edu/faculty/henrik/oases.html
@@ -481,7 +495,7 @@ when redistributing or modifying UACPY or its outputs.
 
 | Component                  | Location                           | How it ships                                     | License                                          |
 |----------------------------|------------------------------------|--------------------------------------------------|--------------------------------------------------|
-| UACPY, its multimodal PE solver included | this repository      | source + Python package                          | GPL-3.0                                          |
+| UACPY, its multimodal PE and STAR solvers included | this repository | source + Python package                          | GPL-3.0                                          |
 | Acoustics Toolbox (Porter) | `uacpy/third_party/Acoustics-Toolbox/`   | vendored Fortran sources, **modified**           | GPL-3.0                                          |
 | bellhopcuda (Scripps MPL)  | `uacpy/third_party/bellhopcuda/`         | git submodule pinned to uacpy's fork (`ErVuL/bellhopcuda`): upstream `v1.5` + the Francois-Garrison fix in `MODIFICATIONS.md` | GPL-3.0                                       |
 | mpiramS (Dushaw)           | `uacpy/third_party/mpiramS/`             | vendored Fortran sources, **modified** (see `MODIFICATIONS.md`) | CC BY 4.0, as its Zenodo record states |

@@ -86,7 +86,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            gfortran make cmake g++ curl tar libopenblas-dev
+            gfortran make cmake g++ curl tar libopenblas-dev \
+            libeigen3-dev
 
       - name: Install Python package (editable + dev extras)
         run: pip install -e ".[dev]"

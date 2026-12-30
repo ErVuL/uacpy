@@ -127,7 +127,7 @@ def _speed(env, depth):
 def test_the_engines_checked_are_every_one_with_a_c_low_knob():
     names = {p.values[0] for p in _c_low_field_runs()}
     assert names == {'Kraken', 'Scooter', 'SPARC', 'OAST', 'OASN', 'OASP',
-                     'OASSP', 'OASS'}
+                     'OASSP', 'OASS', 'STAR'}
 
 
 def test_the_floor_is_the_faster_end_of_the_slowest_pair():

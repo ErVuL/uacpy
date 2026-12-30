@@ -172,8 +172,8 @@ namespaces = false
 uacpy = ["third_party/*", "third_party/**/*", "native/*", "native/**/*"]
 
 # No native binaries are bundled as package-data. Every model binary
-# (OALIB/bellhopcuda/mpiramS/ramsurf/ramgeo/multimodal_pe, and the academic-licensed OASES)
-# is built post-install by `install.sh` into `uacpy/bin/` and is gitignored,
+# (OALIB/bellhopcuda/mpiramS/ramsurf/ramgeo/multimodal_pe/star, and the academic-licensed
+# OASES) is built post-install by `install.sh` into `uacpy/bin/` and is gitignored,
 # so it is never shipped in an sdist/wheel: binaries are machine-specific
 # (wrong-platform tags) and OASES is non-redistributable. Install flow is
 # `git clone … && pip install -e . && ./install.sh` (see README).

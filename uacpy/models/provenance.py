@@ -176,6 +176,21 @@ MODEL_PROVENANCE: Dict[str, ModelProvenance] = {
         note="uacpy's own solver (uacpy/native/multimodal_pe); the citation "
              'is the theory it solves.',
     ),
+    'star': ModelProvenance(
+        id='star',
+        name='STAR',
+        authors='uacpy',
+        license='GPL-3.0-or-later',
+        citation='uacpy, "STAR: Slab Transfer by Algebraic Recursion", '
+                 'https://github.com/ErVuL/uacpy.',
+        url='https://github.com/ErVuL/uacpy',
+        commercial_use=True,      # GPL permits commercial use (copyleft applies)
+        redistributable=True,
+        note="uacpy's own solver (uacpy/native/star); its sweep is that of "
+             'M. Eslaminia and M. N. Guddati, "A double-sweeping '
+             'preconditioner for the Helmholtz equation", '
+             'J. Comput. Phys. 314, 800-823 (2016).',
+    ),
 }
 
 

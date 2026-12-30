@@ -716,8 +716,8 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
             ``TIME_SERIES`` for none.
         source_waveform : array_like, optional
             Source time series of a ``TIME_SERIES`` run (Bellhop, Kraken, Scooter,
-            SPARC, RAM, MultimodalPE, OASP, OASSP) beside a Source without
-            frequencies; the band is derived from it. Default is None.
+            SPARC, RAM, MultimodalPE, STAR, OASP, OASSP) beside a Source
+            without frequencies; the band is derived from it. Default is None.
         sample_rate : float, optional
             Rate of ``source_waveform`` and of the returned trace, Hz; given with
             it. Default is None.
@@ -825,8 +825,8 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
             ``TIME_SERIES`` for none.
         source_waveform : array_like, optional
             Source time series of a ``TIME_SERIES`` run (Bellhop, Kraken, Scooter,
-            SPARC, RAM, MultimodalPE, OASP, OASSP) beside a Source without
-            frequencies; the band is derived from it. Default is None.
+            SPARC, RAM, MultimodalPE, STAR, OASP, OASSP) beside a Source
+            without frequencies; the band is derived from it. Default is None.
         sample_rate : float, optional
             Rate of ``source_waveform`` and of the returned trace, Hz; given with
             it. Default is None.
@@ -885,8 +885,8 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
             ``TIME_SERIES`` for none.
         source_waveform : array_like, optional
             Source time series of a ``TIME_SERIES`` run (Bellhop, Kraken, Scooter,
-            SPARC, RAM, MultimodalPE, OASP, OASSP) beside a Source without
-            frequencies; the band is derived from it. Default is None.
+            SPARC, RAM, MultimodalPE, STAR, OASP, OASSP) beside a Source
+            without frequencies; the band is derived from it. Default is None.
         sample_rate : float, optional
             Rate of ``source_waveform`` and of the returned trace, Hz; given with
             it. Default is None.
@@ -1829,8 +1829,8 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
             ``TIME_SERIES`` for none.
         source_waveform : array_like, optional
             Source time series of a ``TIME_SERIES`` run (Bellhop, Kraken, Scooter,
-            SPARC, RAM, MultimodalPE, OASP, OASSP) beside a Source without
-            frequencies; the band is derived from it. Default is None.
+            SPARC, RAM, MultimodalPE, STAR, OASP, OASSP) beside a Source
+            without frequencies; the band is derived from it. Default is None.
         sample_rate : float, optional
             Rate of ``source_waveform`` and of the returned trace, Hz; given with
             it. Default is None.
@@ -2113,8 +2113,8 @@ class PropagationModel(ABC, metaclass=_ConstructedModel):
     ) -> Field:
         """:meth:`run` on ``TIME_SERIES``: received pressure in Pa on a time axis.
 
-        Run by Bellhop, Kraken, Scooter, SPARC, RAM, MultimodalPE, OASP and OASSP. The
-        IFFT engines sum the band at ``t_start + n / sample_rate``.
+        Run by Bellhop, Kraken, Scooter, SPARC, RAM, MultimodalPE, STAR, OASP
+        and OASSP. The IFFT engines sum the band at ``t_start + n / sample_rate``.
 
         Parameters
         ----------

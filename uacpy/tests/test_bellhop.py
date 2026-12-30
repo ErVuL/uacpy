@@ -2408,7 +2408,7 @@ class TestTLModeRelationships:
 
 class TestBeamShiftRunTypePosition7:
     """``beam_shift=True`` writes 'S' into RunType position 7
-    (reference/models/bellhop.md §Pitfalls "only with `beam_shift=True`");
+    (reference/models/bellhop.md §Pitfalls "acts only on a half-space bottom");
     ``ReadEnvironmentBell.f90:159`` copies that
     position into ``Beam%Type(4:4)``, which is what enables the
     beam-displacement correction on boundary reflections. Deck-token test —

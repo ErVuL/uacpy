@@ -1,9 +1,9 @@
 """Broadband comparison — transfer functions and time series across models.
 
-Nine solvers on one Pekeris waveguide, each producing the broadband quantity
+Ten solvers on one Pekeris waveguide, each producing the broadband quantity
 it naturally produces, then all of them turned into time traces at the same
 receiver: Bellhop (arrivals → H(f), and delay-and-sum for a chirp), the three
-fluid RAM backends (mpiramS, ramgeo, ramsurf1.5), MultimodalPE, Scooter and
+fluid RAM backends (mpiramS, ramgeo, ramsurf1.5), MultimodalPE, STAR, Scooter and
 Kraken (multi-frequency FFP and modes), OASP (OASES transient), and SPARC
 (time-marched FFP, which returns p(t) directly).
 
@@ -41,7 +41,7 @@ on the elastic Pekeris — which is its proper regime.
 OASP needs OASES (./install.sh --oases yes); without it the example runs
 the other models and says so.
 
-Uses: RunMode.BROADBAND across seven models · RunMode.TIME_SERIES (SPARC native,
+Uses: RunMode.BROADBAND across eight models · RunMode.TIME_SERIES (SPARC native,
 Bellhop delay-and-sum with source_waveform=) · RAM(backend=) ·
 Field.to_time_trace · Field.at(frequency=) · Field.remove_delay(sound_speed=) ·
 plot.compare(value='magnitude'/'phase')
@@ -77,7 +77,7 @@ print(f"  {env.depth:.0f} m Pekeris, source {source.depths[0]:.0f} m, "
       f"{frequencies[0]:.0f}-{frequencies[-1]:.0f} Hz at "
       f"df={frequencies[1] - frequencies[0]:.0f} Hz")
 
-# Four transfer-function models on the shared grid.
+# Five transfer-function models on the shared grid.
 fields = {
     name: model.run(env, band_source, receiver,
                     run_mode=uacpy.RunMode.BROADBAND)
@@ -86,6 +86,7 @@ fields = {
         ('Scooter', uacpy.Scooter()),
         ('Kraken', uacpy.Kraken()),
         ('MultimodalPE', uacpy.MultimodalPE()),
+        ('STAR', uacpy.STAR()),
     )
 }
 # OASP (needs the OASES binaries) builds its own FFT ladder over the

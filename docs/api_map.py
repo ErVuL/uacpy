@@ -72,6 +72,7 @@ PAGES = {
         ('uacpy.models', 'module:models.pe_grid')]),
     'reference/models/multimodal_pe': ('MultimodalPE', [
         ('uacpy', ['MultimodalPE'])]),
+    'reference/models/star': ('STAR', [('uacpy', ['STAR'])]),
     'reference/models/oases': ('OASES', [
         ('uacpy', ['OASES', 'OAST', 'OASN', 'OASR', 'OASP', 'OASS', 'OASSP'])]),
     'reference/parallel': ('Parallel runs', [
@@ -186,6 +187,8 @@ PAGES = {
     'reference/io/multimodal_pe': ('MultimodalPE files', [
         ('uacpy.io', 'module:io.multimodal_pe_reader '
                      'io.multimodal_pe_writer')]),
+    'reference/io/star': ('STAR files', [
+        ('uacpy.io', 'module:io.star_reader io.star_writer')]),
     'reference/io/tables': ('Boundary, reflection and audio files', [
         ('uacpy.io', 'module:io.bathy_io io.refl_io io.audio_io')]),
     # -- ocean data ------------------------------------------------------------

@@ -11,6 +11,8 @@
 #   - ramsurf: Collins-style PE family (rams0.5 elastic, ramsurf1.5 rough surface)
 #   - RAMGEO: Collins PE for range-dependent layered fluid seabeds
 #   - multimodal_pe: uacpy's own multimodal PE solver (needs LAPACK)
+#   - star: uacpy's own two-way solver (needs a C++17 compiler and Eigen; uses
+#     a CUDA device where nvcc is found)
 #
 # Layout produced:
 #   uacpy/bin/oalib/       — Kraken, KrakenC, KrakenField, Scooter, SPARC,
@@ -21,6 +23,7 @@
 #   uacpy/bin/ramsurf/     — Collins rams0.5 (elastic), ramsurf1.5 (rough surface)
 #   uacpy/bin/ramgeo/      — RAMGEO
 #   uacpy/bin/multimodal_pe/ — multimodal PE
+#   uacpy/bin/star/       — STAR
 #
 # By default runs interactively. Use -y/--yes for non-interactive mode.
 #
@@ -56,6 +59,7 @@ MPIRAMS_DIR="${SCRIPT_DIR}/uacpy/third_party/mpiramS"           # mpiramS PE
 RAMSURF_DIR="${SCRIPT_DIR}/uacpy/third_party/ramsurf"           # Collins RAM family
 RAMGEO_DIR="${SCRIPT_DIR}/uacpy/third_party/ramgeo"             # RAMGEO (RD layered fluid)
 MULTIMODAL_PE_DIR="${SCRIPT_DIR}/uacpy/native/multimodal_pe"    # multimodal PE (uacpy's own source)
+STAR_DIR="${SCRIPT_DIR}/uacpy/native/star"    # STAR (uacpy's own source)
 BIN_ROOT="${SCRIPT_DIR}/uacpy/bin"
 
 BIN_DIR_OALIB="${BIN_ROOT}/oalib"
@@ -65,6 +69,7 @@ BIN_DIR_MPIRAMS="${BIN_ROOT}/mpirams"
 BIN_DIR_RAMSURF="${BIN_ROOT}/ramsurf"
 BIN_DIR_RAMGEO="${BIN_ROOT}/ramgeo"
 BIN_DIR_MULTIMODAL_PE="${BIN_ROOT}/multimodal_pe"
+BIN_DIR_STAR="${BIN_ROOT}/star"
 
 # Offline data cache (downloaded public datasets for uacpy.data's local backend;
 # gitignored, never bundled). Override at runtime with $UACPY_DATA_CACHE.
@@ -119,6 +124,7 @@ STATUS_MPIRAMS="skipped"      # mpiramS PE
 STATUS_RAMSURF="skipped"      # rams0.5 + ramsurf1.5
 STATUS_RAMGEO="skipped"       # RAMGEO (RD layered fluid)
 STATUS_MULTIMODAL_PE="skipped"  # multimodal PE
+STATUS_STAR="skipped"  # STAR
 STATUS_DATA="skipped"         # offline data cache (the --data datasets)
 NOTE_OALIB=""
 NOTE_BELLHOPCUDA=""
@@ -127,6 +133,7 @@ NOTE_MPIRAMS=""
 NOTE_RAMSURF=""
 NOTE_RAMGEO=""
 NOTE_MULTIMODAL_PE=""
+NOTE_STAR=""
 NOTE_DATA=""
 
 # A status describes this run; the bin directories outlive it. Nothing in them
@@ -142,6 +149,7 @@ INSTALLED_NOW_MPIRAMS=" "
 INSTALLED_NOW_RAMSURF=" "
 INSTALLED_NOW_RAMGEO=" "
 INSTALLED_NOW_MULTIMODAL_PE=" "
+INSTALLED_NOW_STAR=" "
 
 # The executables the OALIB and OASES rows answer for; the package launches
 # every one of them. Defined here because the summary reads them on a
@@ -899,7 +907,9 @@ echo ""
 #   - ramsurf:        no OpenMP directives
 #   - mpiramS:        !$OMP loop in peramx.f90 — requires -fopenmp
 #   - multimodal_pe:  !$OMP loops over the Padé terms — requires -fopenmp
-# These two link libgomp, which gfortran provides natively on every
+#   - star:           omp pragmas over the slabs — built without -fopenmp where
+#                     the C++ compiler has none, for the same field
+# The Fortran ones link libgomp, which gfortran provides natively on every
 # supported platform (brew's libomp is the LLVM/clang runtime and is
 # unrelated).
 
@@ -948,6 +958,7 @@ if [[ "$BUILD_MODELS" != "1" ]]; then
     NOTE_RAMSURF="skipped (--no-models)"
     NOTE_RAMGEO="skipped (--no-models)"
     NOTE_MULTIMODAL_PE="skipped (--no-models)"
+    NOTE_STAR="skipped (--no-models)"
 fi
 
 # -------------------------
@@ -1222,6 +1233,65 @@ else
     echo -e "${YELLOW}$(hint_for libopenblas-dev openblas-devel openblas openblas)${NC}"
 fi
 
+# A C++17 compiler and the Eigen headers (star only: without them that solver
+# is not built). Sets STAR_CXX, EIGEN_CFLAGS to the first include path a
+# program using Eigen compiles with, and STAR_OPENMP to -fopenmp where the
+# compiler links it, empty otherwise.
+find_eigen() {
+    local probe candidate
+    STAR_CXX="${CXX:-g++}"
+    EIGEN_CFLAGS=""
+    STAR_OPENMP=""
+    probe="$(mktemp -d)"
+    printf '#include <Eigen/Dense>\nint main() { return Eigen::MatrixXd::Zero(1, 1)(0, 0); }\n' > "${probe}/probe.cpp"
+    for candidate in "$(pkg-config --cflags eigen3 2>/dev/null || true)" \
+                     -I/usr/include/eigen3 -I/usr/local/include/eigen3 \
+                     -I/opt/homebrew/include/eigen3; do
+        [ -n "$candidate" ] || continue
+        # shellcheck disable=SC2086  # the candidate is a list of flags
+        if "$STAR_CXX" -std=c++17 $candidate -o "${probe}/probe" "${probe}/probe.cpp" >/dev/null 2>&1; then
+            EIGEN_CFLAGS="$candidate"
+            break
+        fi
+    done
+    printf '#include <omp.h>\nint main() { return omp_get_max_threads() < 1; }\n' > "${probe}/omp.cpp"
+    if "$STAR_CXX" -fopenmp -o "${probe}/omp" "${probe}/omp.cpp" >/dev/null 2>&1; then
+        STAR_OPENMP="-fopenmp"
+    fi
+    rm -rf "$probe"
+    [ -n "$EIGEN_CFLAGS" ]
+}
+if find_eigen; then
+    STAR_CXX_ID="$("$STAR_CXX" --version 2>/dev/null | head -n1 || true)"
+    echo -e "✓ Eigen: ${GREEN}${EIGEN_CFLAGS}${NC}"
+else
+    echo -e "${YELLOW}⚠ a C++17 compiler with Eigen not found: STAR will not be built.${NC}"
+    echo -e "${YELLOW}$(hint_for libeigen3-dev eigen3-devel eigen eigen)${NC}"
+fi
+
+# The CUDA part of star: STAR_NVCC is nvcc where it compiles that part, empty
+# otherwise. A host compiler newer than the ones nvcc knows has to be allowed.
+# STAR runs with or without it.
+find_star_nvcc() {
+    local probe option
+    STAR_NVCC=""
+    command_exists nvcc || return 1
+    probe="$(mktemp -d)"
+    printf 'int main() { return 0; }\n' > "${probe}/main.cu"
+    for option in "" " -allow-unsupported-compiler"; do
+        # shellcheck disable=SC2086  # an empty option is no argument
+        if nvcc$option -std=c++17 -DSTAR_CUDA -o "${probe}/probe" "${probe}/main.cu" "${STAR_DIR}/star_cuda.cu" >/dev/null 2>&1; then
+            STAR_NVCC="nvcc$option"
+            break
+        fi
+    done
+    rm -rf "$probe"
+    [ -n "$STAR_NVCC" ]
+}
+if find_star_nvcc; then
+    echo -e "✓ nvcc compiles: ${GREEN}STAR will use a CUDA device where there is one${NC}"
+fi
+
 # CMake (required for bellhopcxx/bellhopcuda only — not for the Fortran build)
 check_cmake() {
     if command_exists cmake; then
@@ -1467,6 +1537,7 @@ ensure_dir "$BIN_DIR_MPIRAMS"
 ensure_dir "$BIN_DIR_RAMSURF"
 ensure_dir "$BIN_DIR_RAMGEO"
 ensure_dir "$BIN_DIR_MULTIMODAL_PE"
+ensure_dir "$BIN_DIR_STAR"
 
 # Marks the start of this run's builds: after a build that fails, what its
 # tree holds from before this moment is an earlier build's (install_built).
@@ -2058,6 +2129,44 @@ fi
 echo ""
 
 # -------------------------
+# Build star (uacpy's own two-way solver)
+# -------------------------
+echo -e "${BLUE}=== Building star (STAR) ===${NC}"
+if [ -z "$EIGEN_CFLAGS" ]; then
+    echo -e "${YELLOW}Eigen not found. Skipping star.${NC}"
+    STATUS_STAR="skipped"
+    NOTE_STAR="needs a C++17 compiler and Eigen"
+elif [ -d "$STAR_DIR" ]; then
+    cd "$STAR_DIR"
+
+    echo -e "${BLUE}Compiling star...${NC}"
+    # -ffp-contract=off as for the PEs (no FMA fusion, which would tie the
+    # field to the build host's CPU).
+    STAR_CXXFLAGS="-O3 ${FORTRAN_ARCH_FLAGS} -ffp-contract=off"
+    STAR_BUILT_WITH="${STAR_CXXFLAGS} ${STAR_OPENMP}${STAR_NVCC:+ ${STAR_NVCC}}  [${STAR_CXX_ID}]"
+    prepare_build_tree "star" "$BIN_DIR_STAR" "$STAR_BUILT_WITH"
+    set +e
+    make CXX="$STAR_CXX" CXXFLAGS="$STAR_CXXFLAGS" EIGEN_CFLAGS="$EIGEN_CFLAGS" OPENMP="$STAR_OPENMP" NVCC="$STAR_NVCC" 2>&1 | tee "${BUILD_LOG_DIR}"/star_build.log
+    STAR_STATUS=${PIPESTATUS[0]:-1}
+    set -e
+
+    install_built "$STAR_STATUS" "$BUILD_STARTED" "$STAR_BUILT_WITH" "$STAR_DIR" "$BIN_DIR_STAR" star
+    INSTALLED_NOW_STAR="$INSTALLED_LIST"
+    STATUS_STAR="$(component_status "$STAR_STATUS" "$BIN_DIR_STAR" "$INSTALLED_NOW_STAR" star)"
+    if [[ "$STATUS_STAR" == "ok" ]]; then
+        NOTE_STAR="$BIN_DIR_STAR${STAR_NVCC:+ (with CUDA)}"
+    else
+        echo -e "${YELLOW}⚠ star build failed. See ${BUILD_LOG_DIR}/star_build.log${NC}"
+        NOTE_STAR="see ${BUILD_LOG_DIR}/star_build.log${INSTALL_CAVEAT}"
+    fi
+else
+    echo -e "${YELLOW}star source not found at: $STAR_DIR. Skipping.${NC}"
+    STATUS_STAR="skipped"
+    NOTE_STAR="source missing: $STAR_DIR"
+fi
+echo ""
+
+# -------------------------
 # Install executables to bin directories
 # -------------------------
 echo -e "${BLUE}=== Installing executables to ${BIN_ROOT} ===${NC}"
@@ -2212,6 +2321,11 @@ fi
 # test multimodal_pe
 if [ -f "$BIN_DIR_MULTIMODAL_PE/multimodal_pe" ]; then
     test_runnable "$BIN_DIR_MULTIMODAL_PE/multimodal_pe" || true
+fi
+
+# test star
+if [ -f "$BIN_DIR_STAR/star" ]; then
+    test_runnable "$BIN_DIR_STAR/star" || true
 fi
 
 echo ""
@@ -2717,6 +2831,7 @@ NOTE_MPIRAMS="$(row_note "$NOTE_MPIRAMS" "$STATUS_MPIRAMS" "$BIN_DIR_MPIRAMS" "$
 NOTE_RAMSURF="$(row_note "$NOTE_RAMSURF" "$STATUS_RAMSURF" "$BIN_DIR_RAMSURF" "$INSTALLED_NOW_RAMSURF" rams0.5 ramsurf1.5)"
 NOTE_RAMGEO="$(row_note "$NOTE_RAMGEO" "$STATUS_RAMGEO" "$BIN_DIR_RAMGEO" "$INSTALLED_NOW_RAMGEO" ramgeo)"
 NOTE_MULTIMODAL_PE="$(row_note "$NOTE_MULTIMODAL_PE" "$STATUS_MULTIMODAL_PE" "$BIN_DIR_MULTIMODAL_PE" "$INSTALLED_NOW_MULTIMODAL_PE" multimodal_pe)"
+NOTE_STAR="$(row_note "$NOTE_STAR" "$STATUS_STAR" "$BIN_DIR_STAR" "$INSTALLED_NOW_STAR" star)"
 NOTE_OASES="$(row_note "$NOTE_OASES" "$STATUS_OASES" "$BIN_DIR_OASES" "$INSTALLED_NOW_OASES" "${POSSIBLE_OASES_BINS[@]}")"
 # The Bellhop row answers for the port that was asked for: a C++ build does
 # not make bellhopcuda, so its row does not report one as missing. A
@@ -2735,6 +2850,7 @@ OVERALL="ok"
 for s in "$STATUS_OALIB" "$STATUS_BELLHOPCUDA" "$STATUS_OASES" \
          "$STATUS_MPIRAMS" "$STATUS_RAMSURF" "$STATUS_RAMGEO" \
          "$STATUS_MULTIMODAL_PE" \
+         "$STATUS_STAR" \
          "$STATUS_DATA"; do
     if [[ "$s" == "failed" ]]; then
         OVERALL="failed"
@@ -2808,6 +2924,7 @@ write_build_record() {
         echo "ramsurf FFLAGS : $(built_with "$BIN_DIR_RAMSURF" rams0.5 ramsurf1.5)"
         echo "ramgeo FFLAGS  : $(built_with "$BIN_DIR_RAMGEO" ramgeo)"
         echo "multimodal_pe FFLAGS : $(built_with "$BIN_DIR_MULTIMODAL_PE" multimodal_pe)"
+        echo "star CXXFLAGS        : $(built_with "$BIN_DIR_STAR" star)"
         echo ""
         echo "[components]"
         echo "OALIB          : $(record_status "$STATUS_OALIB" "$BIN_DIR_OALIB" "${OALIB_REQUIRED_BASENAMES[@]}")"
@@ -2816,6 +2933,7 @@ write_build_record() {
         echo "ramsurf        : $(record_status "$STATUS_RAMSURF" "$BIN_DIR_RAMSURF" rams0.5 ramsurf1.5)"
         echo "ramgeo         : $(record_status "$STATUS_RAMGEO" "$BIN_DIR_RAMGEO" ramgeo)"
         echo "multimodal_pe  : $(record_status "$STATUS_MULTIMODAL_PE" "$BIN_DIR_MULTIMODAL_PE" multimodal_pe)"
+        echo "star           : $(record_status "$STATUS_STAR" "$BIN_DIR_STAR" star)"
         echo "OASES          : $(record_status "$STATUS_OASES" "$BIN_DIR_OASES" "${POSSIBLE_OASES_BINS[@]}")"
         echo "data cache     : ${STATUS_DATA}"
         echo ""
@@ -2882,12 +3000,13 @@ print_status_row "mpiramS (PE)"      "$STATUS_MPIRAMS"    "$NOTE_MPIRAMS"
 print_status_row "Collins RAM family" "$STATUS_RAMSURF"   "$NOTE_RAMSURF"
 print_status_row "RAMGEO (RD layered)" "$STATUS_RAMGEO"   "$NOTE_RAMGEO"
 print_status_row "Multimodal PE"     "$STATUS_MULTIMODAL_PE" "$NOTE_MULTIMODAL_PE"
+print_status_row "STAR"              "$STATUS_STAR" "$NOTE_STAR"
 print_status_row "OASES suite"       "$STATUS_OASES"      "$NOTE_OASES"
 print_status_row "Offline data cache" "$STATUS_DATA"      "$NOTE_DATA"
 echo ""
 echo -e "${BLUE}Notes:${NC}"
 echo "  - OALIB row covers Bellhop (Fortran), Kraken, KrakenC, Bounce, Scooter, SPARC, KrakenField."
-echo "  - Per-build logs (this run): ${BUILD_LOG_DIR}/{oalib,oases,mpirams,ramsurf,ramgeo,multimodal_pe}_build.log"
+echo "  - Per-build logs (this run): ${BUILD_LOG_DIR}/{oalib,oases,mpirams,ramsurf,ramgeo,multimodal_pe,star}_build.log"
 if [[ -n "$BUILD_LOGS_COPIED" ]]; then
     echo "  - Copied durably to: ${BUILD_LOGS_COPIED}/"
 else

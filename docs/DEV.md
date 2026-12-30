@@ -69,6 +69,7 @@ uacpy/
     │   ├── scooter/         Scooter wavenumber integration
     │   ├── sparc/           SPARC time-marched wavenumber integration
     │   ├── multimodal_pe/   Multimodal wide-angle PE (solver in native/, §9)
+    │   ├── star/            Two-way wave equation on slabs (solver in native/, §9)
     │   └── oases/           OAST / OASN / OASP / OASR / OASS / OASSP
     ├── io/                  File-format readers and writers (§4)
     ├── data/                External-data fetch layer (GPS → Environment, §7.1)
@@ -80,7 +81,7 @@ uacpy/
     ├── tests/               pytest suite (§8)
     ├── examples/            numbered example scripts (example_NN_*.py)
     ├── third_party/         Vendored Fortran/C sources (§9)
-    ├── native/              uacpy's own Fortran sources (§9)
+    ├── native/              uacpy's own solvers' sources (§9)
     ├── bin/                 Gitignored; populated by install.sh
     ├── parallel.py          run_parallel / Job — parallel batch runner
     ├── exposure.py          exposure_fans — a moving source's exposure around a track
@@ -97,7 +98,7 @@ uacpy/
 `uacpy/` (the source package) is installed editable via
 `pip install -e ".[dev]"`. The native binaries (`bin/oalib/`,
 `bin/bellhopcuda/`, `bin/mpirams/`, `bin/ramsurf/`, `bin/ramgeo/`,
-`bin/multimodal_pe/`, `bin/oases/`) are built separately by `install.sh` — see the README.
+`bin/multimodal_pe/`, `bin/star/`, `bin/oases/`) are built separately by `install.sh` — see the README.
 
 **Inside an engine package.** Every engine package follows one layout; an
 engine has only the modules it needs:
@@ -231,7 +232,7 @@ Bellhop's `_features` and SPARC's `_supported_source_types` (§2.5).
 | `_check_knobs` | construction, 2 | nothing to refuse | every engine |
 | `_default_backend` | identity | the first `_BINARIES` key (`None` without one) | Bellhop |
 | `_repr_backend` | identity | `None`: `__repr__` names no backend for `backend=None` | Bellhop |
-| `_per_launch_knob_values` | rebuilt model (§2.3) | `{}`: no knob is derived per launch | Kraken, MultimodalPE, RAM |
+| `_per_launch_knob_values` | rebuilt model (§2.3) | `{}`: no knob is derived per launch | Kraken, MultimodalPE, RAM, STAR |
 | `_default_run_mode` | 1 | the first of `spec.modes` | — |
 | `_default_run_mode_for` | 1 | `BROADBAND` for a `Source` listing more than one frequency on an engine with that mode, else `_default_run_mode()` | — |
 | `_refuse_run_mode` | 1 | nothing: the generic `UnsupportedFeatureError` follows | SPARC |
@@ -244,13 +245,13 @@ Bellhop's `_features` and SPARC's `_supported_source_types` (§2.5).
 | `_max_receiver_depth` | 2 | the seafloor, or the deepest interface with `spec.traits.receivers_reach_sediment` | — |
 | `_source_below_domain_note` | 2 | `None`: no paragraph added to the source-depth refusal | — |
 | `_receiver_grid_is_paired` | 2 | `False`: the deck spans the depth-by-range product | Bellhop |
-| `_validate_engine` | 2 | nothing to refuse | Bellhop, Bounce, Kraken, MultimodalPE, OASN, OASP, OASR, OASS, OASSP, OAST, RAM, SPARC, Scooter |
+| `_validate_engine` | 2 | nothing to refuse | Bellhop, Bounce, Kraken, MultimodalPE, OASN, OASP, OASR, OASS, OASSP, OAST, RAM, SPARC, STAR, Scooter |
 | `_requested_frequencies` | 3 | `_band.resolve_band` | OASP, OASSP, SPARC |
 | `_resolve_engine_settings` | 3 | `None`: no settings of its own | every engine |
 | `_announce_engine_settings` | 3 | one warning per notice of `settings.engine.notices` | OASS, OASSP |
 | `_marched_frequencies` | 3 | `settings.frequencies` | OASP, OASSP, SPARC |
-| `_n_launches` | 4 | 1 | Bellhop, Kraken, MultimodalPE, OASS, OASSP, RAM, SPARC |
-| `_prepare_launches` | 4 | `None`: nothing built once for every launch | Bellhop, Kraken, MultimodalPE, OASS, OASSP, RAM |
+| `_n_launches` | 4 | 1 | Bellhop, Kraken, MultimodalPE, OASS, OASSP, RAM, SPARC, STAR |
+| `_prepare_launches` | 4 | `None`: nothing built once for every launch | Bellhop, Kraken, MultimodalPE, OASS, OASSP, RAM, STAR |
 | `_resynthesize_at` | 5 | `None`: the engine cannot sum a TIME_SERIES trace again without a launch, so a multi-depth run whose depths' records open at different instants (no `t_start`) is refused; an override sums one depth's trace again at the common start from the output its run holds (Bellhop: its arrivals) | Bellhop |
 | **`_write_input`** | 4 | abstract | every engine |
 | **`_launch`** | 4 | abstract | every engine |
@@ -1779,10 +1780,14 @@ tier.
 
 ## 9. Vendored Fortran/C sources (`uacpy/third_party/`)
 
-The one solver uacpy wrote itself, `multimodal_pe`, is not vendored: its
-Fortran source, whose header gives the file formats, and its Makefile are in
-`uacpy/native/multimodal_pe/`, and `install.sh` builds it with
-the others.
+The two solvers uacpy wrote itself, `multimodal_pe` (Fortran) and `star`
+(C++17 on the Eigen headers), are not vendored: the source of each, whose
+header gives the file formats, and its Makefile are in `uacpy/native/<name>/`,
+and `install.sh` builds them with the others. Where `nvcc` compiles, `star`
+also gets `star_cuda.cu`, which takes the large meshes to a CUDA device; the
+program falls back on the processor by itself, so there is one binary and no
+`backend=`. Built with `-DSTAR_CUDA` or not, `star.cpp` sees the same interface,
+`star_cuda.h`.
 
 UACPY vendors:
 
@@ -1868,11 +1873,11 @@ Worth knowing:
 - `--no-models` (`--data-only`) — skip every native build; pure-Python
   install, no compilers needed.
 - `--force` — full clean rebuild of every selected component.
-- A Fortran component is also rebuilt from clean, without `--force`, when its
+- A component built by `make` is also rebuilt from clean, without `--force`, when its
   compiler or flags are not the ones its tree was built with: `make` tracks
   sources, not flags, and would otherwise report nothing to do over objects
   built with the old ones. What each tree (Acoustics Toolbox, mpiramS,
-  ramsurf, ramgeo) was built with is recorded in
+  ramsurf, ramgeo, multimodal_pe, star) was built with is recorded in
   `uacpy/bin/<component>/.build-flags/_tree` — under `uacpy/bin`, which is
   gitignored and which no `make clean` reaches — and a tree with no record
   is cleaned first. That clean removes build products only: the Toolbox's

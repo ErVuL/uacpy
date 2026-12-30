@@ -1,6 +1,6 @@
 # Examples
 
-All <!-- generated: example-count -->54<!-- /generated --> runnable scripts live in `uacpy/examples/`. Run them **by script
+All <!-- generated: example-count -->55<!-- /generated --> runnable scripts live in `uacpy/examples/`. Run them **by script
 path** from the repo root — `python uacpy/examples/example_01_basic_shallow_water.py`
 — the form `run_all_examples.py` and the test suite use. The module form
 (`python -m uacpy.examples.example_01_…`) also works, from a source checkout;
@@ -20,7 +20,7 @@ figures; in your own work `Bellhop()` takes the fastest build installed.
 |---|-------|
 | 01 | Basic shallow-water propagation — Pekeris waveguide |
 | 02 | Sound-speed profiles — Munk, Pekeris, thermocline |
-| 03 | Six models on one thermocline environment at a single reference frequency (needs OASES, `./install.sh --oases yes`; runs the other models without it) |
+| 03 | Seven models on one thermocline environment at a single reference frequency (needs OASES, `./install.sh --oases yes`; runs the other models without it) |
 | 04 | Bellhop advanced — all-features showcase, a multi-depth `Field` over `source_depth` summed as a phased array with `superpose(weights=)` |
 | 05 | RAM (mpiramS) — range-dependent bottom and bathymetry |
 | 06 | Kraken — adiabatic modes over a continental shelf; an antiphase source pair (`Source(weights=[1, -1])` → `Field.superpose()`) |
@@ -32,13 +32,13 @@ figures; in your own work `Bellhop()` takes the fastest build installed.
 | 12 | Attenuation models comparison |
 | 13 | OASES suite — comprehensive |
 | 14 | Plotting features — stacked time series, mode heatmaps |
-| 15 | Elastic boundaries — both workflows compared |
+| 15 | Elastic boundaries — both workflows compared, with STAR |
 | 16 | Bellhop + BOUNCE integration, layered / range-dependent bottom |
 | 17 | Boundary conditions — top BC and layered bottoms |
-| 18 | Range-dependent bottom — adiabatic vs coupled modes vs RAM and MultimodalPE |
+| 18 | Range-dependent bottom — adiabatic vs coupled modes vs RAM, MultimodalPE and STAR |
 | 19 | Broadband — time series and transfer functions across models (needs OASES, `./install.sh --oases yes`; runs the other models without it) |
 | 20 | RAM multi-backend dispatch — mpiramS, RAMS (elastic), RAMSurf (rough) |
-| 21 | Bellhop vs RAM(ramsurf) on identical altimetry env |
+| 21 | Bellhop vs RAM(ramsurf) vs STAR on identical altimetry env |
 | 22 | RAM Padé-error grid optimizer (Lytaev 2023) |
 | 23 | Per-feature collapse-method API |
 | 24 | Synthesize a time series from H(f) |
@@ -72,6 +72,7 @@ figures; in your own work `Bellhop()` takes the fastest build installed.
 | 52 | A vector sensor's recording against the model, in north, east and down. |
 | 53 | The exposure a survey leaves on a real coast — a track that turns and changes tow depth, a fan of fetched transects at each waypoint, and the shots summed on a map for two firing intervals |
 | 54 | The exposure a ship leaves as it passes, slows down and waits. |
+| 55 | The echo of a rock step — STAR's two-way traces against MultimodalPE's one-way ones |
 
 <!-- /generated -->
 

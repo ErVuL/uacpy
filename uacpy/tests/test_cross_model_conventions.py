@@ -35,7 +35,7 @@ import pytest
 
 import uacpy
 from uacpy import BoundaryProperties, Environment, Receiver, Source
-from uacpy.models import (RAM, SPARC, Bellhop, Kraken, MultimodalPE,
+from uacpy.models import (RAM, SPARC, STAR, Bellhop, Kraken, MultimodalPE,
                           RunMode, Scooter)
 from uacpy.models.oases import OASP, OAST
 from uacpy.tests.conftest import make_pekeris
@@ -105,6 +105,12 @@ def multimodal_pe_field():
 
 
 @pytest.fixture(scope='module')
+def star_field():
+    return _run_quietly(lambda: STAR(verbose=False).run(
+        _pekeris(), _source(), _receiver(), run_mode=RunMode.COHERENT_TL))
+
+
+@pytest.fixture(scope='module')
 def sparc_field():
     # SPARC's only mode is TIME_SERIES (it synthesises p(t) directly), run
     # at SPARC_FREQ. SPARC refuses a half-space bottom, so it marches the
@@ -133,7 +139,7 @@ def oasp_field():
 # Every runnable engine; OAST additionally needs the OASES binaries.
 ALL_ENGINES = [
     'bellhop_field', 'kraken_field', 'scooter_field', 'ram_field',
-    'multimodal_pe_field', 'sparc_field',
+    'multimodal_pe_field', 'star_field', 'sparc_field',
     pytest.param('oast_field', marks=pytest.mark.requires_oases),
 ]
 # Engines that return NaN at a half-space receiver vs. engines that compute
@@ -141,7 +147,7 @@ ALL_ENGINES = [
 # (``models/_checks.warn_receiver_below_resolvable`` documents this split).
 MASKING_ENGINES = ['bellhop_field', 'scooter_field', 'sparc_field']
 TRANSMITTING_ENGINES = [
-    'kraken_field', 'ram_field', 'multimodal_pe_field',
+    'kraken_field', 'ram_field', 'multimodal_pe_field', 'star_field',
     pytest.param('oast_field', marks=pytest.mark.requires_oases),
 ]
 
@@ -398,7 +404,7 @@ def test_result_identity_stamp(engine, request):
     expected_model = {
         'bellhop_field': 'Bellhop', 'kraken_field': 'Kraken',
         'scooter_field': 'Scooter', 'ram_field': 'RAM',
-        'multimodal_pe_field': 'MultimodalPE',
+        'multimodal_pe_field': 'MultimodalPE', 'star_field': 'STAR',
         'sparc_field': 'SPARC', 'oast_field': 'OAST',
     }[engine]
     assert field.model == expected_model

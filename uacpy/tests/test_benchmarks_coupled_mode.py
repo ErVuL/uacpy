@@ -86,7 +86,7 @@ import pytest
 pytestmark = [pytest.mark.benchmark]
 
 from uacpy import (Environment, SoundSpeedProfile, BoundaryProperties, Bathymetry,
-                   Source, Receiver, RAM, Bellhop)
+                   Source, Receiver, RAM, STAR, Bellhop)
 from uacpy.tests.test_benchmarks_analytic import dirichlet_modal_tl
 
 # ── Dirichlet-Dirichlet modes and the mode-matching integrals ───────────────
@@ -905,3 +905,27 @@ def test_a_one_way_pe_loses_the_stepped_field_once_the_step_reflects():
     assert strong > 4 * weak, (
         f"strong-coupling median |dTL|={strong:.3f} dB is not clearly worse "
         f"than the weak-coupling {weak:.3f} dB")
+
+
+@pytest.mark.requires_binary
+@pytest.mark.parametrize('deeper, measured, bounds', [
+    (D2_WEAK, (0.0036, 0.0136), (0.02, 0.07)),
+    (D2_STRONG, (0.0521, 0.2433), (0.2, 0.8))])
+def test_star_keeps_the_stepped_field_where_the_step_reflects(
+        deeper, measured, bounds):
+    """STAR on the two-way reference beyond both steps, the one that reflects
+    0.125 of the power included, where a one-way PE is 1.131 dB off.
+
+    NULL CONTROL, asserted below: the step removed, 2.690 and 4.430 dB median.
+    """
+    src, rcv = _src_rcv()
+    star, ref = STAR(timeout=900), _reference(deeper)
+
+    med, p90, _ = _abs_dtl(
+        star.compute_field(_stepped_env(deeper, _VACUUM), src, rcv).dB, ref)
+    assert med < bounds[0], f"median |dTL|={med:.4f} dB; measured {measured[0]}"
+    assert p90 < bounds[1], f"p90 |dTL|={p90:.4f} dB; measured {measured[1]}"
+
+    flat, _, _ = _abs_dtl(
+        star.compute_field(_stepped_env(D1, _VACUUM), src, rcv).dB, ref)
+    assert flat > 1.5, f"step-removed run only {flat:.2f} dB median away"

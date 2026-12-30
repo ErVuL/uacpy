@@ -78,6 +78,7 @@ if _typing.TYPE_CHECKING:
     )
     from uacpy.models.ram import RAM  # noqa: F401
     from uacpy.models.scooter import Scooter  # noqa: F401
+    from uacpy.models.star import STAR  # noqa: F401
     from uacpy.models.sparc import SPARC  # noqa: F401
 
 

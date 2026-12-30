@@ -106,8 +106,8 @@ the beam window, several hundred entries for the same run.
   are taken at `fc`. `'hat'` bins match a trace per frequency, `'gaussian'`
   bins do not: run a wide `'gaussian'` band as sub-bands.
 - **A layered bottom becomes a reflection table.** BOUNCE turns it into one
-  range-independent plane-wave $R(\theta)$, with no head wave. A beam is
-  displaced on reflection only with `beam_shift=True`.
+  range-independent plane-wave $R(\theta)$, with no head wave. `beam_shift`
+  acts only on a half-space bottom, never on a table.
 - **The backends are not the same code.** `'cxx'` and `'cuda'` port a fork
   that fixes BELLHOP bugs. `'cuda'` is not bit-reproducible: pin
   `backend='fortran'` for identical output. Arrivals come in another order.

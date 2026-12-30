@@ -7,7 +7,8 @@ by hand, or move audio in and out. Quantities are SI in Python (metres, Hz)
 whatever the file holds on disk. Every reader and writer is in the I/O
 reference: [Acoustics Toolbox](../reference/io/acoustics_toolbox.md),
 [OASES](../reference/io/oases.md), [RAM](../reference/io/ram.md),
-[MultimodalPE](../reference/io/multimodal_pe.md) and
+[MultimodalPE](../reference/io/multimodal_pe.md),
+[STAR](../reference/io/star.md) and
 [tables and audio](../reference/io/tables.md).
 
 ## Keep a run's files

@@ -1,7 +1,8 @@
-"""Elastic boundaries — the two workflows, side by side.
+"""Elastic boundaries — the two workflows and a direct solution.
 
-An elastic seabed (shear_speed > 0) can be handled two ways, and this runs both
-on one environment:
+A mode or wavenumber model can take an elastic seabed (shear_speed > 0) two
+ways, and this runs both on one environment, then STAR, which solves the
+elastic wave equation in the seabed itself:
 
 1. Kraken alone. It detects the shear speed and switches to krakenc for complex
    modes — one call, nothing to manage.
@@ -14,7 +15,7 @@ plain Kraken needs .irc (kraken.f90:47-48 aborts on a tabulated-'F' bottom), and
 SPARC reads neither.
 
 Uses: Kraken auto-detection · Bounce(work_dir=) · BoundaryProperties(
-reflection_file=) · ReflectionCoefficient.plot(
+reflection_file=) · STAR · ReflectionCoefficient.plot(
 mark_critical=) · critical_angle_deg · plot_field · plot.compare ·
 metrics.tl_difference
 """
@@ -66,6 +67,9 @@ scooter_tl = uacpy.Scooter(c_low=bounce.run_settings.engine.c_low,
                            c_high=bounce.run_settings.engine.c_high).run(
     env_from_file, source, receiver)
 
+# The seabed meshed as a solid: no mode search, no reflection table.
+star_tl = uacpy.STAR().run(env, source, receiver)
+
 residual = uacpy.metrics.tl_difference(kraken_tl, scooter_tl)
 mean_diff = float(np.nanmean(np.abs(residual.data)))
 p95_diff = float(np.nanpercentile(np.abs(residual.data), 95))
@@ -75,6 +79,9 @@ max_diff = float(np.nanmax(np.abs(residual.data)))
 # a small shift in position is a big shift in dB.
 print(f"  |Kraken − Scooter|: mean {mean_diff:.2f} dB, "
       f"95th pct {p95_diff:.2f} dB, worst cell {max_diff:.2f} dB")
+for name, field in (('Kraken', kraken_tl), ('Scooter', scooter_tl)):
+    delta = np.abs(uacpy.metrics.tl_difference(field, star_tl).data)
+    print(f"  |{name} − STAR|: median {np.nanmedian(delta):.2f} dB")
 print(f"  {len(bounce.angles_deg)} reflection angles, "
       f"|R| in [{bounce.magnitude.min():.3f}, {bounce.magnitude.max():.3f}], "
       f"critical angle {bounce.critical_angle_deg:.1f}°")
@@ -94,15 +101,17 @@ residual.plot(
 # there is no shear critical angle.
 bounce.plot(ax=axes[1, 0], mark_critical=True)
 
-labels = ['Kraken (auto)', 'Scooter (BOUNCE)']
+labels = ['Kraken (auto)', 'Scooter (BOUNCE)', 'STAR']
 # A receiver range, so both fields are cut at the same sample (Field.at picks
 # the nearest one; a label halfway between two is a tie).
 mid_range = float(receiver.ranges[receiver.ranges.size // 2])
-uacpy.plot.compare([kraken_tl.at(depth=50.0), scooter_tl.at(depth=50.0)],
+uacpy.plot.compare([kraken_tl.at(depth=50.0), scooter_tl.at(depth=50.0),
+                    star_tl.at(depth=50.0)],
                    labels, ax=axes[1, 1], linewidth=2.5, alpha=0.8,
                    title='TL vs range at 50 m')
 uacpy.plot.compare([kraken_tl.at(range=mid_range),
-                    scooter_tl.at(range=mid_range)],
+                    scooter_tl.at(range=mid_range),
+                    star_tl.at(range=mid_range)],
                    labels, ax=axes[1, 2], linewidth=2.5, alpha=0.8,
                    title=f'TL vs depth at {mid_range / 1000:.1f} km')
 

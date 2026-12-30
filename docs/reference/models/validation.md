@@ -6,7 +6,7 @@ in the test suite, and tables for the standard cases of the literature — the
 range-dependent ones computed by COUPLE07, a code uacpy does not wrap, and
 Bucker's range-independent waveguide by Scooter through uacpy, checked against
 OAST. One case, the four-layer wedge, has no such reference and is a
-cross-check of two engines. This page lists every one of
+cross-check of three engines. This page lists every one of
 those benchmarks: the case, its reference, what each engine measured against
 it, the bound the test holds it to, and where an engine does not reach the
 reference.
@@ -51,11 +51,12 @@ A 100 m guide at 50 Hz, absolute TL in dB re 1 m.
 | OAST TL (strong-field cells) | 0.02 dB median | median < 0.3, p90 < 1.0 dB | `test_benchmarks_analytic.py::test_oast_tl_matches_pekeris_modal_sum` |
 | OASP, broadband bin at 49.922 Hz | 0.0068 dB median, 0.023 dB p90 | median < 0.1, p90 < 0.3 dB | `test_benchmarks_oases.py::test_oasp_broadband_bin_matches_pekeris_modal_sum_at_the_bin_frequency` |
 | MultimodalPE TL | 0.0119 dB median, 0.0581 dB p90 | median < 0.1, max < 0.6 dB | `test_benchmarks_analytic.py::test_multimodal_pe_tl_matches_pekeris_modal_sum` |
+| STAR TL | 0.0019 dB median, 0.0085 dB p90 | median < 0.01, max < 0.06 dB | `test_benchmarks_analytic.py::test_star_tl_matches_pekeris_modal_sum` |
 | RAM TL | 0.52 dB median | median < 1.5 dB | `test_benchmarks_analytic.py::test_ram_tl_matches_pekeris_modal_sum` |
 | Kraken complex pressure against `Modes.modal_pressure_field` | one sign and phase: `field.exe`'s prefactor is the negative of the modal sum's, and the reader removes it | misfit < 1e-3 of the grid's peak | `test_benchmarks_analytic.py::test_a_kraken_pressure_field_equals_the_modal_sum_in_phase` |
 | RAM TL every 25 m over 1–10 km | 0.48 dB median, 1.88 dB p90; window medians 0.24 / 0.59 / 0.80 dB over 1–4 / 4–7 / 7–10 km — the error grows with range ([RAM](ram.md#pitfalls)) | median < 1.0, p90 < 2.5 dB | `test_benchmarks_analytic.py::test_ram_tl_on_a_dense_range_axis_matches_pekeris_modal_sum` |
 
-![Kraken, Scooter, OAST, RAM and MultimodalPE over the Pekeris modal sum](../../models/figures/validation_pekeris.png)
+![Kraken, Scooter, OAST, RAM, MultimodalPE and STAR over the Pekeris modal sum](../../models/figures/validation_pekeris.png)
 
 RAM's level and field shape are pinned per backend in
 `test_benchmarks_ram_level.py`, against the same modal sum:
@@ -143,13 +144,14 @@ second row forces the march with a sound speed that grows by 1 mm/s:
 |---|---|---|---|
 | MultimodalPE, 10° above the source to 70° below | 0.0005 dB median, 0.0025 dB p90 | median < 0.01, p90 < 0.05 dB | `test_benchmarks_analytic.py::test_engines_follow_the_lloyd_mirror_to_steep_angles` |
 | MultimodalPE marching (`dr` 44 m), same span | 0.0007 dB median, 0.0317 dB p90 | median < 0.01, p90 < 0.1 dB | `test_benchmarks_analytic.py::test_engines_follow_the_lloyd_mirror_to_steep_angles` |
+| STAR, same span | 0.0005 dB median, 0.0026 dB p90 | median < 0.003, p90 < 0.015 dB | `test_benchmarks_analytic.py::test_engines_follow_the_lloyd_mirror_to_steep_angles` |
 | Bellhop, same span | 0.0029 dB median, 0.0223 dB p90 | median < 0.03, p90 < 0.1 dB | `test_benchmarks_analytic.py::test_engines_follow_the_lloyd_mirror_to_steep_angles` |
 | Scooter, same span | 0.0315 dB median, 0.1058 dB p90 | median < 0.1, p90 < 0.3 dB | `test_benchmarks_analytic.py::test_engines_follow_the_lloyd_mirror_to_steep_angles` |
 | OAST, same span | 0.0403 dB median, 0.1805 dB p90 | median < 0.12, p90 < 0.5 dB | `test_benchmarks_analytic.py::test_engines_follow_the_lloyd_mirror_to_steep_angles` |
 | RAM (`dr=2, dz=0.25`), same span | 0.0693 dB median, 0.4251 dB p90 | median < 0.2, p90 < 1.0 dB | `test_benchmarks_analytic.py::test_engines_follow_the_lloyd_mirror_to_steep_angles` |
 | RAM at its defaults, to 20° below | 0.251 dB median, 1.613 dB p90 | median < 0.6, p90 < 3.0 dB | `test_benchmarks_analytic.py::test_engines_follow_the_lloyd_mirror_to_steep_angles` |
 
-![MultimodalPE, Bellhop, Scooter, OAST and RAM over the Lloyd mirror](../../models/figures/validation_lloyd_mirror.png)
+![MultimodalPE, STAR, Bellhop, Scooter, OAST and RAM over the Lloyd mirror](../../models/figures/validation_lloyd_mirror.png)
 
 RAM's automatic grid carries about 20°: over 20-40° it is 1.83 dB median off.
 MultimodalPE's march is chosen to 60° (`angle_max_deg`): over 60-70° it is
@@ -225,6 +227,8 @@ The reference is checked before any engine is measured against it:
 | RAM mpiramS | 0.069 dB median, 0.197 dB p90 | median < 0.35, p90 < 0.9 dB | 2.702 / 10.135 dB | `test_benchmarks_coupled_mode.py::test_ram_stepped_waveguide_matches_coupled_mode_reference` |
 | RAM ramgeo | 0.078 dB median, 0.255 dB p90 | median < 0.4, p90 < 1.0 dB | 2.696 / 10.141 dB | `test_benchmarks_coupled_mode.py::test_ramgeo_stepped_waveguide_matches_coupled_mode_reference` |
 | Bellhop, vacuum bottom | 1.233 dB median, 3.098 dB p90 | median < 1.45, p90 < 3.9 dB | 2.607-2.773 / 9.981-10.122 dB | `test_benchmarks_coupled_mode.py::test_bellhop_stepped_waveguide_matches_coupled_mode_reference` |
+| STAR, vacuum bottom | 0.0036 dB median, 0.0136 dB p90 | median < 0.02, p90 < 0.07 dB | 2.690 dB median | `test_benchmarks_coupled_mode.py::test_star_keeps_the_stepped_field_where_the_step_reflects` |
+| STAR, 11 % up-step | 0.0521 dB median, 0.2433 dB p90 | median < 0.2, p90 < 0.8 dB | 4.430 dB median | `test_benchmarks_coupled_mode.py::test_star_keeps_the_stepped_field_where_the_step_reflects` |
 
 Where the step reflects, a one-way PE loses the field: at the 11 % up-step
 RAM sits 1.131 dB median / 2.986 dB p90 from the two-way reference on the
@@ -273,11 +277,12 @@ beams leaving the wedge.
 | RAM mpirams (dr 5 m, dz 0.25 m, Padé 6) | 0.110 / 0.133 dB, nulls on the reference sample | 0.3 dB | 6.114 / 5.765 dB | `test_benchmarks_published.py::test_ram_matches_the_coupled_mode_reference_in_the_asa_wedge` |
 | RAM ramgeo (same grid) | 0.106 / 0.134 dB | 0.3 dB | 6.114 / 5.765 dB | `test_benchmarks_published.py::test_ram_matches_the_coupled_mode_reference_in_the_asa_wedge` |
 | MultimodalPE at its defaults | 0.197 / 0.130 dB, nulls on the reference sample | 0.4 dB | 6.095 / 5.757 dB | `test_benchmarks_published.py::test_the_multimodal_pe_matches_the_coupled_mode_reference_in_the_asa_wedge` |
+| STAR at its defaults | 0.026 / 0.039 dB, nulls on the reference sample | 0.1 dB | 6.10 / 5.75 dB | `test_benchmarks_published.py::test_star_matches_the_coupled_mode_reference_in_the_asa_wedge` |
 | Kraken coupled (15 profiles) | 2.756 / 2.392 dB, nulls 1.18 / 1.88 km | 3.5 dB | 5.742 dB or more | `test_benchmarks_published.py::test_kraken_mode_sums_follow_the_asa_wedge_within_their_method_error` |
 | Kraken adiabatic | 2.221 / 2.502 dB, nulls 1.16 / 1.89 km | 3.3 dB | 5.742 dB or more | `test_benchmarks_published.py::test_kraken_mode_sums_follow_the_asa_wedge_within_their_method_error` |
 | Bellhop, default fan | 1.834 / 2.141 dB, nulls 1.14 / 1.86 km plus a spurious one at 1.56 km | 2.6 dB | 5.473 / 5.726 dB | `test_benchmarks_published.py::test_bellhop_follows_the_asa_wedge_within_a_ray_models_error_at_25_hz` |
 
-![RAM, MultimodalPE, Bellhop and Kraken over COUPLE07 in the ASA wedge](../../models/figures/validation_asa_wedge.png)
+![RAM, MultimodalPE, STAR, Bellhop and Kraken over COUPLE07 in the ASA wedge](../../models/figures/validation_asa_wedge.png)
 
 RAM on its automatic grid lands at 0.298 / 0.674 dB in 8.9 s instead of 2.6 s,
 so the test pins the grid
@@ -299,9 +304,10 @@ seven deep nulls over a 63-113 dB field
 | Kraken | 0.067 / 0.555 dB | 0.2 / 1.1 dB | `test_benchmarks_published.py::test_wave_engines_match_the_pe_workshop_3b_reference` |
 | Scooter | 0.192 / 1.12 dB | 0.4 / 1.8 dB | `test_benchmarks_published.py::test_wave_engines_match_the_pe_workshop_3b_reference` |
 | MultimodalPE | 0.153 / 1.206 dB | 0.35 / 1.8 dB | `test_benchmarks_published.py::test_the_multimodal_pe_matches_the_pe_workshop_3b_reference` |
+| STAR | 0.150 / 1.20 dB | 0.35 / 1.8 dB | `test_benchmarks_published.py::test_star_matches_the_pe_workshop_3b_reference` |
 | Bellhop | 4.41 dB median, -0.77 dB mean | pinned between 3.0 and 7.0 dB; mid-column within 1.0 dB of Kraken | `test_benchmarks_published.py::test_bellhop_loses_the_near_bed_field_of_pe_workshop_3b` |
 
-![Kraken, RAM, MultimodalPE, Scooter and Bellhop over COUPLE07 in Test Case 3b](../../models/figures/validation_pe_workshop_3b.png)
+![Kraken, RAM, MultimodalPE, STAR, Scooter and Bellhop over COUPLE07 in Test Case 3b](../../models/figures/validation_pe_workshop_3b.png)
 
 RAM and Kraken put six of the table's seven deep nulls on its sample and the
 6.95 km one 10 m short; Scooter's 6.95 km null lands 50 m short and moves with
@@ -332,11 +338,15 @@ The measure is the mean TL offset from the two-way reference over
 | RAM ramgeo, density 2.5 | +5.82 dB | (4.4, 7.4) | -1.94 dB | `test_benchmarks_published.py::test_one_way_engines_lose_more_to_the_corrugation_than_the_two_way_reference` |
 | Kraken coupled, density 2.5 | +2.83 dB | (1.7, 4.0) | -1.96 dB | `test_benchmarks_published.py::test_one_way_engines_lose_more_to_the_corrugation_than_the_two_way_reference` |
 | MultimodalPE, density 2.5 | +1.65 dB | (0.5, 2.5) | -1.97 dB | `test_benchmarks_published.py::test_the_multimodal_pe_offset_beyond_the_corrugation` |
+| STAR (two-way), density 2.5 | -0.39 dB | ±0.15 dB | -1.96 dB | `test_benchmarks_published.py::test_a_two_way_engine_keeps_the_level_beyond_the_corrugation` |
 | RAM mpirams, density 1.5 | +0.69 dB | (-0.1, 1.5) | -0.99 dB | `test_benchmarks_published.py::test_the_pe_offset_beyond_the_corrugation_grows_with_the_bottom_density` |
+| STAR (two-way), density 1.5 | -0.26 dB | ±0.15 dB | -1.00 dB | `test_benchmarks_published.py::test_a_two_way_engine_keeps_the_level_beyond_the_corrugation` |
 
-![Kraken coupled, MultimodalPE and two RAM backends over the two-way COUPLE07 field](../../models/figures/validation_corrugated_seafloor.png)
+![Kraken coupled, MultimodalPE, STAR and two RAM backends over the two-way COUPLE07 field](../../models/figures/validation_corrugated_seafloor.png)
 
 Why the one-way engines differ is in §5.
+COUPLE07 backs its source with an absorber here, where STAR lets the echo cross
+the axis and travel out again: that is STAR's offset.
 
 ### 3.4 Bucker fluid waveguide, 100 Hz
 
@@ -357,9 +367,10 @@ Scooter with `c_high=1e9` through uacpy on water of density 1.0,
 | RAM `zmax=2000` | 0.0776 / 0.594 dB | 0.3 / 1.2 dB | `test_benchmarks_published.py::test_engines_reproduce_the_bucker_waveguide` |
 | RAM at its defaults (automatic domain, zmax 1688.9 m) | 0.1188 dB median | < 0.3 dB | `test_benchmarks_published.py::test_ram_default_domain_reaches_the_bucker_continuous_spectrum` |
 | MultimodalPE at its defaults | 0.0087 / 0.0332 dB | 0.03 / 0.12 dB | `test_benchmarks_published.py::test_the_multimodal_pe_reproduces_the_bucker_waveguide` |
+| STAR at its defaults | 0.0076 / 0.0315 dB | 0.03 / 0.12 dB | `test_benchmarks_published.py::test_star_reproduces_the_bucker_waveguide` |
 | Kraken trapped modes only (`c_high` at 1505 m/s) | 1.574 / 8.667 dB | pinned between 0.8 and 2.5 dB median, p90 > 4.0 | `test_benchmarks_published.py::test_a_trapped_mode_sum_misses_the_bucker_continuous_spectrum` |
 
-![OAST, Kraken, RAM and MultimodalPE over the Bucker wavenumber-integration table](../../models/figures/validation_bucker_waveguide.png)
+![OAST, Kraken, RAM, MultimodalPE and STAR over the Bucker wavenumber-integration table](../../models/figures/validation_bucker_waveguide.png)
 
 Scooter at its defaults is not scored: its default `c_high` is unbounded, so
 it is the run that generated the table
@@ -399,9 +410,10 @@ against the table the slope / shelf RMS read 0.640 / 0.332 dB instead of the
 |---|---|---|---|---|
 | RAM (automatic grid) | 0.279 / 1.172 and 0.413 / 1.832 dB | 0.457 / 0.547 dB | 0.7, 2.5, 0.9, 1.0 | `test_benchmarks_published.py::test_engines_follow_pe_workshop_4c_up_the_slope_and_onto_the_shelf` |
 | Kraken adiabatic | 0.101 / 0.425 and 0.153 / 0.584 dB | 1.253 / 1.409 dB | 0.4, 1.0, 1.8, 2.0 | `test_benchmarks_published.py::test_engines_follow_pe_workshop_4c_up_the_slope_and_onto_the_shelf` |
+| STAR at its defaults | 0.060 / 0.270 and 0.107 / 0.399 dB | 0.463 / 0.291 dB | 0.2, 0.7, 0.9, 0.7 | `test_benchmarks_published.py::test_engines_follow_pe_workshop_4c_up_the_slope_and_onto_the_shelf` |
 | Kraken coupled (automatic decomposition) | — | shelf 22.069 dB RMS, mean -21.761 dB | expected failure (strict) | `test_benchmarks_published.py::test_kraken_coupled_modes_keep_the_pe_workshop_4c_shelf_level` |
 
-![Kraken and RAM over COUPLE07 in Test Case 4c](../../models/figures/validation_pe_workshop_4c.png)
+![Kraken, RAM and STAR over COUPLE07 in Test Case 4c](../../models/figures/validation_pe_workshop_4c.png)
 
 Null control: the slope removed, 4.422-4.456 dB RMS over the slope and
 3.154-3.172 dB over the shelf
@@ -428,6 +440,7 @@ of its environment, with lossless water. Reference: Scooter with
 | OAST (at 3500 Hz with `n_wavenumbers=65536`, the most OASES holds) | 0.0272 / 0.1174, 0.0277 / 0.1199, 0.0381 / 0.1782 dB | 0.08 / 0.3, 0.08 / 0.3, 0.1 / 0.4 dB | `test_benchmarks_published.py::test_two_wavenumber_integration_codes_agree_on_problem_xi` |
 | Bellhop at its defaults | 0.401 / 1.5743, 0.1027 / 0.3393, 0.0302 / 0.1043 dB | 0.7 / 2.1, 0.25 / 0.7, 0.1 / 0.35 dB | `test_benchmarks_published.py::test_bellhop_follows_problem_xi_where_the_water_spans_many_wavelengths` |
 | MultimodalPE at its defaults, 250 Hz only | 0.0156 / 0.0638 dB | 0.06 / 0.25 dB | `test_benchmarks_published.py::test_the_multimodal_pe_follows_problem_xi_at_250_hz` |
+| STAR at its defaults, 250 Hz only | 0.0204 / 0.0887 dB | 0.06 / 0.25 dB | `test_benchmarks_published.py::test_star_follows_problem_xi_at_250_hz` |
 
 ![Bellhop over the wavenumber-integration table in Problem XI at 3500 Hz](../../models/figures/validation_problem_xi.png)
 
@@ -444,15 +457,17 @@ Null control: lossless sand, 2.2385-2.3401 dB median for Bellhop and
 The ASA wedge over two sediment layers (1700 m/s; 2000 m/s growing with
 range) and 3000 m/s rock; source 100 m, receiver 30 m (He & Guo,
 *Proc. R. Soc. A* 482, 2026, Sect. 3(d)). No independent solution is shipped,
-so this is a cross-check: two one-way equations that solve depth differently
-but share the split-step Padé march, whose error it would not show. The paper
+so this is a cross-check of three engines: two one-way equations that solve
+depth differently but share the split-step Padé march, and STAR, which shares
+nothing with them. The paper
 compares its own with a finite-element solution, published only as a figure.
 
 | Engines | Median / p90 TL difference | Bound | Null control (no layers) | Test |
 |---|---|---|---|---|
 | MultimodalPE at its defaults against RAM (dr 3 m, dz 0.1 m) | 0.141 / 0.329 dB | 0.3 / 0.8 dB | 0.602 / 2.695 dB | `test_benchmarks_published.py::test_the_two_parabolic_equations_agree_in_the_four_layer_wedge` |
+| STAR at its defaults against the same RAM run | 0.089 / 0.286 dB | median < 0.2, p90 < 0.6 dB | 0.530 / 2.683 dB | `test_benchmarks_published.py::test_star_agrees_with_a_fine_pe_in_the_four_layer_wedge` |
 
-![MultimodalPE over RAM in the four-layer wedge](../../models/figures/validation_layered_wedge.png)
+![MultimodalPE and STAR over RAM in the four-layer wedge](../../models/figures/validation_layered_wedge.png)
 
 ---
 

@@ -581,6 +581,7 @@ def _model_output_readers():
     from uacpy.io.ramsurf_reader import (read_pcomplex_grid, read_tl_grid,
                                          read_tl_line)
     from uacpy.io.refl_io import read_reflection_coefficient
+    from uacpy.io.star_reader import read_star_output
     grid = dict(dr=1.0, range_decimation=1, dz=1.0, depth_decimation=1)
     return [
         ('read_shd_file', lambda p: read_shd_file(p / 'a.shd')),
@@ -594,6 +595,7 @@ def _model_output_readers():
         ('read_grn_file', lambda p: read_grn_file(p / 'a.grn')),
         ('read_multimodal_pe_output',
          lambda p: read_multimodal_pe_output(p / 'a.out')),
+        ('read_star_output', lambda p: read_star_output(p / 'a.out')),
         ('read_oast_tl', lambda p: read_oast_tl(p / 'a.plt')),
         ('read_oasn_covariance', lambda p: read_oasn_covariance(p / 'a.xsm')),
         ('read_oasn_replicas', lambda p: read_oasn_replicas(p / 'a.rpo')),

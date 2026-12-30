@@ -78,7 +78,8 @@ print(centre.n_frequencies)                        # the default band about 200 
 ## Aim a directional source
 
 `beam_pattern` is a table of `[angle_deg, level_dB]` rows, the angle from the
-horizontal and positive downward. Bellhop, Kraken and MultimodalPE read it.
+horizontal and positive downward. Bellhop, Kraken, MultimodalPE and STAR
+read it.
 
 ```python
 angles = np.linspace(-90.0, 90.0, 181)
@@ -109,6 +110,8 @@ seabed is refused.
   below the deepest one.
 - RAM and MultimodalPE return their field down to the top of their absorbing
   layer, and `NaN` inside it.
+- STAR returns its field at every depth over a half-space, and `NaN` below a
+  rigid or vacuum floor.
 - Bellhop returns `NaN` below the seafloor.
 
 {py:meth}`~uacpy.Field.mask_below_seafloor` puts every engine on the water

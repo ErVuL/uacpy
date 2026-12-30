@@ -1085,5 +1085,87 @@
     "time_series_ignores_frequencies": null
    }
   }
+ },
+ "star": {
+  "class": "STAR",
+  "instance": {
+   "collapse": {
+    "altimetry": "drop",
+    "bathymetry": "max",
+    "bottom_layers": "halfspace",
+    "bottom_range": "median",
+    "elastic": "fluid",
+    "ssp": "mean",
+    "surface": "r0"
+   },
+   "default_run_mode": "COHERENT_TL",
+   "features": {
+    "altimetry": true,
+    "elastic_media": true,
+    "layered_bottom": true,
+    "multi_source_depth": false,
+    "range_dependent_bathymetry": true,
+    "range_dependent_bottom": true,
+    "range_dependent_ssp": true,
+    "rough_bottom": false,
+    "rough_surface": false,
+    "source_beam_pattern": true,
+    "volume_attenuation": true
+   },
+   "multi_depth_source_in_default_mode": "field",
+   "source_types": [
+    "point"
+   ],
+   "supported_modes": [
+    "COHERENT_TL",
+    "BROADBAND",
+    "TIME_SERIES"
+   ]
+  },
+  "spec": {
+   "modes": [
+    "COHERENT_TL",
+    "BROADBAND",
+    "TIME_SERIES"
+   ],
+   "source_types": [
+    "point"
+   ],
+   "supports": [
+    "altimetry",
+    "elastic_media",
+    "layered_bottom",
+    "range_dependent_bathymetry",
+    "range_dependent_bottom",
+    "range_dependent_ssp",
+    "source_beam_pattern"
+   ],
+   "traits": {
+    "announced_band_modes": [
+     "BROADBAND",
+     "TIME_SERIES"
+    ],
+    "benign_fortran_fatals": [],
+    "consumes_run_t_start": true,
+    "consumes_volume_absorption": true,
+    "native_multi_depth_modes": [],
+    "none_receiver_modes": [],
+    "pads_pulse_to_output_duration": true,
+    "prt_line_notes": [],
+    "python_stacked_modes": [],
+    "receivers_reach_sediment": true,
+    "single_frequency_modes": [
+     "ARRIVALS",
+     "COHERENT_TL",
+     "EIGENRAYS",
+     "INCOHERENT_TL",
+     "MODES",
+     "RAYS",
+     "SEMICOHERENT_TL"
+    ],
+    "surface_at_first_ssp_depth": false,
+    "time_series_ignores_frequencies": null
+   }
+  }
  }
 }

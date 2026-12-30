@@ -7548,5 +7548,54 @@
    "c_min": 1500.0
   },
   "weights_applied": true
+ },
+ "star": {
+  "depth_loop": "single",
+  "engine": {
+   "__class__": "uacpy.models.star.StarSettings",
+   "grids": [
+    {
+     "absorber_top": 105.10000000000002,
+     "c_low": 1500.0,
+     "elements_per_wavelength": 1.0,
+     "frequency": 100.0,
+     "n_rows": 13,
+     "n_slabs": 27
+    }
+   ],
+   "knobs": {
+    "c_low": null,
+    "collapse": null,
+    "elements_per_wavelength": null,
+    "ice_thickness": null,
+    "tolerance": 1e-05
+   },
+   "notices": []
+  },
+  "frequencies": [
+   100.0
+  ],
+  "model": "STAR",
+  "notes": [],
+  "output": {
+   "coherent": true,
+   "kind": "pressure",
+   "phase_reference": "travelling_wave",
+   "result_type": "Field",
+   "unit": "Pa"
+  },
+  "run_mode": "coherent_tl",
+  "source_depths": [
+   50.0
+  ],
+  "source_level_dB": null,
+  "source_type": "point",
+  "source_weights": null,
+  "time": null,
+  "waveguide": {
+   "c_max": 1700.0,
+   "c_min": 1500.0
+  },
+  "weights_applied": true
  }
 }

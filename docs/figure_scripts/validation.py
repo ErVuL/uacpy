@@ -18,7 +18,7 @@ import numpy as np
 
 import uacpy
 from uacpy import (Bellhop, Kraken, MultimodalPE, RAM, Receiver, RunMode,
-                   Scooter, Source)
+                   STAR, Scooter, Source)
 from uacpy.acoustics import bottom_loss_curve
 from uacpy.models import OASR, OAST, SPARC, Bounce
 from uacpy.tests import test_benchmarks_analytic as analytic_cases
@@ -34,7 +34,7 @@ FIGURE_DPI = 160
 REFERENCE_STYLE = dict(color='black', linewidth=1.6)
 ENGINE_COLOURS = {'Kraken': 'C0', 'Scooter': 'C1', 'OAST': 'C2', 'OASR': 'C2',
                   'RAM': 'C3', 'Bellhop': 'C4', 'SPARC': 'C5', 'Bounce': 'C6',
-                  'MultimodalPE': 'C7'}
+                  'MultimodalPE': 'C7', 'STAR': 'navy'}
 SECOND_SETTING_COLOURS = {'Kraken coupled': 'C9', 'RAM (ramgeo)': 'C8'}
 # matplotlib's own dash and gap (lines.dashed_pattern, in line widths). The
 # n engines of a figure start their dashes 1/n of a period apart: where they
@@ -84,7 +84,7 @@ def _run(model, env, source, receiver, **kwargs):
 
 
 def pekeris():
-    """Pekeris waveguide, 50 Hz: the trapped-mode sum and five engines."""
+    """Pekeris waveguide, 50 Hz: the trapped-mode sum and six engines."""
     env = analytic_cases._pekeris_env()
     source = Source(depths=analytic_cases._MODAL_ZS,
                     frequencies=analytic_cases.FREQ)
@@ -92,7 +92,8 @@ def pekeris():
     engines = [(label, _run(model, env, source, receiver))
                for label, model in (('Kraken', Kraken()), ('Scooter', Scooter()),
                                     ('OAST', OAST()), ('RAM', RAM()),
-                                    ('MultimodalPE', MultimodalPE()))]
+                                    ('MultimodalPE', MultimodalPE()),
+                                    ('STAR', STAR()))]
     return _tl_thumbnail('Modal sum', uacpy.analytic.pekeris(env, source, receiver),
                          engines, 'Pekeris waveguide, 50 Hz, 50 m')
 
@@ -186,7 +187,7 @@ def rayleigh():
 
 def asa_wedge():
     """ASA upslope wedge, 25 Hz, at the 30 m receiver: RAM, MultimodalPE,
-    Bellhop and Kraken's two mode sums against COUPLE07."""
+    STAR, Bellhop and Kraken's two mode sums against COUPLE07."""
     env = published._wedge_env()
     ranges, _ = published._load_tl_table(published.WEDGE_TABLE)
     source = Source(depths=published.WEDGE_ZS, frequencies=published.WEDGE_FREQ)
@@ -194,6 +195,7 @@ def asa_wedge():
     engines = [(label, _run(model, env, source, receiver)) for label, model in (
         ('RAM', RAM(backend='mpirams', dr=5.0, dz=0.25, n_pade=6)),
         ('MultimodalPE', MultimodalPE()),
+        ('STAR', STAR()),
         ('Bellhop', Bellhop()),
         ('Kraken adiabatic', Kraken(mode_coupling='adiabatic')),
         ('Kraken coupled', Kraken(mode_coupling='coupled')))]
@@ -211,7 +213,7 @@ def pe_workshop_3b():
     receiver = Receiver(depths=[published.PE3B_Z], ranges=ranges)
     engines = [(label, _run(model, env, source, receiver)) for label, model in (
         ('Kraken', Kraken()), ('RAM', RAM()), ('Scooter', Scooter()),
-        ('MultimodalPE', MultimodalPE()),
+        ('MultimodalPE', MultimodalPE()), ('STAR', STAR()),
         ('Bellhop', Bellhop()))]
     return _tl_thumbnail(
         'COUPLE07', _table_field(published.PE3B_TABLE, depth=published.PE3B_Z),
@@ -219,8 +221,8 @@ def pe_workshop_3b():
 
 
 def corrugated_seafloor():
-    """Square-wave corrugated seafloor, 25 Hz: one-way engines against
-    COUPLE07's two-way solution."""
+    """Square-wave corrugated seafloor, 25 Hz: one-way engines and STAR
+    against COUPLE07's two-way solution."""
     env = published._corrugated_env()
     ranges, _ = published._load_tl_table(published.CORRUGATION_TABLE)
     source = Source(depths=18.0, frequencies=25.0)
@@ -229,7 +231,7 @@ def corrugated_seafloor():
         ('Kraken coupled', Kraken(mode_coupling='coupled')),
         ('RAM (mpirams)', RAM(backend='mpirams', dr=5.0, dz=0.25, n_pade=6)),
         ('RAM (ramgeo)', RAM(backend='ramgeo', dr=0.5, dz=0.25, n_pade=6)),
-        ('MultimodalPE', MultimodalPE()))]
+        ('MultimodalPE', MultimodalPE()), ('STAR', STAR()))]
     return _tl_thumbnail(
         'COUPLE07 (two-way)',
         _table_field(published.CORRUGATION_TABLE, depth=50.0),
@@ -238,7 +240,7 @@ def corrugated_seafloor():
 
 def bucker_waveguide():
     """Bucker's waveguide, 100 Hz: OAST, Kraken with leaky modes, RAM on a
-    deep grid and MultimodalPE against the wavenumber-integration table."""
+    deep grid, MultimodalPE and STAR against the wavenumber-integration table."""
     env = published._bucker_env()
     ranges, _ = published._load_tl_table(published.BUCKER_TABLE)
     source = Source(depths=30.0, frequencies=100.0)
@@ -247,7 +249,7 @@ def bucker_waveguide():
         ('OAST', OAST()),
         ('Kraken leaky_modes=True', Kraken(leaky_modes=True)),
         ('RAM zmax=2000', RAM(zmax=2000.0)),
-        ('MultimodalPE', MultimodalPE()))]
+        ('MultimodalPE', MultimodalPE()), ('STAR', STAR()))]
     return _tl_thumbnail(
         'Scooter table', _table_field(published.BUCKER_TABLE, depth=90.0),
         engines, 'Bucker waveguide, 100 Hz, 90 m')
@@ -277,7 +279,8 @@ def pe_workshop_4c():
     engines = [(label, _run(model, env, source, receiver)) for label, model in (
         ('Kraken adiabatic', Kraken(mode_coupling='adiabatic')),
         ('RAM', RAM()),
-        ('Kraken coupled', Kraken(mode_coupling='coupled')))]
+        ('Kraken coupled', Kraken(mode_coupling='coupled')),
+        ('STAR', STAR()))]
     return _tl_thumbnail(
         'COUPLE07', _table_field(published.PE4C_TABLE, depth=150.0),
         engines, 'NORDA PE Workshop 4c, 25 Hz, 150 m')
@@ -289,8 +292,8 @@ def lloyd_mirror():
     env, source, _ = analytic_cases._steep_lloyd_case()
     receiver = Receiver(depths=np.linspace(12.0, 1470.0, 400), ranges=[500.0])
     engines = [(label, _run(model, env, source, receiver)) for label, model in (
-        ('MultimodalPE', MultimodalPE()), ('Bellhop', Bellhop()),
-        ('Scooter', Scooter()), ('OAST', OAST()),
+        ('MultimodalPE', MultimodalPE()), ('STAR', STAR()),
+        ('Bellhop', Bellhop()), ('Scooter', Scooter()), ('OAST', OAST()),
         ('RAM dr=2, dz=0.25', RAM(dr=2.0, dz=0.25)))]
     return _tl_thumbnail('Two paths',
                          uacpy.analytic.lloyd_mirror(source, receiver),
@@ -298,14 +301,15 @@ def lloyd_mirror():
 
 
 def layered_wedge():
-    """Four-layer wedge, 100 Hz: MultimodalPE over RAM on a fine grid."""
+    """Four-layer wedge, 100 Hz: MultimodalPE and STAR over RAM on a fine grid."""
     env = published._layered_wedge_env()
     source = Source(depths=100.0, frequencies=100.0)
     receiver = Receiver(depths=[30.0], ranges=np.arange(100.0, 3601.0, 10.0))
     return _tl_thumbnail(
         'RAM dr=3, dz=0.1',
         _run(RAM(dr=3.0, dz=0.1), env, source, receiver),
-        [('MultimodalPE', _run(MultimodalPE(), env, source, receiver))],
+        [('MultimodalPE', _run(MultimodalPE(), env, source, receiver)),
+         ('STAR', _run(STAR(), env, source, receiver))],
         'Four-layer wedge, 100 Hz, 30 m')
 
 

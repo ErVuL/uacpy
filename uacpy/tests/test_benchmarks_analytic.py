@@ -33,7 +33,7 @@ import pytest
 pytestmark = [pytest.mark.benchmark, pytest.mark.requires_binary]
 
 from uacpy import (Environment, SoundSpeedProfile, BoundaryProperties, Bathymetry,
-                   Source, Receiver, Kraken, MultimodalPE, Scooter, RAM, Bounce,
+                   Source, Receiver, Kraken, MultimodalPE, Scooter, RAM, STAR, Bounce,
                    Bellhop, RunMode)
 from uacpy.analytic import free_field, lloyd_mirror
 from uacpy.models import OAST
@@ -357,6 +357,16 @@ def test_multimodal_pe_tl_matches_pekeris_modal_sum():
         _pekeris_env(), src, rcv).dB)
     assert np.median(d) < 0.1, f"median |dTL|={np.median(d):.3f} dB"
     assert np.max(d) < 0.6, f"max |dTL|={np.max(d):.3f} dB"
+
+
+def test_star_tl_matches_pekeris_modal_sum():
+    """STAR absolute TL matches the analytic Pekeris modal sum: measured
+    median 0.0019 dB, p90 0.0085 dB, max 0.015 dB."""
+    src, rcv = _modal_src_rcv()
+    d, _ = _modal_abs_dtl(STAR(timeout=120).compute_field(
+        _pekeris_env(), src, rcv).dB)
+    assert np.median(d) < 0.01, f"median |dTL|={np.median(d):.4f} dB"
+    assert np.max(d) < 0.06, f"max |dTL|={np.max(d):.4f} dB"
 
 
 def test_ram_tl_matches_pekeris_modal_sum():
@@ -689,6 +699,8 @@ def _steep_lloyd_case(marched=False):
                  (0.01, 0.05), id='MultimodalPE'),
     pytest.param(lambda: MultimodalPE(timeout=300), 70.0, (0.0007, 0.0317),
                  (0.01, 0.1), id='MultimodalPE-marched'),
+    pytest.param(lambda: STAR(timeout=300), 70.0, (0.0005, 0.0026),
+                 (0.003, 0.015), id='STAR'),
     pytest.param(lambda: Bellhop(timeout=300), 70.0, (0.0029, 0.0223), (0.03, 0.1),
                  id='Bellhop'),
     pytest.param(lambda: Scooter(timeout=300), 70.0, (0.0315, 0.1058), (0.1, 0.3),

@@ -29,6 +29,8 @@ uacpy/third_party/ramsurf/rams0.5
 uacpy/third_party/ramsurf/ramsurf1.5
 uacpy/third_party/mpiramS/s_mpiram
 uacpy/native/multimodal_pe/multimodal_pe
+uacpy/native/star/star
+uacpy/native/star/*.o
 
 uacpy/third_party/**/--*.prt
 

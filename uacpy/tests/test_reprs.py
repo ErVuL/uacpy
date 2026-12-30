@@ -362,6 +362,9 @@ def _instances():
     c['MultimodalPESettings'] = lambda: _settings(uacpy.MultimodalPE()).engine
     c['MultimodalGrid'] = lambda: _settings(
         uacpy.MultimodalPE()).engine.grids[0]
+    c['STAR'] = lambda: uacpy.STAR()
+    c['StarSettings'] = lambda: _settings(uacpy.STAR()).engine
+    c['StarGrid'] = lambda: _settings(uacpy.STAR()).engine.grids[0]
     c['ScooterSettings'] = lambda: _settings(uacpy.Scooter()).engine
     c['KrakenSettings'] = lambda: _settings(uacpy.Kraken()).engine
     c['KrakenLaunch'] = lambda: _settings(uacpy.Kraken()).engine.launches[0]
@@ -373,6 +376,11 @@ def _instances():
     from uacpy.io.multimodal_pe_reader import MultimodalPEFile
     c['MultimodalPEFile'] = lambda: MultimodalPEFile(
         frequency=100.0, n_basis=60, depths=z12, ranges=r20,
+        pressure=np.zeros((12, 20), complex))
+    from uacpy.io.star_reader import StarFile
+    c['StarFile'] = lambda: StarFile(
+        frequency=100.0, n_iterations=5, n_sections=1, on_device=False,
+        residual=1e-5,
         pressure=np.zeros((12, 20), complex))
     from uacpy.io.oases_reader import OasesRhsHeader
     from uacpy.io.oases_writer import OasnNoise, OasnReplicaGrid

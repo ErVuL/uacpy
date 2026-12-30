@@ -28,6 +28,7 @@ __all__ = [
     'BELLHOP_RUN_TYPE',
     'KRAKEN_N_MESH',
     'SCOOTER_N_MESH',
+    'STAR_TOLERANCE',
     'SPARC_N_MESH',
     'BOUNCE_N_MESH',
     'SPARC_OUTPUT_MODE',
@@ -244,6 +245,10 @@ KRAKEN_N_MESH = 0
 #: Scooter's mesh points per medium: 0 lets it size each (as Kraken's, then
 #: scaled with frequency and floored at 100 points, scooter.f90:106-110).
 SCOOTER_N_MESH = 0
+
+#: STAR's relative residual at which its iterations stop: the field then moves
+#: by less than the mesh's own error.
+STAR_TOLERANCE = 1e-5
 
 #: SPARC's mesh points per medium: 0 lets it size each (sparc.f90:85 reads
 #: the deck through ReadEnvironmentMod, whose ReadEnvironmentMod.f90:103-105

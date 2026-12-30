@@ -119,7 +119,8 @@ if _TYPE_CHECKING:
     )
     from uacpy.models import (  # noqa: F401
         Bellhop, Bounce, Kraken, MultimodalPE, OASES, OASN, OASP, OASR, OASS,
-        OASSP, OAST, PropagationModel, RAM, RunMode, SPARC, Scooter,
+        OASSP, OAST, PropagationModel, RAM, RunMode, SPARC, STAR,
+        Scooter,
     )
     from uacpy.exposure import exposure_fans  # noqa: F401
     from uacpy.parallel import Job, ParallelResult, run_parallel  # noqa: F401

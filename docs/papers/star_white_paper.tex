@@ -1,0 +1,984 @@
+\documentclass[aip,reprint,author-year,amsmath,amssymb,floatfix]{revtex4-2}
+\usepackage[T1]{fontenc}\usepackage[utf8]{inputenc}\usepackage{newtxtext,newtxmath,graphicx,booktabs,siunitx,tikz,lineno}
+\usetikzlibrary{arrows.meta,positioning,patterns}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{star_white_paper_figures/}}\DeclareSIUnit\dB{dB}
+\newcommand{\bu}{\mathbf u}\newcommand{\bv}{\mathbf v}\newcommand{\bn}{\mathbf n}\newcommand{\bx}{\mathbf x}\newcommand{\bb}{\mathbf b}\newcommand{\T}{^{\mathsf T}}\newcommand{\dTL}{|\Delta\mathrm{TL}|}
+\definecolor{sB}{HTML}{2A78D6}\definecolor{sO}{HTML}{EB6834}
+\usepackage{eso-pic}
+\AddToShipoutPictureFG{\AtPageUpperLeft{\put(0,-34){\makebox[\paperwidth][c]{\small\textsf{\textbf{DRAFT}\quad White paper, not peer reviewed\quad30 December 2026}}}}}
+\begin{document}
+%\linenumbers
+\title{A double-sweeping spectral-element model for two-way sound propagation in range-dependent fluid--elastic ocean waveguides}
+\author{ErVuL and an LLM}\noaffiliation
+\date{30 December 2026. Draft: this white paper has not been peer reviewed, and its content may change}
+\begin{abstract}
+A frequency-domain model of ocean acoustic propagation is described that solves the coupled Helmholtz--Navier equations, two way, on spectral elements fitted to the sea surface, ice, seafloor, and sediment layers. The waveguide is cut into range slabs, and the unknowns are the fields on their faces. These are found by a Krylov iteration preconditioned by an outward and an inward sweep in which everything beyond a face is replaced by ten complex-length layers with fixed constants. Where echoes would make the iteration too long, the same chain is eliminated exactly instead. With default settings, median transmission-loss differences are at most 0.003\,dB from exact solutions of layered fluid and elastic guides. They are 0.026 and 0.039\,dB rms from coupled modes in the ASA wedge, at receivers in the water, and 0.05\,dB beyond a step that reflects 12\,\% of the power, where a one-way parabolic equation is 1.1\,dB off. Around an elastic seamount, the total field and the echo lie 0.2\,dB (median) from published curves. Examples combine rough ice, layered elastic sediment, and a ridge, and show the echo of a wall in the time domain. Cost grows roughly as the square of frequency, which limits the model at high frequency and long range.
+\end{abstract}
+\maketitle
+
+\section{INTRODUCTION}
+The standard propagation models of ocean acoustics are approximations matched to regimes \citep{coa}. Ray and beam tracing \citep{porterbucker87} is a high-frequency asymptotic. Wavenumber integration \citep{schmidtjensen85} is exact but needs horizontal stratification. Parabolic equations march over range dependence \citep{collins93}, with extensions to elastic bottoms \citep{collins89}, ice \citep{collins15,collis16}, and two-way propagation in fluid \citep{collinsevans92} and elastic media \citep{collins93el}. Stepwise coupled modes \citep{evans83,tu22} are two way, and costly where many modes couple. A user facing ice over a sloping elastic seabed must choose which effect to neglect, and often cannot check the choice.
+
+Full-wave models neglect none of these effects, and they have a long history. Finite elements were applied to the ocean waveguide with a preconditioned iterative solver by \citet{bayliss85}, for two-way propagation over topography by \citet{murphy89}, with an elastic bottom by \citet{murphy91}, and in axisymmetric layered guides by \citet{kampanis99}. Later work treats reverberation between rough boundaries \citep{isakson11}, ice cover \citep{simon18}, and an elastic seabed under a mesh fitted to the bathymetry \citep{shin26}. Spectral elements in the time domain cover fluid and elastic media \citep{cristini12}, also in axisymmetric form \citep{bottero16}. Finite differences with a preconditioned Krylov solver were applied to a hydroacoustic duct by \citet{otto99}, and a preconditioned Krylov solver was used by \citet{larsson03} to measure the error of the parabolic equation. A second family divides the range into sectors and matches them two way: stepwise coupled modes, decoupled for stability by \citet{evans86}, spectral super-elements for fluid \citep{schmidt95} and for mixed fluid--elastic stratifications \citep{goh96}, and super-spectral finite elements \citep{peplow04}. Equivalent sources solve the acoustic--elastic problem under ice \citep{esmsubice} and in an elastic wedge \citep{abawi07}.
+
+Two things have kept full-wave models from general use: the size of the system to be solved, and the care that meshes, absorbing layers, and solvers demand from the user. This paper describes a frequency-domain spectral-element model, STAR (Slab Transfer by Algebraic Recursion), built to remove the second obstacle and reduce the first. It takes the same description of the ocean as a parabolic equation, and its default settings served every case shown here; the exceptions known to us are listed in Sec.~\ref{sec:limits}.
+
+The elements of the method are known, and none is claimed here. Eliminating a waveguide slab by slab leads to Riccati equations for the Dirichlet-to-Neumann map \citep{lumclaughlin96,haines96} and to the recursive Green functions of quantum transport \citep{thouless81}; slab operators can also be merged directly \citep{gillman15}. Replacing the exact elimination by an approximate absorbing one gives the sweeping preconditioners. The convergence of single and double sweeps over strips closed by absorbing conditions was analyzed early for convection--diffusion problems \citep{natafnier97}, and an incomplete factorization built on the same idea was applied to acoustics by \citet{gandernataf05}. \citet{engquistying11} put perfectly matched layers in place of the exact Schur complements. Double sweeps over subdomains followed \citep{stolk13,vion14}, and \citet{gander19} and \citet{bouziani23} show that these methods are closely related. The complex-length layers that absorb waves with few unknowns come from \citet{guddatitass00}, \citet{asvadurov03}, and \citet{guddati06}, and have served as transmission conditions between subdomains \citep{astaneh16}.
+
+Two papers are direct precedents of the solver used here. \citet{eslaminia16} precondition GMRES for the scalar Helmholtz equation by a forward and a backward sweep over slabs, close each slab by midpoint-integrated layers of complex length that stand for the medium beyond, and describe a least-squares choice of the layer lengths, scaled by a reference sound speed. They also show that a waveguide should be swept along its open direction. \citet{tsuji14} extended the sweeping preconditioner with perfectly matched layers to elastic waves discretized with spectral elements. The outward and inward sweep of this paper is that of \citet{eslaminia16}, carried over to coupled fluid and elastic media.
+
+What this paper adds is an assembly of these parts for one purpose, and its evaluation:
+(i) the double sweep applied over range to the coupled fluid--elastic ocean waveguide with a point source, ice and sediment layers included;
+(ii) a single set of layer constants used for every environment, combined with an exact elimination that takes over when the iteration is not competitive, so that hard cases do not depend on the convergence of the iteration; and
+(iii) a comparison with exact solutions and with published benchmarks, next to established codes run through a common interface.
+We know of no earlier ocean-acoustic model that uses a sweeping preconditioner. That statement rests on a literature search and not on a complete review.
+
+\section{FORMULATION}
+\subsection{Weak form}
+The time dependence is $e^{-i\omega t}$, depth $z$ points down, and the geometry is axisymmetric about the source. The unknown is the pressure $p$ in fluids and the displacement $\bu=(u_r,u_z)$ in solids. With test functions $q$ and $\bv$, and $\bn$ the normal pointing out of the fluid on the fluid--solid interfaces $\Gamma$,
+\begin{multline}\label{eq:weak}
+\int_{\Omega_f}\Big(\frac{\nabla p\cdot\nabla q}{\rho\omega^2}-\frac{p\,q}{\rho c^2}\Big)r\,dr\,dz\\
++\int_{\Omega_s}\big(\boldsymbol\sigma(\bu):\boldsymbol\varepsilon(\bv)-\rho\omega^2\,\bu\cdot\bv\big)r\,dr\,dz\\
+-\int_\Gamma \bn\cdot(\bu\,q+\bv\,p)\,r\,ds=\sum_j\frac{2\,w_j}{\rho\omega^2}\,q(0,z_j),
+\end{multline}
+the classical coupling of a pressure and a displacement formulation \citep{coa,komatitsch00}. The interface term imposes the continuity of normal displacement and traction on horizontal, sloping, and vertical faces alike. The system is complex symmetric. Attenuation enters through complex wave speeds. A free ice surface is the natural condition, and $p=0$ is imposed where fluid meets air. The right-hand side is a set of point sources on the axis; one source with $w=1$ radiates $e^{ikR}/R$ in free space. A vertical directivity is produced by a short on-axis array whose weights fit the wanted pattern, so the directive source is itself a solution of the wave equation, near field included.
+
+\subsection{Discretization}\label{sec:disc}
+\begin{figure*}[t]\centering
+\begin{tikzpicture}[x=1.58cm,y=.95cm,font=\footnotesize]
+\fill[sB!8](0,0)--(10,0)--plot[domain=10:0,samples=80](\x,{3.9+.07*sin(\x*140)})--cycle;
+\fill[sO!10](0,-1.1)rectangle(10,1.05);\fill[sB!8](0,.9)--(3,1.1)--(5,1.9)--(6,1.9)--(8,1.2)--(10,1.2)--(10,2.2)--(0,2.2)--cycle;
+\fill[sO!26](0,.9)--(3,1.1)--(5,1.9)--(6,1.9)--(8,1.2)--(10,1.2)--(10,.6)--(8,.6)--(6,1.3)--(5,1.3)--(3,.5)--(0,.3)--cycle;
+\fill[sO!10](0,.3)--(3,.5)--(5,1.3)--(6,1.3)--(8,.6)--(10,.6)--(10,0)--(0,0)--cycle;
+\fill[pattern=north east lines,pattern color=black!30](0,-1.1)rectangle(10,-.35);
+\fill[gray!35](0,4)--plot[domain=0:10,samples=80](\x,{4+.07*sin(\x*140)})--(10,3.8)--plot[domain=10:0,samples=80](\x,{3.8+.07*sin(\x*140)})--cycle;
+\foreach \x/\b in {0/.9,.5/.933,1/.967,2/1.033,3/1.1,4/1.5,5/1.9,6/1.9,7/1.55,8/1.2,9/1.2,10/1.2}{\draw[black!45](\x,-1.1)--(\x,{4+.07*sin(\x*140)});}
+\foreach \f in {.333,.667}{\draw[black!25](0,{.9+\f*2.9})--(3,{1.1+\f*2.7})--(5,{1.9+\f*1.9})--(6,{1.9+\f*1.9})--(8,{1.2+\f*2.6})--(10,{1.2+\f*2.6});}
+\draw[thick](0,.9)--(3,1.1)--(5,1.9)--(6,1.9)--(8,1.2)--(10,1.2);\draw(0,.3)--(3,.5)--(5,1.3)--(6,1.3)--(8,.6)--(10,.6);\draw[black!60](0,-.35)--(10,-.35);
+\fill[sO](0,2.7)circle(2.4pt);\node[left]at(-.05,2.7){source};
+\node[right]at(10.02,3.9){ice, $\bu$};
+\draw[<->](0,-1.35)--(1.96,-1.35);\draw[<->](2.04,-1.35)--(10,-1.35);\node[anchor=base]at(1,-1.8){near zone, $r<16\lambda$};\node[anchor=base]at(6,-1.8){unknown scaled by $\sqrt r$: like slabs share one matrix};
+\node[above]at(4,4.08){$\bx_{j-1}$};\node[above]at(5,4.08){$\bx_{j}$};\node[above]at(6,4.08){$\bx_{j+1}$};
+\foreach \x in {4,5,6}{\draw[sB,line width=1.3pt](\x,-1.1)--(\x,{4+.07*sin(\x*140)});}
+\node[fill=white,inner sep=1.5pt]at(7.5,3.2){water, $p$};\node[fill=white,inner sep=1pt]at(9,.9){sediment, $p$ or $\bu$};\node[fill=white,inner sep=1.5pt]at(9,.12){rock, $\bu$};\node[fill=white,inner sep=1.5pt]at(8.5,-.73){absorber, $z\to z(1+i)$};
+\end{tikzpicture}
+\caption{The waveguide as a chain of range slabs. Element edges follow the surface, the ice, the seafloor, and the layers. The unknowns inside each slab are eliminated, which leaves the fields $\bx_j$ on the slab faces.}\label{fig:mesh}\end{figure*}
+The guide is cut into slabs in range, each a column of quadrilateral spectral elements \citep{patera84,komatitsch98} of degree $P=8$ on Gauss--Lobatto--Legendre nodes (Fig.~\ref{fig:mesh}). Slab faces are placed at the nodes of the bathymetry, altimetry, and range-dependent profiles until straight lines between faces follow the boundaries within $0.005\lambda$ and the sound speed within a relative $10^{-5}$. On a steep wall, faces are added until no slab spans more seafloor depth than the greatest length allowed to a slab (Sec.~\ref{sec:impl}): a wall crossed by a single slab would be resolved by the nodes of one element edge, however tall it is. Sediment layers keep their thickness in depth, so across a wall they shrink to films: \SI{0.2}{\m} of rock on a wall \SI{50}{\m} high and \SI{0.01}{\m} wide is \SI{0.04}{\mm} thick. Where the seafloor is steeper than 10 to 1 and a layer thinner than $0.005\lambda$ across, the wall is meshed with the medium beneath the layer, and the user is warned. The layer stays everywhere else.
+
+The element size is one shortest local wavelength, reduced slowly with range. The phase error of high-order elements per wavelength falls as $h^{2P}$ once the wave is resolved \citep{ainsworth04}, and accumulates with distance \citep{ihlenburg}. Keeping it constant over a range $R$ needs a number of elements per wavelength
+\begin{equation} n_e=\max\!\big[1,\,(R/3000\lambda)^{1/2P}\big],\end{equation}
+which is only 1.25 at $R=10^5\lambda$.
+
+Below the deepest layer, depth is continued as $z\to z(1+i)$, a uniform form of the complex stretching behind perfectly matched layers \citep{berenger94,chewweedon94}. A wave leaving the media at grazing incidence, as the lateral wave does, decays slowly there. The layer therefore reaches $\max(3\lambda,4\sqrt{\lambda R})$, the scale of the first Fresnel zone, in elements that double in height downward, so that depth costs only a few elements.
+
+\subsection{Slab equations}
+Eliminating the unknowns inside slab $j$ leaves a complex symmetric operator between its two faces, and assembling the slabs leaves
+\begin{equation}\label{eq:chain}
+B_{j-1}\T\,\bx_{j-1}+(C_{j-1}+A_{j})\,\bx_{j}+B_{j}\,\bx_{j+1}=\bb_j ,
+\end{equation}
+with $A_j$, $C_j$ acting on the left and right faces of slab $j$ and $B_j$ coupling them. No direction of propagation has been assumed: back-scatter, and its passage through the axis, are part of Eq.~\eqref{eq:chain}.
+
+In cylindrical coordinates each slab differs through the weight $r$. The equations are kept as they stand for $r<r_c=16\lambda$. Beyond, the unknown is $\psi=\sqrt r\,p$, for which
+\begin{equation}
+\int r\,\nabla p\cdot\nabla q=\int\Big(\nabla\psi\cdot\nabla\chi-\frac{\psi\chi}{4r^2}\Big)-\Big[\frac{\psi\chi}{2r}\Big].
+\end{equation}
+The boundary term is kept. The term in $r^{-2}$ is dropped, which shifts the phase by about $1/(8kr_c)\approx10^{-3}$\,rad in total. In solids, coupling terms of relative order $1/(2kr)$ are dropped as well. They add no phase along the path but leave a local error: over rock at \SI{50}{\Hz}, against a near zone three times longer, the median change of TL was \SI{0.002}{\dB} at most in the water and \SI{0.06}{\dB} in the rock just past $r_c$, and less farther out. Slabs of equal shape and medium then share one factorization, wherever they are.
+
+\section{SOLUTION OF THE SLAB CHAIN}
+\subsection{Sweeps with outgoing layers}
+\begin{figure*}[t]\centering
+\begin{tikzpicture}[x=1.0cm,y=.8cm,font=\footnotesize,>={Stealth[length=4pt]}]
+\begin{scope}
+\node[anchor=west]at(-.1,4.25){(a) One step of the outward sweep};
+\foreach \x in {0,1.3,2.6}{\draw[thick](\x,0)--(\x,2.6);}\fill[sB!12](1.3,0)rectangle(2.6,2.6);\draw[thick](1.3,0)rectangle(2.6,2.6);
+\node at(1.95,1.3){slab $j$};\node[below]at(1.3,0){$\bx_{j}$};\node[below]at(2.6,0){$\bx_{j+1}$};
+\foreach \k in {0,...,4}{\fill[sO!\the\numexpr 12+9*\k\relax](2.6+.3*\k,0)rectangle(2.9+.3*\k,2.6);\draw(2.6+.3*\k,0)rectangle(2.9+.3*\k,2.6);}
+\draw[line width=1.6pt](4.1,0)--(4.1,2.6);\node[right]at(4.12,1.9){$\psi=0$};\draw[->](3.35,3.05)--(3.35,2.65);\node[above]at(3.35,2.95){layers of length $2i/k_l$};
+\draw[->,sB,thick](.15,1.3)--(1.15,1.3);\draw[->,sB,thick](2.75,.6)--(3.9,.6);
+\end{scope}
+\begin{scope}[shift={(7.0,0)},every node/.style={align=center},bx/.style={draw,rounded corners=2pt,inner sep=4pt,minimum height=.95cm}]
+\node[anchor=west]at(-.6,4.25){(b) The solver};
+\node[bx,fill=sB!10](a)at(.9,1.9){outward and\\inward sweep};\node[bx,fill=sB!10](b)at(4.1,1.9){residual of\\Eq.~\eqref{eq:chain}, GMRES};\node[bx](c)at(7.5,1.9){residual\\below $10^{-5}$?};
+\node[bx,fill=sO!16](d)at(4.1,-.75){exact elimination,\\Eq.~\eqref{eq:riccati}};\node[bx](e)at(7.5,-.75){field};
+\draw[->](a)--(b);\draw[->](b)--(c);\draw[->](c.north)--++(0,.45)-|node[pos=.25,above]{no}(a.north);\draw[->](c)--node[right]{yes}(e);
+\draw[->](b)--node[right,align=left]{too many\\iterations\\foreseen}(d);\draw[->](d)--(e);
+\end{scope}
+\end{tikzpicture}
+\caption{(a) In the sweeps, everything beyond the face being computed is replaced by a few layers of complex length. (b) What the layers miss is corrected by iteration on the full equations or, where that would take longer, avoided by exact elimination. A second mesh, tried between the two, is not drawn.}\label{fig:solver}\end{figure*}
+Exact elimination of Eq.~\eqref{eq:chain} from the far end gives the discrete Riccati recursion
+\begin{equation}\label{eq:riccati}
+Z_j=A_j-B_j\,(C_j+Z_{j+1})^{-1}B_j\T ,
+\end{equation}
+where $Z_j$ is the response, seen from face $j$, of all that lies beyond. For $N$ unknowns on a face the matrices $Z_j$ are dense and each step costs $O(N^3)$.
+
+$Z_j$ is dense because it holds the whole future of the wave. If the medium beyond face $j$ did not reflect, only the outgoing condition would matter, and that has a cheap approximation. Let $\psi''+\mathcal Q\psi=0$ be the equation in range, with $\mathcal Q$ the depth operator. A linear element of length $L$ in range integrated at its midpoint transmits its waves without a discretization error in impedance \citep{guddatitass00,guddati06}; the property carries over to elastic media \citep{savadatti12}. A few such layers closed by $\psi=0$ return a wave of horizontal wavenumber $k$ with amplitude
+\begin{equation}\label{eq:refl}
+\mathcal R(k)=\prod_{l}\Big(\frac{k_l-k}{k_l+k}\Big)^2,\qquad L_l=\frac{2i}{k_l}.
+\end{equation}
+This is the closure of \citet{eslaminia16}. Each layer involves only $\mathcal Q$, which is local in depth. Face, slab interior, and layers together form a block-tridiagonal system in depth, and a step of the sweep costs $O(N)$ instead of $O(N^3)$ [Fig.~\ref{fig:solver}(a)].
+
+The ten constants $k_l$ in Table~\ref{tab:layers} were chosen once, by numerical search, where \citet{eslaminia16} propose to fit them to the range of sound speeds of the problem. Near-optimal layers for propagating and evanescent waves together can also be constructed in closed form \citep{druskin16}; we have not compared the two. In units of the reference wavenumber $k_0=\omega/(\SI{1500}{\m\per\s})$, imaginary values absorb evanescent waves and complex ones propagating waves. Figure~\ref{fig:layers} shows the result. The reflected amplitude is below $10^{-4}$ for propagating waves from $0.1k_0$ to $1.1k_0$, and a few percent at $2.5k_0$, which corresponds to shear waves of \SI{600}{\m\per\s}. Between faces, these numbers govern the number of iterations and not the accuracy: errors of the layers appear in the residual of Eq.~\eqref{eq:chain} and are removed. The same layers also close the chain beyond its last face, where their reflection stays in the solution; close to a modal cutoff it changed the field by at most \num{5e-4} (relative). For that reason the constants are not offered as a setting.
+\begin{table}[b]\caption{Constants $k_l/k_0$ of the outgoing layers.}\label{tab:layers}
+\begin{ruledtabular}\begin{tabular}{lllll}
+$2.2i$&$1.0065i$&$0.5718i$&$0.2346i$&$0.1768i$\\\multicolumn{2}{l}{$0.9874+0.0779i$}&\multicolumn{2}{l}{$0.5755+0.0454i$}&$0.2665+0.0210i$\\\multicolumn{2}{l}{$0.1261+0.0099i$}&\multicolumn{2}{l}{$0.0737+0.0058i$}&\\
+\end{tabular}\end{ruledtabular}\end{table}
+\begin{figure}[t]\includegraphics[width=\columnwidth]{layers}
+\caption{Amplitude returned by the ten outgoing layers, Eq.~\eqref{eq:refl}, against horizontal wavenumber.}\label{fig:layers}\end{figure}
+
+\subsection{Iteration, and when it is abandoned}
+An outward and an inward sweep are used as a right preconditioner of GMRES \citep{saad86} on Eq.~\eqref{eq:chain}, so that the monitored residual is that of the discrete wave equation. The iteration count follows the strength of multiple back-scatter. This is the known weakness of sweeping preconditioners: where the medium beyond an interface is not the one the layers assume, iteration counts grow with the contrast, the number of subdomains, and the wavenumber \citep{gander_restrict}, and for elastic waves they were seen to grow with frequency around a large salt body \citep{tsuji14}. The ocean is a favorable case when swept over range. Its strong contrasts are mostly between horizontal layers, which run along the sweep and continue unchanged into the outgoing layers of each face. In their waveguide example, \citet{eslaminia16} needed 3 to 23 iterations when sweeping along it and 11 to 58 when sweeping across. The basis is not restarted at a fixed length: restarted iterations were found to stall at elastic cliffs.
+
+A guide closed by strong reflectors at both ends is a resonator, and no outgoing approximation helps there. After 20 iterations the number still needed is extrapolated from the residual. If the pace has slowed on the first mesh, the problem is first tried again on slightly shorter slabs (Sec.~\ref{sec:impl}). If the number foreseen exceeds the number $N$ of unknowns on a face, the exact recursion \eqref{eq:riccati} is cheaper and is used instead [Fig.~\ref{fig:solver}(b)]. When memory is short, $Z_j$ is stored at about $\sqrt J$ of the $J$ faces and recomputed in between, a simple form of checkpointing \citep{griewank00}. The elimination does not depend on convergence. Its cost adds to that of the iterations tried before it, and the residual is checked at the end as after an iteration.
+
+\subsection{Implementation}\label{sec:impl}
+The program is written in C++ and shares slabs between threads. The equations of the slabs are in double precision. The matrices of the outgoing sweeps are factorized in double precision and stored in single, which halves their memory. The residual is still that of the double-precision equations, so the rounding affects the number of iterations and not the solution they converge to. Factorizing them in single precision is not enough: over one soft solid, it raised the iterations from 31 to 271.
+
+Two savings apply where the guide changes along the range. The outgoing layers only precondition the iterations, so neighboring faces share them as long as their interfaces differ by less than \num{0.02} wavelength; soft solids are excluded, because there the iterations gained cost more than the factorizations saved. Along a straight stretch of the interfaces the condensed matrix of an element is a smooth function of range: it is computed at eight points and interpolated between them where two further elements agree to \num{e-8}, and the stretch is halved where they do not. Slabs are \num{0.9} wavelength long at most. At some lengths, waves in an elastic seabed stall the iterations; the lengths depend on all its layers, and none was found that suits every seabed. When the pace of the last five iterations foresees more than thirty others, the problem is therefore solved again on slabs of \num{0.77} wavelength. Of 22 random seabeds, 19 were solved within \SI{45}{\s} at the first length, 21 at the second, and all at one of the two. Rounding needs care in two places, since the height of the elements varies along a slope and some come to resonate at the frequency of the run between their own edges. An element whose inside exceeds the values on its edges by more than $10^4$ is given a loss of $10^{-5}$ of the squared wavenumber. Where the elimination of the rows of a slab makes its entries grow a hundredfold, because the rows above resonate although the slab does not, the solution of the slab is corrected once from its residual. The size of the inverse pivots is not a safe sign: it is also large in a thin solid film, which slides along itself at almost no cost, and there the correction adds more rounding than it removes.
+
+On a graphics processor (CUDA), the elements of all slabs are condensed together, and the block-tridiagonal system of each face is reordered by cyclic reduction \citep{hockney65,heller76}, so that many depths are eliminated at once. The faces themselves must be visited in order, and the sweep over them is a single kernel whose threads synchronize between steps. Arrays that exceed the memory of the device stay in that of the host. The near zone of the source and the Krylov iteration remain on the processor. Meshes of fewer than 2500 elements do not use the device.
+
+\section{VERIFICATION}
+All results were obtained through the interface uacpy \citep{uacpy}, which gives each engine the same description of the environment. STAR ran at its default settings throughout. Transmission loss (TL) is in dB re \SI{1}{\m}.
+
+\subsection{Exact solutions in layered media}
+The reference is a global-matrix wavenumber integration written separately for this work, whose results change by less than \num{4e-6} (relative) when its sampling is refined. Table~\ref{tab:exact} covers fluid and elastic seabeds and elastic ice from 100 to \SI{2000}{\Hz}. The largest differences are at interference nulls, where TL is sensitive to small shifts.
+\begin{table}[t]\caption{STAR against exact solutions: \SI{100}{\m} deep guides, source at \SI{36}{\m}, receivers at 20, 60, and \SI{95}{\m}, ranges 0.1 to \SI{5}{\km}. Complex errors are relative to the rms pressure at each depth.}\label{tab:exact}
+\begin{ruledtabular}\begin{tabular}{lrccc}
+&$f$&Complex&\multicolumn{2}{c}{$\dTL$ (dB)}\\Guide&(Hz)&error&median&90\,\%\\\hline\noalign{\vskip 2pt}
+Fluid seabed&100&\num{7.0e-04}&0.000&0.001\\
+Elastic rock, $c_s=\SI{1700}{\m\per\s}$&100&\num{7.1e-04}&0.001&0.004\\
+Soft solid, $c_s=\SI{400}{\m\per\s}$&100&\num{7.1e-04}&0.001&0.003\\
+\SI{20}{\m} soft layer on rock&100&\num{8.0e-04}&0.002&0.007\\
+\SI{4}{\m} ice, fluid seabed&200&\num{8.2e-04}&0.001&0.002\\
+\SI{4}{\m} ice, elastic rock&200&\num{8.9e-04}&0.001&0.003\\
+\SI{1}{\m} ice, fluid seabed&1000&\num{1.1e-03}&0.001&0.006\\
+Fluid seabed&2000&\num{1.2e-03}&0.003&0.010\\
+\end{tabular}\end{ruledtabular}\end{table}
+
+Phase errors accumulate with range, so long paths are a separate test. At \SI{50}{\Hz}, over the last tenth of the path, the median and 90th-percentile differences are 0.002 and \SI{0.016}{\dB} at \SI{100}{\km} for a fluid seabed. They are 0.002 and \SI{0.024}{\dB} at \SI{60}{\km} for a stack of three layers, one of them elastic, over elastic rock.
+
+\subsection{Published benchmarks}
+\begin{table*}[t]\footnotesize\setlength\tabcolsep{2pt}\caption{Differences from reference solutions, in dB, at the settings of the uacpy validation suite: defaults, except RAM on fixed fine grids in cases 2--4 and 6 and on a deepened domain in case 7, and Kraken with leaky modes in case 7. ``WI'' is wavenumber integration (Scooter in cases 1, 2, and 5; OAST in cases 7 and 9). The multimodal PE is that of \citet{heguo26}. A dash means not run or not applicable.}\label{tab:bench}
+\begin{ruledtabular}\begin{tabular}{rllcccccc}
+&Case; reference&Measure&STAR&RAM&Multimodal PE&Kraken&Bellhop&WI\\\hline\noalign{\vskip 2pt}
+1&Pekeris guide, \SI{50}{\Hz}; modal sum&median&0.002&0.52&0.012&0.015&--&0.017\\
+2&Lloyd mirror, \SI{100}{\Hz}, to \ang{70}; closed form&median&0.0005&0.069&0.0005&--&0.003&0.032\\
+3&Step, 200 to \SI{178}{\m}, \SI{25}{\Hz}; two-way mode matching&median&0.052&1.13&--&--&--&--\\
+4&ASA wedge, \SI{25}{\Hz}; COUPLE07&rms, 30/\SI{150}{\m}\footnotemark[3]&0.026/0.039&0.110/0.133&0.197/0.130&2.76/2.39\footnotemark[1]&1.83/2.14&--\\
+5&PE Workshop 3b, \SI{250}{\Hz}; COUPLE07&median&0.150&0.160&0.153&0.067&4.41&0.192\\
+6&Corrugated seafloor, \SI{25}{\Hz}; COUPLE07&mean, 10--\SI{18}{\km}&$-0.39$&$+4.70$&$+1.65$&$+2.83$\footnotemark[1]&--&--\\
+7&Bucker guide, \SI{100}{\Hz}; wavenumber integration&median&0.008&0.078&0.009&0.020&--&0.015\\
+8&PE Workshop 4c, \SI{25}{\Hz}, 5--\SI{150}{\km}; COUPLE07&median, 150/\SI{700}{\m}&0.060/0.107&0.279/0.413&--&0.101/0.153\footnotemark[2]&--&--\\
+9&Problem XI, \SI{250}{\Hz}; wavenumber integration&median&0.020&--&0.016&--&0.401&0.027\\
+10&Four-layer wedge, \SI{100}{\Hz}; RAM on a fine grid&median&0.089&--&0.141&--&--&--\\
+\end{tabular}\end{ruledtabular}\footnotetext[1]{Coupled modes, one way.}\footnotetext[2]{Adiabatic modes.}\footnotetext[3]{From \SI{0.25}{\km} to where the receiver meets the seafloor: \SI{3.4}{\km} at \SI{30}{\m} and \SI{0.95}{\km} at \SI{150}{\m} depth.}\end{table*}
+\begin{figure*}[t]\includegraphics[width=.98\textwidth]{benchmarks}
+\caption{(a) Transmission loss in the ASA wedge. (b) Difference from the two-way coupled-mode solution over a corrugated seafloor, averaged over 41 range samples. Kraken's coupled-mode result leaves the frame inside the corrugation.}\label{fig:bench}\end{figure*}
+Table~\ref{tab:bench} collects ten cases. References are closed forms, a wavenumber integration converged in its sampling, and the coupled-mode program COUPLE07 \citep{couple07}. COUPLE07 matched its sectors by single scatter in cases 4 and 8. Four cases need comment.
+
+\emph{Step.} A pressure-release guide narrows by 11\,\% at \SI{1.5}{\km} and returns 12\,\% of the incident power. The reference is two-way mode matching after \citet{evans83}. The one-way parabolic equation, \SI{0.07}{\dB} from the reference for a 2\,\% step that hardly reflects, is \SI{1.13}{\dB} off here; STAR is \SI{0.05}{\dB} off (90th percentile \SI{0.24}{\dB}).
+
+\emph{Steep wall.} At \SI{1}{\km} the seafloor, a half-space of sand, rises from 100 to \SI{50}{\m} over \SI{0.01}{\m} of range. The reference is a vertical wall, solved two way by matching the depth modes of its two sides in a separate program written for this check. The median difference to \SI{2}{\km} is 0.003, 0.004, and \SI{0.008}{\dB} at 35, 100, and \SI{200}{\Hz}. With a single slab across the wall, the field at \SI{200}{\Hz} was wrong by about half its amplitude.
+
+\emph{PE Workshop 4c.} The range in Table~\ref{tab:bench} is the flat part of the case. On the slope that follows, 3410 to \SI{200}{\m} deep over \SI{50}{\km}, and on the shelf after it, the rms differences of averages over \SI{5}{\km} are 0.46 and \SI{0.29}{\dB} for STAR, 0.46 and \SI{0.55}{\dB} for RAM, and 1.25 and \SI{1.41}{\dB} for adiabatic modes.
+
+\emph{Corrugated seafloor.} For the square-wave seafloor of \citet{evansgilbert85}, the one-way models lose 1.7 to \SI{4.7}{\dB} beyond the corrugation [Fig.~\ref{fig:bench}(b)]. STAR's offset of \SI{-0.39}{\dB} is unchanged by mesh refinement (\SI{-0.40}{\dB} with elements three times smaller). It comes from the axis. The COUPLE07 run places an absorber behind the source, while in an axisymmetric medium the echo converges on the axis and travels out again. With the same absorber added to an earlier, dense version of the solver, the offset fell to \SI{-0.09}{\dB}, within the \SI{0.11}{\dB} by which the reference moves with its number of modes. \citet{goh96} describe the same focusing for an elastic seamount. Which treatment suits a given site depends on its real symmetry: refocusing is exact for a ring-shaped feature and an artifact when one radial stands for a sea that is not axisymmetric.
+
+\emph{Workshop case 3b} \citep{norda82}. Source and receiver lie half a meter above a lossy bottom. STAR, the multimodal PE, and OAST agree with one another far better (STAR and OAST to \SI{0.003}{\dB}, median) than with the 28-mode COUPLE07 table, so the \SI{0.15}{\dB} listed is most likely the truncation of the table.
+
+\subsection{Range-dependent elastic media}
+Few reference solutions combine shear and range dependence. \citet{goh96} and \citet{goh97} published benchmarks as curves, most of them computed with two or three codes. We ran two of them, with a point source in water, and measured the vertical distance from STAR's TL to the nearer of the published curves on the scanned figures, where a pixel is 0.1 to \SI{0.2}{\dB}.
+
+\emph{Elastic seamount} (example C of \citealp{goh96}). A \SI{25}{\Hz} source lies in \SI{200}{\m} of water over a solid with a shear speed of \SI{700}{\m\per\s}. A seamount \SI{135}{\m} high, with vertical sides (ramps of \SI{1}{\m} in STAR; \SI{0.1}{\m} changes the TL by \SI{0.10}{\dB} in the median), stands between 5 and \SI{10}{\km}. The receiver, at \SI{80}{\m}, is inside the solid over the seamount. The median distance is \SI{0.20}{\dB} for the total field from 0.5 to \SI{13.9}{\km} (90th percentile \SI{0.70}{\dB}). The published echo is the wave returning toward the source. We isolated it from STAR's field by subtracting the field of the flat guide and keeping the inward half of the wavenumber spectrum. It lies \SI{0.18}{\dB} (median) from the published curves, 0.35 to \SI{4.6}{\km} from the source.
+
+\emph{Elastic wedge} (example E of \citealp{goh96}, D1 of \citealp{goh97}). The water depth decreases from \SI{200}{\m} to zero over \SI{4}{\km}, above a solid with a shear speed of \SI{800}{\m\per\s}. The median distance is \SI{0.35}{\dB} at \SI{30}{\m} and \SI{0.75}{\dB} at \SI{150}{\m} (90th percentiles 1.7 and \SI{3.0}{\dB}). The published curves are themselves apart, by \SI{1.5}{\dB} in the median and \SI{4.0}{\dB} at the 90th percentile at \SI{150}{\m}. STAR changes by \SI{0.001}{\dB} when its mesh is refined, and the elastic parabolic equation of RAM, run for this comparison, is 0.51 and \SI{0.39}{\dB} (median) from STAR at the two depths.
+
+\emph{Another spectral-element program.} Five cases at \SI{25}{\Hz} were also run with SPECFEM2D \citep{bottero16}, an axisymmetric program in the time domain that shares no code with STAR; one frequency was taken from its pulse. Table~\ref{tab:specfem} gives the differences. SPECFEM2D ends in absorbing layers, and faint echoes from the lower one limit the comparison where little sound is left. With \SI{200}{\m} of solid below the deepest water, the two programs were 3\,dB apart (median) behind the seamount, 11 to \SI{12}{\km} from the source, where TL is about \SI{100}{\dB}, and refining the mesh of SPECFEM2D did not help. With \SI{600}{\m} and a thicker absorber the difference fell to \SI{0.3}{\dB}. STAR's field changed there by less than \SI{0.01}{\dB} with twice the elements per wavelength or a stricter tolerance. With loss in the fluid seabed of the wedge, our runs of SPECFEM2D (version 8.1.0) were first 1.2\,dB (median, in water) from STAR, and closer to a STAR run without loss. A possible explanation is the weight $r$ of the axisymmetric integrals: as we read the source, the stiffness and mass terms carry it, and the term that adds the viscoacoustic loss does not. To test this, we multiplied that one term by $r$ in a copy of the program and changed nothing else. The difference fell to \SI{0.06}{\dB}, and to \SI{0.05}{\dB} with the deeper seabed used in the table. This supports the explanation but does not establish it: it rests on one case, the authors of the program have not been consulted, and we may have missed a convention or a setting of theirs. The row of Table~\ref{tab:specfem} for this case should be read with that reservation. Run times are not compared, since one program computes a whole pulse and the other a single frequency.
+\begin{table}[t]\caption{STAR against SPECFEM2D at \SI{25}{\Hz}, beyond \SI{0.3}{\km}: $\dTL$ in dB, median and 90th percentile. The elastic wedge and seamount are those of the text, the wedges with water \SI{20}{\m} deep left at the shallow end. SPECFEM2D used elements of \SI{10}{\m} and \SI{200}{\m} of solid below the deepest water for the flat case and the elastic wedge, and \SI{20}{\m} and \SI{600}{\m} for the others.}\label{tab:specfem}
+\begin{ruledtabular}\begin{tabular}{lcc}Case&In water&In the seabed\\\hline\noalign{\vskip 2pt}
+Flat, elastic seabed, to \SI{14}{\km}&0.006/0.086&--\\
+Wedge, lossless fluid seabed&0.03/0.04&0.03/0.04\\
+Wedge, lossy fluid seabed\footnotemark[1]&0.05/0.13&0.15/0.33\\
+Wedge, elastic seabed&0.02/0.05&0.18/0.83\\
+Seamount, elastic, to \SI{14}{\km}&0.06/0.55&0.22/0.44\\
+\end{tabular}\end{ruledtabular}\footnotetext[1]{With our change to the loss term of SPECFEM2D, a hypothesis under test; see text.}\end{table}
+
+A wider but weaker check used 40 environments drawn at random (seeds 1 to 40), with slopes, cliffs, layers, shear, ice, and range-dependent sound speed. All were solved at the default settings, each within \SI{60}{\s} on two threads and the graphics processor, and again with 1.3 elements per wavelength and a tolerance of \num{e-6}. In 37 cases the median TL changed by less than \SI{0.08}{\dB} between the two. In two others, with cliffs, it changed by 0.12 and \SI{0.26}{\dB}, and in the last, with a loss near \SI{150}{\dB}, by \SI{1.2}{\dB}. Such a test shows only the errors that refinement removes. Before walls were divided (Sec.~\ref{sec:disc}), two of the environments with cliffs changed by at most \SI{0.01}{\dB} in this test, and yet lay \SI{0.8}{\dB} and \SI{1.1}{\dB} (median) from the present ones.
+
+\section{EXAMPLES}
+\subsection{Ice, layered elastic sediment, and a ridge}
+\begin{figure*}[t]\includegraphics[width=.95\textwidth]{scene}
+\caption{Transmission loss at \SI{150}{\Hz} from a directive source under \SI{3}{\m} of elastic ice, over two sediment layers, the lower one elastic, and elastic rock. Lines are the interfaces.}\label{fig:scene}\end{figure*}
+\begin{table}[b]\caption{Change in TL when one feature of Fig.~\ref{fig:scene} is removed, over 10 to \SI{90}{\m} depth and 0.2 to \SI{6}{\km} range. The last row uses 1.5 elements per wavelength instead.}\label{tab:ablate}
+\begin{ruledtabular}\begin{tabular}{lcc}&\multicolumn{2}{c}{$\dTL$ (dB)}\\Removed&median&90\,\%\\\hline\noalign{\vskip 2pt}
+Sediment layers&4.30&12.2\\
+Sound-speed profile&4.22&12.0\\
+Source directivity&3.18&8.1\\
+Ice&2.40&8.3\\
+Shear in the ice&1.25&4.9\\
+Surface undulation&1.22&4.3\\
+Shear in the seabed&0.81&3.3\\
+Ridge&0.02&5.4\\
+(finer mesh)&0.005&0.019\\
+\end{tabular}\end{ruledtabular}\end{table}
+Figure~\ref{fig:scene} shows a \SI{150}{\Hz} source, with a beam \ang{22} wide (\SI{3}{\dB}) steered \ang{8} down, below ice \SI{3}{\m} thick on a surface undulating by \SI{\pm1.2}{\m}. The sound speed increases with depth and varies with range, and the seafloor slopes up and carries a \SI{35}{\m} ridge. Table~\ref{tab:ablate} removes one feature at a time. Sediment layers, the sound-speed profile, directivity, and ice each change the field by more than \SI{2}{\dB} (median), and treating the ice as a fluid alone by \SI{1.3}{\dB}. The ridge acts beyond \SI{3.6}{\km} only, hence its small median. Refining the mesh to 1.5 elements per wavelength changes the field by \SI{0.005}{\dB}.
+
+\subsection{Echo of a wall}
+\begin{figure*}[t]\includegraphics[width=.95\textwidth]{echo}
+\caption{Records of a \SI{25}{\Hz} Ricker pulse, each over its own peak, \SI{25}{\m} deep in \SI{100}{\m} of water. The seafloor rises to \SI{40}{\m} at \SI{1}{\km} (line). The synthesis has a period of \SI{8}{\s}.}\label{fig:echo}\end{figure*}
+Pulses follow by Fourier synthesis over independent frequencies. In Fig.~\ref{fig:echo} the seafloor rises from 100 to \SI{40}{\m} over \SI{5}{\m} of range. Both models carry the same outgoing pulse. STAR's records also hold the echo, \SI{14.4}{\dB} below the direct pulse (ratio of the peaks) at \SI{0.5}{\km}, which reaches the axis near \SI{1.35}{\s} and leaves it again. The one-way records have nothing there.
+
+\section{COST}
+\begin{figure}[t]\includegraphics[width=\columnwidth]{cost}
+\caption{Wall time per frequency to \SI{5}{\km}, on eight threads of a four-core laptop processor (dashed) and with the graphics processor of the same laptop (solid). Water is \SI{100}{\m} deep, sloping to \SI{60}{\m} where stated. The largest runs were solved in two to four sections.}\label{fig:cost}\end{figure}
+Figure~\ref{fig:cost} gives wall times against frequency. The number of elements grows as its square, and so roughly does the time, because two to five iterations were enough at every frequency. A flat guide is cheaper because its slabs share their factorizations. On the processor it took \SI{0.2}{\s} at \SI{125}{\Hz} and \SI{97}{\s} at \SI{4}{\kHz}, against \SI{78}{\s} at \SI{2}{\kHz} for a sloping one. The graphics processor brings nothing on the smallest meshes, and at the highest frequencies divides the time by 3.0 for the flat guide and by 1.8 for the slope and the elastic rock. The sweep itself gains more; the near zone, and the double-precision equations of slabs that all differ, set the rest. Slow shear waves in a soft sediment shorten the elements and call for many iterations, and they are the most expensive feature: the soft solid of Table~\ref{tab:exact} took \SI{5}{\s} on the processor and \SI{3}{\s} on the graphics processor. Memory grows in the same way. Past a set limit the range is solved in sections and echoes between sections are lost, which the program reports.
+
+Where the assumptions of the specialized codes hold, they remain much faster. STAR is meant for the cases where those assumptions fail, or where it is not known whether they do.
+
+\section{LIMITS}\label{sec:limits}
+The model ends at the last receiver, and a reflector beyond it sends no echo. Within one wavelength of the source, where the elements do not follow the peak of the field, the level can be \SI{2}{\dB} off. Steep walls of sediment, rock, or rigid material enter Eq.~\eqref{eq:weak} as natural conditions and converge as the wall becomes vertical. Thick layers of rock on them converge slowly: with \SI{10}{\m} of rock on a \SI{50}{\m} wall \SI{0.01}{\m} wide at \SI{35}{\Hz}, the field differs from that of the vertical wall by 5\,\% at the default settings and by 1.3\,\% with 2.8 times the elements per wavelength; with \SI{3}{\m} or less the difference is at most 0.5\,\%. A nearly vertical wall over a pressure-release seabed loses accuracy: zero pressure imposed on a very thin sheared element constrains the whole element, and in the step of Table~\ref{tab:bench} the median difference grew from 0.05 to \SI{0.28}{\dB} when the ramp was cut from 1 to \SI{0.1}{\m}. Where thin water over soft mud carries the far field by slow waves, the lowest speed resolved, a setting, must be lowered to theirs. Ice has one thickness along the track. Roughness must be given as an explicit profile. Porous media, flow, and anisotropy are not included, and sources must lie in a fluid. No comparison with measurements at sea has been made.
+
+The formulation does not depend on the dimension of the faces. For features invariant along one horizontal direction, a Fourier transform in that direction gives independent problems of the present size. In general three-dimensional media the faces become surfaces. The sweep stays local in them, but its elimination is no longer block-tridiagonal in depth alone, and its cost has not been studied.
+
+\section{CONCLUSION}
+A two-way fluid--elastic wave equation, cut into range slabs and solved by sweeps with fixed outgoing layers, reproduces exact layered solutions to a few thousandths of a decibel and the ASA wedge, a reflecting step, and the Bucker guide to a few hundredths. Other published fluid benchmarks agree to 0.06 to \SI{0.15}{\dB}, except behind a corrugated seafloor, where the treatment of the axis differs from that of the reference. On an elastic seamount it matches published curves to a few tenths, close to what can be read from them. There and in elastic and fluid wedges, an independent time-domain program gives the same field in the water to less than a tenth of a decibel (median). The same defaults served every case shown. The sweep makes the work local in depth, and an exact elimination stands behind it where the iteration is slow. The price is a cost that grows roughly as the square of frequency.
+
+\begin{acknowledgments}
+The method, the program, the numerical experiments, and the text were produced by a large language model (LLM) under the direction of ErVuL.
+\end{acknowledgments}
+\section*{AUTHOR DECLARATIONS}
+\subsection*{Conflict of Interest}
+The authors have no conflicts of interest to disclose.
+\section*{DATA AVAILABILITY}
+The solver, its interface, and the benchmark tests are part of the open-source package uacpy \citep{uacpy}, with the source of this paper. The scripts that produced the figures and tables are available from ErVuL on request.
+%aipnauth4-2.bst 2018-12-27 (MD) hand-edited version of apsauth4-1.bst
+%Control: key (0)
+%Control: author (9) reversed initials
+%Control: editor formatted (0) differently from author
+%Control: production of article title (0) allowed
+%Control: page (1) range
+%Control: year (1) truncated
+%Control: production of eprint (0) enabled
+\begin{thebibliography}{65}%
+\makeatletter
+\providecommand \@ifxundefined [1]{%
+ \@ifx{#1\undefined}
+}%
+\providecommand \@ifnum [1]{%
+ \ifnum #1\expandafter \@firstoftwo
+ \else \expandafter \@secondoftwo
+ \fi
+}%
+\providecommand \@ifx [1]{%
+ \ifx #1\expandafter \@firstoftwo
+ \else \expandafter \@secondoftwo
+ \fi
+}%
+\providecommand \natexlab [1]{#1}%
+\providecommand \enquote  [1]{``#1''}%
+\providecommand \bibnamefont  [1]{#1}%
+\providecommand \bibfnamefont [1]{#1}%
+\providecommand \citenamefont [1]{#1}%
+\providecommand \href@noop [0]{\@secondoftwo}%
+\providecommand \href [0]{\begingroup \@sanitize@url \@href}%
+\providecommand \@href[1]{\@@startlink{#1}\@@href}%
+\providecommand \@@href[1]{\endgroup#1\@@endlink}%
+\providecommand \@sanitize@url [0]{\catcode `\\12\catcode `\$12\catcode
+  `\&12\catcode `\#12\catcode `\^12\catcode `\_12\catcode `\%12\relax}%
+\providecommand \@@startlink[1]{}%
+\providecommand \@@endlink[0]{}%
+\providecommand \url  [0]{\begingroup\@sanitize@url \@url }%
+\providecommand \@url [1]{\endgroup\@href {#1}{\urlprefix }}%
+\providecommand \urlprefix  [0]{URL }%
+\providecommand \Eprint [0]{\href }%
+\providecommand \doibase [0]{https://doi.org/}%
+\providecommand \selectlanguage [0]{\@gobble}%
+\providecommand \bibinfo  [0]{\@secondoftwo}%
+\providecommand \bibfield  [0]{\@secondoftwo}%
+\providecommand \translation [1]{[#1]}%
+\providecommand \BibitemOpen [0]{}%
+\providecommand \bibitemStop [0]{}%
+\providecommand \bibitemNoStop [0]{.\EOS\space}%
+\providecommand \EOS [0]{\spacefactor3000\relax}%
+\providecommand \BibitemShut  [1]{\csname bibitem#1\endcsname}%
+\let\auto@bib@innerbib\@empty
+%</preamble>
+\bibitem [{\citenamefont {Abawi}\ and\ \citenamefont {Porter}(2007)}]{abawi07}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Abawi}, \bibfnamefont
+  {A.~T.}} and\ \bibinfo {author} {\bibnamefont {Porter}, \bibfnamefont
+  {M.~B.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {Propagation in an
+  elastic wedge using the virtual source technique},}\ }\href
+  {https://doi.org/10.1121/1.2431336} {\bibfield  {journal} {\bibinfo
+  {journal} {J. Acoust. Soc. Am.}\ }\textbf {\bibinfo {volume} {121}},\
+  \bibinfo {pages} {1374--1382} (\bibinfo {year} {2007})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Ainsworth}(2004)}]{ainsworth04}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Ainsworth},
+  \bibfnamefont {M.}},\ }\bibfield  {title} {\enquote {\bibinfo {title}
+  {Discrete dispersion relation for $hp$-version finite element approximation
+  at high wave number},}\ }\href {https://doi.org/10.1137/S0036142903423460}
+  {\bibfield  {journal} {\bibinfo  {journal} {SIAM J. Numer. Anal.}\ }\textbf
+  {\bibinfo {volume} {42}},\ \bibinfo {pages} {553--575} (\bibinfo {year}
+  {2004})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Asvadurov}\ \emph {et~al.}(2003)\citenamefont
+  {Asvadurov}, \citenamefont {Druskin}, \citenamefont {Guddati},\ and\
+  \citenamefont {Knizhnerman}}]{asvadurov03}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Asvadurov},
+  \bibfnamefont {S.}}, \bibinfo {author} {\bibnamefont {Druskin}, \bibfnamefont
+  {V.}}, \bibinfo {author} {\bibnamefont {Guddati}, \bibfnamefont {M.~N.}},
+  and\ \bibinfo {author} {\bibnamefont {Knizhnerman}, \bibfnamefont {L.}},\
+  }\bibfield  {title} {\enquote {\bibinfo {title} {On optimal finite-difference
+  approximation of {PML}},}\ }\href {https://doi.org/10.1137/S0036142901391451}
+  {\bibfield  {journal} {\bibinfo  {journal} {SIAM J. Numer. Anal.}\ }\textbf
+  {\bibinfo {volume} {41}},\ \bibinfo {pages} {287--305} (\bibinfo {year}
+  {2003})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Bayliss}, \citenamefont {Goldstein},\ and\
+  \citenamefont {Turkel}(1985)}]{bayliss85}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Bayliss}, \bibfnamefont
+  {A.}}, \bibinfo {author} {\bibnamefont {Goldstein}, \bibfnamefont {C.~I.}},
+  and\ \bibinfo {author} {\bibnamefont {Turkel}, \bibfnamefont {E.}},\
+  }\bibfield  {title} {\enquote {\bibinfo {title} {The numerical solution of
+  the {Helmholtz} equation for wave propagation problems in underwater
+  acoustics},}\ }\href {https://doi.org/10.1016/0898-1221(85)90162-2}
+  {\bibfield  {journal} {\bibinfo  {journal} {Comput. Math. Appl.}\ }\textbf
+  {\bibinfo {volume} {11}},\ \bibinfo {pages} {655--665} (\bibinfo {year}
+  {1985})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Berenger}(1994)}]{berenger94}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Berenger},
+  \bibfnamefont {J.-P.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {A
+  perfectly matched layer for the absorption of electromagnetic waves},}\
+  }\href {https://doi.org/10.1006/jcph.1994.1159} {\bibfield  {journal}
+  {\bibinfo  {journal} {J. Comput. Phys.}\ }\textbf {\bibinfo {volume} {114}},\
+  \bibinfo {pages} {185--200} (\bibinfo {year} {1994})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Bottero}\ \emph {et~al.}(2016)\citenamefont
+  {Bottero}, \citenamefont {Cristini}, \citenamefont {Komatitsch},\ and\
+  \citenamefont {Asch}}]{bottero16}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Bottero}, \bibfnamefont
+  {A.}}, \bibinfo {author} {\bibnamefont {Cristini}, \bibfnamefont {P.}},
+  \bibinfo {author} {\bibnamefont {Komatitsch}, \bibfnamefont {D.}}, and\
+  \bibinfo {author} {\bibnamefont {Asch}, \bibfnamefont {M.}},\ }\bibfield
+  {title} {\enquote {\bibinfo {title} {An axisymmetric time-domain
+  spectral-element method for full-wave simulations: Application to ocean
+  acoustics},}\ }\href {https://doi.org/10.1121/1.4965964} {\bibfield
+  {journal} {\bibinfo  {journal} {J. Acoust. Soc. Am.}\ }\textbf {\bibinfo
+  {volume} {140}},\ \bibinfo {pages} {3520--3530} (\bibinfo {year}
+  {2016})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Bouziani}, \citenamefont {Nataf},\ and\ \citenamefont
+  {Tournier}(2023)}]{bouziani23}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Bouziani},
+  \bibfnamefont {N.}}, \bibinfo {author} {\bibnamefont {Nataf}, \bibfnamefont
+  {F.}}, and\ \bibinfo {author} {\bibnamefont {Tournier}, \bibfnamefont
+  {P.-H.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {A unified
+  framework for double sweep methods for the {Helmholtz} equation},}\ }\href
+  {https://doi.org/10.1016/j.jcp.2023.112305} {\bibfield  {journal} {\bibinfo
+  {journal} {J. Comput. Phys.}\ }\textbf {\bibinfo {volume} {490}},\ \bibinfo
+  {pages} {112305} (\bibinfo {year} {2023})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Chew}\ and\ \citenamefont
+  {Weedon}(1994)}]{chewweedon94}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Chew}, \bibfnamefont
+  {W.~C.}} and\ \bibinfo {author} {\bibnamefont {Weedon}, \bibfnamefont
+  {W.~H.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {A {3D} perfectly
+  matched medium from modified {Maxwell's} equations with stretched
+  coordinates},}\ }\href {https://doi.org/10.1002/mop.4650071304} {\bibfield
+  {journal} {\bibinfo  {journal} {Microw. Opt. Technol. Lett.}\ }\textbf
+  {\bibinfo {volume} {7}},\ \bibinfo {pages} {599--604} (\bibinfo {year}
+  {1994})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Collins}(1989)}]{collins89}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Collins}, \bibfnamefont
+  {M.~D.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {A higher-order
+  parabolic equation for wave propagation in an ocean overlying an elastic
+  bottom},}\ }\href {https://doi.org/10.1121/1.398706} {\bibfield  {journal}
+  {\bibinfo  {journal} {J. Acoust. Soc. Am.}\ }\textbf {\bibinfo {volume}
+  {86}},\ \bibinfo {pages} {1459--1464} (\bibinfo {year} {1989})}\BibitemShut
+  {NoStop}%
+\bibitem [{\citenamefont {Collins}(1993{\natexlab{a}})}]{collins93}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Collins}, \bibfnamefont
+  {M.~D.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {A split-step
+  {Pad\'e} solution for the parabolic equation method},}\ }\href
+  {https://doi.org/10.1121/1.406739} {\bibfield  {journal} {\bibinfo  {journal}
+  {J. Acoust. Soc. Am.}\ }\textbf {\bibinfo {volume} {93}},\ \bibinfo {pages}
+  {1736--1742} (\bibinfo {year} {1993}{\natexlab{a}})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Collins}(1993{\natexlab{b}})}]{collins93el}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Collins}, \bibfnamefont
+  {M.~D.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {A two-way
+  parabolic equation for elastic media},}\ }\href
+  {https://doi.org/10.1121/1.406723} {\bibfield  {journal} {\bibinfo  {journal}
+  {J. Acoust. Soc. Am.}\ }\textbf {\bibinfo {volume} {93}},\ \bibinfo {pages}
+  {1815--1825} (\bibinfo {year} {1993}{\natexlab{b}})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Collins}(2015)}]{collins15}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Collins}, \bibfnamefont
+  {M.~D.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {Treatment of ice
+  cover and other thin elastic layers with the parabolic equation method},}\
+  }\href {https://doi.org/10.1121/1.4908220} {\bibfield  {journal} {\bibinfo
+  {journal} {J. Acoust. Soc. Am.}\ }\textbf {\bibinfo {volume} {137}},\
+  \bibinfo {pages} {1557--1563} (\bibinfo {year} {2015})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Collins}\ and\ \citenamefont
+  {Evans}(1992)}]{collinsevans92}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Collins}, \bibfnamefont
+  {M.~D.}} and\ \bibinfo {author} {\bibnamefont {Evans}, \bibfnamefont
+  {R.~B.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {A two-way
+  parabolic equation for acoustic backscattering in the ocean},}\ }\href
+  {https://doi.org/10.1121/1.402465} {\bibfield  {journal} {\bibinfo  {journal}
+  {J. Acoust. Soc. Am.}\ }\textbf {\bibinfo {volume} {91}},\ \bibinfo {pages}
+  {1357--1368} (\bibinfo {year} {1992})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Collis}\ \emph {et~al.}(2016)\citenamefont {Collis},
+  \citenamefont {Frank}, \citenamefont {Metzler},\ and\ \citenamefont
+  {Preston}}]{collis16}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Collis}, \bibfnamefont
+  {J.~M.}}, \bibinfo {author} {\bibnamefont {Frank}, \bibfnamefont {S.~D.}},
+  \bibinfo {author} {\bibnamefont {Metzler}, \bibfnamefont {A.~M.}}, and\
+  \bibinfo {author} {\bibnamefont {Preston}, \bibfnamefont {K.~S.}},\
+  }\bibfield  {title} {\enquote {\bibinfo {title} {Elastic parabolic equation
+  and normal mode solutions for seismo-acoustic propagation in underwater
+  environments with ice covers},}\ }\href {https://doi.org/10.1121/1.4946991}
+  {\bibfield  {journal} {\bibinfo  {journal} {J. Acoust. Soc. Am.}\ }\textbf
+  {\bibinfo {volume} {139}},\ \bibinfo {pages} {2672--2682} (\bibinfo {year}
+  {2016})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Cristini}\ and\ \citenamefont
+  {Komatitsch}(2012)}]{cristini12}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Cristini},
+  \bibfnamefont {P.}} and\ \bibinfo {author} {\bibnamefont {Komatitsch},
+  \bibfnamefont {D.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {Some
+  illustrative examples of the use of a spectral-element method in ocean
+  acoustics},}\ }\href {https://doi.org/10.1121/1.3682459} {\bibfield
+  {journal} {\bibinfo  {journal} {J. Acoust. Soc. Am.}\ }\textbf {\bibinfo
+  {volume} {131}},\ \bibinfo {pages} {EL229--EL235} (\bibinfo {year}
+  {2012})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Davis}, \citenamefont {White},\ and\ \citenamefont
+  {Cavanagh}(1982)}]{norda82}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Davis}, \bibfnamefont
+  {J.~A.}}, \bibinfo {author} {\bibnamefont {White}, \bibfnamefont {D.}}, and\
+  \bibinfo {author} {\bibnamefont {Cavanagh}, \bibfnamefont {R.~C.}},\
+  }\href@noop {} {\enquote {\bibinfo {title} {{NORDA} parabolic equation
+  workshop, 31 {March}--3 {April} 1981},}\ }\bibinfo {type} {Tech. Rep.}\
+  \bibinfo {number} {Technical Note 143}\ (\bibinfo  {institution} {Naval Ocean
+  Research and Development Activity},\ \bibinfo {year} {1982})\BibitemShut
+  {NoStop}%
+\bibitem [{\citenamefont {Druskin}, \citenamefont {G\"uttel},\ and\
+  \citenamefont {Knizhnerman}(2016)}]{druskin16}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Druskin}, \bibfnamefont
+  {V.}}, \bibinfo {author} {\bibnamefont {G\"uttel}, \bibfnamefont {S.}}, and\
+  \bibinfo {author} {\bibnamefont {Knizhnerman}, \bibfnamefont {L.}},\
+  }\bibfield  {title} {\enquote {\bibinfo {title} {Near-optimal perfectly
+  matched layers for indefinite {Helmholtz} problems},}\ }\href
+  {https://doi.org/10.1137/140966927} {\bibfield  {journal} {\bibinfo
+  {journal} {SIAM Rev.}\ }\textbf {\bibinfo {volume} {58}},\ \bibinfo {pages}
+  {90--116} (\bibinfo {year} {2016})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Engquist}\ and\ \citenamefont
+  {Ying}(2011)}]{engquistying11}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Engquist},
+  \bibfnamefont {B.}} and\ \bibinfo {author} {\bibnamefont {Ying},
+  \bibfnamefont {L.}},\ }\bibfield  {title} {\enquote {\bibinfo {title}
+  {Sweeping preconditioner for the {Helmholtz} equation: Moving perfectly
+  matched layers},}\ }\href {https://doi.org/10.1137/100804644} {\bibfield
+  {journal} {\bibinfo  {journal} {Multiscale Model. Simul.}\ }\textbf {\bibinfo
+  {volume} {9}},\ \bibinfo {pages} {686--710} (\bibinfo {year}
+  {2011})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {{ErVuL}}(2026)}]{uacpy}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {{ErVuL}}},\ }\href@noop
+  {} {\enquote {\bibinfo {title} {{uacpy}: a unified {Python} interface to
+  underwater acoustic propagation models},}\ }\bibinfo {howpublished}
+  {\url{https://github.com/ErVuL/uacpy}} (\bibinfo {year} {2026})\BibitemShut
+  {NoStop}%
+\bibitem [{\citenamefont {Eslaminia}\ and\ \citenamefont
+  {Guddati}(2016)}]{eslaminia16}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Eslaminia},
+  \bibfnamefont {M.}} and\ \bibinfo {author} {\bibnamefont {Guddati},
+  \bibfnamefont {M.~N.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {A
+  double-sweeping preconditioner for the {Helmholtz} equation},}\ }\href
+  {https://doi.org/10.1016/j.jcp.2016.03.022} {\bibfield  {journal} {\bibinfo
+  {journal} {J. Comput. Phys.}\ }\textbf {\bibinfo {volume} {314}},\ \bibinfo
+  {pages} {800--823} (\bibinfo {year} {2016})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Evans}(1983)}]{evans83}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Evans}, \bibfnamefont
+  {R.~B.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {A coupled mode
+  solution for acoustic propagation in a waveguide with stepwise depth
+  variations of a penetrable bottom},}\ }\href
+  {https://doi.org/10.1121/1.389707} {\bibfield  {journal} {\bibinfo  {journal}
+  {J. Acoust. Soc. Am.}\ }\textbf {\bibinfo {volume} {74}},\ \bibinfo {pages}
+  {188--195} (\bibinfo {year} {1983})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Evans}(1986)}]{evans86}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Evans}, \bibfnamefont
+  {R.~B.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {The decoupling of
+  stepwise coupled modes},}\ }\href {https://doi.org/10.1121/1.394395}
+  {\bibfield  {journal} {\bibinfo  {journal} {J. Acoust. Soc. Am.}\ }\textbf
+  {\bibinfo {volume} {80}},\ \bibinfo {pages} {1414--1418} (\bibinfo {year}
+  {1986})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Evans}(2007)}]{couple07}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Evans}, \bibfnamefont
+  {R.~B.}},\ }\href@noop {} {\enquote {\bibinfo {title} {{COUPLE07}: a coupled
+  mode program},}\ }\bibinfo {howpublished} {Ocean Acoustics Library (OALIB)}
+  (\bibinfo {year} {2007})\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Evans}\ and\ \citenamefont
+  {Gilbert}(1985)}]{evansgilbert85}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Evans}, \bibfnamefont
+  {R.~B.}} and\ \bibinfo {author} {\bibnamefont {Gilbert}, \bibfnamefont
+  {K.~E.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {The periodic
+  extension of stepwise coupled modes},}\ }\href
+  {https://doi.org/10.1121/1.392066} {\bibfield  {journal} {\bibinfo  {journal}
+  {J. Acoust. Soc. Am.}\ }\textbf {\bibinfo {volume} {77}},\ \bibinfo {pages}
+  {983--988} (\bibinfo {year} {1985})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Gander}\ and\ \citenamefont
+  {Nataf}(2005)}]{gandernataf05}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Gander}, \bibfnamefont
+  {M.~J.}} and\ \bibinfo {author} {\bibnamefont {Nataf}, \bibfnamefont {F.}},\
+  }\bibfield  {title} {\enquote {\bibinfo {title} {An incomplete {LU}
+  preconditioner for problems in acoustics},}\ }\href
+  {https://doi.org/10.1142/S0218396X05002803} {\bibfield  {journal} {\bibinfo
+  {journal} {J. Comput. Acoust.}\ }\textbf {\bibinfo {volume} {13}},\ \bibinfo
+  {pages} {455--476} (\bibinfo {year} {2005})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Gander}\ and\ \citenamefont
+  {Zhang}(2018)}]{gander_restrict}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Gander}, \bibfnamefont
+  {M.~J.}} and\ \bibinfo {author} {\bibnamefont {Zhang}, \bibfnamefont {H.}},\
+  }\bibfield  {title} {\enquote {\bibinfo {title} {Restrictions on the use of
+  sweeping type preconditioners for {Helmholtz} problems},}\ }in\ \href
+  {https://doi.org/10.1007/978-3-319-93873-8_30} {\emph {\bibinfo {booktitle}
+  {Domain Decomposition Methods in Science and Engineering XXIV}}},\ \bibinfo
+  {series and number} {Lecture Notes in Computational Science and Engineering}\
+  (\bibinfo  {publisher} {Springer},\ \bibinfo {year} {2018})\ pp.\ \bibinfo
+  {pages} {321--332}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Gander}\ and\ \citenamefont
+  {Zhang}(2019)}]{gander19}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Gander}, \bibfnamefont
+  {M.~J.}} and\ \bibinfo {author} {\bibnamefont {Zhang}, \bibfnamefont {H.}},\
+  }\bibfield  {title} {\enquote {\bibinfo {title} {A class of iterative solvers
+  for the {Helmholtz} equation: Factorizations, sweeping preconditioners,
+  source transfer, single layer potentials, polarized traces, and optimized
+  {Schwarz} methods},}\ }\href {https://doi.org/10.1137/16M109781X} {\bibfield
+  {journal} {\bibinfo  {journal} {SIAM Rev.}\ }\textbf {\bibinfo {volume}
+  {61}},\ \bibinfo {pages} {3--76} (\bibinfo {year} {2019})}\BibitemShut
+  {NoStop}%
+\bibitem [{\citenamefont {Gillman}, \citenamefont {Barnett},\ and\
+  \citenamefont {Martinsson}(2015)}]{gillman15}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Gillman}, \bibfnamefont
+  {A.}}, \bibinfo {author} {\bibnamefont {Barnett}, \bibfnamefont {A.~H.}},
+  and\ \bibinfo {author} {\bibnamefont {Martinsson}, \bibfnamefont {P.-G.}},\
+  }\bibfield  {title} {\enquote {\bibinfo {title} {A spectrally accurate direct
+  solution technique for frequency-domain scattering problems with variable
+  media},}\ }\href {https://doi.org/10.1007/s10543-014-0499-8} {\bibfield
+  {journal} {\bibinfo  {journal} {BIT Numer. Math.}\ }\textbf {\bibinfo
+  {volume} {55}},\ \bibinfo {pages} {141--170} (\bibinfo {year}
+  {2015})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Goh}\ and\ \citenamefont {Schmidt}(1996)}]{goh96}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Goh}, \bibfnamefont
+  {J.~T.}} and\ \bibinfo {author} {\bibnamefont {Schmidt}, \bibfnamefont
+  {H.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {A hybrid coupled
+  wave-number integration approach to range-dependent seismoacoustic
+  modeling},}\ }\href {https://doi.org/10.1121/1.415988} {\bibfield  {journal}
+  {\bibinfo  {journal} {J. Acoust. Soc. Am.}\ }\textbf {\bibinfo {volume}
+  {100}},\ \bibinfo {pages} {1409--1420} (\bibinfo {year} {1996})}\BibitemShut
+  {NoStop}%
+\bibitem [{\citenamefont {Goh}\ \emph {et~al.}(1997)\citenamefont {Goh},
+  \citenamefont {Schmidt}, \citenamefont {Gerstoft},\ and\ \citenamefont
+  {Seong}}]{goh97}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Goh}, \bibfnamefont
+  {J.~T.}}, \bibinfo {author} {\bibnamefont {Schmidt}, \bibfnamefont {H.}},
+  \bibinfo {author} {\bibnamefont {Gerstoft}, \bibfnamefont {P.}}, and\
+  \bibinfo {author} {\bibnamefont {Seong}, \bibfnamefont {W.}},\ }\bibfield
+  {title} {\enquote {\bibinfo {title} {Benchmarks for validating
+  range-dependent seismo-acoustic propagation codes},}\ }\href
+  {https://doi.org/10.1109/48.585942} {\bibfield  {journal} {\bibinfo
+  {journal} {IEEE J. Ocean. Eng.}\ }\textbf {\bibinfo {volume} {22}},\ \bibinfo
+  {pages} {226--236} (\bibinfo {year} {1997})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Griewank}\ and\ \citenamefont
+  {Walther}(2000)}]{griewank00}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Griewank},
+  \bibfnamefont {A.}} and\ \bibinfo {author} {\bibnamefont {Walther},
+  \bibfnamefont {A.}},\ }\bibfield  {title} {\enquote {\bibinfo {title}
+  {Algorithm 799: revolve: an implementation of checkpointing for the reverse
+  or adjoint mode of computational differentiation},}\ }\href
+  {https://doi.org/10.1145/347837.347846} {\bibfield  {journal} {\bibinfo
+  {journal} {ACM Trans. Math. Softw.}\ }\textbf {\bibinfo {volume} {26}},\
+  \bibinfo {pages} {19--45} (\bibinfo {year} {2000})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Guddati}\ and\ \citenamefont
+  {Lim}(2006)}]{guddati06}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Guddati}, \bibfnamefont
+  {M.~N.}} and\ \bibinfo {author} {\bibnamefont {Lim}, \bibfnamefont {K.-W.}},\
+  }\bibfield  {title} {\enquote {\bibinfo {title} {Continued fraction absorbing
+  boundary conditions for convex polygonal domains},}\ }\href
+  {https://doi.org/10.1002/nme.1574} {\bibfield  {journal} {\bibinfo  {journal}
+  {Int. J. Numer. Methods Eng.}\ }\textbf {\bibinfo {volume} {66}},\ \bibinfo
+  {pages} {949--977} (\bibinfo {year} {2006})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Guddati}\ and\ \citenamefont
+  {Tassoulas}(2000)}]{guddatitass00}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Guddati}, \bibfnamefont
+  {M.~N.}} and\ \bibinfo {author} {\bibnamefont {Tassoulas}, \bibfnamefont
+  {J.~L.}},\ }\bibfield  {title} {\enquote {\bibinfo {title}
+  {Continued-fraction absorbing boundary conditions for the wave equation},}\
+  }\href {https://doi.org/10.1142/S0218396X00000091} {\bibfield  {journal}
+  {\bibinfo  {journal} {J. Comput. Acoust.}\ }\textbf {\bibinfo {volume} {8}},\
+  \bibinfo {pages} {139--156} (\bibinfo {year} {2000})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Haines}\ and\ \citenamefont
+  {de~Hoop}(1996)}]{haines96}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Haines}, \bibfnamefont
+  {A.~J.}} and\ \bibinfo {author} {\bibnamefont {de~Hoop}, \bibfnamefont
+  {M.~V.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {An invariant
+  imbedding analysis of general wave scattering problems},}\ }\href
+  {https://doi.org/10.1063/1.531606} {\bibfield  {journal} {\bibinfo  {journal}
+  {J. Math. Phys.}\ }\textbf {\bibinfo {volume} {37}},\ \bibinfo {pages}
+  {3854--3881} (\bibinfo {year} {1996})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {He}\ and\ \citenamefont {Guo}(2026)}]{heguo26}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {He}, \bibfnamefont
+  {T.}} and\ \bibinfo {author} {\bibnamefont {Guo}, \bibfnamefont {W.}},\
+  }\bibfield  {title} {\enquote {\bibinfo {title} {Wide-angle multimodal
+  parabolic equations: modelling of directional sound propagation in stratified
+  range-dependent fluid waveguides},}\ }\href
+  {https://doi.org/10.1098/rspa.2025.1036} {\bibfield  {journal} {\bibinfo
+  {journal} {Proc. R. Soc. A}\ }\textbf {\bibinfo {volume} {482}},\ \bibinfo
+  {pages} {20251036} (\bibinfo {year} {2026})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {He}\ \emph {et~al.}(2023)\citenamefont {He},
+  \citenamefont {Wang}, \citenamefont {Tang}, \citenamefont {Zhou},
+  \citenamefont {Mo},\ and\ \citenamefont {Fang}}]{esmsubice}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {He}, \bibfnamefont
+  {T.}}, \bibinfo {author} {\bibnamefont {Wang}, \bibfnamefont {B.}}, \bibinfo
+  {author} {\bibnamefont {Tang}, \bibfnamefont {S.}}, \bibinfo {author}
+  {\bibnamefont {Zhou}, \bibfnamefont {F.}}, \bibinfo {author} {\bibnamefont
+  {Mo}, \bibfnamefont {S.}}, and\ \bibinfo {author} {\bibnamefont {Fang},
+  \bibfnamefont {E.}},\ }\bibfield  {title} {\enquote {\bibinfo {title}
+  {Numerical simulation of wave propagation in ice-covered ocean environments
+  based on the equivalent-source method},}\ }\href
+  {https://doi.org/10.1063/5.0144919} {\bibfield  {journal} {\bibinfo
+  {journal} {Phys. Fluids}\ }\textbf {\bibinfo {volume} {35}},\ \bibinfo
+  {pages} {047126} (\bibinfo {year} {2023})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Heller}(1976)}]{heller76}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Heller}, \bibfnamefont
+  {D.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {Some aspects of the
+  cyclic reduction algorithm for block tridiagonal linear systems},}\ }\href
+  {https://doi.org/10.1137/0713042} {\bibfield  {journal} {\bibinfo  {journal}
+  {SIAM J. Numer. Anal.}\ }\textbf {\bibinfo {volume} {13}},\ \bibinfo {pages}
+  {484--496} (\bibinfo {year} {1976})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Hockney}(1965)}]{hockney65}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Hockney}, \bibfnamefont
+  {R.~W.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {A fast direct
+  solution of {Poisson's} equation using {Fourier} analysis},}\ }\href
+  {https://doi.org/10.1145/321250.321259} {\bibfield  {journal} {\bibinfo
+  {journal} {J. ACM}\ }\textbf {\bibinfo {volume} {12}},\ \bibinfo {pages}
+  {95--113} (\bibinfo {year} {1965})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Ihlenburg}(1998)}]{ihlenburg}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Ihlenburg},
+  \bibfnamefont {F.}},\ }\href@noop {} {\emph {\bibinfo {title} {Finite Element
+  Analysis of Acoustic Scattering}}}\ (\bibinfo  {publisher} {Springer},\
+  \bibinfo {address} {New York},\ \bibinfo {year} {1998})\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Isakson}\ and\ \citenamefont
+  {Chotiros}(2011)}]{isakson11}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Isakson}, \bibfnamefont
+  {M.~J.}} and\ \bibinfo {author} {\bibnamefont {Chotiros}, \bibfnamefont
+  {N.~P.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {Finite element
+  modeling of reverberation and transmission loss in shallow water waveguides
+  with rough boundaries},}\ }\href {https://doi.org/10.1121/1.3531810}
+  {\bibfield  {journal} {\bibinfo  {journal} {J. Acoust. Soc. Am.}\ }\textbf
+  {\bibinfo {volume} {129}},\ \bibinfo {pages} {1273--1279} (\bibinfo {year}
+  {2011})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Jensen}\ \emph {et~al.}(2011)\citenamefont {Jensen},
+  \citenamefont {Kuperman}, \citenamefont {Porter},\ and\ \citenamefont
+  {Schmidt}}]{coa}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Jensen}, \bibfnamefont
+  {F.~B.}}, \bibinfo {author} {\bibnamefont {Kuperman}, \bibfnamefont {W.~A.}},
+  \bibinfo {author} {\bibnamefont {Porter}, \bibfnamefont {M.~B.}}, and\
+  \bibinfo {author} {\bibnamefont {Schmidt}, \bibfnamefont {H.}},\ }\href@noop
+  {} {\emph {\bibinfo {title} {Computational Ocean Acoustics}}},\ \bibinfo
+  {edition} {2nd}\ ed.\ (\bibinfo  {publisher} {Springer},\ \bibinfo {address}
+  {New York},\ \bibinfo {year} {2011})\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Kampanis}\ and\ \citenamefont
+  {Dougalis}(1999)}]{kampanis99}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Kampanis},
+  \bibfnamefont {N.~A.}} and\ \bibinfo {author} {\bibnamefont {Dougalis},
+  \bibfnamefont {V.~A.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {A
+  finite element code for the numerical solution of the {Helmholtz} equation in
+  axially symmetric waveguides with interfaces},}\ }\href
+  {https://doi.org/10.1142/S0218396X99000084} {\bibfield  {journal} {\bibinfo
+  {journal} {J. Comput. Acoust.}\ }\textbf {\bibinfo {volume} {7}},\ \bibinfo
+  {pages} {83--110} (\bibinfo {year} {1999})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Komatitsch}, \citenamefont {Barnes},\ and\
+  \citenamefont {Tromp}(2000)}]{komatitsch00}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Komatitsch},
+  \bibfnamefont {D.}}, \bibinfo {author} {\bibnamefont {Barnes}, \bibfnamefont
+  {C.}}, and\ \bibinfo {author} {\bibnamefont {Tromp}, \bibfnamefont {J.}},\
+  }\bibfield  {title} {\enquote {\bibinfo {title} {Wave propagation near a
+  fluid-solid interface: A spectral-element approach},}\ }\href
+  {https://doi.org/10.1190/1.1444758} {\bibfield  {journal} {\bibinfo
+  {journal} {Geophysics}\ }\textbf {\bibinfo {volume} {65}},\ \bibinfo {pages}
+  {623--631} (\bibinfo {year} {2000})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Komatitsch}\ and\ \citenamefont
+  {Vilotte}(1998)}]{komatitsch98}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Komatitsch},
+  \bibfnamefont {D.}} and\ \bibinfo {author} {\bibnamefont {Vilotte},
+  \bibfnamefont {J.-P.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {The
+  spectral element method: An efficient tool to simulate the seismic response
+  of {2D} and {3D} geological structures},}\ }\href
+  {https://doi.org/10.1785/BSSA0880020368} {\bibfield  {journal} {\bibinfo
+  {journal} {Bull. Seismol. Soc. Am.}\ }\textbf {\bibinfo {volume} {88}},\
+  \bibinfo {pages} {368--392} (\bibinfo {year} {1998})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Larsson}\ and\ \citenamefont
+  {Abrahamsson}(2003)}]{larsson03}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Larsson}, \bibfnamefont
+  {E.}} and\ \bibinfo {author} {\bibnamefont {Abrahamsson}, \bibfnamefont
+  {L.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {{Helmholtz} and
+  parabolic equation solutions to a benchmark problem in ocean acoustics},}\
+  }\href {https://doi.org/10.1121/1.1565071} {\bibfield  {journal} {\bibinfo
+  {journal} {J. Acoust. Soc. Am.}\ }\textbf {\bibinfo {volume} {113}},\
+  \bibinfo {pages} {2446--2454} (\bibinfo {year} {2003})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Lu}\ and\ \citenamefont
+  {McLaughlin}(1996)}]{lumclaughlin96}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Lu}, \bibfnamefont
+  {Y.~Y.}} and\ \bibinfo {author} {\bibnamefont {McLaughlin}, \bibfnamefont
+  {J.~R.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {The {Riccati}
+  method for the {Helmholtz} equation},}\ }\href
+  {https://doi.org/10.1121/1.415990} {\bibfield  {journal} {\bibinfo  {journal}
+  {J. Acoust. Soc. Am.}\ }\textbf {\bibinfo {volume} {100}},\ \bibinfo {pages}
+  {1432--1446} (\bibinfo {year} {1996})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Murphy}\ and\ \citenamefont
+  {Chin-Bing}(1989)}]{murphy89}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Murphy}, \bibfnamefont
+  {J.~E.}} and\ \bibinfo {author} {\bibnamefont {Chin-Bing}, \bibfnamefont
+  {S.~A.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {A finite-element
+  model for ocean acoustic propagation and scattering},}\ }\href
+  {https://doi.org/10.1121/1.398708} {\bibfield  {journal} {\bibinfo  {journal}
+  {J. Acoust. Soc. Am.}\ }\textbf {\bibinfo {volume} {86}},\ \bibinfo {pages}
+  {1478--1483} (\bibinfo {year} {1989})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Murphy}\ and\ \citenamefont
+  {Chin-Bing}(1991)}]{murphy91}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Murphy}, \bibfnamefont
+  {J.~E.}} and\ \bibinfo {author} {\bibnamefont {Chin-Bing}, \bibfnamefont
+  {S.~A.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {A seismo-acoustic
+  finite element model for underwater acoustic propagation},}\ }in\ \href
+  {https://doi.org/10.1007/978-94-011-3568-9_53} {\emph {\bibinfo {booktitle}
+  {Shear Waves in Marine Sediments}}}\ (\bibinfo  {publisher} {Springer},\
+  \bibinfo {address} {Dordrecht},\ \bibinfo {year} {1991})\ pp.\ \bibinfo
+  {pages} {463--470}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Nataf}\ and\ \citenamefont
+  {Nier}(1997)}]{natafnier97}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Nataf}, \bibfnamefont
+  {F.}} and\ \bibinfo {author} {\bibnamefont {Nier}, \bibfnamefont {F.}},\
+  }\bibfield  {title} {\enquote {\bibinfo {title} {Convergence rate of some
+  domain decomposition methods for overlapping and nonoverlapping
+  subdomains},}\ }\href {https://doi.org/10.1007/s002110050243} {\bibfield
+  {journal} {\bibinfo  {journal} {Numer. Math.}\ }\textbf {\bibinfo {volume}
+  {75}},\ \bibinfo {pages} {357--377} (\bibinfo {year} {1997})}\BibitemShut
+  {NoStop}%
+\bibitem [{\citenamefont {Otto}\ and\ \citenamefont {Larsson}(1999)}]{otto99}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Otto}, \bibfnamefont
+  {K.}} and\ \bibinfo {author} {\bibnamefont {Larsson}, \bibfnamefont {E.}},\
+  }\bibfield  {title} {\enquote {\bibinfo {title} {Iterative solution of the
+  {Helmholtz} equation by a second-order method},}\ }\href
+  {https://doi.org/10.1137/S0895479897316588} {\bibfield  {journal} {\bibinfo
+  {journal} {SIAM J. Matrix Anal. Appl.}\ }\textbf {\bibinfo {volume} {21}},\
+  \bibinfo {pages} {209--229} (\bibinfo {year} {1999})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Patera}(1984)}]{patera84}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Patera}, \bibfnamefont
+  {A.~T.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {A spectral
+  element method for fluid dynamics: Laminar flow in a channel expansion},}\
+  }\href {https://doi.org/10.1016/0021-9991(84)90128-1} {\bibfield  {journal}
+  {\bibinfo  {journal} {J. Comput. Phys.}\ }\textbf {\bibinfo {volume} {54}},\
+  \bibinfo {pages} {468--488} (\bibinfo {year} {1984})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Peplow}\ and\ \citenamefont
+  {Finnveden}(2004)}]{peplow04}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Peplow}, \bibfnamefont
+  {A.}} and\ \bibinfo {author} {\bibnamefont {Finnveden}, \bibfnamefont {S.}},\
+  }\bibfield  {title} {\enquote {\bibinfo {title} {A super-spectral finite
+  element method for sound transmission in waveguides},}\ }\href
+  {https://doi.org/10.1121/1.1777853} {\bibfield  {journal} {\bibinfo
+  {journal} {J. Acoust. Soc. Am.}\ }\textbf {\bibinfo {volume} {116}},\
+  \bibinfo {pages} {1389--1400} (\bibinfo {year} {2004})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Porter}\ and\ \citenamefont
+  {Bucker}(1987)}]{porterbucker87}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Porter}, \bibfnamefont
+  {M.~B.}} and\ \bibinfo {author} {\bibnamefont {Bucker}, \bibfnamefont
+  {H.~P.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {{Gaussian} beam
+  tracing for computing ocean acoustic fields},}\ }\href
+  {https://doi.org/10.1121/1.395269} {\bibfield  {journal} {\bibinfo  {journal}
+  {J. Acoust. Soc. Am.}\ }\textbf {\bibinfo {volume} {82}},\ \bibinfo {pages}
+  {1349--1359} (\bibinfo {year} {1987})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Saad}\ and\ \citenamefont {Schultz}(1986)}]{saad86}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Saad}, \bibfnamefont
+  {Y.}} and\ \bibinfo {author} {\bibnamefont {Schultz}, \bibfnamefont
+  {M.~H.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {{GMRES}: A
+  generalized minimal residual algorithm for solving nonsymmetric linear
+  systems},}\ }\href {https://doi.org/10.1137/0907058} {\bibfield  {journal}
+  {\bibinfo  {journal} {SIAM J. Sci. Stat. Comput.}\ }\textbf {\bibinfo
+  {volume} {7}},\ \bibinfo {pages} {856--869} (\bibinfo {year}
+  {1986})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Savadatti}\ and\ \citenamefont
+  {Guddati}(2012)}]{savadatti12}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Savadatti},
+  \bibfnamefont {S.}} and\ \bibinfo {author} {\bibnamefont {Guddati},
+  \bibfnamefont {M.~N.}},\ }\bibfield  {title} {\enquote {\bibinfo {title}
+  {Accurate absorbing boundary conditions for anisotropic elastic media. {Part}
+  1: Elliptic anisotropy},}\ }\href {https://doi.org/10.1016/j.jcp.2012.05.033}
+  {\bibfield  {journal} {\bibinfo  {journal} {J. Comput. Phys.}\ }\textbf
+  {\bibinfo {volume} {231}},\ \bibinfo {pages} {7584--7607} (\bibinfo {year}
+  {2012})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Schmidt}\ and\ \citenamefont
+  {Jensen}(1985)}]{schmidtjensen85}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Schmidt}, \bibfnamefont
+  {H.}} and\ \bibinfo {author} {\bibnamefont {Jensen}, \bibfnamefont {F.~B.}},\
+  }\bibfield  {title} {\enquote {\bibinfo {title} {A full wave solution for
+  propagation in multilayered viscoelastic media with application to {Gaussian}
+  beam reflection at fluid-solid interfaces},}\ }\href
+  {https://doi.org/10.1121/1.392050} {\bibfield  {journal} {\bibinfo  {journal}
+  {J. Acoust. Soc. Am.}\ }\textbf {\bibinfo {volume} {77}},\ \bibinfo {pages}
+  {813--825} (\bibinfo {year} {1985})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Schmidt}, \citenamefont {Seong},\ and\ \citenamefont
+  {Goh}(1995)}]{schmidt95}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Schmidt}, \bibfnamefont
+  {H.}}, \bibinfo {author} {\bibnamefont {Seong}, \bibfnamefont {W.}}, and\
+  \bibinfo {author} {\bibnamefont {Goh}, \bibfnamefont {J.~T.}},\ }\bibfield
+  {title} {\enquote {\bibinfo {title} {Spectral super-element approach to
+  range-dependent ocean acoustic modeling},}\ }\href
+  {https://doi.org/10.1121/1.413704} {\bibfield  {journal} {\bibinfo  {journal}
+  {J. Acoust. Soc. Am.}\ }\textbf {\bibinfo {volume} {98}},\ \bibinfo {pages}
+  {465--472} (\bibinfo {year} {1995})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Shin}\ \emph {et~al.}(2026)\citenamefont {Shin},
+  \citenamefont {Kim}, \citenamefont {Lim}, \citenamefont {Lee}, \citenamefont
+  {Oh}, \citenamefont {Lee},\ and\ \citenamefont {Bae}}]{shin26}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Shin}, \bibfnamefont
+  {Y.}}, \bibinfo {author} {\bibnamefont {Kim}, \bibfnamefont {W.-K.}},
+  \bibinfo {author} {\bibnamefont {Lim}, \bibfnamefont {E.}}, \bibinfo {author}
+  {\bibnamefont {Lee}, \bibfnamefont {Y.}}, \bibinfo {author} {\bibnamefont
+  {Oh}, \bibfnamefont {J.}}, \bibinfo {author} {\bibnamefont {Lee},
+  \bibfnamefont {D.}}, and\ \bibinfo {author} {\bibnamefont {Bae},
+  \bibfnamefont {H.~S.}},\ }\bibfield  {title} {\enquote {\bibinfo {title}
+  {Coupled acoustic-elastic finite element modeling of underwater sound
+  propagation},}\ }\href {https://doi.org/10.36922/JSE026100045} {\bibfield
+  {journal} {\bibinfo  {journal} {J. Seism. Explor.}\ }\textbf {\bibinfo
+  {volume} {35}},\ \bibinfo {pages} {026100045} (\bibinfo {year}
+  {2026})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Simon}, \citenamefont {Isakson},\ and\ \citenamefont
+  {Ballard}(2018)}]{simon18}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Simon}, \bibfnamefont
+  {B.}}, \bibinfo {author} {\bibnamefont {Isakson}, \bibfnamefont {M.}}, and\
+  \bibinfo {author} {\bibnamefont {Ballard}, \bibfnamefont {M.}},\ }\bibfield
+  {title} {\enquote {\bibinfo {title} {Modeling acoustic wave propagation and
+  reverberation in an ice covered environment using finite element analysis},}\
+  }\href {https://doi.org/10.1121/2.0000842} {\bibfield  {journal} {\bibinfo
+  {journal} {Proc. Meet. Acoust.}\ }\textbf {\bibinfo {volume} {33}},\ \bibinfo
+  {pages} {070002} (\bibinfo {year} {2018})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Stolk}(2013)}]{stolk13}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Stolk}, \bibfnamefont
+  {C.~C.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {A rapidly
+  converging domain decomposition method for the {Helmholtz} equation},}\
+  }\href {https://doi.org/10.1016/j.jcp.2013.01.039} {\bibfield  {journal}
+  {\bibinfo  {journal} {J. Comput. Phys.}\ }\textbf {\bibinfo {volume} {241}},\
+  \bibinfo {pages} {240--252} (\bibinfo {year} {2013})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Thouless}\ and\ \citenamefont
+  {Kirkpatrick}(1981)}]{thouless81}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Thouless},
+  \bibfnamefont {D.~J.}} and\ \bibinfo {author} {\bibnamefont {Kirkpatrick},
+  \bibfnamefont {S.}},\ }\bibfield  {title} {\enquote {\bibinfo {title}
+  {Conductivity of the disordered linear chain},}\ }\href
+  {https://doi.org/10.1088/0022-3719/14/3/007} {\bibfield  {journal} {\bibinfo
+  {journal} {J. Phys. C: Solid State Phys.}\ }\textbf {\bibinfo {volume}
+  {14}},\ \bibinfo {pages} {235--245} (\bibinfo {year} {1981})}\BibitemShut
+  {NoStop}%
+\bibitem [{\citenamefont {Tsuji}\ \emph {et~al.}(2014)\citenamefont {Tsuji},
+  \citenamefont {Poulson}, \citenamefont {Engquist},\ and\ \citenamefont
+  {Ying}}]{tsuji14}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Tsuji}, \bibfnamefont
+  {P.}}, \bibinfo {author} {\bibnamefont {Poulson}, \bibfnamefont {J.}},
+  \bibinfo {author} {\bibnamefont {Engquist}, \bibfnamefont {B.}}, and\
+  \bibinfo {author} {\bibnamefont {Ying}, \bibfnamefont {L.}},\ }\bibfield
+  {title} {\enquote {\bibinfo {title} {Sweeping preconditioners for elastic
+  wave propagation with spectral element methods},}\ }\href
+  {https://doi.org/10.1051/m2an/2013114} {\bibfield  {journal} {\bibinfo
+  {journal} {ESAIM: Math. Model. Numer. Anal.}\ }\textbf {\bibinfo {volume}
+  {48}},\ \bibinfo {pages} {433--447} (\bibinfo {year} {2014})}\BibitemShut
+  {NoStop}%
+\bibitem [{\citenamefont {Tu}\ \emph {et~al.}(2023)\citenamefont {Tu},
+  \citenamefont {Wang}, \citenamefont {Yang}, \citenamefont {Liu},\ and\
+  \citenamefont {Wang}}]{tu22}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Tu}, \bibfnamefont
+  {H.}}, \bibinfo {author} {\bibnamefont {Wang}, \bibfnamefont {Y.}}, \bibinfo
+  {author} {\bibnamefont {Yang}, \bibfnamefont {C.}}, \bibinfo {author}
+  {\bibnamefont {Liu}, \bibfnamefont {W.}}, and\ \bibinfo {author}
+  {\bibnamefont {Wang}, \bibfnamefont {X.}},\ }\bibfield  {title} {\enquote
+  {\bibinfo {title} {A {Chebyshev--Tau} spectral method for coupled modes of
+  underwater sound propagation in range-dependent ocean environments},}\ }\href
+  {https://doi.org/10.1063/5.0138012} {\bibfield  {journal} {\bibinfo
+  {journal} {Phys. Fluids}\ }\textbf {\bibinfo {volume} {35}},\ \bibinfo
+  {pages} {037113} (\bibinfo {year} {2023})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Vaziri~Astaneh}\ and\ \citenamefont
+  {Guddati}(2016)}]{astaneh16}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Vaziri~Astaneh},
+  \bibfnamefont {A.}} and\ \bibinfo {author} {\bibnamefont {Guddati},
+  \bibfnamefont {M.~N.}},\ }\bibfield  {title} {\enquote {\bibinfo {title} {A
+  two-level domain decomposition method with accurate interface conditions for
+  the {Helmholtz} problem},}\ }\href {https://doi.org/10.1002/nme.5164}
+  {\bibfield  {journal} {\bibinfo  {journal} {Int. J. Numer. Methods Eng.}\
+  }\textbf {\bibinfo {volume} {107}},\ \bibinfo {pages} {74--90} (\bibinfo
+  {year} {2016})}\BibitemShut {NoStop}%
+\bibitem [{\citenamefont {Vion}\ and\ \citenamefont {Geuzaine}(2014)}]{vion14}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {\bibnamefont {Vion}, \bibfnamefont
+  {A.}} and\ \bibinfo {author} {\bibnamefont {Geuzaine}, \bibfnamefont {C.}},\
+  }\bibfield  {title} {\enquote {\bibinfo {title} {Double sweep preconditioner
+  for optimized {Schwarz} methods applied to the {Helmholtz} problem},}\ }\href
+  {https://doi.org/10.1016/j.jcp.2014.02.015} {\bibfield  {journal} {\bibinfo
+  {journal} {J. Comput. Phys.}\ }\textbf {\bibinfo {volume} {266}},\ \bibinfo
+  {pages} {171--190} (\bibinfo {year} {2014})}\BibitemShut {NoStop}%
+\end{thebibliography}%
+\end{document}

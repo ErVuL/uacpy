@@ -1106,6 +1106,7 @@ _SAVED_CLASS_HOMES = frozenset({
     'uacpy.models.ram',
     'uacpy.models.scooter',
     'uacpy.models.sparc',
+    'uacpy.models.star',
     'uacpy.sonar',
 })
 

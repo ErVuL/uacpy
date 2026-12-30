@@ -60,6 +60,7 @@ _EXPECTED_PACKAGES = [
     "uacpy.models.ram",
     "uacpy.models.scooter",
     "uacpy.models.sparc",
+    "uacpy.models.star",
     "uacpy.noise",
     "uacpy.sonar",
     "uacpy.visualization",

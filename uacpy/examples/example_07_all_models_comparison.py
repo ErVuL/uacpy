@@ -1,14 +1,14 @@
-"""All six models on one hard environment.
+"""All seven models on one hard environment.
 
 A continental margin with everything switched on at once: a 2-D range-dependent
 sound speed across a thermal front, a seabed whose properties change along
 range, a shelf-break slope, and Thorp volume attenuation. Bellhop, RAM,
-MultimodalPE, Kraken, Scooter and OAST each take the same Environment and reduce whatever they cannot
-represent — warning about it — rather than refusing.
+MultimodalPE, STAR, Kraken, Scooter and OAST each take the same Environment and
+reduce whatever they cannot represent — warning about it — rather than refusing.
 
-Volume attenuation is honoured by all six (every RAM backend and MultimodalPE take it as
-a dB-per-wavelength profile on the water wavenumber, OAST as each water layer's
-attenuation in dB per wavelength).
+Volume attenuation is honoured by all seven (every RAM backend, MultimodalPE and
+STAR take it as a dB-per-wavelength profile on the water wavenumber, OAST as
+each water layer's attenuation in dB per wavelength).
 OAST needs OASES (./install.sh --oases yes); without it the example runs
 the other models and says so.
 
@@ -62,11 +62,12 @@ source = uacpy.Source(depths=50.0, frequencies=100.0)
 receiver = uacpy.Receiver(depths=np.linspace(5, 165, 30),
                           ranges=np.linspace(700, 8000, 37))
 
-# TL computing: five models, OAST the optional sixth (needs the OASES binaries);
+# TL computing: six models, OAST the optional seventh (needs the OASES binaries);
 # the notices of what each model reduces print as part of the output
 models = {'Bellhop': uacpy.Bellhop(backend='fortran'),
           'RAM': uacpy.RAM(),
           'MultimodalPE': uacpy.MultimodalPE(),
+          'STAR': uacpy.STAR(),
           'Kraken': uacpy.Kraken(mode_coupling='adiabatic', n_segments=4),
           'Scooter': uacpy.Scooter()}
 fields = {name: model.run(env, source, receiver)

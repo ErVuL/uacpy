@@ -160,7 +160,8 @@ class Bellhop(PropagationModel):
         Cerveny ray-centred component; only ``'pressure'`` returns a field.
         Default is ``'pressure'``.
     beam_shift : bool, optional
-        Apply the beam displacement on boundary reflections. Default is False.
+        Displace the beam on reflection from a half-space boundary; a
+        reflection table never displaces it. Default is False.
     auto_bounce : bool, optional
         Route a layered bottom through BOUNCE to a reflection table, kept as
         ``result.components['bounce']``. Default is None: True.

@@ -13,9 +13,11 @@ Stergiopoulos is stricter: rays accurate at $D/\lambda \ge 100$, modes used
 at $D/\lambda \lesssim 30$ (*Advanced Signal Processing Handbook*, §10.2.2).
 Range dependence leaves RAM, MultimodalPE and Bellhop, Kraken segmenting the
 track; MultimodalPE is the parabolic equation for low frequencies, RAM for the
-rest. Back-scatter rules out both. A seabed with shear needs Scooter, Kraken
+rest. Back-scatter rules out both and calls for STAR, experimental, which also takes shear, an
+uneven sea surface and ice, all varying in range, at a cost that grows as the
+square of frequency. A seabed with shear needs Scooter, Kraken
 (`krakenc`) or OASES, which agree over a stratified one, or RAM's `rams`
-where it varies in range. Only Bellhop returns rays and arrivals, only Kraken
+or STAR where it varies in range. Only Bellhop returns rays and arrivals, only Kraken
 the modes; SPARC marches a transient over a vacuum or rigid seabed, OASES
 adds array covariance and reverberation.
 [Validation](validation.md) gives each engine's measured
@@ -42,17 +44,17 @@ six programs.
 
 <!-- generated: features -->
 
-| | Bellhop | Kraken | Scooter | SPARC | RAM | Bounce | OASES | MultimodalPE |
-|---|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|
-| Range-dep. bathymetry | ✅ | ✅ | ✗ | ✗ | ✅ | ✗ | ✗ | ✅ |
-| Range-dep. SSP | ✅ | ✅ | ✗ | ✗ | ✅ | ✗ | ✗ | ✅ |
-| Range-dep. bottom | ✅ | ✅ | ✗ | ✗ | ✅ | ✗ | ✗ | ✅ |
-| Sea-surface altimetry | ✅ | ✗ | ✗ | ✗ | ✅⁹ | ✗ | ✗ | ✗ |
-| Layered bottom | ✅¹ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Rough surface/bottom (`sigma`) | ✗ | ✅ | ✅⁴ | ✗ | ✗ | ✗ | ✅¹⁰ | ✗ |
-| Elastic media (shear) | ✅¹ | ✅² | ✅ | ✗ | ✅³ | ✅ | ✅ | ✗ |
-| Multiple source depths | ✅ | ✅⁷ | ✅⁷ | ✗ | ✗ | ✗ | ✗ | ✗ |
-| Water-column absorption (`env.absorption`) | ✅ | ✅ | ✅ | ✗⁸ | ✅⁵ | ✗ | ✅⁶ | ✅ |
+| | Bellhop | Kraken | Scooter | SPARC | RAM | Bounce | OASES | MultimodalPE | STAR |
+|---|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|
+| Range-dep. bathymetry | ✅ | ✅ | ✗ | ✗ | ✅ | ✗ | ✗ | ✅ | ✅ |
+| Range-dep. SSP | ✅ | ✅ | ✗ | ✗ | ✅ | ✗ | ✗ | ✅ | ✅ |
+| Range-dep. bottom | ✅ | ✅ | ✗ | ✗ | ✅ | ✗ | ✗ | ✅ | ✅ |
+| Sea-surface altimetry | ✅ | ✗ | ✗ | ✗ | ✅⁹ | ✗ | ✗ | ✗ | ✅ |
+| Layered bottom | ✅¹ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Rough surface/bottom (`sigma`) | ✗ | ✅ | ✅⁴ | ✗ | ✗ | ✗ | ✅¹⁰ | ✗ | ✗ |
+| Elastic media (shear) | ✅¹ | ✅² | ✅ | ✗ | ✅³ | ✅ | ✅ | ✗ | ✅ |
+| Multiple source depths | ✅ | ✅⁷ | ✅⁷ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
+| Water-column absorption (`env.absorption`) | ✅ | ✅ | ✅ | ✗⁸ | ✅⁵ | ✗ | ✅⁶ | ✅ | ✅ |
 
 <!-- /generated -->
 
@@ -93,6 +95,7 @@ One row per engine, each OASES program on its own row. "Range-dep." is the horiz
 | **OASSP** | BROADBAND, TIME_SERIES | no | yes | no | yes |
 | **Bounce** | REFLECTION | no | yes | no | no |
 | **MultimodalPE** | COHERENT_TL, BROADBAND, TIME_SERIES | bathy + SSP + bottom + layers | no | no | yes |
+| **STAR** | COHERENT_TL, BROADBAND, TIME_SERIES | bathy + SSP + bottom + layers | yes | yes | yes |
 
 <!-- /generated -->
 
@@ -100,19 +103,19 @@ One row per engine, each OASES program on its own row. "Range-dep." is the horiz
 
 <!-- generated: run-modes -->
 
-| | Bellhop | Kraken | Scooter | SPARC | RAM | Bounce | OASES | MultimodalPE |
-|---|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|
-| `COHERENT_TL` | ✅ | ✅ | ✅ | ✗ | ✅ | ✗ | ✅ | ✅ |
-| `INCOHERENT_TL` | ✅ | ✅ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
-| `SEMICOHERENT_TL` | ✅ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
-| `RAYS` / `EIGENRAYS` | ✅ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
-| `ARRIVALS` | ✅ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
-| `MODES` | ✗ | ✅ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
-| `BROADBAND` | ✅ | ✅ | ✅ | ✗ | ✅ | ✗ | ✅ | ✅ |
-| `TIME_SERIES` | ✅ | ✅ | ✅ | ✅ | ✅ | ✗ | ✅ | ✅ |
-| `REFLECTION` | ✗ | ✗ | ✗ | ✗ | ✗ | ✅ | ✅ | ✗ |
-| `COVARIANCE` / `REPLICA` | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✅ | ✗ |
-| `REVERBERATION` | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✅ | ✗ |
+| | Bellhop | Kraken | Scooter | SPARC | RAM | Bounce | OASES | MultimodalPE | STAR |
+|---|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|
+| `COHERENT_TL` | ✅ | ✅ | ✅ | ✗ | ✅ | ✗ | ✅ | ✅ | ✅ |
+| `INCOHERENT_TL` | ✅ | ✅ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
+| `SEMICOHERENT_TL` | ✅ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
+| `RAYS` / `EIGENRAYS` | ✅ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
+| `ARRIVALS` | ✅ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
+| `MODES` | ✗ | ✅ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
+| `BROADBAND` | ✅ | ✅ | ✅ | ✗ | ✅ | ✗ | ✅ | ✅ | ✅ |
+| `TIME_SERIES` | ✅ | ✅ | ✅ | ✅ | ✅ | ✗ | ✅ | ✅ | ✅ |
+| `REFLECTION` | ✗ | ✗ | ✗ | ✗ | ✗ | ✅ | ✅ | ✗ | ✗ |
+| `COVARIANCE` / `REPLICA` | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✅ | ✗ | ✗ |
+| `REVERBERATION` | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✅ | ✗ | ✗ |
 
 <!-- /generated -->
 

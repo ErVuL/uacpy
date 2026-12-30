@@ -220,6 +220,22 @@ class TestTheHostHasOneAvailableMemoryReader:
         self._procfs(monkeypatch, None, pages=-1)
         assert available_memory_bytes() is None
 
+    def test_on_macos_the_free_and_inactive_pages_are_counted(
+            self, monkeypatch):
+        import subprocess
+        from uacpy.core._host_memory import available_memory_bytes
+        self._procfs(monkeypatch, None, pages=-1)
+        monkeypatch.setattr(subprocess, 'run', lambda *a, **k: (
+            subprocess.CompletedProcess(a, 0, stdout=(
+                'Mach Virtual Memory Statistics: (page size of 16384 bytes)\n'
+                'Pages free:                                1000.\n'
+                'Pages active:                            500000.\n'
+                'Pages inactive:                           20000.\n'
+                'Pages speculative:                          300.\n'
+                'Pages wired down:                         70000.\n'
+                '"Translation faults":                 123456789.\n'))))
+        assert available_memory_bytes() == 21300 * 16384
+
     @staticmethod
     def _cgroup(tmp_path, lines, files):
         """A fake ``/proc/self/cgroup`` + cgroup tree under ``tmp_path``."""

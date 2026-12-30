@@ -399,7 +399,7 @@ def _drift_cases():
     from uacpy.tests.conftest import engine_entry
     from uacpy.models import (
         Bellhop, Bounce, Kraken, MultimodalPE, RAM, Scooter, SPARC,
-        OAST, OASN, OASR, OASP, OASSP,
+        STAR, OAST, OASN, OASR, OASP, OASSP,
     )
     raw = [
         ('Bellhop', Bellhop, {}, {}),
@@ -408,6 +408,7 @@ def _drift_cases():
         ('Kraken', Kraken, {}, {}),
         ('RAM',     RAM,     {}, {}),
         ('MultimodalPE', MultimodalPE, {}, {}),
+        ('STAR', STAR, {}, {}),
         ('Scooter', Scooter, {}, {}),
         ('SPARC',   SPARC,   {}, {}),
         ('OAST',    OAST,    {}, {}),

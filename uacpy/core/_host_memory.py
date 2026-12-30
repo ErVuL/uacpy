@@ -6,6 +6,7 @@ chain and its guard live in one place.
 """
 
 import os
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -118,8 +119,8 @@ def available_memory_bytes() -> Optional[int]:
     under-reports by whatever the cache holds — most of what reading a
     large ``.grn`` has just consumed, and 10 GB of a 31 GB box measured.
     The sysconf pair is the fallback for hosts without the file; it
-    reports ``-1`` for a value the host does not know, which is ``None``
-    here rather than a negative size. Callers size their allocations
+    reports ``-1`` for a value the host does not know. macOS has neither and
+    is asked through its ``vm_stat`` command. Callers size their allocations
     against this rather than a fixed constant — the same cube is nothing
     on a workstation and fatal on a laptop.
 
@@ -134,8 +135,20 @@ def available_memory_bytes() -> Optional[int]:
     return cgroup if host is None else min(host, cgroup)
 
 
+def total_memory_bytes() -> Optional[int]:
+    """Memory installed in the host, in bytes, or ``None`` if it cannot say:
+    what is left to size against where :func:`available_memory_bytes` is
+    ``None``."""
+    try:
+        total = os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
+    except (AttributeError, OSError, ValueError):
+        return None
+    return int(total) if total > 0 else None
+
+
 def _host_available_memory_bytes() -> Optional[int]:
-    """The host's own figure: ``MemAvailable``, else the sysconf pair."""
+    """The host's own figure: ``MemAvailable``, else the sysconf pair, else
+    macOS's ``vm_stat``."""
     try:
         with open('/proc/meminfo', encoding='ascii') as fh:
             for line in fh:
@@ -147,7 +160,25 @@ def _host_available_memory_bytes() -> Optional[int]:
         pages = os.sysconf('SC_AVPHYS_PAGES')
         page = os.sysconf('SC_PAGE_SIZE')
     except (AttributeError, OSError, ValueError):
-        return None
+        return _vm_stat_memory_bytes()
     if pages < 0 or page < 0:
-        return None
+        return _vm_stat_memory_bytes()
     return int(pages) * int(page)
+
+
+def _vm_stat_memory_bytes() -> Optional[int]:
+    """The free and the inactive pages macOS's ``vm_stat`` reports, in bytes,
+    or ``None`` where there is no such command. It lists the speculative
+    pages, which are free ones, on a line of their own."""
+    import subprocess
+    try:
+        report = subprocess.run(['/usr/bin/vm_stat'], capture_output=True,
+                                text=True, timeout=5, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    page = re.search(r'page size of (\d+) bytes', report)
+    pages = re.findall(r'^Pages (?:free|inactive|speculative): +(\d+)',
+                       report, re.MULTILINE)
+    if page is None or len(pages) != 3:
+        return None
+    return sum(map(int, pages)) * int(page.group(1))

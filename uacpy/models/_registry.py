@@ -74,6 +74,7 @@ ENGINES: Dict[str, EngineEntry] = {
     'bounce': EngineEntry('uacpy.models.bounce', 'Bounce'),
     'ram': EngineEntry('uacpy.models.ram', 'RAM'),
     'multimodalpe': EngineEntry('uacpy.models.multimodal_pe', 'MultimodalPE'),
+    'star': EngineEntry('uacpy.models.star', 'STAR'),
     'oast': EngineEntry('uacpy.models.oases', 'OAST',
                         requires=_OASES_INSTALL),
     'oasn': EngineEntry('uacpy.models.oases', 'OASN',

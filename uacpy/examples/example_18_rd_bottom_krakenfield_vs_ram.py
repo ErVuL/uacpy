@@ -1,10 +1,10 @@
-"""Range-dependent bottom — adiabatic modes, coupled modes and two PEs.
+"""Range-dependent bottom — adiabatic modes, coupled modes, two PEs and STAR.
 
 One sloping, range-varying scenario (100 m → 200 m over 20 km, layered sediment
-that changes along range, warmer nearshore water) run four ways: Kraken in
-adiabatic mode theory, Kraken in coupled mode theory, RAM's parabolic equation
-and the multimodal one. Two seabeds, hard and soft, so the comparison is not read off a single
-bottom.
+that changes along range, warmer nearshore water) run five ways: Kraken in
+adiabatic mode theory, Kraken in coupled mode theory, RAM's parabolic equation,
+the multimodal one, and STAR's two-way wave equation. Two seabeds, hard and soft,
+so the comparison is not read off a single bottom.
 
 Measured here, coupling does NOT track RAM more closely than the adiabatic
 treatment — it comes out further away in both cases, by 2.1 dB RMS on the hard
@@ -31,7 +31,7 @@ Two settings the comparison rests on:
   0.3 dB for Kraken against 1.6 / 0.2 dB for RAM.
 
 Uses: Bottom.from_columns · SoundSpeedProfile.from_2d ·
-Kraken(n_segments=, mode_coupling=) · RAM · MultimodalPE · plot_field ·
+Kraken(n_segments=, mode_coupling=) · RAM · MultimodalPE · STAR · plot_field ·
 metrics.tl_difference · plot.shared_colorbar
 """
 
@@ -105,6 +105,7 @@ N_SEGMENTS = 24          # converged medians; see the docstring
 models = {
     'RAM': uacpy.RAM(),
     'MultimodalPE': uacpy.MultimodalPE(),
+    'STAR': uacpy.STAR(),
     'Kraken adiabatic': uacpy.Kraken(n_segments=N_SEGMENTS,
                                      mode_coupling='adiabatic'),
     'Kraken coupled': uacpy.Kraken(n_segments=N_SEGMENTS,
@@ -131,7 +132,7 @@ for case in fields:
     print(f"  {case:13s} coupling moves RMS {adiabatic:.1f} → {coupled:.1f} dB "
           f"({'closer to' if coupled < adiabatic else 'further from'} RAM)")
 
-# One TL colour window across every panel, so the eight are comparable, and one
+# One TL colour window across every panel, so the ten are comparable, and one
 # difference window across the four residuals.
 every_tl = np.concatenate([f.dB.ravel() for per_model in fields.values()
                            for f in per_model.values()])
@@ -143,15 +144,15 @@ residuals = [np.asarray(per_model['RAM'].dB) - np.asarray(per_model[name].dB)
 residual_window = max(5.0, 5.0 * np.ceil(max(
     float(np.nanpercentile(np.abs(r), 95)) for r in residuals) / 5.0))
 
-fig, axes = plt.subplots(3, 5, figsize=(27, 14))
+fig, axes = plt.subplots(3, 6, figsize=(32, 14))
 for row, (case, per_model) in enumerate(fields.items()):
     for col, name in enumerate(models):
         uacpy.plot.plot_field(per_model[name], axes[row, col], env=cases[case],
                          show_colorbar=False, vmin=vmin, vmax=vmax,
                          title=f'{case} — {name}')
-    # The same four as one cut
+    # The same five as one cut
     uacpy.plot.compare([per_model[name].at(depth=mid_depth) for name in models],
-                       labels=list(models), ax=axes[row, 4],
+                       labels=list(models), ax=axes[row, 5],
                        title=f'{case} — TL at {mid_depth:.0f} m')
 
 for col, (case, name) in enumerate([(c, n) for c in fields
@@ -162,8 +163,9 @@ for col, (case, name) in enumerate([(c, n) for c in fields
         show_colorbar=False, vmax=residual_window,
         title=f'{case} — RAM − {name.split()[1]}')
 
-axes[2, 4].set_axis_off()
-fig.suptitle('Range-dependent bottom — adiabatic vs coupled modes vs PEs\n'
+for ax in axes[2, 4:]:
+    ax.set_axis_off()
+fig.suptitle('Range-dependent bottom — adiabatic vs coupled modes vs PEs vs STAR\n'
              f'f={source.frequencies[0]:.0f} Hz, z_s={source.depths[0]:.0f} m, '
              f'n_segments={N_SEGMENTS}, window {receiver.ranges[0] / 1000:.0f}-'
              f'{receiver.ranges[-1] / 1000:.0f} km of a '
@@ -171,8 +173,8 @@ fig.suptitle('Range-dependent bottom — adiabatic vs coupled modes vs PEs\n'
              fontsize='large', fontweight='bold', y=0.995)
 # Margins before the bars, which take their space from the panels as they stand
 fig.subplots_adjust(left=0.05, top=0.90, bottom=0.10, wspace=0.40, hspace=0.30)
-# Two bars for two quantities: TL over eight panels, Δ TL over the residuals
-uacpy.plot.shared_colorbar(fig, axes[:2, :4], label='TL (dB)')
+# Two bars for two quantities: TL over ten panels, Δ TL over the residuals
+uacpy.plot.shared_colorbar(fig, axes[:2, :5], label='TL (dB)')
 uacpy.plot.shared_colorbar(fig, axes[2, :4], label='Δ TL (dB)')
 fig.savefig(OUT / 'example_18_rd_krakenfield_vs_ram.png', dpi=150)
 plt.close(fig)

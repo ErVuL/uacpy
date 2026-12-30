@@ -53,7 +53,8 @@ pytestmark = [pytest.mark.benchmark]
 
 from uacpy import (Environment, SoundSpeedProfile, BoundaryProperties, Bathymetry,
                    Bottom, SeabedColumn, SedimentLayer,
-                   Source, Receiver, RAM, Bellhop, Kraken, MultimodalPE, Scooter, OAST)
+                   Source, Receiver, RAM, STAR, Bellhop, Kraken, MultimodalPE, Scooter,
+                   OAST)
 from uacpy.core.exceptions import ConfigurationError
 from uacpy.tests.test_benchmarks_analytic import RHO_WATER
 
@@ -200,6 +201,26 @@ def test_the_multimodal_pe_matches_the_coupled_mode_reference_in_the_asa_wedge()
     rms, nulls, _ = _wedge_agreement(model)
     assert max(rms) < 0.4, f"RMS {rms[0]:.3f} / {rms[1]:.3f} dB at 30 / 150 m"
     assert nulls == pytest.approx(WEDGE_REF_NULLS_M, abs=20.0)
+
+    null_rms, _, _ = _wedge_agreement(model, slope=False)
+    assert min(null_rms) > 2.0, (
+        f"the flat-bottom run is only {min(null_rms):.2f} dB RMS from the wedge "
+        f"reference: this benchmark cannot tell the slope from its absence")
+
+
+@pytest.mark.requires_binary
+def test_star_matches_the_coupled_mode_reference_in_the_asa_wedge():
+    """STAR at its defaults reproduces COUPLE07's wedge: RMS 0.026 dB at 30 m
+    and 0.039 dB at 150 m, both nulls of the 30 m curve on the reference
+    sample.
+
+    NULL CONTROL, asserted below: the slope removed, 6.10 and 5.75 dB RMS.
+    """
+    model = STAR(timeout=900)
+
+    rms, nulls, _ = _wedge_agreement(model)
+    assert max(rms) < 0.1, f"RMS {rms[0]:.3f} / {rms[1]:.3f} dB at 30 / 150 m"
+    assert nulls == pytest.approx(WEDGE_REF_NULLS_M, abs=10.0)
 
     null_rms, _, _ = _wedge_agreement(model, slope=False)
     assert min(null_rms) > 2.0, (
@@ -409,6 +430,27 @@ def test_the_multimodal_pe_matches_the_pe_workshop_3b_reference():
 
 
 @pytest.mark.requires_binary
+def test_star_matches_the_pe_workshop_3b_reference():
+    """STAR at its defaults on Test Case 3b, source and receiver half a metre
+    above a lossy bottom: median 0.150 dB, p90 1.20 dB from COUPLE07's 28
+    modes. OAST is as far from that table.
+
+    NULL CONTROL, asserted below: a lossless bottom, 11.49 dB median.
+    """
+    model = STAR(timeout=900)
+
+    median, p90, offsets = _pe3b_agreement(model)
+    assert median < 0.35, f"median |dTL| {median:.3f} dB; measured 0.150"
+    assert p90 < 1.8, f"p90 |dTL| {p90:.3f} dB; measured 1.20"
+    assert np.max(np.abs(offsets)) <= 20.0, f"null offsets {offsets} m"
+
+    null_median, _, _ = _pe3b_agreement(model, attenuation=0.0)
+    assert null_median > 5.0, (
+        f"the lossless-bottom run is only {null_median:.2f} dB median from the "
+        f"reference: this benchmark cannot see the attenuation")
+
+
+@pytest.mark.requires_binary
 def test_bellhop_loses_the_near_bed_field_of_pe_workshop_3b():
     """Bellhop does not reproduce Test Case 3b, and the error is the
     geometry the case was chosen for, half a metre (0.08 wavelength) above
@@ -602,6 +644,24 @@ def test_the_multimodal_pe_offset_beyond_the_corrugation():
 
 
 
+@pytest.mark.requires_binary
+@pytest.mark.parametrize('density, measured, flat', [
+    (2.5, -0.39, -1.96), (1.5, -0.26, -1.00)])
+def test_a_two_way_engine_keeps_the_level_beyond_the_corrugation(
+        density, measured, flat):
+    """STAR, two-way, sits -0.39 dB from COUPLE07's two-way solution beyond
+    the corrugation, where the one-way engines sit 1.6 to 5.8 dB above it;
+    -0.26 dB at a bottom density of 1.5.
+
+    NULL CONTROL, asserted below: the flat guide, -1.96 and -1.00 dB.
+    """
+    model = STAR(timeout=900)
+    offset = _corrugation_far_offset(model, density=density)
+    assert offset == pytest.approx(measured, abs=0.15)
+    assert _corrugation_far_offset(
+        model, corrugated=False, density=density) == pytest.approx(flat, abs=0.15)
+
+
 def test_the_density_1p5_corrugation_table_is_the_published_run_with_one_change():
     """The density-1.5 COUPLE07 table shares the density-2.5 table's range
     axis, and the lighter bottom leaves the far field 1.39 dB louder on
@@ -766,6 +826,21 @@ def test_the_multimodal_pe_reproduces_the_bucker_waveguide():
 
 
 @pytest.mark.requires_binary
+def test_star_reproduces_the_bucker_waveguide():
+    """STAR at its defaults on Bucker's waveguide over 2-20 km: median
+    0.0076 dB, p90 0.0315 dB.
+
+    NULL CONTROL, asserted below: a density-1.0 half-space, 2.57 dB median.
+    """
+    median, p90 = _bucker_agreement(STAR(timeout=900))
+    assert median < 0.03, f"median |dTL| {median:.4f} dB; measured 0.0076"
+    assert p90 < 0.12, f"p90 |dTL| {p90:.4f} dB; measured 0.0315"
+
+    null_median, _ = _bucker_agreement(STAR(timeout=900), bottom_density=1.0)
+    assert null_median > 1.0, f"density-1.0 run only {null_median:.2f} dB median away"
+
+
+@pytest.mark.requires_binary
 def test_a_trapped_mode_sum_misses_the_bucker_continuous_spectrum():
     """COA Fig. 4.18b's dashed curve: the sum over the modes with real
     wavenumbers alone (Kraken with c_high at the 1505 m/s half-space speed)
@@ -919,6 +994,22 @@ def test_the_multimodal_pe_follows_problem_xi_at_250_hz():
     assert null_median > 1.0, f"lossless-sand run only {null_median:.2f} dB median away"
 
 
+@pytest.mark.requires_binary
+def test_star_follows_problem_xi_at_250_hz():
+    """STAR at its defaults on Problem XI at 250 Hz: median 0.0204 dB, p90
+    0.0887 dB.
+
+    NULL CONTROL, asserted below: lossless sand, 2.48 dB median.
+    """
+    median, p90 = _problem_xi_agreement(STAR(timeout=900), 250)
+    assert median < 0.06, f"median |dTL| {median:.4f} dB; measured 0.0204"
+    assert p90 < 0.25, f"p90 |dTL| {p90:.4f} dB; measured 0.0887"
+
+    null_median, _ = _problem_xi_agreement(STAR(timeout=900), 250,
+                                           attenuation=0.0)
+    assert null_median > 1.0, f"lossless run only {null_median:.2f} dB median away"
+
+
 # ── NORDA PE Workshop I, Test Case 4c, 25 Hz ────────────────────────────────
 #
 # 150 km of 3410 m deep water, an upslope to 200 m over 50 km and a 200 m
@@ -1044,6 +1135,7 @@ def test_the_pe_workshop_4c_reference_table_spans_the_published_ranges():
     # (flat median, flat p90, slope rms, shelf rms)
     ('ram', (0.7, 2.5, 0.9, 1.0)),
     ('kraken_adiabatic', (0.4, 1.0, 1.8, 2.0)),
+    ('star', (0.2, 0.7, 0.9, 0.7)),
 ])
 def test_engines_follow_pe_workshop_4c_up_the_slope_and_onto_the_shelf(engine, bounds):
     """RAM and Kraken's adiabatic modes follow COUPLE07 through Test Case 4c.
@@ -1052,7 +1144,8 @@ def test_engines_follow_pe_workshop_4c_up_the_slope_and_onto_the_shelf(engine, b
     RAM 0.279 / 1.172 and 0.413 / 1.832 dB, Kraken 0.101 / 0.425 and
     0.153 / 0.584 dB. Over the slope and the shelf, RMS of the 5 km
     intensity averages at 150 m: RAM 0.457 and 0.547 dB, Kraken 1.253 and
-    1.409 dB. RAM's p90 over the flat part is the widest figure; its
+    1.409 dB, STAR 0.060 / 0.270 and 0.107 / 0.399 dB, then 0.463 and
+    0.291 dB. RAM's p90 over the flat part is the widest figure; its
     automatic grid here is ramgeo's (dr 37.95 m, dz raised to 1.051 m to fit
     the binary's arrays, 19.7 s), and mpirams pinned to dr 10 m, dz 0.5 m,
     Pade 8 (227 s) is 0.165 / 0.615 dB at 150 m. Kraken's adiabatic sum is
@@ -1065,7 +1158,8 @@ def test_engines_follow_pe_workshop_4c_up_the_slope_and_onto_the_shelf(engine, b
     shelf.
     """
     model = {'ram': lambda: RAM(timeout=1800),
-             'kraken_adiabatic': lambda: Kraken(timeout=1800)}[engine]()
+             'kraken_adiabatic': lambda: Kraken(timeout=1800),
+             'star': lambda: STAR(timeout=1800)}[engine]()
 
     got = _pe4c_agreement(model)
     for i, depth in enumerate((150, 700)):
@@ -1293,6 +1387,29 @@ def test_the_two_parabolic_equations_agree_in_the_four_layer_wedge():
     assert null_median > 0.4 and null_p90 > 1.6, (
         f"without the layers {null_median:.2f} / {null_p90:.2f} dB: this "
         f"benchmark cannot tell the layers from their absence")
+
+
+@pytest.mark.requires_binary
+@pytest.mark.slow
+def test_star_agrees_with_a_fine_pe_in_the_four_layer_wedge():
+    """STAR at its defaults against the same RAM run: 0.089 dB median,
+    0.286 dB p90.
+
+    NULL CONTROL, asserted below: STAR without the layers, 0.530 dB median
+    and 2.683 dB p90 from the layered RAM field.
+    """
+    source = Source(depths=100.0, frequencies=100.0)
+    receiver = Receiver(depths=[30.0], ranges=np.arange(100.0, 3601.0, 20.0))
+    ram = RAM(timeout=900, dr=3.0, dz=0.1).run(
+        _layered_wedge_env(), source, receiver).dB
+
+    def agreement(env):
+        return np.percentile(np.abs(
+            STAR(timeout=900).run(env, source, receiver).dB - ram), [50, 90])
+
+    median, p90 = agreement(_layered_wedge_env())
+    assert median < 0.2 and p90 < 0.6
+    assert agreement(_layered_wedge_env(layered=False))[1] > 1.6
 
 
 @pytest.mark.parametrize('build', [
