@@ -49,6 +49,9 @@ _BASE_NAME = 'star'
 # File root of the deck of the second mesh.
 _SECOND_NAME = 'star_second'
 
+# What lies behind the source.
+_BEHIND_SOURCE = ('open', 'axis')
+
 # Range (wavelengths) one element per wavelength carries with a phase error
 # that does not show in the level. The error of elements of order 8 grows as the
 # range times the 16th power of their size (Ainsworth, SIAM J. Numer. Anal. 42,
@@ -73,8 +76,9 @@ class STAR(PropagationModel):
     ``run`` returns a :class:`~uacpy.Field` of complex pressure in Pa re 1 m
     (``COHERENT_TL``, ``BROADBAND``) or received pressure in Pa
     (``TIME_SERIES``), one launch per frequency. In a solid the pressure is
-    minus the mean stress. The domain ends at the last receiver: what lies
-    beyond sends no echo back. A large mesh is solved on a CUDA device where
+    minus the mean stress. The domain ends at the last receiver, or at 19
+    wavelengths in water where that is farther: what lies beyond sends no echo
+    back. A large mesh is solved on a CUDA device where
     there is one and the solver was built for it: the field's ``backend`` is
     then ``'star-cuda'`` instead of ``'star'``.
 
@@ -92,6 +96,12 @@ class STAR(PropagationModel):
     c_low : float, optional
         Slowest horizontal phase speed resolved, m/s, positive. Default is
         None: that of the fluids and of the interface waves the source excites.
+    behind_source : {'open', 'axis'}, optional
+        Where an echo that has come back to the source goes: ``'open'``, on
+        behind it and out of the domain, as from features on one side;
+        ``'axis'``, through the axis and out again, as from features that ring
+        the source, and always from those within two wavelengths of it.
+        Default is ``'open'``.
     tolerance : float, optional
         Relative residual of the wave equation the solver stops at, positive.
         Default is 1e-5.
@@ -117,7 +127,7 @@ class STAR(PropagationModel):
     ------
     ConfigurationError
         A knob out of range: ``value.not_a_number``, ``knob.not_finite``,
-        ``knob.not_positive``; at run, ``ice.no_thickness`` and
+        ``knob.not_positive``, ``choice.unknown``; at run, ``ice.no_thickness`` and
         ``ice.reaches_the_seafloor``.
     UnsupportedFeatureError
         At run: ``feature.unsupported``, a tabulated boundary, half-spaces of
@@ -226,6 +236,7 @@ class STAR(PropagationModel):
         ice_thickness: Optional[float] = None,
         elements_per_wavelength: Optional[float] = None,
         c_low: Optional[float] = None,
+        behind_source: str = 'open',
         tolerance: float = STAR_TOLERANCE,
         use_tmpfs: bool = False,
         verbose: Union[bool, str] = False,
@@ -241,6 +252,7 @@ class STAR(PropagationModel):
         self.ice_thickness = ice_thickness
         self.elements_per_wavelength = elements_per_wavelength
         self.c_low = c_low
+        self.behind_source = behind_source
         self.tolerance = tolerance
         self._check_knobs()
 
@@ -250,10 +262,16 @@ class STAR(PropagationModel):
 
     def _check_knobs(self) -> None:
         """Refuse a knob no run could use: a non-positive or non-finite
-        thickness, count, speed or tolerance."""
+        thickness, count, speed or tolerance, and an unknown
+        ``behind_source``."""
         for name in ('ice_thickness', 'elements_per_wavelength', 'c_low'):
             positive_finite(name, getattr(self, name), optional=True)
         positive_finite('tolerance', self.tolerance)
+        if self.behind_source not in _BEHIND_SOURCE:
+            raise ConfigurationError(
+                f"behind_source must be one of {list(_BEHIND_SOURCE)}; got "
+                f"{self.behind_source!r}.",
+                code='choice.unknown', parameter='behind_source')
 
     # ── stage 2: what the solver has no form for ─────────────────────────
 
@@ -426,6 +444,8 @@ class STAR(PropagationModel):
                 n_absorber=mesh.n_absorber, floor=mesh.floor,
                 near_slabs=mesh.near_slabs, source_depths=depths,
                 source_weights=amplitudes,
+                open_slabs=(mesh.open_slabs if self.behind_source == 'open'
+                            else 0),
                 receiver_depths=inputs.receiver.depths,
                 receiver_ranges=inputs.receiver.ranges,
                 tolerance=self.tolerance,

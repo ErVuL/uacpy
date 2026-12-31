@@ -18,12 +18,16 @@
 // sqrt(r_near) p and the equations are cylindrical; beyond, it is sqrt(r) p and
 // they are Cartesian, so slabs that differ only by their range share matrices.
 //
+// Behind the source either the axis, through which an echo passes and comes out
+// again, or open water: see Beginning.
+//
 // Input, star.in, a stream of native 4-byte integers (i) and 8-byte reals (d);
 // units Hz, m, m/s, g/cm3, dB per wavelength:
-//   8 characters 'STAR0001'
-//   11 i: order, slabs J, rows E, absorbing rows, media, profiles, slabs of the
+//   8 characters 'STAR0002'
+//   12 i: order, slabs J, rows E, absorbing rows, media, profiles, slabs of the
 //     near zone, floor (0 vacuum, 1 rigid, 2 half-space), sources, receiver
-//     ranges, receiver depths
+//     ranges, receiver depths, slabs next to the source where an echo is a wave
+//     of its own that leaves behind it (0: it passes through the axis)
 //   3 d: frequency, residual to reach, memory (GB)
 //   J+1 d: ranges of the slab faces, from 0
 //   (J+1)(E+1) d: depth of every element edge, edge fastest
@@ -174,6 +178,7 @@ struct Material {
 
 struct Problem {
   int order, n_slabs, n_rows, n_absorber, n_near, floor;
+  int n_open;  // slabs next to the source where an echo is a wave of its own, or 0
   double frequency, tolerance, memory;  // memory in bytes
   vector<double> r, z;                  // faces; element edges on each face
   vector<int> kinds, media_of;
@@ -266,6 +271,13 @@ class Elements {
       : p(problem), ref(problem.order), n(ref.n), r_near(problem.r[problem.n_near]) {}
 
   int fields(int slab, int row) const { return p.kind(slab, row) == kSolid ? 2 : 1; }
+
+  // The weight of the equations at a range. The echo keeps the one it has where
+  // it leaves the cylindrical slabs, so that it does not grow towards the source.
+  double weight(int slab, double range, bool cylindrical) const {
+    if (!cylindrical) return 1;
+    return (slab < p.n_open ? p.r[p.n_open] : range) / r_near;
+  }
   static int field(int n_fields, int f) { return n_fields == 1 ? 0 : 1 + f; }
 
   // Unknowns inside an element and on its edges, numbered (a n + b) fields + f.
@@ -315,7 +327,7 @@ class Elements {
       for (int j = 0; j < n; j++, out++) {
         const Node at = node(slab, row, i, j);
         const Material m = p.material(slab, row, cylindrical ? at.r : p.middle(slab), at.z);
-        const Complex w = ref.w[i] * ref.w[j] * half * at.zy * (cylindrical ? at.r / r_near : 1.);
+        const Complex w = ref.w[i] * ref.w[j] * half * at.zy * weight(slab, at.r, cylindrical);
         // d/dr = x X + y Y and d/dz = e Y
         const Complex e = 1. / at.zy, x = 1 / half, y = -at.zx * e / half;
         const auto put = [&](int k, Complex value) { out[k * n * n] = w * value; };
@@ -370,7 +382,7 @@ class Elements {
     if (nf == 1) return k;
     for (int a = 0; a < size; a++)
       for (int b = 0; b < size; b++) k(2 * b + 1, 2 * a) = k(2 * a, 2 * b + 1);
-    if (cylindrical) add_hoop(slab, row, k);
+    if (cylindrical && slab >= p.n_open) add_hoop(slab, row, k);
     return k;
   }
 
@@ -481,6 +493,14 @@ class Elements {
     return out;
   }
 
+  // The layers behind the first face of slab `slab`: the range runs the other way.
+  Layers layers_behind(int slab, int row, bool cylindrical) const {
+    Layers out = layers(slab, row);
+    const double w = weight(slab, p.r[slab], cylindrical);
+    out.rr *= w, out.zz *= w, out.x *= -w;
+    return out;
+  }
+
   // What the change of unknown to sqrt(r) p leaves on a face, times r, for the
   // medium of `slab`: a diagonal over (node, field).
   vector<array<Complex, kFields>> half_mass(int slab, int face, int row) const {
@@ -512,6 +532,7 @@ struct Spec {
   int closure;       // times the set of outgoing layers is used
   int port;          // face whose load is given and value wanted, or -1
   bool cylindrical;
+  bool open = false;  // outgoing layers behind the first face, no value given there
 };
 
 // A column of nodes holds vertical edges (a face or the end of a layer) or only
@@ -807,7 +828,7 @@ class LocalSolver {
         return t.n_left + t.on_right[node];
       };
       for (int l = 1; l < n_rows; l++)
-        traction(s, t, l, [&](int c, int d, int f, Complex v) {
+        traction(s, l, [&](int c, int d, int f, Complex v) {
           const int a = number(l, c, 0), u = number(l, d, f);
           if (a < 0 || u < 0) return;
           (*reaction)[a] += v * (*given)[u];
@@ -1001,7 +1022,8 @@ class LocalSolver {
     return left;
   }
 
-  // End of the elements from `a` on that hold one medium between straight lines.
+  // End of the elements from `a` on that hold one medium between straight lines,
+  // on one interval of its sound-speed profile in range.
   int straight_until(const vector<ElementTask>& row, int a) const {
     const auto shape = [&](const ElementTask& t) {
       const int j = t.slab, e = t.row;
@@ -1010,12 +1032,19 @@ class LocalSolver {
     };
     const ElementTask& first = row[a];
     const auto start = shape(first);
+    const int profile = p.media[p.medium(first.slab, first.row)].profile;
+    const auto interval = [&](int slab) {
+      if (profile < 0) return std::ptrdiff_t(0);
+      const vector<double>& nodes = p.profiles[profile].r;
+      return std::upper_bound(nodes.begin(), nodes.end(), p.middle(slab)) - nodes.begin();
+    };
     array<double, 5> slope{};
     int b = a + 1;
     for (; b < int(row.size()); b++) {
       const int j = row[b].slab;
       if (p.kind(j, first.row) != p.kind(first.slab, first.row) ||
-          p.medium(j, first.row) != p.medium(first.slab, first.row))
+          p.medium(j, first.row) != p.medium(first.slab, first.row) ||
+          interval(j) != interval(first.slab))
         break;
       const auto here = shape(row[b]);
       const double distance = j - first.slab;
@@ -1211,7 +1240,7 @@ class LocalSolver {
   }
 
   string row_key(const Spec& s, const Layout* layout, int e) const {
-    string key = key_of({int64_t(reinterpret_cast<intptr_t>(layout)), e, s.closure});
+    string key = key_of({int64_t(reinterpret_cast<intptr_t>(layout)), e, s.closure, s.open});
     for (int j = s.first; j < s.last; j++) key += element_key(j, e, s.cylindrical);
     bool by_face = s.cylindrical;
     for (int i = s.first + 1; i <= s.last && i < n_slabs; i++) by_face |= medium_changes(i, e);
@@ -1233,7 +1262,7 @@ class LocalSolver {
   }
 
   string line_key(const Spec& s) const {
-    vector<int64_t> key = {s.cylindrical ? s.first : -1, s.cylindrical ? s.last : -1};
+    vector<int64_t> key = {s.cylindrical ? s.first : -1, s.cylindrical ? s.last : -1, s.open};
     for (int j = s.first; j < s.last; j++)
       for (int l = 1; l < n_rows; l++)
         if (wet_side(j, l)) {
@@ -1257,11 +1286,24 @@ class LocalSolver {
   // traction across it is part of the problem.
   bool sees_beyond(const Spec& s) const { return s.closure || (s.right && s.last < n_slabs); }
 
+  // Outgoing layers beyond the last face and, the set twice so that its reflection
+  // is squared, behind the first.
+  static int layers_beyond(const Spec& s) { return s.closure * int(kLayers.size()); }
+  static int layers_behind(const Spec& s) { return s.open ? 2 * int(kLayers.size()) : 0; }
+  // Column of end k of the layers, counted from their face; -1 where they stop.
+  int beyond_column(const Spec& s, int k) const {
+    return k < layers_beyond(s) ? (s.last - s.first) * order + k : -1;
+  }
+  int behind_column(const Spec& s, int k) const {
+    if (k == 0 || k >= layers_behind(s)) return k == 0 ? 0 : -1;
+    return (s.last - s.first) * order + std::max(0, layers_beyond(s) - 1) + k;
+  }
+
  public:
   std::shared_ptr<const Layout> layout(const Spec& s) {
     vector<int64_t> id = {
         s.last - s.first, s.left, s.right, s.closure, s.port < 0 ? -1 : s.port - s.first,
-        s.first == 0};
+        s.first == 0, s.open};
     for (int j = s.first; j <= s.last; j++)
       if (j < s.last || sees_beyond(s))
         for (int kind : kinds_of(j)) id.push_back(kind);
@@ -1275,8 +1317,8 @@ class LocalSolver {
     auto out = std::make_shared<Layout>();
     Layout& t = *out;
     const int behind = (s.last - s.first) * order;  // column of the last face
-    const int layers = s.closure * int(kLayers.size());
-    const int nc = t.n_columns = behind + 1 + std::max(0, layers - 1);
+    const int nc = t.n_columns = behind + 1 + std::max(0, layers_beyond(s) - 1) +
+                                 std::max(0, layers_behind(s) - 1);
     t.columns.assign(nc, Column::kLines);
     vector<vector<int>> before(nc), after(nc);  // kinds on both sides of a column
     for (int i = s.first; i <= s.last; i++) {
@@ -1291,11 +1333,14 @@ class LocalSolver {
       t.columns[c] = Column::kEdge;
       before[c] = after[c] = kinds_of(s.last);
     }
+    for (int k = 1; k < layers_behind(s); k++)
+      before[behind_column(s, k)] = after[behind_column(s, k)] = kinds_of(s.first);
     if (s.port >= 0) t.columns[(s.port - s.first) * order] = Column::kPort;
     if (s.left) t.columns[0] = Column::kLeft;
     if (s.right) t.columns[behind] = Column::kRight;
     const auto active = [&](int c, int row, int b, int f) {
-      return !(s.first == 0 && c == 0 && f == 1) && has_field(before[c], after[c], row, b, f);
+      const bool on_axis = s.first == 0 && !s.open && c == 0;
+      return !(on_axis && f == 1) && has_field(before[c], after[c], row, b, f);
     };
     // Lines between the rows, then the faces.
     t.on_line.assign(size_t(n_rows + 1) * nc * kFields, -1);
@@ -1441,16 +1486,22 @@ class LocalSolver {
       const auto found = elements_.find(key);
       add(found != elements_.end() ? *found->second : el.condensed(j, e, s.cylindrical), edge);
     }
-    const int behind = (s.last - s.first) * order;
-    if (s.closure && p.kind(s.last, e) >= kFluid) {
-      const int nf = el.fields(s.last, e);
-      const auto layers = el.layers(s.last, e);
-      for (int l = 0; l < s.closure * int(kLayers.size()); l++) {
-        vector<int> where(2 * n * nf);
-        for (int q = 0; q < int(where.size()); q++) where[q] = position(t, e, behind + l, nf, q);
+    const auto add_layers = [&](const Elements::Layers& layers, int nf, int count,
+                                const auto& column) {
+      for (int l = 0; l < count; l++) {
+        vector<int> where(2 * n * nf, -1);
+        for (int side = 0; side < 2; side++)
+          if (const int c = column(l + side); c >= 0)
+            for (int q = 0; q < n * nf; q++) where[side * n * nf + q] = position(t, e, c, nf, q);
         add(el.layer(layers, layer_length(l)), where);
       }
-    }
+    };
+    if (s.closure && p.kind(s.last, e) >= kFluid)
+      add_layers(el.layers(s.last, e), el.fields(s.last, e), layers_beyond(s),
+                 [&](int k) { return beyond_column(s, k); });
+    if (s.open && p.kind(s.first, e) >= kFluid)
+      add_layers(el.layers_behind(s.first, e, s.cylindrical), el.fields(s.first, e),
+                 layers_behind(s), [&](int k) { return behind_column(s, k); });
     for (int i = s.first + 1; i <= s.last && i < n_slabs; i++)
       if (i < s.last || s.closure || s.right)
         face_terms(
@@ -1472,9 +1523,10 @@ class LocalSolver {
   void face_terms(const Spec& s, int face, int e, const Position& position, const Add& add) const {
     const int before = p.kind(face - 1, e), after = p.kind(face, e);
     const bool to_scaled = s.cylindrical && face == n_near;
+    const bool from_echo = s.cylindrical && face == p.n_open;
+    const double weight = el.weight(face - 1, p.r[face], s.cylindrical);
     if ((before == kFluid && after == kSolid) || (before == kSolid && after == kFluid)) {
       const double sign = before == kFluid ? 1 : -1;
-      const double weight = s.cylindrical ? p.r[face] / el.r_near : 1.;
       const Complex half = p.stretch(e) * (.5 * (p.edge(face, e + 1) - p.edge(face, e)));
       for (int b = 0; b < n; b++) {
         const int a = position(b, 0), u = position(b, 1);
@@ -1482,13 +1534,16 @@ class LocalSolver {
         add(a, u, -sign * el.ref.w[b] * half * weight);
       }
     }
-    if (s.cylindrical ? !to_scaled : !medium_changes(face, e)) return;
+    if (s.cylindrical ? !to_scaled && !from_echo : !medium_changes(face, e)) return;
     const auto beyond = el.half_mass(face, face, e), here = el.half_mass(face - 1, face, e);
     for (int b = 0; b < n; b++)
       for (int f = 0; f < kFields; f++) {
         const int q = position(b, f);
         if (q < 0) continue;
-        add(q, q, (beyond[b][f] - (to_scaled ? Complex(0) : here[b][f])) / p.r[face]);
+        Complex value = 0;
+        if (to_scaled || !s.cylindrical) value += beyond[b][f];
+        if (from_echo || !s.cylindrical) value -= here[b][f];
+        add(q, q, value * weight / p.r[face]);
       }
   }
 
@@ -1535,7 +1590,7 @@ class LocalSolver {
   // Traction between fluid and solid along line l: visit(column of the pressure,
   // column of the displacement, its field, coefficient).
   template <class Visit>
-  void traction(const Spec& s, const Layout& t, int l, const Visit& visit) const {
+  void traction(const Spec& s, int l, const Visit& visit) const {
     if (l == 0 || l == n_rows) return;
     for (int j = s.first; j < s.last; j++) {
       const double side = wet_side(j, l), half = .5 * (p.r[j + 1] - p.r[j]);
@@ -1543,27 +1598,31 @@ class LocalSolver {
       const double rise = .5 * (p.edge(j + 1, l) - p.edge(j, l));
       for (int a = 0; a < n; a++) {
         const double r = p.r[j] + half * (1 + el.ref.x[a]);
-        const double weight = side * el.ref.w[a] * (s.cylindrical ? r / el.r_near : 1.);
+        const double weight = side * el.ref.w[a] * el.weight(j, r, s.cylindrical);
         const int c = (j - s.first) * order + a;
         visit(c, c, 1, Complex(weight * rise));
         visit(c, c, 2, Complex(-weight * half));
       }
     }
-    const double side = s.closure ? wet_side(s.last, l) : 0;
-    if (side == 0) return;
-    for (int k = 0; k < s.closure * int(kLayers.size()); k++) {
-      const Complex length = layer_length(k);
-      const int c = (s.last - s.first) * order + k;
-      for (int a = 0; a < 2; a++)
-        for (int b = 0; b < 2; b++)
-          if (c + std::max(a, b) < t.n_columns) visit(c + a, c + b, 2, -side * length / 4.);
-    }
+    const auto along_layers = [&](double side, int count, const auto& column) {
+      for (int k = 0; k < count && side != 0; k++)
+        for (int a = 0; a < 2; a++)
+          for (int b = 0; b < 2; b++)
+            if (column(k + a) >= 0 && column(k + b) >= 0)
+              visit(column(k + a), column(k + b), 2, -side * layer_length(k) / 4.);
+    };
+    if (s.closure)
+      along_layers(wet_side(s.last, l), layers_beyond(s),
+                   [&](int k) { return beyond_column(s, k); });
+    if (s.open)
+      along_layers(wet_side(s.first, l) * el.weight(s.first, p.r[s.first], s.cylindrical),
+                   layers_behind(s), [&](int k) { return behind_column(s, k); });
   }
 
   // The same between two unknowns of the line: add(unknown, unknown, coefficient).
   template <class Add>
   void line_terms(const Spec& s, const Layout& t, int l, const Add& add) const {
-    traction(s, t, l, [&](int c, int d, int f, Complex v) {
+    traction(s, l, [&](int c, int d, int f, Complex v) {
       const int i = t.on_line[(l * t.n_columns + c) * kFields];
       const int k = t.on_line[(l * t.n_columns + d) * kFields + f];
       if (i >= 0 && k >= 0) add(i, k, v);
@@ -1620,6 +1679,151 @@ class LocalSolver {
 };
 
 // ---------------------------------------------------------------------------
+// The beginning of the range where it is open behind the source, as COUPLE does
+// it with its option IREFL = 1 (R. B. Evans, COUPLE documentation, 2007). On the
+// slabs [0, n_open) the field is the sum of two: the direct wave, with the source
+// on the axis and nothing beyond that sends it back, and the echo, which leaves
+// behind face 0 through outgoing layers. The global system holds the echo's
+// slabs, on which the direct wave u is a load at face n_open: with D the reaction
+// of its own slabs, source included, and E that of the echo's,
+//   E (x - u) + D u + (what lies beyond) x = 0.
+
+class Beginning {
+ public:
+  explicit Beginning(const Problem& whole)
+      : direct_(alone(whole)),
+        end_(whole.n_open),
+        of_direct_(direct_, false),
+        of_echo_(whole, false),
+        given_direct_(of_direct_.build<Complex>({direct_spec()})[0]),
+        given_echo_(of_echo_.build<Complex>({echo_spec()})[0]) {
+    const Layout& t = *given_direct_->layout;
+    Vector axis_load = Vector::Zero(t.n_port), reaction, back;
+    for (int g = 0; g < of_direct_.face_nodes(); g++)
+      if (t.on_port[g * kFields] >= 0) axis_load[t.on_port[g * kFields]] = direct_.source[g];
+    // The direct wave on face n_open, from the load the source is there.
+    const Vector still = Vector::Zero(t.n_right);
+    of_direct_.solve(direct_spec(), *given_direct_, &still, &axis_load, nullptr, &reaction);
+    const Vector load = -reaction;
+    if (direct_.n_near > direct_.n_rows) {
+      value_ = (reaction_of(direct_spec(), *given_direct_) + reaction_beyond())
+                   .partialPivLu()
+                   .solve(load);
+    } else {
+      const Spec freely = {0, direct_.n_near, false, false, 2, end_, true};
+      of_direct_.solve(freely, *of_direct_.build<Complex>({freely})[0], nullptr, &load, &value_,
+                       nullptr);
+    }
+    of_direct_.solve(direct_spec(), *given_direct_, &value_, &axis_load, &axis_, &reaction,
+                     &direct_lines_);
+    of_echo_.solve(echo_spec(), *given_echo_, &value_, nullptr, nullptr, &back, &echo_lines_);
+    load_ = back - reaction;
+    of_direct_.prune(), of_echo_.prune();
+  }
+  Beginning(const Beginning&) = delete;
+
+  // The load on face n_open, numbered as the values given on it.
+  const Vector& load() const { return load_; }
+  const vector<int>& numbers() const { return given_direct_->layout->on_right; }
+  size_t bytes() const { return of_direct_.bytes + of_echo_.bytes; }
+
+  // What is to be added to the field of the global system on these slabs:
+  // visit(solver, spec, layout, lines, port, given, sign) for each part.
+  template <class Visit>
+  void fields(const Visit& visit) const {
+    visit(of_direct_, direct_spec(), *given_direct_->layout, direct_lines_, axis_, value_, 1.);
+    visit(of_echo_, echo_spec(), *given_echo_->layout, echo_lines_, Vector(), value_, -1.);
+  }
+
+ private:
+  // The direct wave's problem: the shape, the media and the sound speed at face
+  // n_open go on to the end of the near zone, in slabs of the same length.
+  static Problem alone(const Problem& whole) {
+    Problem p = whole;
+    const int end = whole.n_open, rows = whole.n_rows;
+    double step = 0;
+    for (int j = 0; j < whole.n_near; j++) step = std::max(step, whole.r[j + 1] - whole.r[j]);
+    const double rest = whole.r[whole.n_near] - whole.r[end];
+    const int more = int(std::ceil(rest / step - 1e-9));
+    p.n_open = 0, p.n_near = end + more, p.n_slabs = p.n_near + 1;
+    p.r.resize(end + 1), p.z.resize(size_t(end + 1) * (rows + 1));
+    p.kinds.resize(size_t(end) * rows), p.media_of.resize(size_t(end) * rows);
+    for (int i = 0; i <= more; i++) {
+      p.r.push_back(whole.r[end] + rest * (i + 1) / more);
+      for (int l = 0; l <= rows; l++) p.z.push_back(whole.edge(end, l));
+      for (int e = 0; e < rows; e++) {
+        p.kinds.push_back(whole.kind(end, e));
+        p.media_of.push_back(whole.medium(end, e));
+      }
+    }
+    for (size_t i = 0; i < p.profiles.size(); i++) {
+      const Profile& all = whole.profiles[i];
+      Profile& q = p.profiles[i];
+      const double stop = whole.r[end];
+      const size_t before = std::lower_bound(all.r.begin(), all.r.end(), stop) - all.r.begin();
+      if (before == all.r.size()) continue;
+      q.r.resize(before), q.speed.resize(before * q.z.size());
+      q.r.push_back(stop);
+      for (double depth : q.z) q.speed.push_back(all.at(stop, depth));
+    }
+    return p;
+  }
+  // What a local problem of the direct wave exerts on its given faces, as a matrix
+  // over the values there.
+  Matrix reaction_of(const Spec& s, const Local<Complex>& local) const {
+    const int size = local.layout->n_left + local.layout->n_right;
+    Matrix out(size, size);
+#pragma omp parallel for schedule(dynamic, 8)
+    for (int c = 0; c < size; c++) {
+      const Vector x = Vector::Unit(size, c);
+      Vector y;
+      of_direct_.solve(s, local, &x, nullptr, nullptr, &y);
+      out.col(c) = y;
+    }
+    return out;
+  }
+
+  // The same for all that lies beyond face n_open, one slab after the other from
+  // the outgoing layers inwards, over the values on that face.
+  Matrix reaction_beyond() {
+    const int last = direct_.n_near - 1;
+    vector<Spec> specs;
+    for (int j = end_; j < last; j++) specs.push_back({j, j + 1, true, true, 0, -1, true});
+    specs.push_back({last, last + 1, true, false, 2, last + 1, true});
+    const auto locals = of_direct_.build<Complex>(specs);
+    Matrix beyond = reaction_of(specs.back(), *locals.back());
+    for (int i = int(specs.size()) - 2; i >= 0; i--) {
+      const Matrix d = reaction_of(specs[i], *locals[i]);
+      const int left = locals[i]->layout->n_left, right = locals[i]->layout->n_right;
+      beyond = d.topLeftCorner(left, left) -
+               d.topRightCorner(left, right) *
+                   Matrix(d.bottomRightCorner(right, right) + beyond)
+                       .partialPivLu()
+                       .solve(d.bottomLeftCorner(right, left));
+    }
+    // The face also holds the unknowns of the slab before it.
+    const vector<int>&here = locals[0]->layout->on_left, &all = numbers();
+    Matrix out = Matrix::Zero(value_size(), value_size());
+    for (size_t a = 0; a < here.size(); a++)
+      for (size_t b = 0; b < here.size(); b++)
+        if (here[a] >= 0 && here[b] >= 0 && all[a] >= 0 && all[b] >= 0)
+          out(all[a], all[b]) = beyond(here[a], here[b]);
+    return out;
+  }
+  int value_size() const { return given_direct_->layout->n_right; }
+
+  Spec direct_spec() const { return {0, end_, false, true, 0, 0, true}; }
+  Spec echo_spec() const { return {0, end_, false, true, 0, -1, true, true}; }
+
+  const Problem direct_;
+  const int end_;
+  LocalSolver of_direct_, of_echo_;
+  std::shared_ptr<const Local<Complex>> given_direct_, given_echo_;
+  Vector value_, axis_, load_;
+  vector<Vector> direct_lines_, echo_lines_;
+};
+
+// ---------------------------------------------------------------------------
 // The global system on the faces.
 
 class Solver {
@@ -1627,7 +1831,8 @@ class Solver {
   Solver(const Problem& problem, bool may_use_device)
       : p(problem),
         local_(problem, may_use_device),
-        near_end_(problem.n_near > problem.n_rows ? 1 : problem.n_near),
+        near_end_(problem.n_near > problem.n_rows ? std::max(1, problem.n_open)
+                                                  : problem.n_near),
         exact_(problem.n_slabs),
         outgoing_(problem.n_slabs + 1),
         on_device_(problem.n_slabs + 1),
@@ -1644,7 +1849,8 @@ class Solver {
 
   // The range is solved in sections, outward from the source: as many slabs as
   // fit in memory, everything beyond them outgoing. One section is the exact
-  // two-way solution; past it, what returns from a later section is left out.
+  // two-way solution; past it, what returns from a later section is left out of
+  // the earlier ones, and leaves behind the first face of its own.
   bool run() {
     load_near();
     for (int first = p.n_near;;) {
@@ -1672,7 +1878,8 @@ class Solver {
       in_slab[std::clamp(int(after - p.r.begin()) - 1, 0, p.n_slabs - 1)].push_back(i);
     }
     if (near_by_slab())
-      for (int j = p.n_near - 1; j > 0; j--) field_[j] = inward_[j] * field_[j + 1] + held_[j];
+      for (int j = p.n_near - 1; j >= near_end_; j--)
+        field_[j] = inward_[j] * field_[j + 1] + held_[j];
     near_receivers(in_slab, out);
     // The face behind the last slab is the port of the slab that closes the range.
     {
@@ -1697,9 +1904,11 @@ class Solver {
       for (int q = 0; q < int(specs.size()); q++) {
         const int j = specs[q].first;
         const Layout& t = *locals[q]->layout;
+        const auto alone = without_echo_.find(j + 1);
         Vector given(t.n_left + t.n_right), reaction;
         given << to_local(field_[j], j, t.on_left, t.n_left),
-            to_local(field_[j + 1], j + 1, t.on_right, t.n_right);
+            to_local(alone == without_echo_.end() ? field_[j + 1] : alone->second, j + 1,
+                     t.on_right, t.n_right);
         vector<Vector> lines;
         local_.solve(specs[q], *locals[q], &given, nullptr, nullptr, &reaction, &lines);
         sample(specs[q], t, j, lines, Vector(), given, in_slab[j], out);
@@ -1714,9 +1923,11 @@ class Solver {
   const Problem& p;
   LocalSolver local_;
   // The near zone out to face near_end_ as one local problem. That is all of it
-  // where it has fewer slabs than rows; else it is one slab, and the others are
-  // eliminated in turn: x[j] = inward_[j] x[j+1] + held_[j].
+  // where it has fewer slabs than rows; else it is the first, or those where the
+  // echo is a wave of its own, and the others are eliminated in turn:
+  // x[j] = inward_[j] x[j+1] + held_[j].
   int near_end_;
+  std::unique_ptr<const Beginning> beginning_;  // where it is open behind the source
   std::shared_ptr<const Local<Complex>> near_;
   vector<Matrix> inward_;
   Faces held_;
@@ -1731,6 +1942,11 @@ class Solver {
   std::unique_ptr<star_cuda::Sweep> sweep_;
   vector<int> starts_;  // of the unknowns of each face in the vectors of the sweep
   Faces field_;
+  // The first face of the section and, past the near zone, the slab before it with
+  // layers behind, through which an echo leaves.
+  int start_ = 0;
+  std::shared_ptr<const Local<Complex>> before_;
+  std::unordered_map<int, Vector> without_echo_;  // the field there, of the section before
   vector<int> stand_in_;  // the face whose outgoing problem serves for each
   vector<vector<int>> numbers_;  // of (node, field), per distinct face
   vector<int> number_of_, sizes_;
@@ -1812,7 +2028,11 @@ class Solver {
       if (number[i] >= 0 && mine[i] >= 0) x[mine[i]] += values[number[i]];
   }
 
-  Spec near_spec() const { return {0, near_end_, false, true, 0, 0, true}; }
+  // Its port is the face the source, or the direct wave, is a load on.
+  Spec near_spec() const {
+    const int loaded = p.n_open < near_end_ ? p.n_open : -1;
+    return {0, near_end_, false, true, 0, loaded, true, p.n_open > 0};
+  }
   bool near_by_slab() const { return near_end_ < p.n_near; }
   // Slab j between given faces; the last one of a section ends in the layers, the
   // set used twice so that its reflection is squared.
@@ -1821,14 +2041,24 @@ class Solver {
     return {j, j + 1, true, true, 0, -1, j < p.n_near};
   }
   Spec outgoing_spec(int face) const {
-    if (face == p.n_near && !near_by_slab()) return {0, face, false, false, 1, face, true};
+    if (face == p.n_near && !near_by_slab())
+      return {0, face, false, false, 1, face, true, p.n_open > 0};
     return {face - 1, face, true, false, 1, face, face == p.n_near};
   }
 
+  // The first face of a section past the near zone, on its slab: with its value
+  // given, or for a load on it with layers beyond.
+  Spec before_spec() const { return {start_ - 1, start_, false, true, 0, -1, false, true}; }
+  Spec start_spec() const { return {start_ - 1, start_, false, false, 1, start_, false, true}; }
+
   void load_near() {
+    if (p.n_open) {
+      beginning_ = std::make_unique<const Beginning>(p);
+      local_.bytes += beginning_->bytes();
+    }
     near_ = local_.build<Complex>({near_spec()})[0];
     if (!near_by_slab()) return;
-    prepare(1, p.n_near, p.n_slabs, false);
+    prepare(near_end_, p.n_near, p.n_slabs, false);
     outgoing_[p.n_near] = local_.build<Single>({outgoing_spec(p.n_near)})[0];
     inward_.resize(p.n_near);
     held_.resize(p.n_near);
@@ -1838,10 +2068,11 @@ class Solver {
       for (int c = 0; c < n; c++) m.col(c) = column(Vector(Vector::Unit(n, c)));
       return m;
     };
-    Matrix reaction = columns(n_face(1), [&](const Vector& x) { return near_problem(x, false); });
-    Vector load = near_problem(Vector::Zero(n_face(1)), true);
+    Matrix reaction =
+        columns(n_face(near_end_), [&](const Vector& x) { return near_problem(x, false); });
+    Vector load = near_problem(Vector::Zero(n_face(near_end_)), true);
     Matrix last;
-    for (int j = 1; j < p.n_near; j++) {
+    for (int j = near_end_; j < p.n_near; j++) {
       const Matrix d = slab_matrix(j, p.n_slabs);
       const int left = n_face(j), right = n_face(j + 1);
       const auto pivot = Matrix(reaction + d.topLeftCorner(left, left)).partialPivLu();
@@ -1867,7 +2098,12 @@ class Solver {
   int load_section(int first) {
     double vectors = 0;
     int last = first;
-    if (first > p.n_near) prepare(first - 1, first, p.n_slabs, false);
+    start_ = first;
+    if (first > p.n_near) {
+      prepare(first - 1, first, p.n_slabs, false);
+      before_ = local_.build<Complex>({before_spec()})[0];
+      outgoing_[first] = local_.build<Single>({start_spec()})[0];
+    }
     while (last < p.n_slabs) {
       const int next = std::min(p.n_slabs, last + kBatch);
       prepare(last, next, p.n_slabs, true);
@@ -1931,11 +2167,12 @@ class Solver {
 
   Vector behind(int face, const Vector* before, const Vector* load,
                 Vector* on_before = nullptr) const {
+    const Spec s = face == start_ && face > p.n_near ? start_spec() : outgoing_spec(face);
     const Layout& t = *outgoing_[face]->layout;
     Vector given, on_port, value, reaction;
     if (before) given = to_local(*before, face - 1, t.on_left, t.n_left);
     if (load) on_port = to_local(*load, face, t.on_port, t.n_port);
-    local_.solve(outgoing_spec(face), *outgoing_[face], before ? &given : nullptr,
+    local_.solve(s, *outgoing_[face], before ? &given : nullptr,
                  load ? &on_port : nullptr, &value, on_before ? &reaction : nullptr);
     Vector out = Vector::Zero(n_face(face));
     add_face(out, face, t.on_port, value.data());
@@ -1955,41 +2192,55 @@ class Solver {
     return out;
   }
 
-  // The same for the local problem near_ and, if wanted, the field on the axis
+  // The same for the local problem near_ and, if wanted, the field on its port
   // and the lines.
-  Vector near_problem(const Vector& x, bool source, Vector* axis = nullptr,
+  Vector near_problem(const Vector& x, bool source, Vector* on_port = nullptr,
                       vector<Vector>* lines = nullptr, Vector* values = nullptr) const {
     const Layout& t = *near_->layout;
     const Vector given = to_local(x, near_end_, t.on_right, t.n_right);
-    Vector load, port, reaction;
-    if (source) {
+    Vector load, reaction, direct;
+    if (source && beginning_) {
+      direct = Vector::Zero(n_face(p.n_open));
+      add_face(direct, p.n_open, beginning_->numbers(), beginning_->load().data());
+      if (t.n_port) load = to_local(direct, p.n_open, t.on_port, t.n_port);
+    } else if (source) {
       load = Vector::Zero(t.n_port);
       for (int g = 0; g < local_.face_nodes(); g++)
         if (t.on_port[g * kFields] >= 0) load[t.on_port[g * kFields]] = p.source[g];
     }
-    local_.solve(near_spec(), *near_, &given, source ? &load : nullptr, axis ? axis : nullptr,
-                 &reaction, lines);
+    local_.solve(near_spec(), *near_, &given, load.size() ? &load : nullptr,
+                 t.n_port ? on_port : nullptr, &reaction, lines);
     if (values) *values = given;
     Vector out = Vector::Zero(n_face(near_end_));
     add_face(out, near_end_, t.on_right, reaction.data());
+    if (source && beginning_ && !t.n_port) out -= direct;
     return out;
   }
 
-  // The system of the section of faces [first, last): y = A x. The slab before
-  // the first face counts with zero on its other side.
+  // Reaction on the first face of the section of all that lies before it, for the
+  // values there.
+  Vector start_reaction(const Vector& x) const {
+    if (start_ == p.n_near) return near_reaction(x, false);
+    const Layout& t = *before_->layout;
+    const Vector given = to_local(x, start_, t.on_right, t.n_right);
+    Vector reaction, out = Vector::Zero(n_face(start_));
+    local_.solve(before_spec(), *before_, &given, nullptr, nullptr, &reaction);
+    add_face(out, start_, t.on_right, reaction.data());
+    return out;
+  }
+
+  // The system of the section of faces [first, last): y = A x.
   void multiply(int first, int last, const Faces& x, Faces& y) const {
     for (int j = first; j < last; j++) y[j] = Vector::Zero(n_face(j));
-    if (first == p.n_near) y[first] = near_reaction(x[first], false);
-    const int start = first == p.n_near ? first : first - 1;
+    y[first] = start_reaction(x[first]);
     Faces right(last);
 #pragma omp parallel for schedule(dynamic)
-    for (int j = start; j < last; j++) {
+    for (int j = first; j < last; j++) {
       const bool ends = j + 1 == last;
       if (!ends) right[j] = Vector::Zero(n_face(j + 1));
-      react(j, last, j >= first ? &x[j] : nullptr, ends ? nullptr : &x[j + 1],
-            j >= first ? &y[j] : nullptr, ends ? nullptr : &right[j]);
+      react(j, last, &x[j], ends ? nullptr : &x[j + 1], &y[j], ends ? nullptr : &right[j]);
     }
-    for (int j = start; j + 1 < last; j++) y[j + 1] += right[j];
+    for (int j = first; j + 1 < last; j++) y[j + 1] += right[j];
   }
 
   // Block elimination with outgoing layers in place of what lies beyond a face:
@@ -2009,21 +2260,19 @@ class Solver {
     for (int j = first + 1; j < last; j++) x[j] = y[j] + outgoing(j, &x[j - 1], nullptr);
   }
 
-  // The face of the near zone is not in the sweep: it is solved between its halves.
+  // The first face is not in the sweep: it is solved between its halves.
   void precondition_on_device(int first, int last, const Faces& load, Faces& x) const {
     vector<Complex> q(starts_[last]), y;
     for (int j = first; j < last; j++) std::copy_n(load[j].data(), n_face(j), &q[starts_[j]]);
-    bool idle = first == p.n_near;  // no load past the near zone to bring back
+    bool idle = true;  // no load past the first face to bring back
     for (int j = first + 1; j < last && idle; j++) idle = load[j].isZero(0);
     if (idle)
       y.assign(q.size(), 0);
     else
       sweep_->inward(q, y);
-    if (first == p.n_near) {
-      const Vector at_near = Eigen::Map<const Vector>(q.data(), n_face(first));
-      const Vector value = outgoing(first, nullptr, &at_near);
-      std::copy_n(value.data(), value.size(), y.data());
-    }
+    const Vector at_first = Eigen::Map<const Vector>(q.data(), n_face(first));
+    const Vector value = outgoing(first, nullptr, &at_first);
+    std::copy_n(value.data(), value.size(), y.data());
     sweep_->outward(y);
     for (int j = first; j < last; j++) x[j] = Eigen::Map<const Vector>(&y[starts_[j]], n_face(j));
   }
@@ -2040,7 +2289,7 @@ class Solver {
       return out;
     };
     vector<star_cuda::Face> faces;
-    for (int j = std::max(first, p.n_near + 1); j < last; j++) {
+    for (int j = first + 1; j < last; j++) {
       const auto t = local_.layout(outgoing_spec(j));
       faces.push_back(
           {on_device_[j], places(j, t->on_port, t->n_port), places(j - 1, t->on_left, t->n_left)});
@@ -2101,13 +2350,8 @@ class Solver {
       beyond = step(j, beyond);
     }
     const int n = n_face(first);
-    if (first == p.n_near) {
 #pragma omp parallel for schedule(dynamic, 8)
-      for (int c = 0; c < n; c++) beyond.col(c) += near_reaction(Vector::Unit(n, c), false);
-    } else {
-      const Matrix before = slab_matrix(first - 1, last);
-      beyond += before.bottomRightCorner(n, n);
-    }
+    for (int c = 0; c < n; c++) beyond.col(c) += start_reaction(Vector::Unit(n, c));
     x[first] = beyond.partialPivLu().solve(b[first]);
     for (int a = first; a < last; a += stride) {
       const int end = std::min(last, a + stride);
@@ -2135,9 +2379,12 @@ class Solver {
     if (first == p.n_near) {
       b[first] = -near_reaction(b[first], true);
     } else {
+      // The field u of the section before is the load: with D its reaction, E that
+      // of what an echo leaves through, E (x - u) + D u + (what lies beyond) x = 0.
       Vector from = Vector::Zero(n_face(first));
-      react(first - 1, last, &field_[first - 1], nullptr, nullptr, &from);
-      b[first] = -from;
+      react(first - 1, last, &field_[first - 1], &field_[first], nullptr, &from);
+      b[first] = start_reaction(field_[first]) - from;
+      without_echo_[first] = field_[first];
     }
     const auto norm = [&](const Faces& v) { return std::sqrt(dot(first, last, v, v).real()); };
     const double size = norm(b);
@@ -2248,26 +2495,42 @@ class Solver {
   }
 
   void near_receivers(const vector<vector<int>>& in_slab, vector<Complex>& out) const {
-    Vector axis, given;
+    Vector on_port, given;
     vector<Vector> lines;
-    near_problem(field_[near_end_], true, &axis, &lines, &given);
+    near_problem(field_[near_end_], true, &on_port, &lines, &given);
 #pragma omp parallel for schedule(dynamic)
     for (int j = 0; j < near_end_; j++)
       if (!in_slab[j].empty())
-        sample(near_spec(), *near_->layout, j, lines, axis, given, in_slab[j], out);
+        sample(near_spec(), *near_->layout, j, lines, on_port, given, in_slab[j], out);
+    if (!beginning_) return;
+    beginning_->fields([&](const LocalSolver& from, const Spec& s, const Layout& t,
+                           const vector<Vector>& on_lines, const Vector& port,
+                           const Vector& values, double sign) {
+      vector<Complex> part(out.size());
+#pragma omp parallel for schedule(dynamic)
+      for (int j = 0; j < p.n_open; j++)
+        if (!in_slab[j].empty())
+          sample(from, s, t, j, on_lines, port, values, in_slab[j], part);
+      for (size_t i = 0; i < out.size(); i++) out[i] += sign * part[i];
+    });
   }
 
   // Pressure in slab `slab` of a solved local problem at the receivers `which`.
   void sample(const Spec& s, const Layout& t, int slab, const vector<Vector>& lines,
               const Vector& port, const Vector& given, const vector<int>& which,
               vector<Complex>& out) const {
+    sample(local_, s, t, slab, lines, port, given, which, out);
+  }
+  void sample(const LocalSolver& local, const Spec& s, const Layout& t, int slab,
+              const vector<Vector>& lines, const Vector& port, const Vector& given,
+              const vector<int>& which, vector<Complex>& out) const {
     const int nr = int(p.receiver_r.size()), rows = p.n_rows - p.n_absorber;
     const double r1 = p.r[slab], r2 = p.r[slab + 1];
     std::unordered_map<int, Matrix> known;
     for (int i : which) {
       const double t01 = (p.receiver_r[i] - r1) / (r2 - r1);
       if (t01 > 1 + 1e-9) continue;
-      const vector<double> along = local_.el.ref.lagrange(2 * t01 - 1);
+      const vector<double> along = local.el.ref.lagrange(2 * t01 - 1);
       const auto edge = [&](int l) {
         return p.edge(slab, l) * (1 - t01) + p.edge(slab + 1, l) * t01;
       };
@@ -2283,23 +2546,22 @@ class Solver {
           e++;
         if (p.kind(slab, e) < kFluid) continue;
         if (!known.count(e)) {
-          const Vector row = local_.row_field(s, t, e, lines, port, given);
-          known[e] = element_pressure(s, t.rows[e], slab, e, row);
+          const Vector row = local.row_field(s, t, e, lines, port, given);
+          known[e] = element_pressure(local.el, s, t.rows[e], slab, e, row);
         }
         const vector<double> down =
-            local_.el.ref.lagrange(2 * (z - edge(e)) / (edge(e + 1) - edge(e)) - 1);
+            local.el.ref.lagrange(2 * (z - edge(e)) / (edge(e + 1) - edge(e)) - 1);
         Complex value = 0;
-        for (int a = 0; a < local_.n; a++)
-          for (int b = 0; b < local_.n; b++) value += along[a] * down[b] * known[e](a, b);
-        out[k * nr + i] = value / std::sqrt(s.cylindrical ? local_.el.r_near : p.receiver_r[i]);
+        for (int a = 0; a < local.n; a++)
+          for (int b = 0; b < local.n; b++) value += along[a] * down[b] * known[e](a, b);
+        out[k * nr + i] = value / std::sqrt(s.cylindrical ? local.el.r_near : p.receiver_r[i]);
       }
     }
   }
 
   // Pressure on the nodes of an element; in a solid, minus the mean stress.
-  Matrix element_pressure(const Spec& s, const RowLayout& row, int slab, int e,
+  Matrix element_pressure(const Elements& el, const Spec& s, const RowLayout& row, int slab, int e,
                           const Vector& values) const {
-    const Elements& el = local_.el;
     const int n = el.n, nf = el.fields(slab, e);
     const Elements::Parts parts = el.parts(slab, e, s.cylindrical);
     const vector<int>& out = parts.out;
@@ -2333,7 +2595,9 @@ class Solver {
         const double z = (a0 * (1 - t) + b0 * t) * (1 - v) + (a1 * (1 - t) + b1 * t) * v;
         const Material m = p.material(slab, e, r, z);
         // For sqrt(r) u the derivative of 1/sqrt(r) takes half the hoop strain.
-        const Complex hoop = r > 0 ? u[2 * (a * n + b)] / r * (s.cylindrical ? 1. : .5) : 0.;
+        const bool curved = r > 0 && !(s.cylindrical && slab < el.p.n_open);
+        const Complex hoop =
+            curved ? u[2 * (a * n + b)] / r * (s.cylindrical ? 1. : .5) : Complex(0);
         const Complex divergence = (ur_x - zx * ur_y / zy) / half + uz_y / zy + hoop;
         pressure(a, b) = -(m.modulus - 4. / 3. * m.mu) * divergence;
       }
@@ -2365,15 +2629,16 @@ class Deck {
 Problem read_problem(const char* name) {
   Deck deck(name);
   const auto magic = deck.read<char>(8);
-  if (string(magic.begin(), magic.end()) != "STAR0001") fail("star.in is no STAR deck");
-  const auto n = deck.read<int>(11);
+  if (string(magic.begin(), magic.end()) != "STAR0002") fail("star.in is no STAR deck");
+  const auto n = deck.read<int>(12);
   const auto run = deck.read<double>(3);
   Problem p;
   p.order = n[0], p.n_slabs = n[1], p.n_rows = n[2], p.n_absorber = n[3];
-  p.n_near = n[6], p.floor = n[7];
+  p.n_near = n[6], p.floor = n[7], p.n_open = n[11];
   p.frequency = run[0], p.tolerance = run[1];
   p.memory = run[2] * 1e9;
   if (p.n_near < 1 || p.n_near > p.n_slabs - 2) fail("the near zone must end two slabs early");
+  if (p.n_open >= p.n_near) fail("the echo's own slabs must end inside the near zone");
   if (p.order < 2 || p.n_rows < 1 || p.n_absorber < 0 || p.n_absorber >= p.n_rows ||
       *std::min_element(n.begin(), n.end()) < 0)
     fail("a count of the deck is out of range");

@@ -210,8 +210,8 @@ def test_the_multimodal_pe_matches_the_coupled_mode_reference_in_the_asa_wedge()
 
 @pytest.mark.requires_binary
 def test_star_matches_the_coupled_mode_reference_in_the_asa_wedge():
-    """STAR at its defaults reproduces COUPLE07's wedge: RMS 0.026 dB at 30 m
-    and 0.039 dB at 150 m, both nulls of the 30 m curve on the reference
+    """STAR at its defaults reproduces COUPLE07's wedge: RMS 0.030 dB at 30 m
+    and 0.038 dB at 150 m, both nulls of the 30 m curve on the reference
     sample.
 
     NULL CONTROL, asserted below: the slope removed, 6.10 and 5.75 dB RMS.
@@ -645,19 +645,24 @@ def test_the_multimodal_pe_offset_beyond_the_corrugation():
 
 
 @pytest.mark.requires_binary
-@pytest.mark.parametrize('density, measured, flat', [
-    (2.5, -0.39, -1.96), (1.5, -0.26, -1.00)])
+@pytest.mark.parametrize('density, measured, refocused, flat', [
+    (2.5, -0.088, -0.394, -1.96), (1.5, -0.042, -0.258, -1.00)])
 def test_a_two_way_engine_keeps_the_level_beyond_the_corrugation(
-        density, measured, flat):
-    """STAR, two-way, sits -0.39 dB from COUPLE07's two-way solution beyond
+        density, measured, refocused, flat):
+    """STAR, two-way, sits -0.09 dB from COUPLE07's two-way solution beyond
     the corrugation, where the one-way engines sit 1.6 to 5.8 dB above it;
-    -0.26 dB at a bottom density of 1.5.
+    -0.04 dB at a bottom density of 1.5. COUPLE07 backs its source with an
+    absorber (IREFL = 1), as STAR does at its defaults.
 
-    NULL CONTROL, asserted below: the flat guide, -1.96 and -1.00 dB.
+    NULL CONTROLS, asserted below: the echo sent out again through the axis,
+    -0.39 and -0.26 dB, and the flat guide, -1.96 and -1.00 dB.
     """
     model = STAR(timeout=900)
     offset = _corrugation_far_offset(model, density=density)
-    assert offset == pytest.approx(measured, abs=0.15)
+    assert offset == pytest.approx(measured, abs=0.05)
+    through_axis = model.copy(behind_source='axis')
+    assert _corrugation_far_offset(
+        through_axis, density=density) == pytest.approx(refocused, abs=0.05)
     assert _corrugation_far_offset(
         model, corrugated=False, density=density) == pytest.approx(flat, abs=0.15)
 
@@ -1141,11 +1146,11 @@ def test_engines_follow_pe_workshop_4c_up_the_slope_and_onto_the_shelf(engine, b
     """RAM and Kraken's adiabatic modes follow COUPLE07 through Test Case 4c.
 
     Measured over the flat 5-150 km, median / p90 |dTL| at 150 and 700 m:
-    RAM 0.279 / 1.172 and 0.413 / 1.832 dB, Kraken 0.101 / 0.425 and
+    RAM 0.282 / 1.173 and 0.412 / 1.832 dB, Kraken 0.101 / 0.425 and
     0.153 / 0.584 dB. Over the slope and the shelf, RMS of the 5 km
-    intensity averages at 150 m: RAM 0.457 and 0.547 dB, Kraken 1.253 and
-    1.409 dB, STAR 0.060 / 0.270 and 0.107 / 0.402 dB, then 0.463 and
-    0.291 dB. RAM's p90 over the flat part is the widest figure; its
+    intensity averages at 150 m: RAM 0.456 and 0.547 dB, Kraken 1.253 and
+    1.409 dB, STAR 0.061 / 0.268 and 0.110 / 0.402 dB, then 0.465 and
+    0.298 dB. RAM's p90 over the flat part is the widest figure; its
     automatic grid here is ramgeo's (dr 37.95 m, dz raised to 1.051 m to fit
     the binary's arrays, 19.7 s), and mpirams pinned to dr 10 m, dz 0.5 m,
     Pade 8 (227 s) is 0.165 / 0.615 dB at 150 m. Kraken's adiabatic sum is
@@ -1392,11 +1397,11 @@ def test_the_two_parabolic_equations_agree_in_the_four_layer_wedge():
 @pytest.mark.requires_binary
 @pytest.mark.slow
 def test_star_agrees_with_a_fine_pe_in_the_four_layer_wedge():
-    """STAR at its defaults against the same RAM run: 0.089 dB median,
-    0.286 dB p90.
+    """STAR at its defaults against the same RAM run: 0.093 dB median,
+    0.331 dB p90.
 
-    NULL CONTROL, asserted below: STAR without the layers, 0.530 dB median
-    and 2.683 dB p90 from the layered RAM field.
+    NULL CONTROL, asserted below: STAR without the layers, 0.529 dB median
+    and 2.688 dB p90 from the layered RAM field.
     """
     source = Source(depths=100.0, frequencies=100.0)
     receiver = Receiver(depths=[30.0], ranges=np.arange(100.0, 3601.0, 20.0))

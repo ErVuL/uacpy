@@ -30,10 +30,9 @@ env = uacpy.Environment(
     bottom=uacpy.BoundaryProperties(sound_speed=2000.0, density=2.2,
                                     attenuation=0.5))
 
-# A 25 Hz pulse, zero at t = 0. The echo returns through the axis and goes out
-# again: the record outlasts these round trips, which would otherwise wrap
-# round to its start. The receivers run past the wall: STAR's domain ends at
-# the last one, and so do its echoes.
+# A 25 Hz pulse, zero at t = 0. The record outlasts the echo and its tail, which
+# would otherwise wrap round to its start. The receivers run past the wall:
+# STAR's domain ends at the last one, and so do its echoes.
 FS, F0 = 1000.0, 25.0
 t = np.arange(0.0, 0.2, 1.0 / FS)
 pulse = ricker_wavelet(t, F0)
@@ -43,7 +42,7 @@ receiver = uacpy.Receiver(depths=[25.0], ranges=np.arange(25.0, 626.0, 25.0))
 traces = {
     name: model.run(env, source, receiver,
                     run_mode=uacpy.RunMode.TIME_SERIES,
-                    source_waveform=pulse, sample_rate=FS, output_duration=3.2,
+                    source_waveform=pulse, sample_rate=FS, output_duration=2.0,
                     t_start=0.0)
     for name, model in (('MultimodalPE', uacpy.MultimodalPE()),
                         ('STAR', uacpy.STAR()))

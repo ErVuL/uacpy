@@ -454,10 +454,11 @@ def _stepped_env(D2, bottom, ramp=0.5):
         bottom=bottom)
 
 
-def _reference(D2, ranges=RANGES, mode_reach=MODE_REACH):
+def _reference(D2, ranges=RANGES, mode_reach=MODE_REACH, axis_return=True):
     """The coupled-mode TL over the ``Z_R`` x ``ranges`` receiver table."""
     return np.array([coupled_mode_step_tl(Z_S, zr, ranges, FREQ, D1, D2, R_STEP,
-                                          C_W, mode_reach=mode_reach) for zr in Z_R])
+                                          C_W, mode_reach=mode_reach,
+                                          axis_return=axis_return) for zr in Z_R])
 
 
 def _abs_dtl(tl, ref):
@@ -908,18 +909,23 @@ def test_a_one_way_pe_loses_the_stepped_field_once_the_step_reflects():
 
 
 @pytest.mark.requires_binary
-@pytest.mark.parametrize('deeper, measured, bounds', [
-    (D2_WEAK, (0.0035, 0.0119), (0.02, 0.07)),
-    (D2_STRONG, (0.0531, 0.2435), (0.2, 0.8))])
+@pytest.mark.parametrize('behind_source, deeper, measured, bounds', [
+    ('open', D2_WEAK, (0.0036, 0.0099), (0.02, 0.07)),
+    ('open', D2_STRONG, (0.0494, 0.1242), (0.2, 0.8)),
+    ('axis', D2_WEAK, (0.0035, 0.0119), (0.02, 0.07)),
+    ('axis', D2_STRONG, (0.0531, 0.2435), (0.2, 0.8))])
 def test_star_keeps_the_stepped_field_where_the_step_reflects(
-        deeper, measured, bounds):
+        behind_source, deeper, measured, bounds):
     """STAR on the two-way reference beyond both steps, the one that reflects
-    0.125 of the power included, where a one-way PE is 1.131 dB off.
+    0.125 of the power included, whether the echo leaves behind the source or
+    passes through the axis, in the reference as in the run.
 
-    NULL CONTROL, asserted below: the step removed, 2.690 and 4.430 dB median.
+    NULL CONTROL, asserted below: the step removed, 2.661 and 4.028 dB median
+    where the echo leaves, 2.689 and 4.430 dB where it passes.
     """
     src, rcv = _src_rcv()
-    star, ref = STAR(timeout=900), _reference(deeper)
+    star = STAR(behind_source=behind_source, timeout=900)
+    ref = _reference(deeper, axis_return=behind_source == 'axis')
 
     med, p90, _ = _abs_dtl(
         star.compute_field(_stepped_env(deeper, _VACUUM), src, rcv).dB, ref)

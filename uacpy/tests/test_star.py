@@ -182,6 +182,76 @@ def test_a_wall_sends_the_sound_back():
     assert ripple[0] > 3 * ripple[1]
 
 
+#: Two ends, at 1800 m, of a guide 60 m deep over a rigid floor that carries one
+#: mode at 10 Hz: a floor that rises to 20 m and water too fast for the mode.
+_ENDS = {
+    'step': {'ssp': 1500.0,
+             'bathymetry': [(0.0, 60.0), (1800.0, 60.0), (1800.01, 20.0),
+                            (3000.0, 20.0)]},
+    'front': {'bathymetry': 60.0,
+              'ssp': SoundSpeedProfile(
+                  depths=[0.0, 60.0], ranges=[0.0, 1800.0, 1801.0, 3000.0],
+                  sound_speed=np.array([[1500.0, 1500.0, 2600.0, 2600.0]] * 2))}}
+
+
+@pytest.mark.requires_binary
+@pytest.mark.parametrize('end', _ENDS)
+@pytest.mark.parametrize('behind_source', ['open', 'axis'])
+def test_an_echo_leaves_behind_the_source_or_passes_through_it(
+        behind_source, end):
+    """One mode, and none past the end of the guide, so all of it comes
+    back: a wave H1 out and H2 in, of equal amplitudes. Through
+    the axis the echo goes out again and adds to the direct wave; open behind
+    the source, the wave that leaves is that of the flat guide."""
+    from scipy.special import hankel1, hankel2
+    source = _source(depths=55.0, frequencies=10.0)
+    ranges = np.linspace(700.0, 1300.0, 61)
+    receiver = _receiver([55.0], np.append(ranges, 2500.0))
+    flat = Environment(bathymetry=60.0, ssp=1500.0,
+                       bottom=BoundaryProperties(acoustic_type='rigid'))
+    k = np.sqrt((2 * np.pi * 10.0 / 1500.0)**2 - (np.pi / 120.0)**2)
+
+    def outward_inward(field):
+        pressure = np.asarray(field.data)[0, :-1]
+        waves = np.column_stack([hankel2(0, k * ranges), hankel1(0, k * ranges)])
+        return np.linalg.lstsq(waves, pressure, rcond=None)[0]
+
+    direct, nothing = outward_inward(STAR().run(flat, source, receiver))
+    ended = Environment(bottom=flat.bottom, **_ENDS[end])
+    out, back = outward_inward(
+        STAR(behind_source=behind_source).run(ended, source, receiver))
+    assert abs(nothing) < 1e-3 * abs(direct)
+    assert abs(back) == pytest.approx(abs(out), rel=0.01)
+    expected = direct if behind_source == 'open' else direct + back
+    assert abs(out - expected) < 0.01 * abs(direct)
+
+
+@pytest.mark.requires_binary
+def test_a_flat_guide_is_the_same_whatever_lies_behind_the_source():
+    source, receiver = _source(), _receiver(
+        ranges=np.array([5.0, 20.0, 100.0, 1000.0, 3000.0]))
+    fields = [STAR(behind_source=behind).run(_guide(bottom=ROCK), source,
+                                             receiver)
+              for behind in ('open', 'axis')]
+    assert _difference(*fields) < 1e-4
+
+
+@pytest.mark.requires_binary
+def test_a_front_between_equal_slabs_is_felt():
+    """Sound speeds given every 100 m, one of them faster at mid-depth, at a
+    frequency whose slabs are equal on both sides of it."""
+    ranges, depths = np.arange(0.0, 10001.0, 100.0), [0.0, 40.0, 60.0, 100.0]
+    even = np.repeat([[1505.0], [1503.0], [1501.0], [1500.0]], ranges.size, axis=1)
+    front = even.copy()
+    front[1:3, 22] += 15.0, 20.0
+    source = _source(frequencies=53.9)
+    receiver = _receiver(ranges=np.linspace(5000.0, 10000.0, 101))
+    fields = [STAR().run(_guide(ssp=SoundSpeedProfile(
+        depths=depths, ranges=ranges, sound_speed=speed)), source, receiver)
+        for speed in (front, even)]
+    assert _difference(*fields) > 0.1
+
+
 def _everything():
     """Every feature at once: a sound speed, a sea surface, a seafloor and
     a stack of layers that all change with range."""
@@ -310,6 +380,7 @@ def test_a_default_run_gives_no_notice():
     ({'elements_per_wavelength': -1.0}, 'knob.not_positive'),
     ({'c_low': np.nan}, 'knob.not_finite'),
     ({'tolerance': 0.0}, 'knob.not_positive'),
+    ({'behind_source': 'wall'}, 'choice.unknown'),
 ])
 def test_a_knob_out_of_range_is_refused(knobs, code):
     with pytest.raises(ConfigurationError) as caught:
@@ -350,15 +421,20 @@ def test_what_the_solver_has_no_form_for_is_refused(changes, source):
 
 
 @pytest.mark.requires_binary
-def test_a_range_solved_in_sections_is_announced(monkeypatch):
-    """On little memory the range is cut; over a flat guide, which sends no
-    echo from one section to another, the field stays."""
+@pytest.mark.parametrize('beyond', [100.0, 40.0], ids=['flat', 'wall'])
+def test_a_range_solved_in_sections_is_announced(monkeypatch, beyond):
+    """On little memory the range is cut; the echo of a wall is lost to the
+    sections before its own, and the field past the wall stays."""
     from uacpy.models.star import _model
-    source, receiver = _source(frequencies=200.0), _receiver()
-    whole = STAR().run(_guide(), source, receiver)
-    monkeypatch.setattr(_model, 'available_memory_bytes', lambda: 30e6)
+    env = _guide(bottom=BoundaryProperties(acoustic_type='rigid'),
+                 bathymetry=[(0.0, 100.0), (2300.0, 100.0),
+                             (2300.01, beyond), (3000.0, beyond)])
+    source = _source(frequencies=100.0)
+    receiver = _receiver((20.0, 35.0), np.linspace(2350.0, 3000.0, 51))
+    whole = STAR().run(env, source, receiver)
+    monkeypatch.setattr(_model, 'available_memory_bytes', lambda: 3e6)
     with pytest.warns(NumericsWarning, match='sections'):
-        cut = STAR().run(_guide(), source, receiver)
+        cut = STAR().run(env, source, receiver)
     assert _difference(cut, whole) < 0.01
 
 

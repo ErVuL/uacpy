@@ -22,6 +22,10 @@ ORDER = 8
 #: √r p and the term 1/(4 k²r²) it leaves, under 3e-5, is dropped.
 NEAR_WAVELENGTHS = 16.0
 
+#: Range (wavelengths) up to the slab face past which an echo is a wave of its own
+#: where the range is open behind the source.
+OPEN_WAVELENGTHS = 1.0
+
 #: Least depth of the absorbing layer in wavelengths of the half-space, and its
 #: depth in √(range × wavelength), the depth over which the waves that graze the
 #: half-space all the way to the last receiver die out. The depth coordinate of
@@ -69,6 +73,7 @@ class Mesh:
     n_absorber: int
     floor: str
     near_slabs: int
+    open_slabs: int
     films: List[float]  # thickness (m) of the layers left out on a wall
 
     @property
@@ -333,9 +338,12 @@ def build_mesh(env, frequency: float, c_low: float, max_range: float,
         depths.append(edges[k][:, None] * (1 - t) + edges[k + 1][:, None] * t)
         kinds.append(np.repeat(kind[:, None], n, axis=1))
         materials.append(np.repeat(material[:, None], n, axis=1))
-    near = int(np.searchsorted(faces, NEAR_WAVELENGTHS * wavelength))
+    near = min(int(np.searchsorted(faces, NEAR_WAVELENGTHS * wavelength)),
+               faces.size - 3)
     return Mesh(ranges=faces, depths=np.concatenate(depths, axis=1),
                 kinds=np.concatenate(kinds, axis=1),
                 materials=np.concatenate(materials, axis=1), media=media,
                 n_absorber=n_absorber, floor=floor,
-                near_slabs=min(near, faces.size - 3), films=sorted(films))
+                near_slabs=near, open_slabs=min(near - 1, int(
+                    np.searchsorted(faces, OPEN_WAVELENGTHS * wavelength))),
+                films=sorted(films))

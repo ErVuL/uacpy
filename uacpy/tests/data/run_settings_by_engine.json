@@ -7555,15 +7555,16 @@
    "__class__": "uacpy.models.star.StarSettings",
    "grids": [
     {
-     "absorber_top": 105.10000000000002,
+     "absorber_top": 105.10000000000005,
      "c_low": 1500.0,
      "elements_per_wavelength": 1.0,
      "frequency": 100.0,
      "n_rows": 13,
-     "n_slabs": 27
+     "n_slabs": 30
     }
    ],
    "knobs": {
+    "behind_source": "open",
     "c_low": null,
     "collapse": null,
     "elements_per_wavelength": null,

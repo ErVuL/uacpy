@@ -49,6 +49,13 @@ The ten $k_l$ are fixed multiples of $\omega/(1500\ \mathrm{m/s})$, five for
 propagating and five for evanescent waves, from the formula that makes the
 largest return smallest [3]. They set the number of iterations, not the result.
 
+An echo that has come back to the source leaves behind it, as with the source
+"backed by an absorber" of COUPLE [5]: up to the first slab face past one
+wavelength the field is the direct wave plus the echo, and the echo goes out
+through the same layers. From features on one side that is what happens. With `behind_source='axis'` every
+feature rings the source, and its echo passes through the axis and travels out
+again. A flat seabed gives the same field either way.
+
 What the sweep misses, the echoes, is iterated to `tolerance` (GMRES [4]); where
 the iterations stall, the run starts again on slightly shorter slabs, and where
 the echoes are too many, the chain is eliminated exactly. Below the media, depth
@@ -65,6 +72,8 @@ layers for indefinite Helmholtz problems", *SIAM Rev.* 58, 90-116, 2016.
 [4] Y. Saad and M. H. Schultz, "GMRES: A generalized minimal residual algorithm
 for solving nonsymmetric linear systems", *SIAM J. Sci. Stat. Comput.* 7,
 856-869, 1986.
+[5] R. B. Evans, *COUPLE, December 11, 2007 Version*, documentation, OALIB, 2007
+(input `IREFL`).
 
 ## API
 
@@ -114,8 +123,14 @@ processor, which gives the same field to within `tolerance`.
 
 ## Pitfalls
 
-- **The domain ends at the last receiver.** A wall beyond it sends no echo:
-  put a receiver past what should be heard.
+- **The domain ends at the last receiver**, or at 19 wavelengths in water where
+  that is farther. A wall beyond it sends no echo: put a receiver past what
+  should be heard.
+- **An echo is as loud as from a ring.** The model is two-dimensional: a
+  straight wall on one side sends back less, by the cylindrical spreading of
+  its way back.
+- **A feature within two wavelengths of the source.** Its echo passes through the
+  axis whatever `behind_source` is.
 - **Cost follows the area in square wavelengths.** Seconds at tens of hertz,
   minutes for kilohertz over kilometres; slow shear in a soft sediment adds
   rows.
@@ -127,12 +142,12 @@ processor, which gives the same field to within `tolerance`.
 - **Layers thin out on a wall.** Their thickness is measured in depth. Where the
   slope is over 10 and a layer under 0.005 wavelength across, the wall is meshed
   without it, with a `FallbackWarning`.
-- **Within one wavelength of the source the level can be 2 dB off.** The
+- **Within one wavelength of the source the level can be many dB off.** The
   elements there do not follow the peak at the source; `elements_per_wavelength=2`
   does from half a wavelength.
 - **Water thinner than half a wavelength over soft elastic mud.** The faint
   far field is carried by slow waves: lower `c_low` to them.
 - **A long range on little memory loses echoes.** A run may fill three quarters
-  of the free memory; past that it is cut into sections and says so with a
-  `NumericsWarning`. Large runs started together do not share that room: run
+  of the free memory; past that it is cut into sections, no echo goes from one to
+  the section before it, and a `NumericsWarning` says so. Large runs started together do not share that room: run
   them one after the other.

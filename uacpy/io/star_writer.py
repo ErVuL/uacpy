@@ -3,7 +3,7 @@ Writer for ``star.in``, the binary deck of the STAR solver
 (``uacpy/native/star``, whose ``main`` reads it).
 
 The file is a plain stream with no record markers: the 8 characters
-``STAR0001``, eleven 4-byte integers, then 8-byte reals and 4-byte integers in
+``STAR0002``, twelve 4-byte integers, then 8-byte reals and 4-byte integers in
 the order :func:`write_star_input` writes them.
 """
 
@@ -41,6 +41,7 @@ def write_star_input(
     receiver_depths,
     receiver_ranges,
     source_weights=None,
+    open_slabs: int = 0,
     tolerance: float = STAR_TOLERANCE,
     memory_gb: float = 4.0,
 ) -> None:
@@ -83,6 +84,10 @@ def write_star_input(
         Receiver ranges, m.
     source_weights : array_like of complex, optional
         Amplitude of each source. Default is None: 1.
+    open_slabs : int, optional
+        Slabs next to the source, fewer than ``near_slabs``, where an echo is a
+        wave of its own that leaves behind the source. Default is 0: none, the
+        echo passes through the axis and comes out again.
     tolerance : float, optional
         Relative residual of the equations the solver stops at. Default is
         1e-5.
@@ -118,7 +123,7 @@ def write_star_input(
     ...         floor='rigid', near_slabs=16, source_depths=[10.0],
     ...         receiver_depths=[20.0], receiver_ranges=[400.0])
     ...     print(open(path, 'rb').read(8).decode())
-    STAR0001
+    STAR0002
     """
     ranges = np.asarray(ranges, dtype=float)
     depths = np.asarray(depths, dtype=float)
@@ -158,9 +163,10 @@ def write_star_input(
         return np.ascontiguousarray(values, dtype='=i4').tobytes()
 
     parts = [
-        b'STAR0001',
+        b'STAR0002',
         whole([order, *slabs, n_absorber, len(media), len(profiles),
-               near_slabs, _FLOORS[floor], *(axis.size for axis in axes)]),
+               near_slabs, _FLOORS[floor], *(axis.size for axis in axes),
+               open_slabs]),
         real([frequency, tolerance, memory_gb]),
         real(ranges), real(depths), whole(kinds), whole(materials),
         real(rows), whole(numbers)]
