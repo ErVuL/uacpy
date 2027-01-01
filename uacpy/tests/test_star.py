@@ -421,16 +421,18 @@ def test_what_the_solver_has_no_form_for_is_refused(changes, source):
 
 
 @pytest.mark.requires_binary
-@pytest.mark.parametrize('beyond', [100.0, 40.0], ids=['flat', 'wall'])
-def test_a_range_solved_in_sections_is_announced(monkeypatch, beyond):
+@pytest.mark.parametrize('bathymetry, nearest', [
+    ([(0.0, 100.0), (3000.0, 90.0)], 100.0),
+    ([(0.0, 100.0), (2300.0, 100.0), (2300.01, 40.0), (3000.0, 40.0)], 2350.0),
+], ids=['slope', 'wall'])
+def test_a_range_solved_in_sections_is_announced(monkeypatch, bathymetry, nearest):
     """On little memory the range is cut; the echo of a wall is lost to the
     sections before its own, and the field past the wall stays."""
     from uacpy.models.star import _model
     env = _guide(bottom=BoundaryProperties(acoustic_type='rigid'),
-                 bathymetry=[(0.0, 100.0), (2300.0, 100.0),
-                             (2300.01, beyond), (3000.0, beyond)])
+                 bathymetry=bathymetry)
     source = _source(frequencies=100.0)
-    receiver = _receiver((20.0, 35.0), np.linspace(2350.0, 3000.0, 51))
+    receiver = _receiver((20.0, 35.0), np.linspace(nearest, 3000.0, 51))
     whole = STAR().run(env, source, receiver)
     monkeypatch.setattr(_model, 'available_memory_bytes', lambda: 3e6)
     with pytest.warns(NumericsWarning, match='sections'):

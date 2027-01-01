@@ -727,10 +727,18 @@ class LocalSolver {
     return out;
   }
 
-  // Forget what no local problem in use refers to.
+  // Forget what no local problem in use refers to, and the names of rows not held.
   void prune() {
-    prune(std::get<Cache<Complex>>(caches_));
-    prune(std::get<Cache<Single>>(caches_));
+    auto& in_double = std::get<Cache<Complex>>(caches_);
+    auto& in_single = std::get<Cache<Single>>(caches_);
+    prune(in_double);
+    prune(in_single);
+    for (auto it = row_numbers_.begin(); it != row_numbers_.end();) {
+      if (in_double.rows.count(it->second) || in_single.rows.count(it->second))
+        ++it;
+      else
+        it = row_numbers_.erase(it);
+    }
     for (auto it = device_problems_.begin(); it != device_problems_.end();) {
       if (it->second.use_count() > 1) {
         ++it;
@@ -907,7 +915,8 @@ class LocalSolver {
 
  private:
   std::unordered_map<string, std::shared_ptr<const Matrix>> elements_;
-  std::unordered_map<string, int64_t> row_numbers_;  // of every distinct row met
+  std::unordered_map<string, int64_t> row_numbers_;  // of the distinct rows held
+  int64_t next_row_ = 0;                             // never given twice
   template <class T>
   struct Cache {
     std::unordered_map<int64_t, std::shared_ptr<const MatrixOf<T>>> rows;
@@ -959,9 +968,11 @@ class LocalSolver {
         row_names[q].push_back(row_key(specs[q], plan.layouts[q].get(), e));
     plan.row_ids.resize(count);
     for (int q = 0; q < count; q++) {
-      for (const string& name : row_names[q])
-        plan.row_ids[q].push_back(
-            row_numbers_.emplace(name, int64_t(row_numbers_.size())).first->second);
+      for (const string& name : row_names[q]) {
+        const auto [it, fresh] = row_numbers_.emplace(name, next_row_);
+        next_row_ += fresh;
+        plan.row_ids[q].push_back(it->second);
+      }
       plan.keys.push_back(key_of(plan.row_ids[q]) + line_key(specs[q]));
     }
     vector<ElementTask> elements;
@@ -1863,6 +1874,7 @@ class Solver {
       sweep_.reset();
       for (int j = 0; j < first - 1; j++)
         exact_[j].reset(), outgoing_[j].reset(), on_device_[j].reset();
+      forget_faces(first - 1);
       local_.prune();
     }
   }
@@ -1873,10 +1885,7 @@ class Solver {
     const double nan = std::numeric_limits<double>::quiet_NaN();
     vector<Complex> out(size_t(nr) * nz, Complex(nan, nan));
     vector<vector<int>> in_slab(p.n_slabs);
-    for (int i = 0; i < nr; i++) {
-      const auto after = std::upper_bound(p.r.begin(), p.r.end(), p.receiver_r[i]);
-      in_slab[std::clamp(int(after - p.r.begin()) - 1, 0, p.n_slabs - 1)].push_back(i);
-    }
+    for (int i = 0; i < nr; i++) in_slab[slab_at(p.receiver_r[i])].push_back(i);
     if (near_by_slab())
       for (int j = p.n_near - 1; j >= near_end_; j--)
         field_[j] = inward_[j] * field_[j + 1] + held_[j];
@@ -1895,11 +1904,16 @@ class Solver {
     vector<int> slabs;
     for (int j = near_end_; j < p.n_slabs; j++)
       if (!in_slab[j].empty()) slabs.push_back(j);
+    // What only the iterations read makes room for the slabs of the receivers.
+    sweep_.reset();
+    outgoing_.clear();
+    on_device_.clear();
+    local_.prune();
     for (size_t start = 0; start < slabs.size(); start += kBatch) {
       vector<Spec> specs;
       for (size_t i = start; i < std::min(slabs.size(), start + kBatch); i++)
         specs.push_back({slabs[i], slabs[i] + 1, true, true, 0, -1, slabs[i] < p.n_near});
-      const auto locals = local_.build<Complex>(specs);
+      auto locals = local_.build<Complex>(specs);
 #pragma omp parallel for schedule(dynamic)
       for (int q = 0; q < int(specs.size()); q++) {
         const int j = specs[q].first;
@@ -1913,7 +1927,9 @@ class Solver {
         local_.solve(specs[q], *locals[q], &given, nullptr, nullptr, &reaction, &lines);
         sample(specs[q], t, j, lines, Vector(), given, in_slab[j], out);
       }
+      locals.clear();
       local_.prune();
+      local_.trim();
     }
     return out;
   }
@@ -1952,6 +1968,21 @@ class Solver {
   vector<int> number_of_, sizes_;
 
   int n_face(int face) const { return sizes_[number_of_[face]]; }
+
+  int slab_at(double r) const {
+    const auto after = std::upper_bound(p.r.begin(), p.r.end(), r);
+    return std::clamp(int(after - p.r.begin()) - 1, 0, p.n_slabs - 1);
+  }
+
+  // Drop the field on the faces before `end`, but for those receivers() reads: the
+  // last one of the near zone and the two of each slab that holds a receiver.
+  void forget_faces(int end) {
+    vector<char> read(p.n_slabs + 1, false);
+    read[p.n_near] = true;
+    for (const double r : p.receiver_r) read[slab_at(r)] = read[slab_at(r) + 1] = true;
+    for (int j = p.n_near; j < end; j++)
+      if (!read[j]) field_[j] = Vector();
+  }
 
   void number_faces() {
     std::unordered_map<string, int> known;
@@ -2093,8 +2124,8 @@ class Solver {
     local_.prune();
   }
 
-  // Factorise the slabs and faces from `first` on, as far as the memory goes;
-  // returns the face the section ends at.
+  // Factorise the slabs and faces from `first` on, until the next ones, taken to be
+  // as large as the last, would not fit; returns the face the section ends at.
   int load_section(int first) {
     double vectors = 0;
     int last = first;
@@ -2106,10 +2137,14 @@ class Solver {
     }
     while (last < p.n_slabs) {
       const int next = std::min(p.n_slabs, last + kBatch);
+      const int added = next - last;
+      const double before = local_.bytes + vectors;
       prepare(last, next, p.n_slabs, true);
       for (int j = last; j < next; j++) vectors += double(kBasis) * n_face(j) * sizeof(Complex);
       last = next;
-      if (last - first >= kShortestSection && local_.bytes + vectors > p.memory) break;
+      const double now = local_.bytes + vectors;
+      const double growth = (now - before) * std::min(kBatch, p.n_slabs - last) / added;
+      if (last - first >= kShortestSection && now + growth > p.memory) break;
     }
     if (last < p.n_slabs) {
       exact_[last - 1].reset();

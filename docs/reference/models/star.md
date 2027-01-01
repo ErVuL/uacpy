@@ -147,7 +147,7 @@ processor, which gives the same field to within `tolerance`.
   does from half a wavelength.
 - **Water thinner than half a wavelength over soft elastic mud.** The faint
   far field is carried by slow waves: lower `c_low` to them.
-- **A long range on little memory loses echoes.** A run may fill three quarters
-  of the free memory; past that it is cut into sections, no echo goes from one to
-  the section before it, and a `NumericsWarning` says so. Large runs started together do not share that room: run
-  them one after the other.
+- **A long range on little memory loses echoes.** A run aims at three quarters of
+  the free memory at most; past that it is cut into sections, no echo goes from
+  one to the section before it, and a `NumericsWarning` says so. Large runs
+  started together do not share that room: run them one after the other.
